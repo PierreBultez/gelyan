@@ -5,7 +5,6 @@
 //! Gelyan's own names ([`SourceRow`], [`Cell`], parsed values).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::str::FromStr;
 
 use rust_decimal::Decimal;
 use time::{Date, Month};
@@ -358,7 +357,21 @@ pub fn parse_decimal(raw: &str) -> Option<Decimal> {
     if !digits(int) || frac.is_some_and(|f| !digits(f)) {
         return None;
     }
-    Decimal::from_str(s).ok()
+    // Trailing zeros carry no value (`9.950000`); after them, a value that does not fit
+    // exactly is refused rather than rounded before the precision checks (P14D-009).
+    let trimmed = match frac {
+        Some(f) => {
+            let f = f.trim_end_matches('0');
+            let sign = if s.starts_with('-') { "-" } else { "" };
+            if f.is_empty() {
+                format!("{sign}{int}")
+            } else {
+                format!("{sign}{int}.{f}")
+            }
+        }
+        None => s.to_owned(),
+    };
+    Decimal::from_str_exact(&trimmed).ok()
 }
 
 /// Calendar date in the chosen format. A time part after a space is accepted and ignored:
@@ -527,6 +540,19 @@ pub struct VariationGroup {
     pub axes: Vec<(String, String)>,
 }
 
+/// Parse `configurable_variation_labels` (`color=Couleur,size=Taille`): axis code → label.
+/// Used in messages only; the axes are identified by their codes.
+#[must_use]
+pub fn parse_variation_labels(raw: &str) -> BTreeMap<String, String> {
+    raw.split(',')
+        .filter_map(|pair| {
+            let (code, label) = pair.split_once('=')?;
+            let (code, label) = (code.trim(), label.trim());
+            (!code.is_empty() && !label.is_empty()).then(|| (code.to_owned(), label.to_owned()))
+        })
+        .collect()
+}
+
 /// Parse `configurable_variations`. Groups without `sku=` are returned as `Err(index)`.
 #[must_use]
 pub fn parse_variations(raw: &str) -> Vec<Result<VariationGroup, usize>> {
@@ -654,6 +680,21 @@ fn fold_diacritic(c: char) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
+    #[test]
+    fn decimals_are_exact_or_refused() {
+        // P14D-009: trailing zeros are dropped, a value that cannot be held exactly is refused.
+        assert_eq!(parse_decimal("9.950000"), Some(Decimal::new(995, 2)));
+        assert_eq!(parse_decimal("-2.500"), Some(Decimal::new(-25, 1)));
+        assert_eq!(parse_decimal("12.000000"), Some(Decimal::from(12)));
+        assert_eq!(parse_decimal("0.12345678901234567890123456789"), None);
+        assert_eq!(
+            parse_decimal("1.10000000000000000000000000000000000"),
+            Some(Decimal::new(11, 1))
+        );
+    }
+
     use super::*;
 
     fn dec(s: &str) -> Decimal {

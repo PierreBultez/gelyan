@@ -15,4 +15,10 @@ describe('product description rendering (P1.4d)', () => {
     expect(plainText('Texte simple\n')).toBe('Texte simple');
     expect(plainText(undefined)).toBe('');
   });
+
+  it('decodes the entities of a description without tags, once (P14D-047)', () => {
+    expect(plainText('Laine &amp; coton, 3 &lt; 4')).toBe('Laine & coton, 3 < 4');
+    expect(plainText('Caf&#233; &#x2014; th&eacute;')).toBe('Café — th&eacute;');
+    expect(plainText('&amp;lt;b&amp;gt;')).toBe('&lt;b&gt;');
+  });
 });

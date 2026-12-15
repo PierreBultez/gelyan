@@ -64,7 +64,7 @@ type SeverityFilter = CatalogImportSeverityDto | 'all';
       @if (error()) {
         <gelyan-admin-alert family="danger">{{ error() }}</gelyan-admin-alert>
       }
-      @if (total() === 0 && !loading()) {
+      @if (total() === 0 && !loading() && !error()) {
         <p class="text-sm text-text-muted">Aucune ligne pour ce filtre.</p>
       } @else {
         <div class="overflow-x-auto" tabindex="0" role="region" aria-label="Lignes du rapport">
@@ -163,9 +163,17 @@ export class CatalogImportReportComponent {
 
   /** Number of the latest request: an older response arriving late never overwrites it. */
   private requestSeq = 0;
+  /** Import and filter the shown rows belong to: rows of another filter are hidden at once. */
+  private shownKey = '';
 
   private async load(id: string, severity: SeverityFilter, page: number): Promise<void> {
     const seq = ++this.requestSeq;
+    const key = `${id}|${severity}`;
+    if (key !== this.shownKey) {
+      this.entries.set([]);
+      this.total.set(0);
+      this.shownKey = key;
+    }
     this.loading.set(true);
     try {
       const res = await firstValueFrom(
@@ -183,6 +191,9 @@ export class CatalogImportReportComponent {
       this.error.set('');
     } catch (err) {
       if (seq === this.requestSeq) {
+        // A failed page shows no rows: never the rows of the previous filter or page.
+        this.entries.set([]);
+        this.total.set(0);
         this.error.set(translateAdminApiError(err, 'Le rapport n’a pas pu être chargé.'));
       }
     } finally {

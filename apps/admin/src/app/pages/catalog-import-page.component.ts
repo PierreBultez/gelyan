@@ -1,5 +1,5 @@
 import { HttpEventType } from '@angular/common/http';
-import { Component, DestroyRef, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { FormField, applyEach, disabled, form, max, min, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
@@ -151,6 +151,8 @@ export class CatalogImportPageComponent {
 
   protected readonly csvFile = signal<File | null>(null);
   protected readonly zipFile = signal<File | null>(null);
+  protected readonly uploading = signal(false);
+  /** `null` while the transport reports no progress (the `fetch` backend never does). */
   protected readonly uploadPercent = signal<number | null>(null);
 
   private readonly channels = signal<AdminScopeChannelDto[]>([]);
@@ -181,6 +183,22 @@ export class CatalogImportPageComponent {
     return item ? catalogImportProgress(item) : 0;
   });
   protected readonly missingMappings = computed(() => this.mappingRows().filter((r) => !r.target).length);
+  /** Whether the import can still be canceled before it writes anything. */
+  protected readonly cancelable = computed(() =>
+    ['uploaded', 'analysing', 'checking'].includes(this.status() ?? ''),
+  );
+
+  /** Channels chosen for the file's websites. */
+  private readonly mappedChannels = computed(() => {
+    const ids = new Set(this.mappingRows().filter((r) => r.kind === 'website' && r.target).map((r) => r.target));
+    return this.channels().filter((c) => ids.has(c.id));
+  });
+  /** The chosen channels do not show their prices the same way (P14D-028). */
+  protected readonly mixedPriceModes = computed(
+    () => new Set(this.mappedChannels().map((c) => c.default_tax_included)).size > 1,
+  );
+  /** Set once the merchant picks the price mode: the channel no longer drives it. */
+  private priceModeChosen = false;
 
   /** Channel name for the price preview (never the raw code). */
   protected channelName(code: string): string {
@@ -190,6 +208,13 @@ export class CatalogImportPageComponent {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private upload: Subscription | null = null;
   private lastStatus: string | null = null;
+  /** Last progress step announced to screen readers (quarters of the import). */
+  private lastQuarter = -1;
+  /**
+   * Bumped on every navigation or transition: a refresh started before it no longer applies
+   * to the import on screen and is dropped, its errors too (P14D-048).
+   */
+  private generation = 0;
   /** Set on destroy: a request still in flight must not re-arm polling afterwards. */
   private destroyed = false;
 
@@ -198,6 +223,19 @@ export class CatalogImportPageComponent {
       this.destroyed = true;
       this.stopPolling();
       this.upload?.unsubscribe();
+    });
+    // The price mode follows the chosen channel until the merchant picks one (P14D-028).
+    effect(() => {
+      const channels = this.mappedChannels();
+      if (this.priceModeChosen || channels.length === 0 || this.mixedPriceModes()) {
+        return;
+      }
+      const mode = channels[0].default_tax_included ? 'ttc' : 'ht';
+      untracked(() => {
+        if (this.optionsModel().priceMode !== mode) {
+          this.optionsModel.update((m) => ({ ...m, priceMode: mode }));
+        }
+      });
     });
     void this.init();
   }
@@ -233,7 +271,9 @@ export class CatalogImportPageComponent {
     const previous = this.lastStatus;
     this.current.set(item);
     this.lastStatus = item.status;
+    const quarter = item.status === 'importing' ? Math.floor(catalogImportProgress(item) / 25) : -1;
     if (previous !== item.status) {
+      this.lastQuarter = quarter;
       this.announcement.set(`Import : ${catalogImportStatusLabel(item.status).label}.`);
       if (item.status === 'awaiting_mapping' || (item.status === 'checked' && this.editingMappings())) {
         this.prepareMappings(item);
@@ -241,6 +281,10 @@ export class CatalogImportPageComponent {
       if (previous !== null) {
         queueMicrotask(() => this.stepHeading()?.nativeElement.focus());
       }
+    } else if (quarter > this.lastQuarter && quarter > 0) {
+      // Each quarter of the import is announced in the polite region, focus untouched (P14D-054).
+      this.lastQuarter = quarter;
+      this.announcement.set(`Import en cours : ${catalogImportProgress(item)} % traité.`);
     }
     this.reportVersion.update((v) => v + 1);
     this.schedule(RUNNING.has(item.status) ? POLL_MS : null);
@@ -266,9 +310,11 @@ export class CatalogImportPageComponent {
     if (!item || this.destroyed) {
       return;
     }
+    const generation = this.generation;
+    const stale = () => this.destroyed || generation !== this.generation || this.current()?.id !== item.id;
     try {
       const fresh = await firstValueFrom(this.api.getAdminCatalogImport(item.id));
-      if (this.destroyed) {
+      if (stale()) {
         return;
       }
       this.show(fresh);
@@ -276,7 +322,7 @@ export class CatalogImportPageComponent {
         await this.reloadHistory();
       }
     } catch (err) {
-      if (this.destroyed) {
+      if (stale()) {
         return;
       }
       this.error.set(translateAdminApiError(err, 'L’import n’a pas pu être actualisé.'));
@@ -310,7 +356,8 @@ export class CatalogImportPageComponent {
     }
     this.error.set('');
     this.busy.set(true);
-    this.uploadPercent.set(0);
+    this.uploading.set(true);
+    this.uploadPercent.set(null);
     this.announcement.set('Envoi des fichiers en cours.');
     this.upload = this.api
       .createAdminCatalogImport(
@@ -322,8 +369,10 @@ export class CatalogImportPageComponent {
           if (event.type === HttpEventType.UploadProgress && event.total) {
             this.uploadPercent.set(Math.round((event.loaded / event.total) * 100));
           } else if (event.type === HttpEventType.Response && event.body) {
+            this.uploading.set(false);
             this.uploadPercent.set(null);
             this.busy.set(false);
+            this.generation++;
             this.csvFile.set(null);
             this.zipFile.set(null);
             this.editingMappings.set(false);
@@ -331,6 +380,7 @@ export class CatalogImportPageComponent {
           }
         },
         error: (err: unknown) => {
+          this.uploading.set(false);
           this.uploadPercent.set(null);
           this.busy.set(false);
           this.error.set(translateAdminApiError(err, 'Les fichiers n’ont pas pu être envoyés.'));
@@ -390,6 +440,8 @@ export class CatalogImportPageComponent {
         rows.push({ kind, value, rows: n, target });
       }
     }
+    // Options saved by a previous check are the merchant's own choice.
+    this.priceModeChosen = item.status !== 'awaiting_mapping';
     this.mappingRows.set(rows);
     this.optionsModel.set(this.toModel(item.options));
   }
@@ -450,6 +502,7 @@ export class CatalogImportPageComponent {
     }
     this.busy.set(true);
     this.error.set('');
+    this.generation++;
     try {
       const res = await firstValueFrom(
         this.api.updateAdminCatalogImportMappings(item.id, {
@@ -504,6 +557,7 @@ export class CatalogImportPageComponent {
     }
     this.busy.set(true);
     this.error.set('');
+    this.generation++;
     try {
       this.show(await firstValueFrom(call(item.id)));
     } catch (err) {
@@ -514,7 +568,13 @@ export class CatalogImportPageComponent {
     }
   }
 
+  /** The merchant picked the price mode of the file. */
+  protected choosePriceMode(): void {
+    this.priceModeChosen = true;
+  }
+
   protected newImport(): void {
+    this.generation++;
     this.stopPolling();
     this.current.set(null);
     this.lastStatus = null;
@@ -525,6 +585,7 @@ export class CatalogImportPageComponent {
   }
 
   protected open(item: CatalogImportDto): void {
+    this.generation++;
     this.editingMappings.set(false);
     this.lastStatus = null;
     this.show(item);
@@ -534,8 +595,13 @@ export class CatalogImportPageComponent {
     return formatAdminDateTime(value);
   }
 
-  protected failure(code: string | null | undefined): string {
-    return catalogImportFailureLabel(code);
+  protected failure(item: CatalogImportDto): string {
+    return catalogImportFailureLabel(item.failure_code, item.can_resume);
+  }
+
+  /** No product of the file can be written, whatever the error limit (P14D-051). */
+  protected nothingWritable(item: CatalogImportDto): boolean {
+    return item.counts.created + item.counts.updated + item.counts.unchanged === 0;
   }
 
   protected rowStatus(code: string) {

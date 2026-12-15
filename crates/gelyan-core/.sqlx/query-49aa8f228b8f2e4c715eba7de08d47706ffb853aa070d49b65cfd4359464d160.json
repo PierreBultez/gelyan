@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE product_media SET role = $3, alt_i18n = $4 WHERE id = $1 AND product_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "49aa8f228b8f2e4c715eba7de08d47706ffb853aa070d49b65cfd4359464d160"
+}

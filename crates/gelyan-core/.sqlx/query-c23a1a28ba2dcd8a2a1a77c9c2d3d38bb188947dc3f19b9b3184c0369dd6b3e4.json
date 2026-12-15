@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE catalog_imports\n            SET checkpoint = $3, counts = $4,\n                lease_expires_at = now() + $5::bigint * interval '1 second'\n            WHERE id = $1 AND status = 'importing' AND lease_owner = $2\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Jsonb",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c23a1a28ba2dcd8a2a1a77c9c2d3d38bb188947dc3f19b9b3184c0369dd6b3e4"
+}

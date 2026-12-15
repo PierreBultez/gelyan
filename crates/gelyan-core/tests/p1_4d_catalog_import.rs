@@ -1526,3 +1526,708 @@ async fn check_counts_axis_options_it_will_create(migrator_pool: PgPool) {
     assert_eq!(done.counts.errors, 0);
     assert_eq!(done.counts.variants_linked, 8);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Second review (P14D-xxx): status, scopes, channels, categories and parents.
+// ---------------------------------------------------------------------------------------------
+
+/// Upload, check and (when the check allows it) apply one file.
+async fn run_file(
+    h: &Harness,
+    shop: &Shop,
+    csv: &[u8],
+    o: &ImportOptions,
+) -> (CatalogImportView, CatalogImportView, Vec<ReportEntry>) {
+    let analysed = h.upload(csv, None).await;
+    let checked = h.check(analysed.id, &mappings(shop), o).await;
+    let done = if checked.counts.can_apply {
+        h.apply(checked.id).await
+    } else {
+        service::cancel_import(&h.pool, checked.id).await.unwrap();
+        checked.clone()
+    };
+    let report = h.report(done.id).await;
+    (checked, done, report)
+}
+
+async fn product_status(pool: &PgPool, sku: &str) -> String {
+    sqlx::query_scalar("SELECT status FROM products WHERE sku = $1")
+        .bind(sku)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn channel_enabled(pool: &PgPool, sku: &str, channel: Uuid) -> bool {
+    sqlx::query_scalar(
+        "SELECT pc.is_enabled FROM product_channels pc JOIN products p ON p.id = pc.product_id \
+         WHERE p.sku = $1 AND pc.channel_id = $2",
+    )
+    .bind(sku)
+    .bind(channel)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// P14D-012, P14D-008, P14D-005, P14D-040, P14D-006.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_existing_products_change_only_what_the_file_says(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let o = options();
+
+    // A complete draft: imported without weight, the weight is then set in the Admin.
+    let (_, done, report) =
+        run_file(&h, &shop, &csv_of(&[simple("KP-A", &[("weight", "")])]), &o).await;
+    assert_eq!(done.counts.created, 1, "{}", dump(&report));
+    assert_eq!(product_status(&migrator_pool, "KP-A").await, "draft");
+    sqlx::query("UPDATE products SET weight_grams = 500 WHERE sku = 'KP-A'")
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+
+    // P14D-012: a file with the SKU alone does not publish it.
+    let (checked, done, report) = run_file(&h, &shop, b"sku\nKP-A\n", &o).await;
+    assert_eq!(checked.counts.unchanged, 1, "{}", dump(&report));
+    assert_eq!(done.counts.unchanged, 1, "{}", dump(&report));
+    assert_eq!(product_status(&migrator_pool, "KP-A").await, "draft");
+    // An explicit product_online=1 does.
+    let (_, _, report) = run_file(&h, &shop, b"sku,product_online\nKP-A,1\n", &o).await;
+    assert_eq!(
+        product_status(&migrator_pool, "KP-A").await,
+        "active",
+        "{}",
+        dump(&report)
+    );
+
+    // P14D-008: weight 0 on an active product is refused by the check, on its column.
+    let (checked, _, report) = run_file(&h, &shop, b"sku,weight\nKP-A,0\n", &o).await;
+    assert_eq!(checked.counts.errors, 1, "{}", dump(&report));
+    let e = report
+        .iter()
+        .find(|e| e.code.as_str() == "value_invalid")
+        .unwrap();
+    assert_eq!(e.column.as_deref(), Some("weight"));
+    assert_eq!(product_status(&migrator_pool, "KP-A").await, "active");
+
+    // P14D-040: an unknown category, creation disabled, keeps the current links.
+    let before: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM product_categories pc JOIN products p ON p.id = pc.product_id WHERE p.sku = 'KP-A'",
+    )
+    .fetch_one(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(before, 1);
+    let no_create = ImportOptions {
+        create_categories: false,
+        ..options()
+    };
+    let (_, _, report) = run_file(
+        &h,
+        &shop,
+        "sku,categories\nKP-A,Catalogue par défaut/Inconnue\n".as_bytes(),
+        &no_create,
+    )
+    .await;
+    assert!(
+        report
+            .iter()
+            .any(|e| e.code.as_str() == "category_not_found"),
+        "{}",
+        dump(&report)
+    );
+    let after: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM product_categories pc JOIN products p ON p.id = pc.product_id WHERE p.sku = 'KP-A'",
+    )
+    .fetch_one(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(after, 1, "{}", dump(&report));
+
+    // P14D-005: clearing the websites takes the product off its channel.
+    assert!(channel_enabled(&migrator_pool, "KP-A", shop.channel_id).await);
+    let (checked, done, report) = run_file(
+        &h,
+        &shop,
+        b"sku,product_websites\nKP-A,__EMPTY__VALUE__\n",
+        &o,
+    )
+    .await;
+    assert_eq!(checked.counts.updated, 1, "{}", dump(&report));
+    assert_eq!(done.counts.updated, 1, "{}", dump(&report));
+    assert!(!channel_enabled(&migrator_pool, "KP-A", shop.channel_id).await);
+
+    // P14D-006: two global rows for one SKU are a row error, nothing is written.
+    let rows = [
+        simple("KP-B", &[("price", "10")]),
+        simple("KP-B", &[("price", "15")]),
+    ];
+    let (checked, _, report) = run_file(&h, &shop, &csv_of(&rows), &o).await;
+    assert_eq!(checked.counts.created, 0, "{}", dump(&report));
+    assert_eq!(
+        report_line(&report, "scope_duplicate"),
+        Some(3),
+        "{}",
+        dump(&report)
+    );
+}
+
+/// P14D-061: a channel's status follows its mapped store views only.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_unmapped_store_does_not_reenable_a_channel(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    sqlx::query(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url) \
+         VALUES ($1, 'b2', 'Boutique B', 'fr-FR', 'https://b.example.test')",
+    )
+    .bind(shop.channel_id)
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let mut rows = vec![simple("KP-S", &[])];
+    let mut fr = vec![String::new(); HEADER.len()];
+    fr[0] = "KP-S".to_owned();
+    fr[1] = "fr".to_owned();
+    fr[HEADER.iter().position(|c| *c == "product_online").unwrap()] = "2".to_owned();
+    rows.push(fr);
+    let (_, done, report) = run_file(&h, &shop, &csv_of(&rows), &options()).await;
+    assert_eq!(done.counts.created, 1, "{}", dump(&report));
+    assert!(
+        !channel_enabled(&migrator_pool, "KP-S", shop.channel_id).await,
+        "{}",
+        dump(&report)
+    );
+}
+
+/// P14D-001: a configurable parent rejected in pass 1 is neither linked nor published.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_rejected_parent_is_not_linked_nor_published(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let parent = |vis: &str, vars: &str| {
+        simple(
+            "KP-PAR",
+            &[
+                ("attribute_set_code", "Vêtements"),
+                ("product_type", "configurable"),
+                ("visibility", vis),
+                ("configurable_variations", vars),
+            ],
+        )
+    };
+    let (_, done, report) = run_file(
+        &h,
+        &shop,
+        &csv_of(&[parent(
+            "Catalogue, Recherche",
+            "sku=KP-ABSENT,color=Noir,size=S",
+        )]),
+        &options(),
+    )
+    .await;
+    assert_eq!(done.counts.created, 1, "{}", dump(&report));
+    assert_eq!(product_status(&migrator_pool, "KP-PAR").await, "draft");
+
+    let child = simple(
+        "KP-CH",
+        &[
+            ("attribute_set_code", "Vêtements"),
+            ("visibility", "Non visible individuellement"),
+            ("additional_attributes", "color=Noir,size=S"),
+        ],
+    );
+    let rows = [child, parent("Bidule", "sku=KP-CH,color=Noir,size=S")];
+    let (checked, done, report) = run_file(&h, &shop, &csv_of(&rows), &options()).await;
+    assert_eq!(checked.counts.variants_linked, 0, "{}", dump(&report));
+    assert_eq!(done.counts.variants_linked, 0, "{}", dump(&report));
+    assert_eq!(product_status(&migrator_pool, "KP-PAR").await, "draft");
+    let parent_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT parent_id FROM products WHERE sku = 'KP-CH'")
+            .fetch_one(&migrator_pool)
+            .await
+            .unwrap();
+    assert_eq!(parent_id, None);
+}
+
+/// (price, start, end) of every promotion of a SKU, oldest start first.
+async fn promotions_of(
+    pool: &PgPool,
+    sku: &str,
+) -> Vec<(
+    rust_decimal::Decimal,
+    time::OffsetDateTime,
+    Option<time::OffsetDateTime>,
+)> {
+    sqlx::query_as(
+        "SELECT pp.promotional_price, lower(pp.valid_period), upper(pp.valid_period) \
+         FROM product_promotions pp JOIN products p ON p.id = pp.product_id \
+         WHERE p.sku = $1 ORDER BY lower(pp.valid_period)",
+    )
+    .bind(sku)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// P14D-003, P14D-004, P14D-011, P14D-026, P14D-013, P14D-024.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_promotions_tax_basis_and_stock_precision(migrator_pool: PgPool) {
+    use rust_decimal::Decimal;
+    use time::macros::datetime;
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let o = options();
+    let rows = [simple("KP-P", &[]), simple("KP-Q", &[])];
+    let (_, done, report) = run_file(&h, &shop, &csv_of(&rows), &o).await;
+    assert_eq!(done.counts.created, 2, "{}", dump(&report));
+    assert_eq!(product_status(&migrator_pool, "KP-P").await, "active");
+
+    // P14D-003: moving a future start is a change; the same file again is unchanged.
+    let file = |from: &str| format!("sku,special_price,special_price_from_date\nKP-P,8,{from}\n");
+    run_file(&h, &shop, file("01/01/2035").as_bytes(), &o).await;
+    let (checked, _, report) = run_file(&h, &shop, file("01/02/2035").as_bytes(), &o).await;
+    assert_eq!(checked.counts.updated, 1, "{}", dump(&report));
+    let promos = promotions_of(&migrator_pool, "KP-P").await;
+    assert_eq!(promos.len(), 1, "{promos:?}");
+    assert_eq!(promos[0].1, datetime!(2035-01-31 23:00 UTC));
+    let (checked, _, report) = run_file(&h, &shop, file("01/02/2035").as_bytes(), &o).await;
+    assert_eq!(checked.counts.unchanged, 1, "{}", dump(&report));
+
+    // P14D-004: a future offer caps the running one where it starts, no gap at full price.
+    run_file(&h, &shop, b"sku,special_price\nKP-Q,8\n", &o).await;
+    let (_, done, report) = run_file(
+        &h,
+        &shop,
+        b"sku,special_price,special_price_from_date\nKP-Q,7,01/02/2035\n",
+        &o,
+    )
+    .await;
+    assert_eq!(done.counts.updated, 1, "{}", dump(&report));
+    let promos = promotions_of(&migrator_pool, "KP-Q").await;
+    assert_eq!(promos.len(), 2, "{promos:?}");
+    assert_eq!(promos[0].0, Decimal::from(8));
+    assert_eq!(promos[0].2, Some(datetime!(2035-01-31 23:00 UTC)));
+    assert_eq!(promos[1].0, Decimal::from(7));
+    assert_eq!(promos[1].1, datetime!(2035-01-31 23:00 UTC));
+
+    // P14D-011: the largest end date is a row error, not a panic.
+    let (checked, _, report) = run_file(
+        &h,
+        &shop,
+        b"sku,special_price,special_price_to_date\nKP-P,5,31/12/9999\n",
+        &o,
+    )
+    .await;
+    assert_eq!(checked.counts.errors, 1, "{}", dump(&report));
+    assert_eq!(
+        report_line(&report, "date_invalid"),
+        Some(2),
+        "{}",
+        dump(&report)
+    );
+
+    // P14D-026: a special price is compared on the kept price's tax basis (100 HT = 120 TTC).
+    let ht = ImportOptions {
+        prices_include_tax: false,
+        ..options()
+    };
+    run_file(
+        &h,
+        &shop,
+        &csv_of(&[simple("KP-R", &[("price", "100")])]),
+        &ht,
+    )
+    .await;
+    let (_, done, report) = run_file(&h, &shop, b"sku,special_price\nKP-R,110\n", &o).await;
+    assert!(
+        report
+            .iter()
+            .all(|e| e.code.as_str() != "special_price_not_lower"),
+        "{}",
+        dump(&report)
+    );
+    assert_eq!(done.counts.updated, 1, "{}", dump(&report));
+    assert_eq!(promotions_of(&migrator_pool, "KP-R").await.len(), 1);
+
+    // P14D-013: a virtual product without stock settings is not stock-managed.
+    let virt = simple(
+        "KP-VIRT",
+        &[
+            ("product_type", "virtual"),
+            ("weight", ""),
+            ("qty", ""),
+            ("is_in_stock", ""),
+            ("manage_stock", ""),
+            ("use_config_manage_stock", ""),
+        ],
+    );
+    run_file(&h, &shop, &csv_of(&[virt]), &o).await;
+    let managed: bool = sqlx::query_scalar(
+        "SELECT i.manage_stock FROM inventory_items i JOIN products p ON p.id = i.product_id \
+         WHERE p.sku = 'KP-VIRT'",
+    )
+    .fetch_one(&migrator_pool)
+    .await
+    .unwrap();
+    assert!(!managed);
+
+    // P14D-024: five decimals are refused; four decimals re-import unchanged.
+    let (checked, _, report) = run_file(&h, &shop, b"sku,qty\nKP-P,2.55555\n", &o).await;
+    assert_eq!(checked.counts.errors, 1, "{}", dump(&report));
+    assert_eq!(report_line(&report, "value_invalid"), Some(2));
+    run_file(&h, &shop, b"sku,qty\nKP-P,2.5555\n", &o).await;
+    let (checked, _, report) = run_file(&h, &shop, b"sku,qty\nKP-P,2.5555\n", &o).await;
+    assert_eq!(checked.counts.unchanged, 1, "{}", dump(&report));
+}
+
+/// P14D-007, P14D-031, P14D-063, P14D-025: the check refuses what the import cannot write.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_check_refuses_plans_the_import_cannot_apply(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let o = options();
+    let child = |sku: &str, color: &str| {
+        simple(
+            sku,
+            &[
+                ("attribute_set_code", "Vêtements"),
+                ("visibility", "Non visible individuellement"),
+                ("additional_attributes", color),
+            ],
+        )
+    };
+    let parent = |sku: &str, vars: &str| {
+        simple(
+            sku,
+            &[
+                ("attribute_set_code", "Vêtements"),
+                ("product_type", "configurable"),
+                ("configurable_variations", vars),
+            ],
+        )
+    };
+
+    // P14D-007: two parents claim one child; the check predicts the single link made.
+    let rows = [
+        child("KP-N", "color=Noir,size=S"),
+        parent("KP-P1", "sku=KP-N,color=Noir,size=S"),
+        parent("KP-P2", "sku=KP-N,color=Noir,size=S"),
+    ];
+    let (checked, done, report) = run_file(&h, &shop, &csv_of(&rows), &o).await;
+    assert_eq!(checked.counts.variants_linked, 1, "{}", dump(&report));
+    assert_eq!(done.counts.variants_linked, 1, "{}", dump(&report));
+    assert_eq!(
+        report_line(&report, "variant_attached_elsewhere"),
+        Some(4),
+        "{}",
+        dump(&report)
+    );
+
+    // P14D-031: a parent update with only its variations still links the new child.
+    run_file(
+        &h,
+        &shop,
+        &csv_of(&[child("KP-G", "color=Gris granit,size=S")]),
+        &o,
+    )
+    .await;
+    let (checked, done, report) = run_file(
+        &h,
+        &shop,
+        b"sku,configurable_variations\nKP-P1,\"sku=KP-N,color=Noir,size=S|sku=KP-G,color=Gris granit,size=S\"\n",
+        &o,
+    )
+    .await;
+    assert_eq!(checked.counts.variants_linked, 1, "{}", dump(&report));
+    assert_eq!(done.counts.variants_linked, 1, "{}", dump(&report));
+
+    // P14D-063: a SKU the product service refuses is a check error on the sku column.
+    let (checked, _, report) = run_file(
+        &h,
+        &shop,
+        &csv_of(&[simple("AB/C", &[("url_key", "ab-c")])]),
+        &o,
+    )
+    .await;
+    assert_eq!(checked.counts.created, 0, "{}", dump(&report));
+    let e = report
+        .iter()
+        .find(|e| e.code.as_str() == "value_invalid")
+        .unwrap();
+    assert_eq!(e.column.as_deref(), Some("sku"));
+
+    // P14D-025: an unclosed quote fails the analysis at the line where it opens.
+    let analysed = h
+        .upload(b"sku,name,price\nDUP,\"Test,14\nOTHER,Next,17\n", None)
+        .await;
+    assert_eq!(analysed.status, ImportStatus::Failed);
+    let report = h.report(analysed.id).await;
+    assert_eq!(
+        report_line(&report, "quote_unclosed"),
+        Some(2),
+        "{}",
+        dump(&report)
+    );
+}
+
+/// P14D-002: a write failure that crosses the error limit stops the run before its batch
+/// commits, and the batch's diagnostics are kept.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_write_failures_count_against_the_limit_before_commit(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let strict = ImportOptions {
+        error_handling: ErrorHandling::StopOnError,
+        allowed_errors: 0,
+        ..options()
+    };
+    let rows = [simple("KP-OK", &[]), simple("KP-BAD", &[])];
+    let up = h.upload(&csv_of(&rows), None).await;
+    let checked = h.check(up.id, &mappings(&shop), &strict).await;
+    assert!(checked.counts.can_apply);
+    // A failure only the write can meet, injected after the check.
+    sqlx::query(
+        "CREATE FUNCTION test_refuse_bad() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN IF NEW.sku = 'KP-BAD' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$",
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER test_refuse_bad BEFORE INSERT ON products \
+         FOR EACH ROW EXECUTE FUNCTION test_refuse_bad()",
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    let done = h.apply(checked.id).await;
+    let report = h.report(done.id).await;
+    assert!(done.counts.stopped_early, "{}", dump(&report));
+    assert_eq!(done.counts.created, 0, "{}", dump(&report));
+    let products: i64 = sqlx::query_scalar("SELECT count(*) FROM products")
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(products, 0, "the batch that crossed the limit is not kept");
+    assert!(
+        report.iter().any(|e| e.code.as_str() == "write_failed"),
+        "{}",
+        dump(&report)
+    );
+    assert!(
+        report.iter().any(|e| e.code.as_str() == "import_stopped"),
+        "{}",
+        dump(&report)
+    );
+}
+
+/// P14D-014, P14D-043, P14D-017: job and state robustness.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_held_lease_reschedules_and_bad_state_stops(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let up = h.upload(&csv_of(&[simple("KP-J", &[])]), None).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    service::apply_import(&h.pool, checked.id).await.unwrap();
+    sqlx::query("DELETE FROM async_jobs WHERE job_type = 'catalog_import.apply'")
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+
+    // P14D-014: a held lease schedules one retry at its expiry, never more than one.
+    sqlx::query(
+        "UPDATE catalog_imports SET lease_owner = gen_random_uuid(), \
+         lease_expires_at = now() + interval '10 minutes' WHERE id = $1",
+    )
+    .bind(checked.id)
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    h.runtime.run_apply(checked.id).await.unwrap();
+    h.runtime.run_apply(checked.id).await.unwrap();
+    let pending: Vec<bool> = sqlx::query_scalar(
+        "SELECT j.run_at > ci.lease_expires_at FROM async_jobs j, catalog_imports ci \
+         WHERE ci.id = $1 AND j.job_type = 'catalog_import.apply' AND j.status = 'pending'",
+    )
+    .bind(checked.id)
+    .fetch_all(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, vec![true]);
+
+    // P14D-043: an unreadable checkpoint stops the job before it writes anything.
+    sqlx::query(
+        "UPDATE catalog_imports SET lease_owner = NULL, lease_expires_at = NULL, \
+         checkpoint = '{\"pass\": \"two\"}' WHERE id = $1",
+    )
+    .bind(checked.id)
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    assert!(h.runtime.run_apply(checked.id).await.is_err());
+    let products: i64 = sqlx::query_scalar("SELECT count(*) FROM products")
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(products, 0);
+
+    // P14D-017: once purged, a failed import with a checkpoint cannot be resumed.
+    sqlx::query("ALTER TABLE catalog_imports DISABLE TRIGGER trg_catalog_imports_transition")
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE catalog_imports SET status = 'failed', failure_code = 'import_interrupted', \
+         checkpoint = '{\"pass\": 1, \"next_group\": 0, \"report_offset\": 0, \"batches_committed\": 0}', \
+         finished_at = now() - interval '31 days' WHERE id = $1",
+    )
+    .bind(checked.id)
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE catalog_imports ENABLE TRIGGER trg_catalog_imports_transition")
+        .execute(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        service::purge_expired_import_files(&h.pool, &h.runtime.files)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(service::resume_import(&h.pool, checked.id).await.is_err());
+    assert!(!h.runtime.files.import_dir(checked.id).exists());
+}
+
+/// A file with the gallery-label column on top of [`HEADER`].
+fn csv_with_labels(rows: &[(Vec<String>, &str)]) -> Vec<u8> {
+    let mut w = csv::WriterBuilder::new()
+        .flexible(true)
+        .terminator(csv::Terminator::Any(b'\n'))
+        .from_writer(Vec::new());
+    let mut header: Vec<&str> = HEADER.to_vec();
+    header.push("additional_image_labels");
+    w.write_record(&header).unwrap();
+    for (r, label) in rows {
+        let mut r = r.clone();
+        r.push((*label).to_owned());
+        w.write_record(&r).unwrap();
+    }
+    w.into_inner().unwrap()
+}
+
+/// A store-view row that only carries `sku` and `store_view_code`.
+fn store_row(sku: &str, store: &str) -> Vec<String> {
+    HEADER
+        .iter()
+        .map(|h| match *h {
+            "sku" => sku.to_owned(),
+            "store_view_code" => store.to_owned(),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+/// P14D-022, P14D-023, P14D-035, P14D-036, P14D-019.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_images_follow_the_file(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let zip = fixture("images_kopang.zip");
+
+    // 023: the store-view row labels the gallery picture in its own language.
+    let first = csv_with_labels(&[
+        (
+            simple(
+                "KP-IMG",
+                &[
+                    ("base_image", "/k/p/kp-bougie.jpg"),
+                    ("additional_images", "/k/p/kp-cabas.jpg"),
+                ],
+            ),
+            "Cabas global",
+        ),
+        (store_row("KP-IMG", "fr"), "Cabas boutique"),
+    ]);
+    let up = h.upload(&first, Some(&zip)).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    let done = h.apply(checked.id).await;
+    let report = h.report(done.id).await;
+    assert_eq!(done.status, ImportStatus::Completed, "{}", dump(&report));
+    assert_eq!(done.counts.images_added, 2, "{}", dump(&report));
+    let media = |pool: PgPool| async move {
+        sqlx::query_as::<_, (String, serde_json::Value)>(
+            "SELECT m.role, m.alt_i18n FROM product_media m JOIN products p ON p.id = m.product_id
+             WHERE p.sku = 'KP-IMG' ORDER BY m.position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let before = media(migrator_pool.clone()).await;
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[1].0, "gallery");
+    assert_eq!(before[1].1["fr"], "Cabas boutique", "{before:?}");
+    assert_eq!(product_status(&migrator_pool, "KP-IMG").await, "active");
+
+    // 022 + 036: the same files with swapped roles change the roles, add nothing, and
+    // reindex the published product.
+    let jobs = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM async_jobs j JOIN products p ON p.id::text = j.payload->>'product_id'
+             WHERE p.sku = 'KP-IMG' AND j.job_type = 'search.upsert_product'",
+        )
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap()
+    };
+    let jobs_before = jobs().await;
+    let second = csv_with_labels(&[(
+        simple(
+            "KP-IMG",
+            &[
+                ("base_image", "/k/p/kp-cabas.jpg"),
+                ("additional_images", "/k/p/kp-bougie.jpg"),
+            ],
+        ),
+        "Bougie",
+    )]);
+    let up = h.upload(&second, Some(&zip)).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    let done = h.apply(checked.id).await;
+    let report = h.report(done.id).await;
+    assert_eq!(done.status, ImportStatus::Completed, "{}", dump(&report));
+    assert_eq!(done.counts.images_added, 0, "{}", dump(&report));
+    let after = media(migrator_pool.clone()).await;
+    assert_eq!(after.len(), 2, "{after:?}");
+    let roles: Vec<&str> = after.iter().map(|(r, _)| r.as_str()).collect();
+    assert_eq!(roles, vec!["gallery", "main"], "{after:?}");
+    assert_eq!(after[0].1["fr"], "Bougie", "{after:?}");
+    assert!(jobs().await > jobs_before);
+
+    // 035: a truncated picture is announced at the check, not discovered at the apply.
+    let mut broken = jpeg();
+    broken.truncate(broken.len() / 2);
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    z.start_file(
+        "catalog/product/t/r/truncated.jpg",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    z.write_all(&broken).unwrap();
+    let z = z.finish().unwrap().into_inner();
+    let csv = csv_of(&[simple("KP-TRUNC", &[("base_image", "/t/r/truncated.jpg")])]);
+    let up = h.upload(&csv, Some(&z)).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    let report = h.report(checked.id).await;
+    assert_eq!(checked.counts.images_added, 0, "{}", dump(&report));
+    assert!(
+        codes(&report).contains_key("image_invalid"),
+        "{}",
+        dump(&report)
+    );
+    let done = h.apply(checked.id).await;
+    assert_eq!(done.counts.images_added, 0);
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT counts FROM catalog_imports WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "counts",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "catalog_imports",
+            "name": "counts"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8f130eab5e89d8c112eb144f9fa92ef2c6a1162bc32ee74cd51926c18fa95fd8"
+}

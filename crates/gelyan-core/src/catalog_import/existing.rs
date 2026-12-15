@@ -70,6 +70,8 @@ pub struct ExistingProduct {
     /// Running or future promotions without customer group.
     pub promotions: Vec<ExistingPromotion>,
     pub media_sha256: BTreeSet<Vec<u8>>,
+    /// Imported media by source digest: id, role and alt texts.
+    pub media_by_sha: HashMap<Vec<u8>, (Uuid, String, serde_json::Value)>,
     pub has_main_image: bool,
     pub variant_children: BTreeSet<Uuid>,
     pub axis_attribute_ids: Vec<Uuid>,
@@ -122,6 +124,7 @@ pub async fn load_existing(
                 prices: BTreeMap::new(),
                 promotions: Vec::new(),
                 media_sha256: BTreeSet::new(),
+                media_by_sha: HashMap::new(),
                 has_main_image: false,
                 variant_children: BTreeSet::new(),
                 axis_attribute_ids: Vec::new(),
@@ -267,7 +270,7 @@ pub async fn load_existing(
     }
 
     for r in sqlx::query!(
-        "SELECT product_id, role, source_sha256 FROM product_media WHERE product_id = ANY($1)",
+        "SELECT id, product_id, role, alt_i18n, source_sha256 FROM product_media WHERE product_id = ANY($1)",
         &ids,
     )
     .fetch_all(&mut *conn)
@@ -279,6 +282,8 @@ pub async fn load_existing(
                 p.has_main_image = true;
             }
             if let Some(sha) = r.source_sha256 {
+                p.media_by_sha
+                    .insert(sha.clone(), (r.id, r.role.clone(), r.alt_i18n.clone()));
                 p.media_sha256.insert(sha);
             }
         }

@@ -162,6 +162,8 @@ report_codes! {
     HeaderMissingSku => "header_missing_sku",
     FieldCountMismatch => "field_count_mismatch",
     SkuNotContiguous => "sku_not_contiguous",
+    ScopeDuplicate => "scope_duplicate",
+    QuoteUnclosed => "quote_unclosed",
     TypeNotSupported => "type_not_supported",
     TypeChangeRefused => "type_change_refused",
     MappingMissing => "mapping_missing",
@@ -330,6 +332,13 @@ pub struct ImportMappings {
     pub attribute_set: BTreeMap<String, Uuid>,
 }
 
+impl ImportMappings {
+    /// Gelyan stores that at least one source store view is mapped to.
+    pub fn mapped_stores(&self) -> std::collections::BTreeSet<Uuid> {
+        self.store_view.values().flatten().copied().collect()
+    }
+}
+
 /// Values found by the analysis that need a mapping, with the number of rows concerned.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MappingNeeds {
@@ -436,6 +445,11 @@ pub struct ImportCheckpoint {
     pub row_warnings: u64,
     #[serde(default)]
     pub row_infos: u64,
+    /// Configurable parents written without error in pass 1, with whether pass 1 counted
+    /// them as unchanged. Pass 2 links and publishes only them (a parent rejected in pass 1
+    /// keeps its current state) and counts a parent it changes as updated.
+    #[serde(default)]
+    pub accepted_parents: BTreeMap<String, bool>,
 }
 
 /// Products listed in the final summary.

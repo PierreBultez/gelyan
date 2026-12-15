@@ -1,28 +1,28 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM catalog_imports WHERE id = ANY($1)",
+  "query": "SELECT status FROM catalog_imports WHERE id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
-        "type_info": "Uuid",
+        "name": "status",
+        "type_info": "Text",
         "origin": {
           "Table": {
             "table": "catalog_imports",
-            "name": "id"
+            "name": "status"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "UuidArray"
+        "Uuid"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "6238bdb980d4827f20a17bde136ac1d161498594159d4aac11d959db27b63a07"
+  "hash": "a4a411159f6c2bd7be85f8d4700f7c8be8ba4a73aaa5a3140d6a3254f04d262a"
 }

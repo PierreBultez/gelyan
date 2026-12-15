@@ -19,10 +19,13 @@ use crate::attributes::{CreateAttributeOptionInput, create_attribute_option_tx};
 use crate::categories::{
     CreateCategoryInput, UpdateCategoryInput, create_category_tx, update_category_tx,
 };
-use crate::media::{StagedProductMedia, insert_imported_product_media_tx};
+use crate::media::{
+    StagedProductMedia, insert_imported_product_media_tx, update_imported_product_media_tx,
+};
 use crate::pricing::{
-    CreateProductPriceInput, CreateProductPromotionInput, create_product_price_tx,
-    create_product_promotion_tx, delete_product_promotion_tx,
+    CreateProductPriceInput, CreateProductPromotionInput, JOB_TYPE_SEARCH_UPSERT_PRODUCT,
+    cap_product_promotion_tx, create_product_price_tx, create_product_promotion_tx,
+    delete_product_promotion_tx, enqueue_search_product_job_tx,
 };
 use crate::products::{
     CreateAdminProductInput, ProductChannelInput, ProductTranslationInput, UpdateAdminProductInput,
@@ -261,6 +264,9 @@ pub async fn write_product(
     for id in &desired.end_promotions {
         delete_product_promotion_tx(tx, product_id, *id).await?;
     }
+    for (id, until) in &desired.cap_promotions {
+        cap_product_promotion_tx(tx, product_id, *id, *until).await?;
+    }
     for p in &desired.promotions {
         create_product_promotion_tx(
             tx,
@@ -279,6 +285,7 @@ pub async fn write_product(
     }
 
     // 6. Images staged before the transaction
+    let mut media_added = false;
     for img in &desired.images {
         let Some(staged) = staged.get(&img.sha) else {
             continue;
@@ -287,7 +294,17 @@ pub async fn write_product(
             .await?
         {
             stats.images_added += 1;
+            media_added = true;
         }
+    }
+    for u in &desired.media_updates {
+        update_imported_product_media_tx(tx, product_id, u.media_id, u.role, &u.alt).await?;
+        media_added = true;
+    }
+    // A published product whose only change is a new photo is reindexed too (P14D-036); a
+    // draft is indexed when it is activated.
+    if media_added && desired.existing_status.as_deref() == Some("active") {
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
     }
 
     Ok(outcome)

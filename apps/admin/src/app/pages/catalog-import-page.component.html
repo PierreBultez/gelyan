@@ -58,6 +58,11 @@
         @if (current(); as item) {
           <p>Analyse du fichier en cours. Vous pouvez quitter la page : l’analyse continue.</p>
           <mat-progress-bar mode="indeterminate" class="mt-3" aria-label="Analyse du fichier" />
+          @if (cancelable()) {
+            <div class="mt-4">
+              <button matButton type="button" (click)="cancel()" [disabled]="busy()">Annuler l’import</button>
+            </div>
+          }
         } @else {
           <form class="flex max-w-2xl flex-col gap-5" (submit)="$event.preventDefault(); startUpload()">
             <div class="flex flex-col gap-1">
@@ -96,11 +101,17 @@
                 }
               </p>
             </div>
-            @if (uploadPercent() !== null) {
+            @if (uploading()) {
               <div>
-                <p class="mb-1 text-sm" id="upload-progress-label">Envoi : {{ uploadPercent() }} %</p>
+                <p class="mb-1 text-sm" id="upload-progress-label">
+                  @if (uploadPercent() !== null) {
+                    Envoi : {{ uploadPercent() }} %
+                  } @else {
+                    Envoi des fichiers en cours…
+                  }
+                </p>
                 <mat-progress-bar
-                  mode="determinate"
+                  [mode]="uploadPercent() === null ? 'indeterminate' : 'determinate'"
                   [value]="uploadPercent() ?? 0"
                   aria-labelledby="upload-progress-label"
                 />
@@ -162,11 +173,16 @@
               </div>
               <div class="flex flex-col gap-1">
                 <label for="opt-prices">Prix du fichier</label>
-                <select id="opt-prices" class="rounded border border-line bg-surface px-2 py-2" aria-describedby="opt-prices-help" [formField]="optionsForm.priceMode">
+                <select id="opt-prices" class="rounded border border-line bg-surface px-2 py-2" aria-describedby="opt-prices-help" [formField]="optionsForm.priceMode" (change)="choosePriceMode()">
                   <option value="ttc">TTC (toutes taxes comprises)</option>
                   <option value="ht">HT (hors taxes)</option>
                 </select>
-                <p id="opt-prices-help" class="text-xs text-text-muted">Prérempli selon l’affichage des prix de votre canal.</p>
+                <p id="opt-prices-help" class="text-xs text-text-muted">
+                  Prérempli selon l’affichage des prix du canal choisi pour le site web.
+                  @if (mixedPriceModes()) {
+                    <strong class="text-danger-ink">Les canaux choisis n’affichent pas leurs prix de la même façon (TTC et HT) : vérifiez ce choix avant de lancer la vérification.</strong>
+                  }
+                </p>
               </div>
               <div class="flex flex-col gap-1">
                 <label for="opt-weight">Unité des poids</label>
@@ -225,6 +241,9 @@
           @if (item.status === 'checking') {
             <p>Vérification du fichier en cours : aucun produit n’est encore modifié.</p>
             <mat-progress-bar mode="indeterminate" class="mt-3" aria-label="Vérification du fichier" />
+            <div class="mt-4">
+              <button matButton type="button" (click)="cancel()" [disabled]="busy()">Annuler l’import</button>
+            </div>
           } @else {
             <dl class="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="check-counts">
               <div class="rounded border border-line p-3"><dt class="text-sm text-text-muted">À créer</dt><dd class="text-xl font-semibold">{{ count(item.counts.created) }}</dd></div>
@@ -266,19 +285,26 @@
 
             @if (!item.counts.can_apply) {
               <gelyan-admin-alert family="warn" class="mb-4 block">
-                Le fichier contient plus d’erreurs que le nombre accepté ({{ count(item.counts.errors) }}). Corrigez le fichier,
-                ou modifiez les correspondances et les options, puis vérifiez à nouveau.
+                @if (nothingWritable(item)) {
+                  Aucun produit du fichier ne peut être importé : chacun a au moins une erreur. Consultez le rapport, corrigez
+                  le fichier ou les correspondances, puis vérifiez à nouveau.
+                } @else {
+                  Le fichier contient plus d’erreurs que le nombre accepté ({{ count(item.counts.errors) }}). Corrigez le fichier,
+                  ou modifiez les correspondances et les options, puis vérifiez à nouveau.
+                }
               </gelyan-admin-alert>
             }
             <div class="mb-6 flex flex-wrap gap-3">
-              <button matButton="filled" type="button" (click)="apply()" [disabled]="busy() || !item.counts.can_apply">
-                @let writes = item.counts.created + item.counts.updated;
-                @if (writes > 0) {
-                  Importer {{ count(writes) }} produit{{ writes > 1 ? 's' : '' }}
-                } @else {
-                  Terminer l’import (aucun changement)
-                }
-              </button>
+              @if (!nothingWritable(item)) {
+                <button matButton="filled" type="button" (click)="apply()" [disabled]="busy() || !item.counts.can_apply">
+                  @let writes = item.counts.created + item.counts.updated;
+                  @if (writes > 0) {
+                    Importer {{ count(writes) }} produit{{ writes > 1 ? 's' : '' }}
+                  } @else {
+                    Terminer l’import (aucun changement)
+                  }
+                </button>
+              }
               <button matButton="outlined" type="button" (click)="editMappings()" [disabled]="busy()">Modifier les correspondances</button>
               <button matButton type="button" (click)="cancel()" [disabled]="busy()">Annuler l’import</button>
             </div>
@@ -295,11 +321,14 @@
             </p>
             <mat-progress-bar mode="determinate" [value]="progress()" aria-labelledby="import-progress-label" />
             <div class="mt-4">
-              <button matButton type="button" (click)="cancel()" [disabled]="busy()">Arrêter après le lot en cours</button>
+              <button matButton type="button" (click)="cancel()" [disabled]="busy()" aria-describedby="import-stop-help">Arrêter l’import</button>
+              <p id="import-stop-help" class="mt-1 text-xs text-text-muted">
+                Les lots déjà importés sont conservés ; le lot en cours est annulé en entier. Un import arrêté ne peut pas être repris : relancez le même fichier, les produits déjà importés seront « inchangés ».
+              </p>
             </div>
           } @else {
             @if (item.status === 'failed') {
-              <gelyan-admin-alert family="danger" class="mb-4 block">{{ failure(item.failure_code) }}</gelyan-admin-alert>
+              <gelyan-admin-alert family="danger" class="mb-4 block">{{ failure(item) }}</gelyan-admin-alert>
             } @else if (item.counts.stopped_early) {
               <gelyan-admin-alert family="warn" class="mb-4 block">
                 L’import s’est arrêté : le nombre d’erreurs accepté a été dépassé. Les lots précédents sont enregistrés.

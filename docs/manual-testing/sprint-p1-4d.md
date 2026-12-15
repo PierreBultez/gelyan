@@ -125,6 +125,62 @@ This part covers only the scenarios touched by the review fixes. Migration 32 ch
    rm -f /tmp/p14d-short.csv
    ```
 
+## Retest after fix — deep review (P14D-001 to P14D-066)
+
+This part covers the scenarios the deep review changed. Start from a fresh database.
+
+1. **Start again (terminal 1).** Run step 1, then steps 2 and 3.
+
+   ✅ On **Correspondances**, **Prix du fichier** reads « TTC (toutes taxes comprises) », the display of « Default Channel », and its help says it follows the channel chosen for the website.
+
+2. **Same dry run and import as before (browser).** Run steps 4, 5 and 7.
+
+   ✅ The same counts as steps 5 and 7: À créer **12**, Images à ajouter **14**, Variantes à rattacher **8**, then Créés **12**. While the import runs, the button reads **Arrêter l’import**, with a line saying that the batch in progress is canceled whole.
+
+3. **Swap the photos of a product (terminal 2, then browser).** Create a file where the detail photo of the plaid becomes its main photo, with a description without tags.
+
+   ```bash
+   python3 -I -c "import csv; src='crates/gelyan-core/tests/fixtures/catalog-import/catalog_product_kopang.csv'; rows=list(csv.reader(open(src, encoding='utf-8-sig', newline=''))); head=rows[0]; row=next(r for r in rows[1:] if r[0]=='KP-PLAID-GRANIT' and r[1]==''); row[head.index('base_image')]='/k/p/kp-plaid-granit-detail.jpg'; row[head.index('additional_images')]='/k/p/kp-plaid-granit.jpg,/k/p/kp-plaid-granit-cache.jpg'; row[head.index('short_description')]='__EMPTY__VALUE__'; row[head.index('description')]='Laine & coton des Vosges'; w=csv.writer(open('/tmp/p14d-photos.csv', 'w', encoding='utf-8', newline='')); w.writerow(head); w.writerow(row)"
+   ```
+
+   Click **Nouvel import**, send `/tmp/p14d-photos.csv` with the fixture ZIP, click **Vérifier le fichier**, then import.
+
+   ✅ The dry run says À mettre à jour **1**, Images à ajouter **0**. After the import: Mis à jour **1**, and the product still has three photos (nothing added twice).
+
+4. **See the new main photo and the structured data (terminal 2).**
+
+   ```bash
+   curl -sS 'http://127.0.0.1:4200/p/plaid-granit?retest=2' | grep -o '"description":"[^"]*"' | head -1
+   ```
+
+   ✅ `"description":"Laine \u0026 coton des Vosges"`: `\u0026` is how the page writes « & » inside JSON. Before the fix it read `\u0026amp;`. Open `http://127.0.0.1:4200/p/plaid-granit?retest=2`: the first photo is now the knotted fringes.
+
+5. **A product on sale cannot lose its weight (terminal 2, then browser).**
+
+   ```bash
+   python3 -I -c "import csv; src='crates/gelyan-core/tests/fixtures/catalog-import/catalog_product_kopang.csv'; rows=list(csv.reader(open(src, encoding='utf-8-sig', newline=''))); head=rows[0]; row=next(r for r in rows[1:] if r[0]=='KP-PLAID-GRANIT' and r[1]==''); row[head.index('weight')]='0'; w=csv.writer(open('/tmp/p14d-weight.csv', 'w', encoding='utf-8', newline='')); w.writerow(head); w.writerow(row)"
+   ```
+
+   Click **Nouvel import**, send `/tmp/p14d-weight.csv` alone, and click **Vérifier le fichier**.
+
+   ✅ En erreur **1**. The report has the error « Ce produit est en vente : son poids doit rester supérieur à zéro. » on line 2, column `weight`. The alert says « Aucun produit du fichier ne peut être importé », not that there are too many errors, and no import button is offered. Click **Annuler l’import**.
+
+6. **A quote left open is refused (terminal 2, then browser).**
+
+   ```bash
+   printf 'sku,name\nKP-QUOTE,"Plaid\n' > /tmp/p14d-quote.csv
+   ```
+
+   Click **Nouvel import** and send `/tmp/p14d-quote.csv` alone.
+
+   ✅ The import ends in **Échec** with « Un guillemet ouvert n’est jamais refermé : le fichier est tronqué ou mal exporté. » The report has one error on line 2.
+
+7. **Clean up.** Run step 12, then remove the extra files.
+
+   ```bash
+   rm -f /tmp/p14d-photos.csv /tmp/p14d-weight.csv /tmp/p14d-quote.csv
+   ```
+
 ## I7 — your own Magento export
 
 This check uses your real export and, if you have it, the ZIP of `pub/media/catalog/product` without its `cache` folder. Nothing is copied into the repository. Use a database of its own.

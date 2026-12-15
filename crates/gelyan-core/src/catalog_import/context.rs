@@ -119,6 +119,9 @@ pub struct ImportContext {
     pub attributes: BTreeMap<String, AttributeRef>,
     pub categories: HashMap<Uuid, CategoryNode>,
     pub children: HashMap<Uuid, Vec<Uuid>>,
+    /// Consumer VAT rate of each (product tax class, channel), through the VAT engine: used to
+    /// compare amounts recorded on different tax bases (special price vs kept price).
+    pub vat_rates: HashMap<(Uuid, Uuid), rust_decimal::Decimal>,
 }
 
 impl ImportContext {
@@ -299,6 +302,19 @@ impl ImportContext {
                 node.slugs.insert(t.store_id, t.slug);
             }
         }
+        let mut tx = pool.begin().await.map_err(db_err)?;
+        for class in &ctx.tax_classes {
+            for ch in ctx.channels.keys() {
+                if let Ok(rate) = crate::pricing::resolve_channel_default_vat_rate_for_class_tx(
+                    &mut tx, class.id, *ch,
+                )
+                .await
+                {
+                    ctx.vat_rates.insert((class.id, *ch), rate);
+                }
+            }
+        }
+        tx.rollback().await.map_err(db_err)?;
         Ok(ctx)
     }
 

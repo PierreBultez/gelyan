@@ -27771,6 +27771,7 @@
           "base_currency",
           "default_country",
           "is_active",
+          "default_tax_included",
           "stores"
         ],
         "properties": {
@@ -27782,6 +27783,10 @@
           },
           "default_country": {
             "type": "string"
+          },
+          "default_tax_included": {
+            "type": "boolean",
+            "description": "Whether the channel's catalogue prices include VAT."
           },
           "id": {
             "type": "string",

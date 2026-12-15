@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use gelyan_types::{CurrencyCode, GelyanError, parse_local_date_midnight_utc, round_currency};
 use rust_decimal::Decimal;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::context::ImportContext;
@@ -18,6 +18,7 @@ use super::model::{ImportOptions, ReportCode, Severity};
 use super::plan::{CategoryRequest, OptionToCreate, Patch, ProductPlan, TextPatch, iso_date};
 use super::report::{ReportBuffer, ReportEntry, quote};
 use super::zip_images::ImageMatch;
+use crate::pricing::convert_tax_basis;
 use crate::products::ProductInventoryInput;
 
 /// Run-wide inputs.
@@ -25,6 +26,9 @@ pub struct ResolveEnv<'a> {
     pub ctx: &'a ImportContext,
     pub options: &'a ImportOptions,
     pub now: OffsetDateTime,
+    /// Stores that a source store view is mapped to. Only they carry a per-store status
+    /// (§3.4); the other stores of a channel are not described by the file.
+    pub mapped_stores: &'a BTreeSet<Uuid>,
 }
 
 /// Run-wide state: slugs claimed by earlier SKUs and categories planned for creation.
@@ -64,6 +68,16 @@ pub struct DesiredPrice {
     pub tax_included: bool,
 }
 
+/// Regular price of the first channel and the promotion customers will see at check time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewPrice {
+    pub channel_id: Uuid,
+    pub amount: Decimal,
+    pub tax_included: bool,
+    /// Promotional price running now (amount, tax basis), new or kept (P14D-027).
+    pub promotion: Option<(Decimal, bool)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesiredPromotion {
     pub channel_id: Uuid,
@@ -78,6 +92,14 @@ pub struct DesiredPromotion {
 pub struct DesiredImage {
     pub sha: Sha256Digest,
     pub entry_pos: usize,
+    pub role: &'static str,
+    pub alt: serde_json::Value,
+}
+
+/// New role and alt texts of an image the product already holds (same source file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaUpdate {
+    pub media_id: Uuid,
     pub role: &'static str,
     pub alt: serde_json::Value,
 }
@@ -108,6 +130,9 @@ pub struct Desired {
     pub options_to_create: Vec<OptionToCreate>,
     pub prices: Vec<DesiredPrice>,
     pub end_promotions: Vec<Uuid>,
+    /// Running promotions that end where a future one starts: (promotion, new end).
+    pub cap_promotions: Vec<(Uuid, OffsetDateTime)>,
+    pub media_updates: Vec<MediaUpdate>,
     pub promotions: Vec<DesiredPromotion>,
     pub inventory: Option<ProductInventoryInput>,
     pub images: Vec<DesiredImage>,
@@ -116,7 +141,8 @@ pub struct Desired {
     /// Why the product stays a draft (French, for `imported_as_draft`).
     pub blockers: Vec<String>,
     /// Price shown in the check preview (first channel).
-    pub preview_price: Option<(Uuid, Decimal)>,
+    /// First channel price, for the preview.
+    pub preview_price: Option<PreviewPrice>,
 }
 
 impl Desired {
@@ -136,6 +162,8 @@ impl Desired {
             || !self.options_to_create.is_empty()
             || !self.prices.is_empty()
             || !self.end_promotions.is_empty()
+            || !self.cap_promotions.is_empty()
+            || !self.media_updates.is_empty()
             || !self.promotions.is_empty()
             || self.inventory.is_some()
             || !self.images.is_empty()
@@ -267,6 +295,7 @@ pub fn resolve(
             let effective: Vec<bool> = ch
                 .store_ids
                 .iter()
+                .filter(|s| env.mapped_stores.contains(*s))
                 .map(|s| plan.online_by_store.get(s).copied().unwrap_or(global))
                 .collect();
             if effective.is_empty() {
@@ -289,11 +318,22 @@ pub fn resolve(
         };
         channels.push((*ch_id, enabled));
     }
-    let channels_changed = existing.is_some_and(|e| {
-        channels
-            .iter()
-            .any(|(id, en)| e.channels.get(id) != Some(en))
-    });
+    // An explicit `product_websites` replaces the list: channels it no longer names are
+    // disabled (the rows stay, so prices and history are kept).
+    let mut dropped_channels = Vec::new();
+    if let (Some(listed), Some(e)) = (&plan.channel_ids, existing) {
+        for (ch_id, enabled) in &e.channels {
+            if !listed.contains(ch_id) && *enabled {
+                dropped_channels.push((*ch_id, false));
+            }
+        }
+    }
+    let channels_changed = !dropped_channels.is_empty()
+        || existing.is_some_and(|e| {
+            channels
+                .iter()
+                .any(|(id, en)| e.channels.get(id) != Some(en))
+        });
     if existing.is_none() && channels.is_empty() {
         rc.push(
             Severity::Warning,
@@ -363,9 +403,12 @@ pub fn resolve(
     let mut categories_changed = false;
     if let Some(requests) = &plan.categories {
         let mut out = Vec::new();
+        let mut skipped = false;
         for req in requests {
             if let Some(res) = resolve_category(req, env, state, line, &mut rc) {
                 out.push(res);
+            } else {
+                skipped = true;
             }
         }
         for fragment in &plan.category_fragments {
@@ -392,7 +435,20 @@ pub fn resolve(
         if existing.is_none() && out.is_empty() {
             categories_changed = false;
         }
-        categories = Some(out);
+        if skipped && existing.is_some() {
+            // The list is a replacement: applying it without the skipped paths would
+            // silently unlink the product from categories the merchant still wants.
+            rc.push(
+                Severity::Warning,
+                ReportCode::CategoryNotFound,
+                line,
+                Some(col::CATEGORIES),
+                "Une catégorie du fichier est introuvable : les catégories actuelles du produit sont conservées telles quelles.".to_owned(),
+            );
+            categories_changed = false;
+        } else {
+            categories = Some(out);
+        }
     }
 
     // Options still missing from the catalogue
@@ -409,7 +465,8 @@ pub fn resolve(
 
     // Prices (§3.3)
     let mut prices = Vec::new();
-    let mut effective_price: BTreeMap<Uuid, Decimal> = BTreeMap::new();
+    // Amount and tax basis of the regular price each channel will have.
+    let mut effective_price: BTreeMap<Uuid, (Decimal, bool)> = BTreeMap::new();
     if plan.kind != SourceProductType::Configurable {
         for (ch_id, _) in &channels {
             let Some(ch) = ctx.channels.get(ch_id) else {
@@ -442,7 +499,7 @@ pub fn resolve(
                     );
                     continue;
                 };
-                effective_price.insert(*ch_id, amount);
+                effective_price.insert(*ch_id, (amount, env.options.prices_include_tax));
                 let same = current.is_some_and(|c| {
                     c.price == amount
                         && c.tax_included == env.options.prices_include_tax
@@ -457,7 +514,7 @@ pub fn resolve(
                     });
                 }
             } else if let Some(c) = current {
-                effective_price.insert(*ch_id, c.price);
+                effective_price.insert(*ch_id, (c.price, c.tax_included));
             }
         }
     }
@@ -465,6 +522,7 @@ pub fn resolve(
     // Special price → promotions (§3.3)
     let mut promotions = Vec::new();
     let mut end_promotions = Vec::new();
+    let mut cap_promotions = Vec::new();
     let status_now = existing.map_or("draft", |e| e.status.as_str());
     match &plan.special {
         Patch::Keep => {}
@@ -483,10 +541,29 @@ pub fn resolve(
                 let Some(ch) = ctx.channels.get(ch_id) else {
                     continue;
                 };
-                let Some(base) = effective_price.get(ch_id) else {
+                let Some((base_amount, base_tax_included)) = effective_price.get(ch_id) else {
                     continue;
                 };
-                if sp.price >= *base {
+                // Compare on the file's tax basis: a kept price may be recorded on the other.
+                let file_basis = env.options.prices_include_tax;
+                let base = if *base_tax_included == file_basis {
+                    Some(*base_amount)
+                } else {
+                    ctx.vat_rates.get(&(tax_class_id, *ch_id)).map(|rate| {
+                        convert_tax_basis(*base_amount, file_basis, *rate, ch.minor_units)
+                    })
+                };
+                let Some(base) = base else {
+                    rc.push(
+                        Severity::Error,
+                        ReportCode::ValueInvalid,
+                        line,
+                        Some(col::SPECIAL_PRICE),
+                        "Le prix actuel est enregistré sur l'autre base fiscale (HT/TTC) et son taux de TVA est introuvable : ajoutez la colonne « price » au fichier.".to_owned(),
+                    );
+                    continue;
+                };
+                if sp.price >= base {
                     rc.push(
                         Severity::Warning,
                         ReportCode::SpecialPriceNotLower,
@@ -514,7 +591,20 @@ pub fn resolve(
                     None => env.now,
                 };
                 let end = match sp.to {
-                    Some(d) => Some(local_midnight(d + Duration::days(1), &ch.timezone)?),
+                    // The period ends at the start of the day after the last one.
+                    Some(d) => match d.next_day() {
+                        Some(next) => Some(local_midnight(next, &ch.timezone)?),
+                        None => {
+                            rc.push(
+                                Severity::Error,
+                                ReportCode::DateInvalid,
+                                line,
+                                Some(col::SPECIAL_TO),
+                                format!("Date de fin hors limites : {d}."),
+                            );
+                            continue;
+                        }
+                    },
                     None => None,
                 };
                 if end.is_some_and(|e| e <= env.now) {
@@ -535,10 +625,17 @@ pub fn resolve(
                             .collect()
                     })
                     .unwrap_or_default();
+                // A future start is part of the period: moving it is a change. A start that is
+                // already past (or implicit) matches any period that has already begun.
                 let same = current.iter().any(|p| {
                     p.price == sp.price
                         && p.valid_to == end
                         && p.tax_included == env.options.prices_include_tax
+                        && if start > env.now {
+                            p.valid_from == start
+                        } else {
+                            p.valid_from <= env.now
+                        }
                 });
                 if same {
                     continue;
@@ -550,15 +647,19 @@ pub fn resolve(
                 } else {
                     start.max(env.now)
                 };
-                end_promotions.extend(
-                    current
-                        .iter()
-                        .filter(|p| {
-                            p.valid_to.is_none_or(|t| t > valid_from)
-                                && end.is_none_or(|e| p.valid_from < e)
-                        })
-                        .map(|p| p.id),
-                );
+                for p in current.iter().filter(|p| {
+                    p.valid_to.is_none_or(|t| t > valid_from)
+                        && end.is_none_or(|e| p.valid_from < e)
+                }) {
+                    if valid_from > env.now && p.valid_from <= env.now {
+                        // A future offer follows the running one: the running one ends where
+                        // the new one starts, so customers never fall back to the full price.
+                        // An offer that has not started yet is replaced instead.
+                        cap_promotions.push((p.id, valid_from));
+                    } else {
+                        end_promotions.push(p.id);
+                    }
+                }
                 promotions.push(DesiredPromotion {
                     channel_id: *ch_id,
                     currency: ch.currency,
@@ -582,9 +683,12 @@ pub fn resolve(
                 .quantity
                 .or(current.map(|c| c.quantity))
                 .unwrap_or(Decimal::ZERO);
+            // Default stock management by type, as the product service creates it: tracked for
+            // physical goods, not for virtual ones.
+            let default_manage = plan.kind != SourceProductType::Virtual;
             let manage_stock = match patch.manage_stock {
-                Some(v) => v.unwrap_or(true),
-                None => current.is_none_or(|c| c.manage_stock),
+                Some(v) => v.unwrap_or(default_manage),
+                None => current.map_or(default_manage, |c| c.manage_stock),
             };
             let allow_backorder = match patch.allow_backorder {
                 Some(v) => v.unwrap_or(false),
@@ -634,6 +738,7 @@ pub fn resolve(
 
     // Images (§5)
     let mut desired_images = Vec::new();
+    let mut media_updates = Vec::new();
     if !plan.images.is_empty() {
         match images {
             Some(store) if lock_has_archive(store) => {
@@ -669,9 +774,7 @@ pub fn resolve(
                         ),
                         ImageMatch::Found(pos) => match guard.cached_digest(pos) {
                             Some(Ok(sha)) => {
-                                if existing.is_some_and(|e| e.media_sha256.contains(sha.as_slice()))
-                                    || !seen.insert(sha)
-                                {
+                                if !seen.insert(sha) {
                                     continue;
                                 }
                                 let mut alt = serde_json::Map::new();
@@ -680,6 +783,26 @@ pub fn resolve(
                                     if let Some(text) = img.alt.get(lang).or(fallback) {
                                         alt.insert(lang.clone(), serde_json::Value::String(text.clone()));
                                     }
+                                }
+                                // Same file already on the product: the binary is kept, its
+                                // role and the labels the file gives follow it (P14D-022).
+                                if let Some((media_id, role, current_alt)) =
+                                    existing.and_then(|e| e.media_by_sha.get(sha.as_slice()))
+                                {
+                                    let mut merged = current_alt
+                                        .as_object()
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    merged.extend(alt);
+                                    let merged = serde_json::Value::Object(merged);
+                                    if role != img.role || merged != *current_alt {
+                                        media_updates.push(MediaUpdate {
+                                            media_id: *media_id,
+                                            role: img.role,
+                                            alt: merged,
+                                        });
+                                    }
+                                    continue;
                                 }
                                 desired_images.push(DesiredImage {
                                     sha,
@@ -728,8 +851,31 @@ pub fn resolve(
         return Ok(None);
     }
 
-    // Activation (§3.4)
+    channels.extend(dropped_channels);
+
+    // An active simple product must keep a positive weight: the product service refuses
+    // the update otherwise, so the check reports it instead of a late write failure.
+    if status_now == "active"
+        && plan.kind == SourceProductType::Simple
+        && weight_grams.is_none_or(|w| w <= 0)
+    {
+        rc.push(
+            Severity::Error,
+            ReportCode::ValueInvalid,
+            line,
+            Some(col::WEIGHT),
+            "Ce produit est en vente : son poids doit rester supérieur à zéro.".to_owned(),
+        );
+        return Ok(None);
+    }
+
+    // Activation (§3.4). An existing draft is published only when the file says so
+    // (`product_online` enabled): a file without status must not publish a product the
+    // merchant keeps in preparation (§3.2, only the columns present change).
     let any_enabled = channels.iter().any(|(_, en)| *en);
+    let publish_intent = existing.is_none()
+        || plan.online_global == Some(true)
+        || plan.online_by_store.values().any(|on| *on);
     let mut activate = false;
     let mut blockers = Vec::new();
     if status_now == "draft" && !any_enabled && plan.kind != SourceProductType::Configurable {
@@ -751,7 +897,17 @@ pub fn resolve(
             &attributes,
             &translations,
         ));
-        activate = blockers.is_empty();
+        activate = blockers.is_empty() && publish_intent;
+    }
+    // A configurable parent with no variant in the file nor in Gelyan stays a draft: pass 2
+    // never sees it, so the reason is given here, in the check and the import alike (P14D-030).
+    if status_now == "draft"
+        && any_enabled
+        && plan.kind == SourceProductType::Configurable
+        && plan.variations.as_ref().is_none_or(Vec::is_empty)
+        && existing.is_none_or(|e| e.variant_children.is_empty())
+    {
+        blockers.push("aucune variante rattachée".to_owned());
     }
 
     for tr in &translations {
@@ -760,9 +916,32 @@ pub fn resolve(
             .insert((tr.store_id, tr.slug.clone()), plan.sku.clone());
     }
 
-    let preview_price = channels
-        .first()
-        .and_then(|(ch, _)| effective_price.get(ch).map(|p| (*ch, *p)));
+    let running = |from: OffsetDateTime, to: Option<OffsetDateTime>| {
+        from <= env.now && to.is_none_or(|t| t > env.now)
+    };
+    let preview_price = channels.first().and_then(|(ch, _)| {
+        let (amount, tax_included) = effective_price.get(ch)?;
+        let new_promo = promotions
+            .iter()
+            .find(|p| p.channel_id == *ch && running(p.valid_from, p.valid_to))
+            .map(|p| (p.price, p.tax_included));
+        let kept_promo = existing.and_then(|e| {
+            e.promotions
+                .iter()
+                .find(|p| {
+                    p.channel_id == *ch
+                        && !end_promotions.contains(&p.id)
+                        && running(p.valid_from, p.valid_to)
+                })
+                .map(|p| (p.price, p.tax_included))
+        });
+        Some(PreviewPrice {
+            channel_id: *ch,
+            amount: *amount,
+            tax_included: *tax_included,
+            promotion: new_promo.or(kept_promo),
+        })
+    });
 
     Ok(Some(Desired {
         sku: plan.sku.clone(),
@@ -787,6 +966,8 @@ pub fn resolve(
         options_to_create,
         prices,
         end_promotions,
+        cap_promotions,
+        media_updates,
         promotions,
         inventory,
         images: desired_images,

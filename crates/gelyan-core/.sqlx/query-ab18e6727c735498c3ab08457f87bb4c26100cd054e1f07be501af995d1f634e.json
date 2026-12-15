@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id FROM catalog_imports\n        WHERE files_deleted_at IS NULL AND finished_at IS NOT NULL\n          AND finished_at < now() - make_interval(days => $1)\n        ORDER BY finished_at\n        LIMIT 100\n        ",
+  "query": "\n            SELECT id FROM catalog_imports\n            WHERE id = $1 AND status = 'importing' AND lease_owner = $2\n            FOR UPDATE\n            ",
   "describe": {
     "columns": [
       {
@@ -17,12 +17,13 @@
     ],
     "parameters": {
       "Left": [
-        "Int4"
+        "Uuid",
+        "Uuid"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "4bbbd634592c670ce5340bd8c50da674d91b6394a6bcb54f136b6fb968b3d384"
+  "hash": "ab18e6727c735498c3ab08457f87bb4c26100cd054e1f07be501af995d1f634e"
 }

@@ -1,7 +1,7 @@
 //! Configurable parents and their children (`product-csv-import.md` §3.9), validated the same
 //! way by the dry-run check and by pass 2 of the apply job.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use uuid::Uuid;
 
@@ -28,6 +28,22 @@ pub struct ParentInfo {
     pub id: Option<Uuid>,
     pub attribute_set_id: Uuid,
     pub axis_attribute_ids: Vec<Uuid>,
+    /// Variants already attached in Gelyan (counted against the 200-variant cap).
+    pub existing_variants: u64,
+    /// Id and attributes of the variants already attached, whose combinations are taken.
+    pub existing_children: Vec<(Uuid, serde_json::Value)>,
+    /// Axis labels of `configurable_variation_labels`, for messages only (P14D-066).
+    pub axis_labels: BTreeMap<String, String>,
+}
+
+impl ParentInfo {
+    /// How an axis is named in a message: the file's label when it gives one, with the code.
+    fn axis_name(&self, code: &str) -> String {
+        match self.axis_labels.get(code) {
+            Some(label) => format!("{} ({code})", quote(label)),
+            None => quote(code),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -97,7 +113,7 @@ pub fn plan_links(
                     ReportCode::AxisInvalid,
                     format!(
                         "L'attribut {} ne peut pas servir d'axe de variante : il doit exister, être une liste à choix unique non traduite marquée « axe de variante », et faire partie du jeu d'attributs du produit.",
-                        quote(&code)
+                        parent.axis_name(&code)
                     ),
                     &mut out,
                 );
@@ -120,7 +136,30 @@ pub fn plan_links(
         return Some(out);
     }
 
+    // Combinations already taken by variants attached in Gelyan that the file does not list
+    // again (P14D-039). A child the file lists again is checked as a file child.
     let mut combos: BTreeSet<Vec<String>> = BTreeSet::new();
+    let replayed: BTreeSet<Uuid> = groups
+        .iter()
+        .filter_map(|g| children.get(&g.child_sku).and_then(|c| c.id))
+        .collect();
+    for (id, attrs) in &parent.existing_children {
+        if replayed.contains(id) {
+            continue;
+        }
+        let combo: Option<Vec<String>> = axes
+            .iter()
+            .map(|a| {
+                attrs
+                    .get(&a.code)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+        if let Some(combo) = combo {
+            combos.insert(combo);
+        }
+    }
     for group in groups {
         let sku = &group.child_sku;
         let Some(child) = children.get(sku) else {
@@ -190,7 +229,7 @@ pub fn plan_links(
                     format!(
                         "La variante {} n'a pas de valeur pour l'axe {}.",
                         quote(sku),
-                        quote(&attr.code)
+                        parent.axis_name(&attr.code)
                     ),
                     &mut out,
                 );
@@ -204,7 +243,7 @@ pub fn plan_links(
                     format!(
                         "L'option {} de l'axe {} n'existe pas.",
                         quote(label),
-                        quote(&attr.code)
+                        parent.axis_name(&attr.code)
                     ),
                     &mut out,
                 );
@@ -222,7 +261,7 @@ pub fn plan_links(
                     format!(
                         "La valeur {} de l'axe {} ne correspond pas aux attributs de la variante {}.",
                         quote(label),
-                        quote(&attr.code),
+                        parent.axis_name(&attr.code),
                         quote(sku)
                     ),
                     &mut out,
@@ -253,5 +292,198 @@ pub fn plan_links(
             out.attach.push((sku.clone(), child.id));
         }
     }
+    // The cap covers the variants already in Gelyan plus the new ones (P14D-032).
+    let total = parent.existing_variants + out.attach.len() as u64;
+    if total > MAX_VARIANTS_PER_PARENT as u64 {
+        err(
+            report,
+            ReportCode::VariantLimitExceeded,
+            format!(
+                "Le produit configurable aurait {total} variantes avec celles déjà présentes dans Gelyan : il en accepte {MAX_VARIANTS_PER_PARENT} au plus par produit."
+            ),
+            &mut out,
+        );
+        out.attach.clear();
+    }
     Some(out)
+}
+
+/// Record the children a parent's plan attaches, so a later parent of the same run sees them
+/// as taken (one child, one parent: P14D-007). `parent_id` is the parent's id, or a stand-in
+/// for a parent the dry run has not created.
+pub fn reserve_children(
+    plan: &LinkPlan,
+    parent_id: Uuid,
+    children: &mut HashMap<String, ChildInfo>,
+) {
+    for (sku, _) in &plan.attach {
+        if let Some(c) = children.get_mut(sku) {
+            c.parent_id = Some(parent_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::catalog_import::context::{AttributeRef, AttributeSetRef, OptionRef};
+
+    fn setup() -> (ImportContext, Uuid, HashMap<String, ChildInfo>) {
+        let color = Uuid::now_v7();
+        let set = Uuid::now_v7();
+        let mut ctx = ImportContext::default();
+        ctx.attributes.insert(
+            "color".to_owned(),
+            AttributeRef {
+                id: color,
+                code: "color".to_owned(),
+                data_type: "select".to_owned(),
+                is_translatable: false,
+                is_variant_axis: true,
+                is_required: false,
+                options: vec![OptionRef {
+                    code: "noir".to_owned(),
+                    labels: BTreeMap::from([("fr".to_owned(), "Noir".to_owned())]),
+                }],
+            },
+        );
+        ctx.attribute_sets.push(AttributeSetRef {
+            id: set,
+            code: "vetements".to_owned(),
+            attribute_ids: BTreeSet::from([color]),
+        });
+        let children = HashMap::from([(
+            "CH".to_owned(),
+            ChildInfo {
+                id: Some(Uuid::now_v7()),
+                product_type: "simple".to_owned(),
+                attribute_set_id: set,
+                parent_id: None,
+                attributes: serde_json::json!({ "color": "noir" }),
+            },
+        )]);
+        (ctx, set, children)
+    }
+
+    fn parent(sku: &str, set: Uuid, existing: u64) -> ParentInfo {
+        ParentInfo {
+            sku: sku.to_owned(),
+            line: 2,
+            id: Some(Uuid::now_v7()),
+            attribute_set_id: set,
+            axis_attribute_ids: Vec::new(),
+            existing_variants: existing,
+            existing_children: Vec::new(),
+            axis_labels: BTreeMap::new(),
+        }
+    }
+
+    fn group() -> Vec<VariationGroup> {
+        vec![VariationGroup {
+            child_sku: "CH".to_owned(),
+            axes: vec![("color".to_owned(), "Noir".to_owned())],
+        }]
+    }
+
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn the_variant_cap_counts_the_variants_already_in_gelyan() {
+        // P14D-032: a parent with 200 variants cannot take one more.
+        let (ctx, set, children) = setup();
+        let mut report = ReportBuffer::default();
+        let o = ImportOptions::default();
+        let plan = plan_links(
+            &parent("P", set, 199),
+            &group(),
+            &children,
+            &ctx,
+            &o,
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(plan.attach.len(), 1);
+        assert_eq!(plan.errors, 0);
+        let plan = plan_links(
+            &parent("P", set, 200),
+            &group(),
+            &children,
+            &ctx,
+            &o,
+            &mut report,
+        )
+        .unwrap();
+        assert!(plan.attach.is_empty());
+        assert_eq!(report.entries[0].code, ReportCode::VariantLimitExceeded);
+    }
+
+    #[test]
+    fn axes_are_named_by_the_file_labels_in_messages() {
+        // P14D-066: `configurable_variation_labels` names the axis; the code stays its identity.
+        let (ctx, set, children) = setup();
+        let mut report = ReportBuffer::default();
+        let mut p = parent("P", set, 0);
+        p.axis_labels = super::super::magento::parse_variation_labels("color=Couleur, size=Taille");
+        let groups = vec![VariationGroup {
+            child_sku: "CH".to_owned(),
+            axes: vec![("color".to_owned(), "Rose".to_owned())],
+        }];
+        let _ = plan_links(
+            &p,
+            &groups,
+            &children,
+            &ctx,
+            &ImportOptions::default(),
+            &mut report,
+        );
+        let msg = &report.entries[0].message;
+        assert!(msg.contains("« Couleur » (color)"), "{msg}");
+    }
+
+    #[test]
+    fn combinations_of_attached_variants_are_taken() {
+        // P14D-039: a variant already attached outside the file holds its combination.
+        let (ctx, set, children) = setup();
+        let mut report = ReportBuffer::default();
+        let mut p = parent("P", set, 1);
+        p.existing_children = vec![(Uuid::now_v7(), serde_json::json!({ "color": "noir" }))];
+        let plan = plan_links(
+            &p,
+            &group(),
+            &children,
+            &ctx,
+            &ImportOptions::default(),
+            &mut report,
+        )
+        .unwrap();
+        assert!(plan.attach.is_empty());
+        assert_eq!(
+            report.entries[0].code,
+            ReportCode::VariantCombinationDuplicate
+        );
+    }
+
+    #[test]
+    fn a_child_reserved_by_one_parent_is_refused_to_the_next() {
+        // P14D-007: two parents of the same file claim one child.
+        let (ctx, set, mut children) = setup();
+        let mut report = ReportBuffer::default();
+        let o = ImportOptions::default();
+        let first = parent("P1", set, 0);
+        let plan = plan_links(&first, &group(), &children, &ctx, &o, &mut report).unwrap();
+        assert_eq!(plan.attach.len(), 1);
+        reserve_children(&plan, first.id.unwrap(), &mut children);
+        let plan = plan_links(
+            &parent("P2", set, 0),
+            &group(),
+            &children,
+            &ctx,
+            &o,
+            &mut report,
+        )
+        .unwrap();
+        assert!(plan.attach.is_empty());
+        assert_eq!(report.entries[0].code, ReportCode::VariantAttachedElsewhere);
+    }
 }

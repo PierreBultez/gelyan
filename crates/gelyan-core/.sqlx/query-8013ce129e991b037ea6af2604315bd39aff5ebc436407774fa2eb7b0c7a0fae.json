@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, code, name, base_currency, default_country, is_active\n        FROM channels\n        ORDER BY code ASC\n        ",
+  "query": "\n        SELECT id, code, name, base_currency, default_country, is_active, default_tax_included\n        FROM channels\n        ORDER BY code ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "is_active"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "default_tax_included",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "channels",
+            "name": "default_tax_included"
+          }
+        }
       }
     ],
     "parameters": {
@@ -79,8 +90,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "148a15d257105e7b3a5da6e9cd9b4770faf0d798e82f3e267efd9f2d8668c058"
+  "hash": "8013ce129e991b037ea6af2604315bd39aff5ebc436407774fa2eb7b0c7a0fae"
 }

@@ -109,21 +109,57 @@ const DROPPED_WITH_CONTENT: &[&str] = &[
 /// minutes. Real descriptions stay far below this.
 const MAX_SCANNED_DEPTH: usize = 256;
 
-/// Elements that never nest: void elements and the ones the parser closes implicitly.
-const NOT_NESTING: &[&str] = &[
+/// Tags above which the input is not parsed as HTML either (complexity budget).
+const MAX_SCANNED_TAGS: usize = 100_000;
+
+/// Void elements: never open.
+const VOID: &[&str] = &[
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr", "p", "li", "dt", "dd", "tr", "td", "th", "thead", "tbody", "tfoot", "option",
-    "optgroup", "colgroup", "caption", "rb", "rt", "rp",
+    "track", "wbr",
 ];
 
-/// Linear upper estimate of the element nesting of `input`.
+/// Elements the parser closes when a sibling of the same family opens.
+const IMPLIED_CLOSE: &[&[&str]] = &[
+    &["p"],
+    &["li"],
+    &["dt", "dd"],
+    &["tr"],
+    &["td", "th"],
+    &["option"],
+    &["optgroup"],
+    &["rb", "rt", "rp"],
+    &["thead", "tbody", "tfoot"],
+];
+
+/// Elements whose content is raw text: the tags inside them are not elements.
+const RAW_TEXT: &[&str] = &[
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
+];
+
+/// Elements that bound the scope of an end tag: an end tag for an element above them is
+/// ignored by the parser.
+const SCOPE_BOUNDARY: &[&str] = &[
+    "applet", "caption", "html", "table", "td", "th", "marquee", "object", "template", "svg",
+    "math",
+];
+
+/// Linear **upper** estimate of the element nesting of `input`, or `true` when the input has
+/// more than [`MAX_SCANNED_TAGS`] tags. Comments, attribute values and raw-text content are
+/// skipped; an end tag lowers the estimate only when its element is open in the same scope,
+/// and an implied close only when the same family is the innermost element, so the estimate
+/// never falls below the depth the parser builds (P14D-046).
 fn nesting_exceeds(input: &str, limit: usize) -> bool {
     let bytes = input.as_bytes();
-    let mut depth = 0usize;
+    let mut stack: Vec<String> = Vec::new();
+    let mut tags = 0usize;
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] != b'<' {
             i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"<!--") {
+            i = find(bytes, i + 4, b"-->").map_or(bytes.len(), |e| e + 3);
             continue;
         }
         let closing = bytes.get(i + 1) == Some(&b'/');
@@ -132,24 +168,80 @@ fn nesting_exceeds(input: &str, limit: usize) -> bool {
         while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
             end += 1;
         }
-        i = end.max(i + 1);
         if end == start {
+            i += 1;
             continue;
         }
         let name = input[start..end].to_ascii_lowercase();
-        if NOT_NESTING.contains(&name.as_str()) {
+        i = tag_end(bytes, end);
+        tags += 1;
+        if tags > MAX_SCANNED_TAGS {
+            return true;
+        }
+        if VOID.contains(&name.as_str()) {
             continue;
         }
         if closing {
-            depth = depth.saturating_sub(1);
-        } else {
-            depth += 1;
-            if depth > limit {
-                return true;
+            if let Some(pos) = stack.iter().rposition(|n| *n == name)
+                && !stack[pos + 1..]
+                    .iter()
+                    .any(|n| SCOPE_BOUNDARY.contains(&n.as_str()))
+            {
+                stack.truncate(pos);
             }
+            continue;
+        }
+        if RAW_TEXT.contains(&name.as_str()) {
+            let close = format!("</{name}");
+            i = find_ignore_case(bytes, i, close.as_bytes()).unwrap_or(bytes.len());
+            continue;
+        }
+        if let Some(family) = IMPLIED_CLOSE.iter().find(|f| f.contains(&name.as_str()))
+            && stack
+                .last()
+                .is_some_and(|top| family.contains(&top.as_str()))
+        {
+            stack.pop();
+        }
+        stack.push(name);
+        if stack.len() > limit {
+            return true;
         }
     }
     false
+}
+
+/// Index just after the `>` closing the tag whose name ends at `from`, skipping quoted
+/// attribute values.
+fn tag_end(bytes: &[u8], from: usize) -> usize {
+    let mut quote = None;
+    let mut i = from;
+    while i < bytes.len() {
+        match (quote, bytes[i]) {
+            (None, b'>') => return i + 1,
+            (None, q @ (b'"' | b'\'')) => quote = Some(q),
+            (Some(q), c) if c == q => quote = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn find(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    bytes
+        .get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| p + from)
+}
+
+fn find_ignore_case(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    bytes
+        .get(from..)?
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+        .map(|p| p + from)
 }
 
 /// Text-only fallback for pathological markup: tags are dropped, the rest is escaped.
@@ -518,6 +610,31 @@ mod tests {
         // Unclosed paragraphs and list items do not count as nesting.
         let sloppy = "<p>a".repeat(1_000);
         assert!(clean(&sloppy).matches("<p>").count() == 1_000);
+    }
+
+    #[test]
+    fn the_nesting_estimate_never_falls_below_the_parsed_depth() {
+        // P14D-046: end tags the parser does not honour do not lower the estimate.
+        let limit = MAX_SCANNED_DEPTH;
+        let n = limit + 50;
+        assert!(nesting_exceeds(&"<div title=\"</div>\">".repeat(n), limit));
+        assert!(nesting_exceeds(&"<div><!-- </div> -->".repeat(n), limit));
+        assert!(nesting_exceeds(
+            &"<div><script></div></script>".repeat(n),
+            limit
+        ));
+        assert!(nesting_exceeds(
+            &"<div><table></div>".repeat(n / 2 + 1),
+            limit
+        ));
+        assert!(nesting_exceeds(&"<br>".repeat(MAX_SCANNED_TAGS + 1), limit));
+        // Ordinary markup stays well below.
+        assert!(!nesting_exceeds(&"<p>a".repeat(1_000), limit));
+        assert!(!nesting_exceeds(
+            &"<ul><li>a<li>b</ul>".repeat(1_000),
+            limit
+        ));
+        assert!(!nesting_exceeds(&"<div>a</div>".repeat(5_000), limit));
     }
 
     /// Every `<` of the output opens or closes an allowed element (text `<` is escaped), and

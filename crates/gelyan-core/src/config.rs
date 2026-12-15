@@ -289,6 +289,8 @@ pub struct AdminScopeChannel {
     pub base_currency: String,
     pub default_country: String,
     pub is_active: bool,
+    /// Whether the channel's catalogue prices include VAT.
+    pub default_tax_included: bool,
     pub stores: Vec<AdminScopeStore>,
 }
 
@@ -296,7 +298,7 @@ pub struct AdminScopeChannel {
 pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, GelyanError> {
     let channel_rows = sqlx::query!(
         r#"
-        SELECT id, code, name, base_currency, default_country, is_active
+        SELECT id, code, name, base_currency, default_country, is_active, default_tax_included
         FROM channels
         ORDER BY code ASC
         "#
@@ -345,6 +347,7 @@ pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, 
                 base_currency: ch.base_currency.trim().to_owned(),
                 default_country: ch.default_country.trim().to_owned(),
                 is_active: ch.is_active,
+                default_tax_included: ch.default_tax_included,
                 stores,
             }
         })

@@ -484,11 +484,13 @@ pub async fn cancel_import(pool: &PgPool, id: Uuid) -> Result<CatalogImportView,
     get_import(pool, id).await
 }
 
+/// Status, grouped entries, whether the files are still there, and the committed length of
+/// `report.jsonl` when an apply run has a checkpoint.
 async fn grouped_entries(
     pool: &PgPool,
     store: &ImportFileStore,
     id: Uuid,
-) -> Result<(ImportStatus, Vec<ReportEntry>, bool), GelyanError> {
+) -> Result<(ImportStatus, Vec<ReportEntry>, bool, Option<u64>), GelyanError> {
     let r = sqlx::query!(
         "SELECT status, checkpoint, files_deleted_at FROM catalog_imports WHERE id = $1",
         id
@@ -502,15 +504,16 @@ async fn grouped_entries(
     let status = ImportStatus::parse(&r.status)?;
     let checkpoint: Option<ImportCheckpoint> =
         r.checkpoint.and_then(|c| serde_json::from_value(c).ok());
-    let grouped = if status == ImportStatus::Importing {
-        checkpoint.map(|c| c.grouped).unwrap_or_default()
-    } else {
-        match tokio::fs::read(store.file(id, files::GROUPED_FILE)).await {
-            Ok(raw) => serde_json::from_slice(&raw).unwrap_or_default(),
-            Err(_) => checkpoint.map(|c| c.grouped).unwrap_or_default(),
-        }
+    // Once an apply run has a checkpoint, it is the committed truth: `grouped.json` may still
+    // hold the check's groups after a failure or a cancel (P14D-019).
+    let (grouped, committed) = match checkpoint {
+        Some(c) => (c.grouped, Some(c.report_offset)),
+        None => match tokio::fs::read(store.file(id, files::GROUPED_FILE)).await {
+            Ok(raw) => (serde_json::from_slice(&raw).unwrap_or_default(), None),
+            Err(_) => (Vec::new(), None),
+        },
     };
-    Ok((status, grouped, r.files_deleted_at.is_none()))
+    Ok((status, grouped, r.files_deleted_at.is_none(), committed))
 }
 
 fn report_gone() -> GelyanError {
@@ -526,7 +529,7 @@ pub async fn report_entries(
     id: Uuid,
     filter: ReportFilter,
 ) -> Result<ReportPage, GelyanError> {
-    let (_, grouped, present) = grouped_entries(pool, store, id).await?;
+    let (_, grouped, present, committed) = grouped_entries(pool, store, id).await?;
     if !present {
         return Err(report_gone());
     }
@@ -535,7 +538,7 @@ pub async fn report_entries(
         limit: filter.limit.clamp(1, 500),
         ..filter
     };
-    tokio::task::spawn_blocking(move || read_report_page(&jsonl, &grouped, filter))
+    tokio::task::spawn_blocking(move || read_report_page(&jsonl, &grouped, filter, committed))
         .await
         .map_err(|e| GelyanError::Internal {
             message: format!("report task failed: {e}"),
@@ -557,7 +560,7 @@ pub async fn report_csv_file(
     store: &ImportFileStore,
     id: Uuid,
 ) -> Result<ReportDownload, GelyanError> {
-    let (status, grouped, present) = grouped_entries(pool, store, id).await?;
+    let (status, grouped, present, committed) = grouped_entries(pool, store, id).await?;
     if !present {
         return Err(report_gone());
     }
@@ -571,7 +574,7 @@ pub async fn report_csv_file(
     }
     let out = store.file(id, &format!("report-download-{}.csv", Uuid::now_v7()));
     let target = out.clone();
-    tokio::task::spawn_blocking(move || write_report_csv(&jsonl, &grouped, &target))
+    tokio::task::spawn_blocking(move || write_report_csv(&jsonl, &grouped, &target, committed))
         .await
         .map_err(|e| GelyanError::Internal {
             message: format!("report task failed: {e}"),
@@ -588,13 +591,23 @@ pub async fn purge_expired_import_files(
     pool: &PgPool,
     store: &ImportFileStore,
 ) -> Result<u64, GelyanError> {
+    // Reserve first, delete after: once `files_deleted_at` is set a resume is refused, so a
+    // failed import cannot be resumed while its files are being removed (P14D-017). A
+    // deletion that fails is retried by the orphan sweep below.
     let due: Vec<Uuid> = sqlx::query_scalar!(
         r#"
-        SELECT id FROM catalog_imports
-        WHERE files_deleted_at IS NULL AND finished_at IS NOT NULL
+        UPDATE catalog_imports SET files_deleted_at = now()
+        WHERE id IN (
+            SELECT id FROM catalog_imports
+            WHERE files_deleted_at IS NULL AND finished_at IS NOT NULL
+              AND finished_at < now() - make_interval(days => $1)
+            ORDER BY finished_at
+            LIMIT 100
+            FOR UPDATE SKIP LOCKED
+        )
+          AND files_deleted_at IS NULL AND finished_at IS NOT NULL
           AND finished_at < now() - make_interval(days => $1)
-        ORDER BY finished_at
-        LIMIT 100
+        RETURNING id
         "#,
         i32::try_from(IMPORT_FILE_RETENTION_DAYS).unwrap_or(30),
     )
@@ -603,15 +616,11 @@ pub async fn purge_expired_import_files(
     .map_err(db_err)?;
     let mut cleaned = 0;
     for id in due {
-        store.delete_import(id).await?;
-        let done = sqlx::query!(
-            "UPDATE catalog_imports SET files_deleted_at = now() WHERE id = $1 AND files_deleted_at IS NULL",
-            id
-        )
-        .execute(pool)
-        .await
-        .map_err(db_err)?;
-        cleaned += done.rows_affected();
+        if let Err(err) = store.delete_import(id).await {
+            tracing::warn!(import_id = %id, error = %err, "catalog import files not deleted; retried later");
+            continue;
+        }
+        cleaned += 1;
     }
     cleaned += purge_orphan_import_dirs(pool, store).await?;
     if cleaned > 0 {
@@ -620,11 +629,23 @@ pub async fn purge_expired_import_files(
     Ok(cleaned)
 }
 
+/// Whether an import row exists for `id` (the upload route asks before deleting files).
+pub async fn import_registered(pool: &PgPool, id: Uuid) -> Result<bool, GelyanError> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM catalog_imports WHERE id = $1) AS "e!""#,
+        id
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)
+}
+
 /// Upload folders untouched for this long with no import row are abandoned uploads.
 pub const ORPHAN_UPLOAD_HOURS: u64 = 24;
 
 /// Delete upload folders that never got a database row (client disconnected mid-upload,
-/// crash between the upload and its registration) once they are a day old.
+/// crash between the upload and its registration) once they are a day old, and folders whose
+/// purge was recorded but whose deletion failed.
 async fn purge_orphan_import_dirs(
     pool: &PgPool,
     store: &ImportFileStore,
@@ -636,11 +657,15 @@ async fn purge_orphan_import_dirs(
     if stale.is_empty() {
         return Ok(0);
     }
-    let known: Vec<Uuid> =
-        sqlx::query_scalar!("SELECT id FROM catalog_imports WHERE id = ANY($1)", &stale)
-            .fetch_all(pool)
-            .await
-            .map_err(db_err)?;
+    // Folders still in use: an import row whose files are not purged. A folder with no row,
+    // or whose row records the files as deleted (an earlier deletion failed), goes.
+    let known: Vec<Uuid> = sqlx::query_scalar!(
+        "SELECT id FROM catalog_imports WHERE id = ANY($1) AND files_deleted_at IS NULL",
+        &stale
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
     let mut removed = 0;
     for id in stale.into_iter().filter(|id| !known.contains(id)) {
         store.delete_import(id).await?;

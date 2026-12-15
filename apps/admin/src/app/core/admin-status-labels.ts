@@ -961,15 +961,24 @@ export const CATALOG_IMPORT_FAILURE_LABELS: Readonly<Record<string, string>> = {
   header_invalid: 'La première ligne du fichier est illisible.',
   field_count_mismatch: 'Une ligne du fichier n’a pas le bon nombre de colonnes.',
   file_too_large: 'Le fichier dépasse la taille ou le nombre de lignes autorisés.',
+  quote_unclosed: 'Un guillemet ouvert n’est jamais refermé : le fichier est tronqué ou mal exporté.',
   archive_invalid: 'Le ZIP d’images est illisible ou dépasse les limites.',
   import_interrupted: 'L’import a été interrompu. Les lots déjà enregistrés sont conservés : vous pouvez le reprendre.',
   analysis_failed: 'L’analyse du fichier a échoué. Relancez un nouvel import ; si le problème persiste, contactez votre support.',
-  check_failed: 'La vérification a échoué. Relancez-la depuis les correspondances.',
+  check_failed:
+    'La vérification a échoué. Relancez un nouvel import avec le même fichier : vos correspondances sont proposées à nouveau.',
 };
 
-export function catalogImportFailureLabel(code: string | null | undefined): string {
+/**
+ * Explanation of a failed import. Only offers what the merchant can still do: an interrupted
+ * import without a committed batch (or whose files were deleted) cannot be resumed (P14D-052).
+ */
+export function catalogImportFailureLabel(code: string | null | undefined, canResume = true): string {
   if (!code) {
     return '';
+  }
+  if (code === 'import_interrupted' && !canResume) {
+    return 'L’import a été interrompu et ne peut pas être repris (aucun lot terminé, ou fichiers déjà supprimés). Les lots déjà enregistrés sont conservés : relancez un nouvel import avec le même fichier, les produits déjà importés seront « inchangés ».';
   }
   return CATALOG_IMPORT_FAILURE_LABELS[code] ?? 'L’import a échoué. Consultez le rapport.';
 }

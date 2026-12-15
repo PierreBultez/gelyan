@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { expect as baseExpect, type APIRequestContext, type Page } from '@playwright/test';
+import { expect as baseExpect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
 import { adminApi, E2E, expectNoAxeViolations, adminTest as test, VIEWPORTS } from '../support/env';
 
@@ -53,14 +53,19 @@ function product(sku: string, name: string, price: string, extra: Row = {}): Row
 }
 
 const RUN = Date.now().toString(36).toUpperCase();
-const SKUS = [`E2E-IMP-${RUN}-A`, `E2E-IMP-${RUN}-B`, `E2E-IMP-${RUN}-C`];
-const CSV = csvOf([
-  product(SKUS[0], 'Torchon granit e2e', '12.900000', { base_image: '/e/2/torchon.png' }),
-  { sku: SKUS[0], store_view_code: 'fr', name: 'Torchon granit (vue FR)' },
-  product(SKUS[1], 'Tablier granit e2e', '29.000000', { base_image: '/e/2/torchon.png' }),
-  // Line 5: an image missing from the ZIP → warning with its line number; imported without it.
-  product(SKUS[2], 'Sac e2e', '15.000000', { base_image: '/z/z/absente.png' }),
-]);
+
+/** Independent SKUs and file for each width, so each run creates its own three products. */
+function runData(width: number): { skus: string[]; csv: Buffer } {
+  const skus = ['A', 'B', 'C'].map((x) => `E2E-IMP-${RUN}-${width}-${x}`);
+  const csv = csvOf([
+    product(skus[0], 'Torchon granit e2e', '12.900000', { base_image: '/e/2/torchon.png' }),
+    { sku: skus[0], store_view_code: 'fr', name: 'Torchon granit (vue FR)' },
+    product(skus[1], 'Tablier granit e2e', '29.000000', { base_image: '/e/2/torchon.png' }),
+    // Line 5: an image missing from the ZIP → warning with its line number; imported without it.
+    product(skus[2], 'Sac e2e', '15.000000', { base_image: '/z/z/absente.png' }),
+  ]);
+  return { skus, csv };
+}
 
 // --- A minimal stored ZIP (no compression), enough for the importer's reader. ---------------------
 const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
@@ -143,9 +148,27 @@ test.beforeEach(async ({ context }) => {
   await context.addCookies(signedIn.cookies);
 });
 
+/**
+ * Reaches `target` with Tab (then Shift+Tab) from the current focus, checking the real focus
+ * before each key: the tab order itself is tested, never bypassed by `focus()` (P14D-056).
+ */
+async function tabTo(page: Page, target: Locator): Promise<void> {
+  const focused = () => target.evaluate((el) => el === document.activeElement || el.contains(document.activeElement));
+  for (const key of ['Tab', 'Shift+Tab']) {
+    for (let i = 0; i < 80; i++) {
+      if (await focused()) {
+        return;
+      }
+      await page.keyboard.press(key);
+    }
+  }
+  throw new Error(`not reachable from the keyboard: ${target.toString()}`);
+}
+
 async function press(page: Page, name: string | RegExp): Promise<void> {
   const button = page.getByRole('button', { name });
-  await button.focus();
+  await expect(button).toBeEnabled();
+  await tabTo(page, button);
   await page.keyboard.press('Enter');
 }
 
@@ -159,16 +182,21 @@ async function checkStep(page: Page, step: string, label: string, width: number)
 const desktop = VIEWPORTS.find((v) => v.width === 1280)!;
 const mobile = VIEWPORTS.find((v) => v.width === 375)!;
 
-test(`I6 — four steps, keyboard only, axe clean · ${desktop.name}`, async ({ page }) => {
-  await page.setViewportSize({ width: desktop.width, height: desktop.height });
+for (const viewport of [desktop, mobile]) {
+test(`I6 — four steps, keyboard only, axe clean · ${viewport.name}`, async ({ page }) => {
+  const { skus: SKUS, csv: CSV } = runData(viewport.width);
+  await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await page.goto(`${E2E.apiUrl}/admin/products`);
-  await page
-    .getByRole('navigation', { name: /Navigation principale/ })
-    .getByRole('link', { name: 'Import CSV', exact: true })
-    .click();
+  const nav = page.getByRole('navigation', { name: /Navigation principale/ });
+  if (!(await nav.isVisible())) {
+    // Narrow screens fold the navigation behind its menu button.
+    await press(page, 'Ouvrir la navigation');
+  }
+  await tabTo(page, nav.getByRole('link', { name: 'Import CSV', exact: true }));
+  await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/admin\/catalog\/import$/);
   await expect(page.getByRole('heading', { level: 1, name: 'Importer des produits depuis Magento' })).toBeVisible();
-  await checkStep(page, 'Fichiers', 'import step 1', desktop.width);
+  await checkStep(page, 'Fichiers', 'import step 1', viewport.width);
 
   // Step 1 — files.
   await page.getByLabel('Export produits (CSV)').setInputFiles({ name: 'export.csv', mimeType: 'text/csv', buffer: CSV });
@@ -176,24 +204,24 @@ test(`I6 — four steps, keyboard only, axe clean · ${desktop.name}`, async ({ 
   await press(page, 'Envoyer et analyser');
 
   // Step 2 — mappings (native selects, driven from the keyboard).
-  await checkStep(page, 'Correspondances', 'import step 2', desktop.width);
+  await checkStep(page, 'Correspondances', 'import step 2', viewport.width);
   const selects = page.locator('select[id^="map-"]');
   await expect(selects).toHaveCount(5);
   for (const id of await selects.evaluateAll((all) => all.map((s) => s.id))) {
     const select = page.locator(`#${id}`);
-    await select.focus();
+    await tabTo(page, select);
     await page.keyboard.press('ArrowDown'); // first real target after « — Choisir — »
     await expect(select).not.toHaveValue('');
   }
   await expect(page.getByText('à choisir')).toHaveCount(0);
-  await page.locator('#opt-prices').focus();
+  await tabTo(page, page.locator('#opt-prices'));
   await page.keyboard.press('ArrowDown'); // HT → still a valid choice, then back to TTC
   await page.keyboard.press('ArrowUp');
   await press(page, 'Vérifier le fichier');
 
   // Step 3 — dry run.
   await expect(page.getByTestId('check-counts')).toBeVisible();
-  await checkStep(page, 'Vérification', 'import step 3', desktop.width);
+  await checkStep(page, 'Vérification', 'import step 3', viewport.width);
   const counts = page.getByTestId('check-counts');
   await expect(counts).toContainText('À créer');
   await expect(page.getByRole('table', { name: /Prix importés/ })).toContainText(SKUS[0]);
@@ -204,7 +232,7 @@ test(`I6 — four steps, keyboard only, axe clean · ${desktop.name}`, async ({ 
   // Step 4 — apply.
   await press(page, /Importer 3 produits/);
   await expect(page.getByText(/Terminé/).first()).toBeVisible();
-  await checkStep(page, 'Import', 'import step 4', desktop.width);
+  await checkStep(page, 'Import', 'import step 4', viewport.width);
   await expect(page.getByTestId('import-counts')).toContainText('3');
 
   // Report: severity filter and CSV download (BOM, line numbers).
@@ -226,8 +254,10 @@ test(`I6 — four steps, keyboard only, axe clean · ${desktop.name}`, async ({ 
   expect(text).toContain(SKUS[2]);
 
   // The created product opens from the summary; its description was sanitized.
-  await page.getByText(/Produits créés/).click();
-  await page.getByRole('link', { name: SKUS[0] }).click();
+  await tabTo(page, page.getByText(/Produits créés/));
+  await page.keyboard.press('Enter');
+  await tabTo(page, page.getByRole('link', { name: SKUS[0] }));
+  await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]+$/);
 
   const admin = await adminApi();
@@ -245,6 +275,7 @@ test(`I6 — four steps, keyboard only, axe clean · ${desktop.name}`, async ({ 
   expect(await storefront.locator('script', { hasText: 'alert(1)' }).count()).toBe(0);
   await storefront.close();
 });
+}
 
 test(`I6 — history and resume entry point stay usable · ${mobile.name}`, async ({ page }) => {
   await page.setViewportSize({ width: mobile.width, height: mobile.height });
@@ -253,7 +284,7 @@ test(`I6 — history and resume entry point stay usable · ${mobile.name}`, asyn
   const history = page.getByRole('region', { name: 'Imports récents', exact: true });
   await expect(history).toContainText('Terminé');
   // Newest first: open the most recent import (earlier runs may have left others).
-  await history.getByRole('button', { name: /Voir.*l’import du/ }).first().focus();
+  await tabTo(page, history.getByRole('button', { name: /Voir.*l’import du/ }).first());
   await page.keyboard.press('Enter');
   await checkStep(page, 'Import', 'finished import', mobile.width);
   await press(page, 'Nouvel import');

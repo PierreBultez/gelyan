@@ -43,4 +43,39 @@ describe('CatalogImportReportComponent', () => {
     expect(text).not.toContain('Balises retirées.');
     http.verify();
   });
+
+  it('shows no rows of the previous filter when the new one fails (P14D-053)', async () => {
+    TestBed.configureTestingModule({
+      imports: [CatalogImportReportComponent],
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(CatalogImportReportComponent);
+    fixture.componentRef.setInput('importId', 'imp-1');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    http.expectOne((r) => r.url === URL && !r.params.has('severity')).flush({
+      total: 1,
+      items: [{ line: 5, sku: 'KP-C', column: 'description', severity: 'info', code: 'description_sanitized', message: 'Balises retirées.', count: 1 }],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(host.textContent).toContain('Balises retirées.');
+
+    Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Erreurs'))!.click();
+    fixture.detectChanges();
+    // Hidden as soon as the filter changes, before the answer.
+    expect(host.textContent).not.toContain('Balises retirées.');
+    await fixture.whenStable();
+    http
+      .expectOne((r) => r.url === URL && r.params.get('severity') === 'error')
+      .flush({ type: 'urn:gelyan:error:internal', title: 'x', status: 500 }, { status: 500, statusText: 'Error' });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(host.textContent).not.toContain('Balises retirées.');
+    expect(host.textContent).not.toContain('Aucune ligne pour ce filtre.');
+    expect(host.querySelector('gelyan-admin-alert')).toBeTruthy();
+    http.verify();
+  });
 });

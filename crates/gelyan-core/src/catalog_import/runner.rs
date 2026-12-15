@@ -27,7 +27,7 @@ use super::csv_stream::ImportCsvReader;
 use super::existing::{ExistingProduct, load_existing, slugs_taken};
 use super::files::{self, ImportFileStore};
 use super::images::{ImageStore, Sha256Digest, SharedImageStore, stage_for_product, with_store};
-use super::links::{ChildInfo, ParentInfo, plan_links};
+use super::links::{ChildInfo, ParentInfo, plan_links, reserve_children};
 use super::magento::{self, Cell, ColumnIndex, SourceProductType, col};
 use super::model::{
     CATALOG_IMPORT_QUEUE, CREATED_SAMPLE_SIZE, CatalogImportLimits, CreatedProductLink, DateFormat,
@@ -144,12 +144,30 @@ pub(crate) async fn load_row(pool: &PgPool, id: Uuid) -> Result<Option<ImportRow
         id: r.id,
         status: ImportStatus::parse(&r.status)?,
         has_zip: r.images_storage_key.is_some(),
-        options: serde_json::from_value(r.options).unwrap_or_default(),
-        mappings: serde_json::from_value(r.mappings).unwrap_or_default(),
-        needs: serde_json::from_value(r.mapping_needs).unwrap_or_default(),
-        counts: serde_json::from_value(r.counts).unwrap_or_default(),
-        checkpoint: r.checkpoint.and_then(|c| serde_json::from_value(c).ok()),
+        options: decode_state(r.options, "options")?,
+        mappings: decode_state(r.mappings, "mappings")?,
+        needs: decode_state(r.mapping_needs, "mapping_needs")?,
+        counts: decode_state(r.counts, "counts")?,
+        checkpoint: r
+            .checkpoint
+            .map(|c| decode_state(c, "checkpoint"))
+            .transpose()?,
     }))
+}
+
+/// Decode a persisted JSON state. `{}` is the column default (never written yet); any other
+/// value that does not decode stops the job before it writes anything, rather than running
+/// with default options or from the first batch again (P14D-043).
+fn decode_state<T: serde::de::DeserializeOwned + Default>(
+    value: serde_json::Value,
+    what: &str,
+) -> Result<T, GelyanError> {
+    if value.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Ok(T::default());
+    }
+    serde_json::from_value(value).map_err(|e| GelyanError::Internal {
+        message: format!("catalog import {what} unreadable: {e}"),
+    })
 }
 
 fn to_json<T: serde::Serialize>(v: &T) -> Result<serde_json::Value, GelyanError> {
@@ -165,6 +183,17 @@ enum SliceEnd {
     Stopped,
     /// Status changed under us (cancel) or the lease was taken over.
     Lost,
+}
+
+/// A configurable parent pass 1 accepts, as the dry run of pass 2 needs it.
+#[derive(Debug, Clone, Copy)]
+struct AcceptedParent {
+    attribute_set_id: Uuid,
+    /// Still a draft after pass 1 (pass 2 may publish it once its variants are attached).
+    draft: bool,
+    enabled: bool,
+    /// Counted as unchanged by pass 1.
+    unchanged: bool,
 }
 
 /// Products of one pass-1 batch, after planning.
@@ -296,6 +325,42 @@ impl CatalogImportRuntime {
         append_jsonl(&jsonl, entries)
     }
 
+    /// A file-level problem: one error in a fresh report, counted, then the import fails with
+    /// the entry's code (P14D-038: the same path for the CSV and the ZIP, at every step).
+    async fn fail_on_file(
+        &self,
+        id: Uuid,
+        from: ImportStatus,
+        entry: ReportEntry,
+    ) -> Result<(), GelyanError> {
+        self.write_fresh_report(id, std::slice::from_ref(&entry))?;
+        let current: Option<serde_json::Value> =
+            sqlx::query_scalar!("SELECT counts FROM catalog_imports WHERE id = $1", id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        // Rows and SKUs already counted stay; this run's counters are the file error only.
+        let known: ImportCounts = current
+            .and_then(|c| serde_json::from_value(c).ok())
+            .unwrap_or_default();
+        let counts = ImportCounts {
+            rows: known.rows,
+            skus: known.skus,
+            configurable_parents: known.configurable_parents,
+            errors: 1,
+            ..ImportCounts::default()
+        };
+        sqlx::query!(
+            "UPDATE catalog_imports SET counts = $2 WHERE id = $1",
+            id,
+            to_json(&counts)?
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(db_err)?;
+        self.fail(id, from, entry.code.as_str()).await
+    }
+
     #[allow(clippy::too_many_lines)]
     async fn analyse(&self, row: &ImportRow) -> Result<(), GelyanError> {
         let id = row.id;
@@ -309,43 +374,16 @@ impl CatalogImportRuntime {
         let analysis = match outcome {
             Ok(a) => a,
             Err(stop) => {
-                let entry = scan_stop_entry(&stop);
-                self.write_fresh_report(id, std::slice::from_ref(&entry))?;
-                let counts = ImportCounts {
-                    errors: 1,
-                    ..ImportCounts::default()
-                };
-                sqlx::query!(
-                    "UPDATE catalog_imports SET counts = $2 WHERE id = $1",
-                    id,
-                    to_json(&counts)?
-                )
-                .execute(&self.pool)
-                .await
-                .map_err(db_err)?;
-                tracing::info!(import_id = %id, code = entry.code.as_str(), "catalog import file refused");
+                tracing::info!(import_id = %id, "catalog import file refused");
                 return self
-                    .fail(id, ImportStatus::Analysing, entry.code.as_str())
+                    .fail_on_file(id, ImportStatus::Analysing, scan_stop_entry(&stop))
                     .await;
             }
         };
         if let Err(problem) = self.open_images(row).await {
-            let entry = ReportEntry::new(
-                Severity::Error,
-                ReportCode::ArchiveInvalid,
-                None,
-                None,
-                None,
-                archive_problem_fr(problem),
-            );
-            self.write_fresh_report(id, std::slice::from_ref(&entry))?;
             tracing::info!(import_id = %id, "catalog import image archive refused");
             return self
-                .fail(
-                    id,
-                    ImportStatus::Analysing,
-                    ReportCode::ArchiveInvalid.as_str(),
-                )
+                .fail_on_file(id, ImportStatus::Analysing, archive_entry(problem))
                 .await;
         }
 
@@ -404,15 +442,24 @@ impl CatalogImportRuntime {
     // ----------------------------------------------------------------------------------------
 
     #[allow(clippy::too_many_lines)]
+    async fn still_checking(&self, id: Uuid) -> Result<bool, GelyanError> {
+        let status: Option<String> =
+            sqlx::query_scalar!("SELECT status FROM catalog_imports WHERE id = $1", id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(db_err)?;
+        Ok(status.as_deref() == Some("checking"))
+    }
+
     async fn check(&self, row: &ImportRow) -> Result<(), GelyanError> {
         let id = row.id;
         let started = Instant::now();
         let ctx = ImportContext::load(&self.pool).await?;
         let images = match self.open_images(row).await {
             Ok(s) => s,
-            Err(_) => {
+            Err(problem) => {
                 return self
-                    .fail(id, ImportStatus::Checking, "archive_invalid")
+                    .fail_on_file(id, ImportStatus::Checking, archive_entry(problem))
                     .await;
             }
         };
@@ -421,10 +468,8 @@ impl CatalogImportRuntime {
         let mut scanner = match self.open_scanner(id) {
             Ok(s) => s,
             Err(stop) => {
-                let entry = scan_stop_entry(&stop);
-                self.write_fresh_report(id, std::slice::from_ref(&entry))?;
                 return self
-                    .fail(id, ImportStatus::Checking, entry.code.as_str())
+                    .fail_on_file(id, ImportStatus::Checking, scan_stop_entry(&stop))
                     .await;
             }
         };
@@ -435,10 +480,12 @@ impl CatalogImportRuntime {
             mappings: &row.mappings,
             columns: &columns,
         };
+        let mapped_stores = row.mappings.mapped_stores();
         let env = ResolveEnv {
             ctx: &ctx,
             options: &row.options,
             now: OffsetDateTime::now_utc(),
+            mapped_stores: &mapped_stores,
         };
         let mut registry = OptionRegistry::default();
         let mut state = ResolveState::default();
@@ -454,8 +501,18 @@ impl CatalogImportRuntime {
         let mut children: HashMap<String, ChildInfo> = HashMap::new();
         let mut parents: Vec<(ParentInfo, Vec<magento::VariationGroup>)> = Vec::new();
         let mut file_error = false;
+        // Options and categories the accepted products will create: a rejected SKU creates
+        // nothing at apply time, so it is not counted (P14D-029).
+        let mut options_planned: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut parent_state: HashMap<String, AcceptedParent> = HashMap::new();
+        let mut categories_planned: BTreeSet<(Uuid, String)> = BTreeSet::new();
 
         loop {
+            // A canceled check stops between two batches instead of reading the whole file
+            // and writing to a report nobody owns any more (P14D-042).
+            if !self.still_checking(id).await? {
+                return Ok(());
+            }
             let (groups, stop) = read_batch(&mut scanner, PASS1_BATCH_SKUS);
             if let Some(stop) = stop {
                 let entry = scan_stop_entry(&stop);
@@ -479,7 +536,42 @@ impl CatalogImportRuntime {
                 )
                 .await?;
             counts.failed += batch.failed;
+            // Pictures are decoded now, so the counts and warnings of the check are the
+            // apply's (P14D-035).
+            let usable = encode_images(&images, &batch.desired).await?;
+            for d in &mut batch.desired {
+                let before = d.images.len();
+                d.images
+                    .retain(|i| usable.get(&i.entry_pos).copied().unwrap_or(false));
+                for _ in d.images.len()..before {
+                    batch.report.push(image_unusable_entry(d));
+                }
+            }
+            let accepted_parents: HashMap<String, AcceptedParent> = batch
+                .desired
+                .iter()
+                .filter(|d| d.kind == SourceProductType::Configurable)
+                .map(|d| {
+                    (
+                        d.sku.clone(),
+                        AcceptedParent {
+                            attribute_set_id: d.attribute_set_id,
+                            draft: d.existing_status.as_deref() != Some("active"),
+                            enabled: d.channels.iter().any(|(_, en)| *en),
+                            unchanged: !d.is_new() && !d.has_changes(),
+                        },
+                    )
+                })
+                .collect();
             for d in batch.desired.drain(..) {
+                for o in &d.options_to_create {
+                    options_planned.insert((o.attribute_code.clone(), o.code.clone()));
+                }
+                for c in d.categories.iter().flatten() {
+                    for depth in 1..=c.create.len() {
+                        categories_planned.insert((c.anchor, c.create[..depth].join("/")));
+                    }
+                }
                 if d.is_new() {
                     counts.created += 1;
                 } else if d.has_changes() {
@@ -502,7 +594,9 @@ impl CatalogImportRuntime {
                                 product_type: d.kind.gelyan_type().unwrap_or("simple").to_owned(),
                                 attribute_set_id: d.attribute_set_id,
                                 parent_id: d.parent_id,
-                                attributes: d.attributes.clone(),
+                                // Only variant-axis values matter to the link check: the
+                                // other attributes are not kept for every product (P14D-034).
+                                attributes: axis_values(&d.attributes, &ctx),
                             },
                         );
                     }
@@ -517,9 +611,14 @@ impl CatalogImportRuntime {
                     preview_candidates.push((d.clone(), name));
                 }
             }
-            // Configurable parents of the batch, for the link check.
+            // Configurable parents of the batch that pass 1 accepts, for the link check: a
+            // rejected parent is never linked nor published (same rule as the apply run).
             for g in groups.iter().filter(|g| g.is_valid()) {
-                if let Some((info, vars)) = parent_of_group(g, &columns, &row.mappings, &ctx) {
+                if let Some((mut info, vars)) = parent_of_group(g, &columns, &row.mappings, &ctx)
+                    && let Some(accepted) = accepted_parents.get(&info.sku)
+                {
+                    info.attribute_set_id = accepted.attribute_set_id;
+                    parent_state.insert(info.sku.clone(), *accepted);
                     parents.push((info, vars));
                 }
             }
@@ -555,7 +654,15 @@ impl CatalogImportRuntime {
             for chunk in parent_skus.chunks(500) {
                 parent_existing.extend(load_existing(&mut conn, chunk).await?);
             }
+            let parent_ids: Vec<Uuid> = parent_existing.values().map(|e| e.id).collect();
+            let mut attached = load_attached_variants(&mut conn, &parent_ids).await?;
             drop(conn);
+            // Children by id, to mark the ones already attached without scanning them all
+            // for every parent (P14D-033).
+            let child_by_id: HashMap<Uuid, String> = children
+                .iter()
+                .filter_map(|(sku, c)| c.id.map(|id| (id, sku.clone())))
+                .collect();
             let mut report = ReportBuffer::default();
             // Options planned in pass 1 exist when pass 2 runs for real.
             let mut link_ctx = ctx.clone();
@@ -564,8 +671,10 @@ impl CatalogImportRuntime {
                 if let Some(e) = parent_existing.get(&info.sku) {
                     info.id = Some(e.id);
                     info.axis_attribute_ids.clone_from(&e.axis_attribute_ids);
-                    for c in children.values_mut() {
-                        if c.id.is_some_and(|cid| e.variant_children.contains(&cid)) {
+                    info.existing_variants = e.variant_children.len() as u64;
+                    info.existing_children = attached.remove(&e.id).unwrap_or_default();
+                    for cid in &e.variant_children {
+                        if let Some(c) = child_by_id.get(cid).and_then(|s| children.get_mut(s)) {
                             c.parent_id = Some(e.id);
                         }
                     }
@@ -579,6 +688,42 @@ impl CatalogImportRuntime {
                     &mut report,
                 ) {
                     counts.variants_linked += plan.attach.len() as u64;
+                    let has_children = !plan.attach.is_empty() || plan.already_attached > 0;
+                    // Pass 2 changes a parent it links or publishes (P14D-059).
+                    if let Some(st) = parent_state.get_mut(&info.sku) {
+                        let publishes = st.draft && st.enabled && has_children && plan.errors == 0;
+                        if st.unchanged && (!plan.attach.is_empty() || publishes) {
+                            st.unchanged = false;
+                            counts.unchanged = counts.unchanged.saturating_sub(1);
+                            counts.updated += 1;
+                        }
+                    }
+                    // The draft warnings pass 2 gives, predicted (P14D-030).
+                    if let Some(st) = parent_state.get(&info.sku)
+                        && st.draft
+                        && st.enabled
+                    {
+                        let reason = if plan.errors > 0 {
+                            Some("corrigez ses variantes en erreur puis activez-le")
+                        } else if !has_children {
+                            Some("aucune variante rattachée")
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = reason {
+                            report.push(ReportEntry::new(
+                                Severity::Warning,
+                                ReportCode::ImportedAsDraft,
+                                Some(info.line),
+                                Some(&info.sku),
+                                None,
+                                format!(
+                                    "Le produit configurable est importé en brouillon : {reason}."
+                                ),
+                            ));
+                        }
+                    }
+                    reserve_children(&plan, info.id.unwrap_or_else(Uuid::now_v7), &mut children);
                 }
             }
             for e in &report.entries {
@@ -587,8 +732,8 @@ impl CatalogImportRuntime {
             append_jsonl(&jsonl, &report.entries)?;
         }
 
-        counts.categories_created = state.planned_categories.len() as u64;
-        counts.options_created = registry.planned() as u64;
+        counts.categories_created = categories_planned.len() as u64;
+        counts.options_created = options_planned.len() as u64;
         let grouped_entries: Vec<ReportEntry> = grouped.grouped.into_values().collect();
         for e in &grouped_entries {
             totals.add(e);
@@ -607,9 +752,7 @@ impl CatalogImportRuntime {
             };
         write_grouped(&self.files, id, &grouped_entries)?;
 
-        let preview = self
-            .preview(&ctx, &row.options, &preview_candidates)
-            .await?;
+        let preview = self.preview(&ctx, &preview_candidates).await?;
         let moved = sqlx::query!(
             r#"
             UPDATE catalog_imports
@@ -660,17 +803,18 @@ impl CatalogImportRuntime {
             load_existing(&mut conn, &skus).await?
         };
         // Unread columns: one grouped warning per column (§3.3 "never one per row").
+        let unread = columns.unread_columns();
         for g in groups {
             for row in &g.rows {
-                for (pos, name) in columns.unread_columns() {
-                    if row.fields.get(pos).is_some_and(|v| !v.trim().is_empty()) {
+                for (pos, name) in &unread {
+                    if row.fields.get(*pos).is_some_and(|v| !v.trim().is_empty()) {
                         report.push_grouped(ReportEntry::new(
                             Severity::Warning,
                             ReportCode::ColumnIgnored,
                             Some(row.line),
                             None,
-                            Some(&name),
-                            format!("La colonne {} n'est pas importée par Gelyan.", quote(&name)),
+                            Some(name),
+                            format!("La colonne {} n'est pas importée par Gelyan.", quote(name)),
                         ));
                     }
                 }
@@ -758,7 +902,6 @@ impl CatalogImportRuntime {
     async fn preview(
         &self,
         ctx: &ImportContext,
-        options: &ImportOptions,
         candidates: &[(Desired, String)],
     ) -> Result<Vec<PreviewProduct>, GelyanError> {
         let mut out = Vec::new();
@@ -767,9 +910,14 @@ impl CatalogImportRuntime {
         }
         let mut tx = self.pool.begin().await.map_err(db_err)?;
         for (d, name) in candidates {
-            let Some((ch_id, amount)) = d.preview_price else {
+            let Some(price) = d.preview_price else {
                 continue;
             };
+            let (ch_id, amount, imported_tax_included) =
+                (price.channel_id, price.amount, price.tax_included);
+            // Customers see the running promotion when there is one.
+            let (shown, shown_tax_included) =
+                price.promotion.unwrap_or((amount, imported_tax_included));
             let Some(ch) = ctx.channels.get(&ch_id) else {
                 continue;
             };
@@ -780,8 +928,8 @@ impl CatalogImportRuntime {
                 .map_or("fr-FR", |s| s.locale.as_str());
             let imported = Money::new(amount, ch.currency)
                 .display_for_locale_with_minor_units(locale, ch.minor_units);
-            let displayed_amount = if options.prices_include_tax == ch.default_tax_included {
-                amount
+            let displayed_amount = if shown_tax_included == ch.default_tax_included {
+                shown
             } else {
                 let rate = crate::pricing::resolve_channel_default_vat_rate_for_class_tx(
                     &mut tx,
@@ -790,7 +938,7 @@ impl CatalogImportRuntime {
                 )
                 .await?;
                 crate::pricing::convert_tax_basis(
-                    amount,
+                    shown,
                     ch.default_tax_included,
                     rate,
                     ch.minor_units,
@@ -801,7 +949,7 @@ impl CatalogImportRuntime {
                 name: name.clone(),
                 channel_code: ch.code.clone(),
                 imported_price_display: imported,
-                imported_tax_included: options.prices_include_tax,
+                imported_tax_included,
                 displayed_price_display: Money::new(displayed_amount, ch.currency)
                     .display_for_locale_with_minor_units(locale, ch.minor_units),
                 displayed_tax_included: ch.default_tax_included,
@@ -829,22 +977,50 @@ impl CatalogImportRuntime {
         let acquired = sqlx::query_scalar!(
             r#"
             UPDATE catalog_imports
-            SET lease_owner = $2, lease_expires_at = now() + make_interval(secs => $3)
+            SET lease_owner = $2, lease_expires_at = now() + $3::bigint * interval '1 second'
             WHERE id = $1 AND status = 'importing'
               AND (lease_owner IS NULL OR lease_expires_at < now())
             RETURNING id
             "#,
             id,
             token,
-            lease_secs as f64,
+            lease_secs,
         )
         .fetch_optional(&self.pool)
         .await
         .map_err(db_err)?;
         if acquired.is_none() {
+            // Another worker holds the lease, or a crashed one left it behind. Acknowledging
+            // this job must not leave the import without work queued: schedule a retry for
+            // when the lease expires, unless one is already pending (P14D-014).
+            sqlx::query!(
+                r#"
+                INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
+                SELECT $2, $3, $4, 3, ci.lease_expires_at + interval '5 seconds'
+                FROM catalog_imports ci
+                WHERE ci.id = $1 AND ci.status = 'importing' AND ci.lease_expires_at IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM async_jobs j
+                      WHERE j.queue = $2 AND j.job_type = $3 AND j.payload = $4
+                        AND j.status = 'pending'
+                  )
+                "#,
+                id,
+                CATALOG_IMPORT_QUEUE,
+                JOB_TYPE_CATALOG_IMPORT_APPLY,
+                &job_payload(id),
+            )
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
             tracing::info!(import_id = %id, "catalog import apply skipped: lease held");
             return Ok(());
         }
+        // The checkpoint and counters are read under the lease just taken: a row read before
+        // could predate a slice another worker committed meanwhile (P14D-015).
+        let Some(row) = load_row(&self.pool, id).await? else {
+            return Ok(());
+        };
         match self.apply_slice(&row, token).await {
             Ok(SliceEnd::Continue) => {
                 let mut tx = self.pool.begin().await.map_err(db_err)?;
@@ -928,6 +1104,7 @@ impl CatalogImportRuntime {
             }
             let mut registry = OptionRegistry::default();
             let mut state = ResolveState::default();
+            let mapped_stores = row.mappings.mapped_stores();
             loop {
                 let (groups, stop) = read_batch(&mut scanner, PASS1_BATCH_SKUS);
                 if stop.is_some() {
@@ -944,6 +1121,7 @@ impl CatalogImportRuntime {
                     ctx: &ctx,
                     options: &row.options,
                     now: OffsetDateTime::now_utc(),
+                    mapped_stores: &mapped_stores,
                 };
                 let planner = Planner {
                     ctx: &ctx,
@@ -1007,6 +1185,7 @@ impl CatalogImportRuntime {
             if let Some(g) = next
                 && g.is_valid()
                 && let Some(p) = parent_of_group(&g, &columns, &row.mappings, &ctx)
+                && cp.accepted_parents.contains_key(&p.0.sku)
             {
                 if ordinal >= cp.next_group {
                     batch.push(p);
@@ -1057,53 +1236,19 @@ impl CatalogImportRuntime {
         jsonl: &std::path::Path,
     ) -> Result<BatchEnd, GelyanError> {
         let id = row.id;
-        let planned_errors = batch.report.error_count();
-        let errors_so_far = cp.row_errors + grouped_errors(&cp.grouped);
-        if row.options.error_handling == ErrorHandling::StopOnError
-            && errors_so_far + planned_errors > u64::from(row.options.allowed_errors)
-        {
+        if exceeds_error_limit(row, cp, &batch.report) {
             // Stop before writing this batch (§7 "Stop on error").
-            batch.report.push(ReportEntry::new(
-                Severity::Error,
-                ReportCode::ImportStopped,
-                batch.desired.first().map(|d| d.line),
-                None,
-                None,
-                format!(
-                    "Import arrêté : plus de {} erreurs. Les lots précédents sont enregistrés ; corrigez le fichier puis importez-le à nouveau.",
-                    row.options.allowed_errors
-                ),
-            ));
-            counts.failed += batch.failed + batch.desired.len() as u64;
-            counts.stopped_early = true;
-            self.commit_report_only(row, token, batch.report, cp, counts, jsonl)
-                .await?;
-            let mut c = counts.clone();
-            return match self.finish(row, token, cp, &mut c, true).await? {
-                SliceEnd::Lost => Ok(BatchEnd::Lost),
-                _ => Ok(BatchEnd::Stopped),
-            };
+            let line = batch.desired.first().map(|d| d.line);
+            let skipped = batch.failed + batch.desired.len() as u64;
+            return self
+                .stop_on_errors(row, token, batch.report, line, skipped, cp, counts, jsonl)
+                .await;
         }
+        let counts_before = counts.clone();
+        let cp_before = cp.clone();
 
         // Encode each distinct image once per import, then copy it under each product.
-        let positions: Vec<usize> = batch
-            .desired
-            .iter()
-            .flat_map(|d| d.images.iter().map(|i| i.entry_pos))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        let usable: HashMap<usize, bool> = if positions.is_empty() {
-            HashMap::new()
-        } else {
-            with_store(images, move |s| {
-                positions
-                    .iter()
-                    .map(|p| (*p, s.ensure_encoded(*p).unwrap_or(false)))
-                    .collect()
-            })
-            .await?
-        };
+        let usable = encode_images(images, &batch.desired).await?;
         let work_dir = self.files.work_dir(id);
         let mut product_ids: HashMap<String, Uuid> = HashMap::new();
         let mut staged: HashMap<String, HashMap<Sha256Digest, StagedProductMedia>> = HashMap::new();
@@ -1114,14 +1259,7 @@ impl CatalogImportRuntime {
             let mut kept = Vec::new();
             for img in std::mem::take(&mut d.images) {
                 if !usable.get(&img.entry_pos).copied().unwrap_or(false) {
-                    batch.report.push(ReportEntry::new(
-                        Severity::Warning,
-                        ReportCode::ImageInvalid,
-                        Some(d.line),
-                        Some(&d.sku),
-                        None,
-                        "Une image n'a pas pu être lue comme image : le produit est importé sans elle.",
-                    ));
+                    batch.report.push(image_unusable_entry(d));
                     continue;
                 }
                 match stage_for_product(&work_dir, &img.sha, self.media.as_ref(), pid).await {
@@ -1215,6 +1353,10 @@ impl CatalogImportRuntime {
                         activation_error = Some(e);
                     }
                     or_cleanup!(sp.commit().await.map_err(db_err));
+                    if d.kind == SourceProductType::Configurable {
+                        cp.accepted_parents
+                            .insert(d.sku.clone(), matches!(outcome, WriteOutcome::Unchanged(_)));
+                    }
                     created.absorb(sku_created);
                     stats.options_created += sku_stats.options_created;
                     stats.categories_created += sku_stats.categories_created;
@@ -1260,6 +1402,18 @@ impl CatalogImportRuntime {
                 }
             }
         }
+        // Write failures count too: the batch that crosses the limit is not kept (§7).
+        if exceeds_error_limit(row, &cp_before, &batch.report) {
+            or_cleanup!(tx.rollback().await.map_err(db_err));
+            self.delete_all(&blobs).await;
+            *counts = counts_before;
+            *cp = cp_before;
+            let line = batch.desired.first().map(|d| d.line);
+            let skipped = batch.failed + batch.desired.len() as u64;
+            return self
+                .stop_on_errors(row, token, batch.report, line, skipped, cp, counts, jsonl)
+                .await;
+        }
         counts.failed += batch.failed;
         counts.options_created += stats.options_created;
         counts.categories_created += stats.categories_created;
@@ -1289,7 +1443,11 @@ impl CatalogImportRuntime {
                 Ok(BatchEnd::Lost)
             }
             Err(err) => {
-                self.delete_all(&blobs).await;
+                // Files are deleted only when the batch certainly did not commit: after an
+                // unknown outcome they may already be referenced by committed rows.
+                if !is_commit_outcome_unknown(&err) {
+                    self.delete_all(&blobs).await;
+                }
                 Err(err)
             }
         }
@@ -1313,6 +1471,31 @@ impl CatalogImportRuntime {
         counts: &mut ImportCounts,
         jsonl: &std::path::Path,
     ) -> Result<bool, GelyanError> {
+        // Lock the import row and check the lease first: while this transaction holds the
+        // row no other worker can take the lease over, and a worker that lost it returns
+        // here without touching the shared report file (P14D-016).
+        let owned = sqlx::query_scalar!(
+            r#"
+            SELECT id FROM catalog_imports
+            WHERE id = $1 AND status = 'importing' AND lease_owner = $2
+            FOR UPDATE
+            "#,
+            row.id,
+            token,
+        )
+        .fetch_optional(&mut *tx)
+        .await;
+        match owned {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let _ = tx.rollback().await;
+                return Ok(false);
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                return Err(db_err(e));
+            }
+        }
         let previous_offset = cp.report_offset;
         let previous = cp.clone();
         let mut totals = SeverityTotals::default();
@@ -1324,7 +1507,17 @@ impl CatalogImportRuntime {
         cp.row_infos += totals.infos;
         cp.grouped = report.merge_grouped_into(&cp.grouped);
         cp.batches_committed += 1;
-        let new_offset = append_jsonl(jsonl, &report.entries)?;
+        // Written off the async runtime: the fsync must not hold a Tokio worker while the
+        // batch transaction keeps its row locks (P14D-018).
+        let new_offset = {
+            let path = jsonl.to_path_buf();
+            let entries = report.entries.clone();
+            tokio::task::spawn_blocking(move || append_jsonl(&path, &entries))
+                .await
+                .map_err(|e| GelyanError::Internal {
+                    message: format!("report task failed: {e}"),
+                })??
+        };
         cp.report_offset = new_offset;
         apply_totals(counts, cp);
         let lease_secs = i64::try_from(self.lease.as_secs()).unwrap_or(900);
@@ -1332,14 +1525,14 @@ impl CatalogImportRuntime {
             r#"
             UPDATE catalog_imports
             SET checkpoint = $3, counts = $4,
-                lease_expires_at = now() + make_interval(secs => $5)
+                lease_expires_at = now() + $5::bigint * interval '1 second'
             WHERE id = $1 AND status = 'importing' AND lease_owner = $2
             "#,
             row.id,
             token,
             to_json(&*cp)?,
             to_json(&*counts)?,
-            lease_secs as f64,
+            lease_secs,
         )
         .execute(&mut *tx)
         .await;
@@ -1359,12 +1552,37 @@ impl CatalogImportRuntime {
             return Ok(false);
         }
         if let Err(e) = tx.commit().await {
-            // The outcome of a failed COMMIT is unknown: keep the appended lines. Resume
-            // truncates the report to whichever offset the database actually holds.
-            *cp = previous;
-            return Err(db_err(e));
+            // The outcome of a failed COMMIT is unknown: ask the database on a new connection
+            // (P14D-010). Keep the appended lines either way: resume truncates the report to
+            // whichever offset the database actually holds.
+            return match self.batch_committed(row.id, cp.batches_committed).await {
+                Some(true) => Ok(true),
+                Some(false) => {
+                    *cp = previous;
+                    Err(db_err(e))
+                }
+                None => {
+                    *cp = previous;
+                    Err(GelyanError::Internal {
+                        message: COMMIT_OUTCOME_UNKNOWN.to_owned(),
+                    })
+                }
+            };
         }
         Ok(true)
+    }
+
+    /// Whether the checkpoint of batch number `batch` is in the database (`None`: unknown).
+    async fn batch_committed(&self, id: Uuid, batch: u64) -> Option<bool> {
+        let stored = sqlx::query_scalar!(
+            r#"SELECT (checkpoint->>'batches_committed')::bigint AS "n" FROM catalog_imports WHERE id = $1"#,
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .ok()?;
+        let stored = stored.flatten().and_then(|n| u64::try_from(n).ok());
+        Some(stored.is_some_and(|n| n >= batch))
     }
 
     async fn commit_report_only(
@@ -1381,6 +1599,46 @@ impl CatalogImportRuntime {
             .await
     }
 
+    /// Stop the run under "Stop on error": record the diagnostics of the batch that is not
+    /// written, then finish as stopped.
+    #[allow(clippy::too_many_arguments)]
+    async fn stop_on_errors(
+        &self,
+        row: &ImportRow,
+        token: Uuid,
+        mut report: ReportBuffer,
+        line: Option<u64>,
+        skipped: u64,
+        cp: &mut ImportCheckpoint,
+        counts: &mut ImportCounts,
+        jsonl: &std::path::Path,
+    ) -> Result<BatchEnd, GelyanError> {
+        report.push(ReportEntry::new(
+            Severity::Error,
+            ReportCode::ImportStopped,
+            line,
+            None,
+            None,
+            format!(
+                "Import arrêté : plus de {} erreurs. Les lots précédents sont enregistrés ; corrigez le fichier puis importez-le à nouveau.",
+                row.options.allowed_errors
+            ),
+        ));
+        counts.failed += skipped;
+        counts.stopped_early = true;
+        if !self
+            .commit_report_only(row, token, report, cp, counts, jsonl)
+            .await?
+        {
+            return Ok(BatchEnd::Lost);
+        }
+        let mut c = counts.clone();
+        match self.finish(row, token, cp, &mut c, true).await? {
+            SliceEnd::Lost => Ok(BatchEnd::Lost),
+            _ => Ok(BatchEnd::Stopped),
+        }
+    }
+
     /// Pass 2: link a batch of configurable parents.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn link_batch(
@@ -1395,6 +1653,10 @@ impl CatalogImportRuntime {
         next_ordinal: u64,
     ) -> Result<BatchEnd, GelyanError> {
         let mut report = ReportBuffer::default();
+        let counts_before = counts.clone();
+        let cp_before = cp.clone();
+        let first_line = parents.first().map(|(p, _)| p.line);
+        let parent_count = parents.len() as u64;
         let parent_skus: Vec<String> = parents.iter().map(|(p, _)| p.sku.clone()).collect();
         let child_skus: Vec<String> = parents
             .iter()
@@ -1402,16 +1664,18 @@ impl CatalogImportRuntime {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let (parent_rows, child_rows) = {
+        let (parent_rows, child_rows, mut attached) = {
             let mut conn = self.pool.acquire().await.map_err(db_err)?;
             let p = load_existing(&mut conn, &parent_skus).await?;
             let mut c = HashMap::new();
             for chunk in child_skus.chunks(500) {
                 c.extend(load_existing(&mut conn, chunk).await?);
             }
-            (p, c)
+            let ids: Vec<Uuid> = p.values().map(|e| e.id).collect();
+            let a = load_attached_variants(&mut conn, &ids).await?;
+            (p, c, a)
         };
-        let children: HashMap<String, ChildInfo> = child_rows
+        let mut children: HashMap<String, ChildInfo> = child_rows
             .iter()
             .map(|(s, e)| (s.clone(), child_info(e)))
             .collect();
@@ -1429,6 +1693,8 @@ impl CatalogImportRuntime {
             info.attribute_set_id = parent.attribute_set_id;
             info.axis_attribute_ids
                 .clone_from(&parent.axis_attribute_ids);
+            info.existing_variants = parent.variant_children.len() as u64;
+            info.existing_children = attached.remove(&parent.id).unwrap_or_default();
             let Some(plan) = plan_links(&info, &groups, &children, ctx, &row.options, &mut report)
             else {
                 continue;
@@ -1468,16 +1734,22 @@ impl CatalogImportRuntime {
                     let mut activation_error = None;
                     // A parent with a link error stays a draft (§3.9) even if other children
                     // were attached: the merchant fixes it in the Admin.
-                    if parent.status == "draft"
-                        && enabled
-                        && has_children
-                        && plan.errors == 0
-                        && let Err(e) = try_activate(&mut sp, parent.id).await?
-                    {
+                    let activates =
+                        parent.status == "draft" && enabled && has_children && plan.errors == 0;
+                    if activates && let Err(e) = try_activate(&mut sp, parent.id).await? {
                         activation_error = Some(e);
                     }
                     sp.commit().await.map_err(db_err)?;
+                    reserve_children(&plan, parent.id, &mut children);
                     counts.variants_linked += linked;
+                    // A parent pass 1 left unchanged is updated when pass 2 links or
+                    // publishes it (P14D-059).
+                    let changed = linked > 0 || (activates && activation_error.is_none());
+                    if changed && cp.accepted_parents.get(&info.sku) == Some(&true) {
+                        cp.accepted_parents.insert(info.sku.clone(), false);
+                        counts.unchanged = counts.unchanged.saturating_sub(1);
+                        counts.updated += 1;
+                    }
                     if let Some(err) = activation_error {
                         report.push(ReportEntry::new(
                             Severity::Warning,
@@ -1525,6 +1797,23 @@ impl CatalogImportRuntime {
             }
             counts.processed_parents += 1;
         }
+        if exceeds_error_limit(row, &cp_before, &report) {
+            tx.rollback().await.map_err(db_err)?;
+            *counts = counts_before;
+            *cp = cp_before;
+            return self
+                .stop_on_errors(
+                    row,
+                    token,
+                    report,
+                    first_line,
+                    parent_count,
+                    cp,
+                    counts,
+                    jsonl,
+                )
+                .await;
+        }
         cp.pass = 2;
         cp.next_group = next_ordinal;
         match self
@@ -1552,7 +1841,8 @@ impl CatalogImportRuntime {
         let jsonl = self.files.file(id, files::REPORT_JSONL_FILE);
         let csv = self.files.file(id, files::REPORT_CSV_FILE);
         let grouped = cp.grouped.clone();
-        tokio::task::spawn_blocking(move || write_report_csv(&jsonl, &grouped, &csv))
+        let committed = Some(cp.report_offset);
+        tokio::task::spawn_blocking(move || write_report_csv(&jsonl, &grouped, &csv, committed))
             .await
             .map_err(|e| GelyanError::Internal {
                 message: format!("report task failed: {e}"),
@@ -1672,7 +1962,12 @@ fn parent_of_group(
     ctx: &ImportContext,
 ) -> Option<(ParentInfo, Vec<magento::VariationGroup>)> {
     let global = g.rows.iter().find(|r| r.store_view(columns).is_none())?;
-    if global.cell(columns, col::PRODUCT_TYPE).trimmed() != Some("configurable") {
+    // An update may leave `product_type` empty: the type then comes from the catalogue, and
+    // callers keep only the parents pass 1 resolved as configurable.
+    if !matches!(
+        global.cell(columns, col::PRODUCT_TYPE).trimmed(),
+        None | Some("configurable")
+    ) {
         return None;
     }
     let raw = global.cell(columns, col::VARIATIONS).value()?;
@@ -1695,9 +1990,108 @@ fn parent_of_group(
             id: None,
             attribute_set_id: set_id,
             axis_attribute_ids: Vec::new(),
+            existing_variants: 0,
+            existing_children: Vec::new(),
+            axis_labels: global
+                .cell(columns, col::VARIATION_LABELS)
+                .value()
+                .map(magento::parse_variation_labels)
+                .unwrap_or_default(),
         },
         groups,
     ))
+}
+
+/// Decode and encode every distinct picture of `desired` once per import (cached in the work
+/// directory, so the check's work is reused by the apply). `false`: not a usable picture,
+/// reported on the row; an error is the server's own storage failing, which interrupts the
+/// run instead (P14D-020).
+async fn encode_images(
+    images: &SharedImageStore,
+    desired: &[Desired],
+) -> Result<HashMap<usize, bool>, GelyanError> {
+    let positions: Vec<usize> = desired
+        .iter()
+        .flat_map(|d| d.images.iter().map(|i| i.entry_pos))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if positions.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let permit = crate::media::acquire_image_permit().await?;
+    with_store(images, move |s| {
+        let _permit = permit;
+        positions
+            .iter()
+            .map(|p| s.ensure_encoded(*p).map(|ok| (*p, ok)))
+            .collect::<Result<HashMap<usize, bool>, GelyanError>>()
+    })
+    .await?
+}
+
+/// The warning for a picture the encoder refused.
+fn image_unusable_entry(d: &Desired) -> ReportEntry {
+    ReportEntry::new(
+        Severity::Warning,
+        ReportCode::ImageInvalid,
+        Some(d.line),
+        Some(&d.sku),
+        None,
+        "Une image n'a pas pu être lue comme image : le produit est importé sans elle.",
+    )
+}
+
+/// The variant-axis values of a product's attributes.
+fn axis_values(attributes: &serde_json::Value, ctx: &ImportContext) -> serde_json::Value {
+    let Some(obj) = attributes.as_object() else {
+        return serde_json::json!({});
+    };
+    serde_json::Value::Object(
+        obj.iter()
+            .filter(|(code, _)| ctx.attributes.get(*code).is_some_and(|a| a.is_variant_axis))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    )
+}
+
+/// Id and attributes of the variants attached to each of `parents`.
+async fn load_attached_variants(
+    conn: &mut sqlx::PgConnection,
+    parents: &[Uuid],
+) -> Result<HashMap<Uuid, Vec<(Uuid, serde_json::Value)>>, GelyanError> {
+    let mut out: HashMap<Uuid, Vec<(Uuid, serde_json::Value)>> = HashMap::new();
+    if parents.is_empty() {
+        return Ok(out);
+    }
+    let rows = sqlx::query!(
+        r#"SELECT id, parent_id AS "parent_id!", attributes FROM products WHERE parent_id = ANY($1)"#,
+        parents,
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    for r in rows {
+        out.entry(r.parent_id)
+            .or_default()
+            .push((r.id, r.attributes));
+    }
+    Ok(out)
+}
+
+/// Error message of a COMMIT whose outcome could not be established.
+const COMMIT_OUTCOME_UNKNOWN: &str = "catalog import batch commit outcome unknown";
+
+fn is_commit_outcome_unknown(err: &GelyanError) -> bool {
+    matches!(err, GelyanError::Internal { message } if message == COMMIT_OUTCOME_UNKNOWN)
+}
+
+/// Under "Stop on error", whether the errors already committed plus those of `batch` exceed
+/// the limit the operator allowed.
+fn exceeds_error_limit(row: &ImportRow, cp: &ImportCheckpoint, batch: &ReportBuffer) -> bool {
+    row.options.error_handling == ErrorHandling::StopOnError
+        && cp.row_errors + grouped_errors(&cp.grouped) + batch.error_count()
+            > u64::from(row.options.allowed_errors)
 }
 
 fn imported_as_draft(d: &Desired, reason: &str) -> ReportEntry {
@@ -1711,20 +2105,91 @@ fn imported_as_draft(d: &Desired, reason: &str) -> ReportEntry {
     )
 }
 
+/// French name of a field a product service refused: never the field's code (P14D-037).
+fn field_fr(field: &str) -> &'static str {
+    let last = field.rsplit('.').next().unwrap_or(field);
+    match last {
+        "weight_grams" => "le poids",
+        "price" | "price_rule" | "amount" | "currency_code" => "le prix",
+        "min_qty" => "la quantité minimale du prix",
+        "valid_to" | "valid_from" => "les dates du prix promotionnel",
+        "quantity" | "unit_quantity" => "la quantité en stock",
+        "low_stock_threshold" => "le seuil de stock faible",
+        "name" => "le nom",
+        "slug" | "route" => "la clé d'URL",
+        "sku" => "la référence (SKU)",
+        "tax_class_id" => "la classe de TVA",
+        "attribute_set_id" => "le jeu d'attributs",
+        "attributes" | "axes" => "les attributs",
+        "category_ids" => "les catégories",
+        "status" | "default_status" => "le statut",
+        "default_visibility" => "la visibilité",
+        "product_type" => "le type de produit",
+        "store" | "overrides" => "les textes de la boutique",
+        _ => "une information du produit",
+    }
+}
+
+/// French explanation of a product service refusal code (P14D-037).
+fn refusal_fr(code: &str) -> &'static str {
+    match code {
+        "product_slug_already_exists" | "slug_already_exists" => {
+            "la clé d'URL est déjà utilisée par un autre produit de la même boutique"
+        }
+        "product_sku_already_exists" | "sku_already_exists" => {
+            "la référence (SKU) est déjà utilisée par un autre produit"
+        }
+        "product_sku_locked" => "la référence d'un produit déjà commandé ne peut plus changer",
+        "variant_already_attached" => {
+            "la variante est déjà rattachée à un autre produit configurable"
+        }
+        "variant_combination_conflict" => {
+            "une autre variante du produit a déjà la même combinaison de valeurs"
+        }
+        "variant_missing_axis_value" => "il manque une valeur d'attribut de variante",
+        "variant_axes_mismatch" | "attribute_set_mismatch" => {
+            "la variante n'a pas le même jeu d'attributs que son produit configurable"
+        }
+        "variant_parent_changed" => "la variante a changé de produit configurable entre-temps",
+        "variant_generation_limit_exceeded" => "le produit configurable a trop de variantes",
+        "invalid_variant_type" => "seul un produit simple ou virtuel peut être une variante",
+        "product_not_configurable" => "le produit parent n'est pas un produit configurable",
+        "configurable_has_no_axes" => "le jeu d'attributs n'a aucun attribut de variante",
+        "configurable_managed_by_variants" | "configurable_has_variants" => {
+            "le prix et le stock d'un produit configurable sont ceux de ses variantes"
+        }
+        "attribute_set_locked_by_variants" => {
+            "le jeu d'attributs d'un produit qui a des variantes ne peut pas changer"
+        }
+        "invalid_product_attributes" => "une valeur d'attribut n'est pas valide",
+        _ => "une information du produit n'est pas valide",
+    }
+}
+
+/// The fields of a refusal, in French and without duplicates.
+fn fields_fr(fields: &BTreeMap<String, Vec<String>>) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for f in fields.keys() {
+        let name = field_fr(f);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(", ")
+}
+
 fn activation_reason(err: &GelyanError) -> String {
     match err {
         GelyanError::Validation { fields, .. } if !fields.is_empty() => {
-            let names: Vec<String> = fields
-                .keys()
-                .map(|k| k.rsplit('.').next().unwrap_or(k).to_owned())
-                .collect();
             format!(
                 "informations manquantes ou invalides ({})",
-                names.join(", ")
+                fields_fr(fields)
             )
         }
-        GelyanError::Validation { code, .. } | GelyanError::Conflict { code, .. } => {
-            format!("activation refusée ({code})")
+        GelyanError::Validation { code, .. }
+        | GelyanError::Conflict { code, .. }
+        | GelyanError::ConflictDetail { code, .. } => {
+            format!("activation refusée : {}", refusal_fr(code))
         }
         _ => "activation refusée".to_owned(),
     }
@@ -1742,32 +2207,60 @@ fn write_error_code(err: &GelyanError) -> (ReportCode, Option<&'static str>) {
         GelyanError::Validation { fields, .. } if fields.keys().any(|k| k.contains("quantity")) => {
             (ReportCode::StockBelowReservations, Some(col::QTY))
         }
+        GelyanError::Validation { fields, .. }
+            if fields.keys().any(|k| k.ends_with("weight_grams")) =>
+        {
+            (ReportCode::WriteFailed, Some(col::WEIGHT))
+        }
+        GelyanError::Validation { fields, .. }
+            if fields
+                .keys()
+                .any(|k| k.ends_with("price") || k.ends_with("price_rule")) =>
+        {
+            (ReportCode::WriteFailed, Some(col::PRICE))
+        }
+        GelyanError::Conflict { code, .. }
+        | GelyanError::ConflictDetail { code, .. }
+        | GelyanError::Validation { code, .. }
+            if code.starts_with("variant_") =>
+        {
+            (ReportCode::WriteFailed, Some(col::VARIATIONS))
+        }
         _ => (ReportCode::WriteFailed, None),
     }
 }
 
 fn write_error_message(err: &GelyanError) -> String {
     match err {
-        GelyanError::Conflict { code, .. } if code == "product_slug_already_exists" => {
-            "La clé d'URL est déjà utilisée par un autre produit de la même boutique.".to_owned()
-        }
-        GelyanError::Validation { code, fields, .. } => {
-            let names: Vec<&str> = fields.keys().map(String::as_str).collect();
-            if names.is_empty() {
-                format!("Gelyan a refusé l'enregistrement du produit ({code}).")
-            } else {
-                format!(
-                    "Gelyan a refusé l'enregistrement du produit ({code} : {}).",
-                    names.join(", ")
-                )
-            }
-        }
-        GelyanError::Conflict { code, .. } => {
-            format!("Gelyan a refusé l'enregistrement du produit ({code}).")
+        GelyanError::Validation { fields, .. } if !fields.is_empty() => format!(
+            "Gelyan a refusé l'enregistrement du produit : {} n'est pas valide.",
+            fields_fr(fields)
+        ),
+        GelyanError::Validation { code, .. }
+        | GelyanError::Conflict { code, .. }
+        | GelyanError::ConflictDetail { code, .. } => {
+            let reason = refusal_fr(code);
+            let mut chars = reason.chars();
+            let first = chars
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            format!("{first}{}.", chars.as_str())
         }
         _ => "L'enregistrement du produit a échoué ; il sera repris à la prochaine importation."
             .to_owned(),
     }
+}
+
+fn archive_entry(p: ArchiveProblem) -> ReportEntry {
+    ReportEntry::new(
+        Severity::Error,
+        ReportCode::ArchiveInvalid,
+        None,
+        None,
+        None,
+        archive_problem_fr(p),
+    )
 }
 
 fn archive_problem_fr(p: ArchiveProblem) -> String {
@@ -1866,4 +2359,44 @@ pub(crate) fn analyse_file(path: &std::path::Path, max_rows: u64) -> Result<Anal
         None
     };
     Ok(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// P14D-037: a refusal never shows a code or a field name to the merchant.
+    #[test]
+    fn write_refusals_are_explained_in_french_without_codes() {
+        let mut fields = BTreeMap::new();
+        fields.insert(
+            "weight_grams".to_owned(),
+            vec!["must be positive".to_owned()],
+        );
+        let weight = GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid".to_owned(),
+            fields,
+        };
+        let attached = GelyanError::Conflict {
+            code: "variant_already_attached".to_owned(),
+            message: "attached".to_owned(),
+        };
+        for err in [&weight, &attached] {
+            for text in [write_error_message(err), activation_reason(err)] {
+                for raw in [
+                    "validation_failed",
+                    "weight_grams",
+                    "variant_already_attached",
+                    "_",
+                ] {
+                    assert!(!text.contains(raw), "{text}");
+                }
+            }
+        }
+        assert!(write_error_message(&weight).contains("le poids"));
+        assert_eq!(write_error_code(&weight).1, Some(col::WEIGHT));
+        assert!(write_error_message(&attached).starts_with("La variante est déjà rattachée"));
+        assert_eq!(write_error_code(&attached).1, Some(col::VARIATIONS));
+    }
 }

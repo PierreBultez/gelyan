@@ -548,6 +548,19 @@ pub fn process_import_image_set(
     encode_media_set(&resized, opts)
 }
 
+/// One of the shared decode permits, held by the catalog import while it encodes a batch of
+/// pictures on the blocking pool (P14D-021): the import never takes more than one, so Admin
+/// uploads keep the others.
+pub(crate) async fn acquire_image_permit() -> Result<tokio::sync::OwnedSemaphorePermit, GelyanError>
+{
+    Arc::clone(image_decode_permits())
+        .acquire_owned()
+        .await
+        .map_err(|_| GelyanError::Internal {
+            message: "image permits closed".to_owned(),
+        })
+}
+
 /// Run [`process_import_image_set`] on the blocking pool under the shared decode permits.
 pub async fn process_import_image_set_off_runtime(
     raw_bytes: Vec<u8>,
@@ -916,6 +929,45 @@ pub struct StagedProductMedia {
     pub width: i32,
     pub height: i32,
     pub variants: Vec<StoredMediaVariant>,
+}
+
+/// Change the role and alt texts of an image the import already linked (same source file).
+/// A new `main` demotes the previous one, as on insert.
+pub(crate) async fn update_imported_product_media_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    media_id: Uuid,
+    role: &str,
+    alt_i18n: &serde_json::Value,
+) -> Result<(), GelyanError> {
+    if !ALLOWED_MEDIA_ROLES.contains(&role) || !alt_i18n.is_object() {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid imported media metadata".to_owned(),
+            fields: BTreeMap::new(),
+        });
+    }
+    if role == "main" {
+        sqlx::query!(
+            "UPDATE product_media SET role = 'gallery' WHERE product_id = $1 AND role = 'main' AND id <> $2",
+            product_id,
+            media_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    sqlx::query!(
+        "UPDATE product_media SET role = $3, alt_i18n = $4 WHERE id = $1 AND product_id = $2",
+        media_id,
+        product_id,
+        role,
+        alt_i18n,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// Link a staged imported image to its product inside the caller's batch transaction.

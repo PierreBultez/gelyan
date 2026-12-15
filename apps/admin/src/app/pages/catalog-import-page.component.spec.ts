@@ -81,6 +81,7 @@ const SCOPES = {
       base_currency: 'EUR',
       default_country: 'FR',
       is_active: true,
+      default_tax_included: true,
       stores: [
         {
           id: 'st-fr',
@@ -94,6 +95,16 @@ const SCOPES = {
           root_category_id: 'root-1',
         },
       ],
+    },
+    {
+      id: 'ch-2',
+      code: 'pro',
+      name: 'Revendeurs',
+      base_currency: 'EUR',
+      default_country: 'FR',
+      is_active: true,
+      default_tax_included: false,
+      stores: [],
     },
   ],
 };
@@ -122,6 +133,10 @@ describe('catalog import helpers', () => {
     expect(catalogImportStatusLabel('nope').label).toBe('Statut inconnu');
     expect(catalogImportFailureLabel('encoding_invalid')).toContain('UTF-8');
     expect(catalogImportFailureLabel('something_new')).not.toContain('something_new');
+    // P14D-052: no resume is offered when none is possible.
+    expect(catalogImportFailureLabel('import_interrupted', true)).toContain('vous pouvez le reprendre');
+    expect(catalogImportFailureLabel('import_interrupted', false)).toContain('ne peut pas être repris');
+    expect(catalogImportFailureLabel('check_failed')).not.toContain('depuis les correspondances');
   });
 });
 
@@ -216,6 +231,19 @@ describe('CatalogImportPageComponent (P1.4d §9)', () => {
     expect(host.textContent).toContain('plus d’erreurs que le nombre accepté');
     const apply = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Importer'));
     expect(apply?.disabled).toBe(true);
+  });
+
+  it('says when no product can be imported instead of blaming the error limit (P14D-051)', async () => {
+    const item = importOf({
+      status: 'checked',
+      counts: { ...COUNTS, failed: 12, errors: 1, can_apply: false },
+      options: { ...importOf().options, error_handling: 'skip_errors' },
+    });
+    const { host } = await render([item]);
+    http.expectOne((r) => r.url === `${BASE}/imp-1/report`).flush({ total: 0, items: [] });
+    expect(host.textContent).toContain('Aucun produit du fichier ne peut être importé');
+    expect(host.textContent).not.toContain('plus d’erreurs que le nombre accepté');
+    expect(host.textContent).not.toContain('Terminer l’import');
   });
 
   it('names the channel in the price preview, never its code (review R14)', async () => {
@@ -319,5 +347,72 @@ describe('CatalogImportPageComponent (P1.4d §9)', () => {
     expect(resume).toBeTruthy();
     resume!.click();
     http.expectOne(`${BASE}/imp-1/resume`).flush(importOf({ status: 'canceled' }));
+  });
+
+  async function pickIn(fixture: { detectChanges(): void; whenStable(): Promise<unknown> }, host: HTMLElement, id: string, value: string) {
+    const select = host.querySelector(`#${id}`) as HTMLSelectElement;
+    select.value = value;
+    select.dispatchEvent(new Event('input'));
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  it('follows the chosen channel for the price mode until the merchant picks one (P14D-028)', async () => {
+    const { fixture, host } = await render([importOf()]);
+    const website = Array.from(host.querySelectorAll('select[id^="map-website"]'))[0].id;
+    const prices = () => (host.querySelector('#opt-prices') as HTMLSelectElement).value;
+    await pickIn(fixture, host, website, 'ch-2');
+    expect(prices()).toBe('ht');
+    await pickIn(fixture, host, website, 'ch-1');
+    expect(prices()).toBe('ttc');
+    await pickIn(fixture, host, 'opt-prices', 'ht');
+    await pickIn(fixture, host, website, 'ch-2');
+    await pickIn(fixture, host, website, 'ch-1');
+    expect(prices()).toBe('ht');
+  });
+
+  it('offers to cancel while the file is checked and drops a refresh for another import (P14D-050, P14D-048)', async () => {
+    const { fixture, host } = await render([importOf({ status: 'checking' })]);
+    const cancel = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Annuler l’import'));
+    expect(cancel).toBeTruthy();
+
+    const page = fixture.componentInstance as unknown as { refresh(): Promise<void>; newImport(): void };
+    const done = page.refresh();
+    const inFlight = http.expectOne(`${BASE}/imp-1`);
+    page.newImport();
+    inFlight.flush(importOf({ status: 'checked' }));
+    await done;
+    fixture.detectChanges();
+    expect(host.querySelector('h2')?.textContent).toContain('Fichiers');
+    expect(host.querySelector('#import-csv')).toBeTruthy();
+  });
+
+  it('shows an upload in progress even when the transport gives no percentage (P14D-049)', async () => {
+    const { fixture, host } = await render([]);
+    const page = fixture.componentInstance as unknown as {
+      csvFile: { set(f: File): void };
+      startUpload(): void;
+    };
+    page.csvFile.set(new File(['sku\n'], 'export.csv', { type: 'text/csv' }));
+    page.startUpload();
+    fixture.detectChanges();
+    expect(host.textContent).toContain('Envoi des fichiers en cours…');
+    expect(host.querySelector('mat-progress-bar')?.getAttribute('mode')).toBe('indeterminate');
+    http.expectOne((r) => r.url === BASE && r.method === 'POST').flush(importOf({ status: 'canceled' }));
+  });
+
+  it('announces each quarter of the import in the polite region (P14D-054)', async () => {
+    const counts = (processed: number) => ({ ...COUNTS, skus: 99, configurable_parents: 1, processed_skus: processed, can_apply: true });
+    const { fixture, host } = await render([importOf({ status: 'importing', counts: counts(10) })]);
+    const live = () => host.querySelector('[aria-live="polite"]')?.textContent ?? '';
+    const page = fixture.componentInstance as unknown as { refresh(): Promise<void> };
+    const done = page.refresh();
+    http.expectOne(`${BASE}/imp-1`).flush(importOf({ status: 'importing', counts: counts(55) }));
+    await done;
+    fixture.detectChanges();
+    expect(live()).toContain('55 % traité');
+    expect(document.activeElement?.id).not.toBe('step-heading');
   });
 });

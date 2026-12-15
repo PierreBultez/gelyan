@@ -2342,6 +2342,45 @@ pub(crate) async fn delete_product_promotion_tx(
     Ok(())
 }
 
+/// End a running or scheduled promotion at a future instant `until`, where the next offer
+/// starts (P1.4d import). The evidence already displayed is kept: only the future part of the
+/// period is shortened. When the period cannot be shortened that way (it starts at or after
+/// `until`, or `until` is not in the future) it is removed as [`delete_product_promotion_tx`]
+/// would.
+pub(crate) async fn cap_product_promotion_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    promotion_id: Uuid,
+    until: OffsetDateTime,
+) -> Result<(), GelyanError> {
+    let status = lock_product_status_tx(tx, product_id).await?;
+    let capped = sqlx::query!(
+        r#"
+        UPDATE product_promotions
+        SET valid_period = tstzrange(lower(valid_period), $3, '[)')
+        WHERE id = $1
+          AND product_id = $2
+          AND $3 > now()
+          AND lower(valid_period) < $3
+          AND (upper_inf(valid_period) OR upper(valid_period) > $3)
+        "#,
+        promotion_id,
+        product_id,
+        until,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(map_promo_range_err)?
+    .rows_affected();
+    if capped == 0 {
+        return delete_product_promotion_tx(tx, product_id, promotion_id).await;
+    }
+    if status == "active" {
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+    }
+    Ok(())
+}
+
 /// List recent `price_history` audit entries for a product.
 pub async fn list_product_price_history(
     pool: &PgPool,

@@ -8,7 +8,7 @@
 //! unsanitised HTML.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 
 use gelyan_types::GelyanError;
@@ -208,10 +208,13 @@ pub struct ReportPage {
 }
 
 /// Read a page of `grouped` then `report.jsonl` entries (streamed, never loaded whole).
+/// `committed`: length of `report.jsonl` the checkpoint vouches for (`None`: the whole file).
+/// Lines past it belong to a batch that did not commit.
 pub fn read_report_page(
     jsonl: &Path,
     grouped: &[ReportEntry],
     filter: ReportFilter,
+    committed: Option<u64>,
 ) -> Result<ReportPage, GelyanError> {
     let mut total = 0_u64;
     let mut entries = Vec::new();
@@ -228,7 +231,7 @@ pub fn read_report_page(
         consider(entry.clone());
     }
     if let Ok(file) = std::fs::File::open(jsonl) {
-        for line in BufReader::new(file).lines() {
+        for line in BufReader::new(file.take(committed.unwrap_or(u64::MAX))).lines() {
             let line = line.map_err(io_err)?;
             if line.trim().is_empty() {
                 continue;
@@ -246,6 +249,7 @@ pub fn write_report_csv(
     jsonl: &Path,
     grouped: &[ReportEntry],
     out: &Path,
+    committed: Option<u64>,
 ) -> Result<(), GelyanError> {
     let tmp = out.with_extension("csv.tmp");
     {
@@ -284,7 +288,7 @@ pub fn write_report_csv(
             write_entry(entry)?;
         }
         if let Ok(file) = std::fs::File::open(jsonl) {
-            for line in BufReader::new(file).lines() {
+            for line in BufReader::new(file.take(committed.unwrap_or(u64::MAX))).lines() {
                 let line = line.map_err(io_err)?;
                 if let Ok(entry) = serde_json::from_str::<ReportEntry>(&line) {
                     write_entry(&entry)?;
@@ -390,7 +394,7 @@ mod tests {
         let len = append_jsonl(&jsonl, &entries).unwrap();
         assert!(len > 0);
         let out = dir.join("report.csv");
-        write_report_csv(&jsonl, &[], &out).unwrap();
+        write_report_csv(&jsonl, &[], &out, None).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.contains("'=HYPERLINK"), "{text}");
         assert!(text.contains("label_unknown"));
@@ -402,9 +406,23 @@ mod tests {
                 offset: 0,
                 limit: 10,
             },
+            None,
         )
         .unwrap();
         assert_eq!(page.total, 1);
+        // Lines past the committed length are not shown (P14D-019).
+        let none = read_report_page(
+            &jsonl,
+            &[],
+            ReportFilter {
+                severity: None,
+                offset: 0,
+                limit: 10,
+            },
+            Some(0),
+        )
+        .unwrap();
+        assert_eq!(none.total, 0);
         truncate_jsonl(&jsonl, 0).unwrap();
         assert_eq!(std::fs::metadata(&jsonl).unwrap().len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();

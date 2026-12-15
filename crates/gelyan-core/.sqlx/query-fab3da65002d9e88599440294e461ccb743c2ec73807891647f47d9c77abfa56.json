@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT product_id, role, source_sha256 FROM product_media WHERE product_id = ANY($1)",
+  "query": "SELECT id, product_id, role, alt_i18n, source_sha256 FROM product_media WHERE product_id = ANY($1)",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "product_id",
         "type_info": "Uuid",
         "origin": {
@@ -15,7 +26,7 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "role",
         "type_info": "Text",
         "origin": {
@@ -26,7 +37,18 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
+        "name": "alt_i18n",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "alt_i18n"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
         "name": "source_sha256",
         "type_info": "Bytea",
         "origin": {
@@ -45,8 +67,10 @@
     "nullable": [
       false,
       false,
+      false,
+      false,
       true
     ]
   },
-  "hash": "6123501de615dea99a3d76d13710bf815540e4417df5576ef8442974063702ef"
+  "hash": "fab3da65002d9e88599440294e461ccb743c2ec73807891647f47d9c77abfa56"
 }

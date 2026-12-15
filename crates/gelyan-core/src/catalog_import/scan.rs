@@ -161,6 +161,19 @@ impl<R: Read> GroupScanner<R> {
                 Some(col::SKU),
                 format!("Le SKU dépasse {MAX_SKU_CHARS} caractères."),
             ));
+        } else if !sku
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            // Same alphabet as the product service: refused here, not at write time.
+            group.errors.push(ReportEntry::new(
+                Severity::Error,
+                ReportCode::ValueInvalid,
+                Some(group.first_line()),
+                Some(&sku),
+                Some(col::SKU),
+                "Le SKU ne peut contenir que des lettres sans accent, des chiffres, « - », « _ » et « . ». Renommez-le dans Magento avant d'exporter à nouveau.",
+            ));
         } else if !self.seen.insert(sku.clone()) {
             group.errors.push(ReportEntry::new(
                 Severity::Error,
@@ -223,6 +236,14 @@ pub fn scan_stop_entry(stop: &ScanStop) -> ReportEntry {
             } else {
                 format!("L'en-tête contient deux fois la colonne {}.", quote(column))
             },
+        ),
+        ScanStop::Csv(CsvFileProblem::UnclosedQuote { line }) => ReportEntry::new(
+            Severity::Error,
+            ReportCode::QuoteUnclosed,
+            Some(*line),
+            None,
+            None,
+            "Un guillemet ouvert sur cette ligne n'est jamais refermé : le reste du fichier serait lu comme une seule cellule. Corrigez le fichier puis envoyez-le à nouveau.",
         ),
         ScanStop::Csv(CsvFileProblem::Unreadable { line }) => ReportEntry::new(
             Severity::Error,

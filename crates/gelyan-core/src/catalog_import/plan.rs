@@ -289,6 +289,13 @@ impl RowCtx<'_> {
     }
 }
 
+/// Stock quantities are `NUMERIC(16, 4)`: a value PostgreSQL would round or refuse is a row
+/// error, so a re-import of the same file stays unchanged (I2).
+fn fits_stock_column(d: Decimal) -> bool {
+    let n = d.normalize();
+    n.scale() <= 4 && n.abs() < Decimal::from(1_000_000_000_000_i64)
+}
+
 impl Planner<'_> {
     /// Build the plan of one SKU. `rows` are the rows of the SKU, global row first.
     pub fn plan(
@@ -342,6 +349,33 @@ impl Planner<'_> {
                 None,
                 "Ce produit est archivé dans Gelyan : l'import ne le modifie pas.",
             );
+            plan.has_errors = true;
+            return plan;
+        }
+
+        // One row per scope: a second global row, or a second row of the same store view,
+        // would otherwise be dropped silently (its price or stock never applied).
+        let mut seen_scopes: BTreeSet<Option<&str>> = BTreeSet::new();
+        let mut duplicate_scope = false;
+        for row in rows {
+            let scope = row.store_view(self.columns);
+            if !seen_scopes.insert(scope) {
+                duplicate_scope = true;
+                rc.error(
+                    ReportCode::ScopeDuplicate,
+                    row.line,
+                    Some(col::STORE_VIEW),
+                    match scope {
+                        None => "Ce produit a plusieurs lignes globales (sans « store_view_code ») : gardez-en une seule.".to_owned(),
+                        Some(code) => format!(
+                            "Ce produit a plusieurs lignes pour la vue magasin {} : gardez-en une seule.",
+                            quote(code)
+                        ),
+                    },
+                );
+            }
+        }
+        if duplicate_scope {
             plan.has_errors = true;
             return plan;
         }
@@ -420,6 +454,22 @@ impl Planner<'_> {
     ) {
         let c = self.columns;
         let line = row.line;
+
+        // The empty-value marker cannot clear what every product must have (P14D-060).
+        for column in [col::PRODUCT_TYPE, col::ATTRIBUTE_SET] {
+            if matches!(row.cell(c, column), Cell::Clear) {
+                rc.error(
+                    ReportCode::ValueInvalid,
+                    line,
+                    Some(column),
+                    format!(
+                        "La colonne {} est obligatoire : le marqueur « __EMPTY__VALUE__ » ne peut pas la vider.",
+                        quote(column)
+                    ),
+                );
+                return;
+            }
+        }
 
         // Type
         let existing_kind = existing.and_then(|e| SourceProductType::parse(&e.product_type));
@@ -759,6 +809,27 @@ impl Planner<'_> {
                     }
                 }
             }
+            // Gallery labels follow the positions of the global `additional_images` list,
+            // hidden pictures included, as the export aligns them (P14D-023).
+            if let Some(labels) = row.cell(c, col::ADDITIONAL_IMAGE_LABELS).value()
+                && let Some(paths) = global.and_then(|g| g.cell(c, col::ADDITIONAL_IMAGES).value())
+            {
+                let labels = magento::split_aligned(labels);
+                for (i, p) in magento::split_aligned(paths).into_iter().enumerate() {
+                    let path = magento::normalize_image_path(&p);
+                    let Some(label) = labels.get(i).map(|l| l.trim()).filter(|l| !l.is_empty())
+                    else {
+                        continue;
+                    };
+                    for img in plan
+                        .images
+                        .iter_mut()
+                        .filter(|img| img.path == path && img.role == "gallery")
+                    {
+                        img.alt.insert(lang.clone(), label.to_owned());
+                    }
+                }
+            }
         }
     }
 
@@ -972,7 +1043,16 @@ impl Planner<'_> {
         if let Some(v) = row.cell(c, col::QTY).trimmed() {
             any = true;
             match magento::parse_decimal(v) {
-                Some(q) => inv.quantity = Some(q),
+                Some(q) if fits_stock_column(q) => inv.quantity = Some(q.normalize()),
+                Some(_) => rc.error(
+                    ReportCode::ValueInvalid,
+                    line,
+                    Some(col::QTY),
+                    format!(
+                        "Quantité non enregistrable : {} (4 décimales et 12 chiffres avant la virgule au plus).",
+                        quote(v)
+                    ),
+                ),
                 None => rc.error(
                     ReportCode::ValueInvalid,
                     line,
@@ -1006,7 +1086,9 @@ impl Planner<'_> {
         } else if let Some(v) = row.cell(c, col::NOTIFY_BELOW).trimmed() {
             any = true;
             match magento::parse_decimal(v) {
-                Some(d) if !d.is_sign_negative() => inv.low_stock_threshold = Some(Some(d)),
+                Some(d) if !d.is_sign_negative() && fits_stock_column(d) => {
+                    inv.low_stock_threshold = Some(Some(d.normalize()));
+                }
                 _ => rc.error(
                     ReportCode::ValueInvalid,
                     line,

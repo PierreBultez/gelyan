@@ -90,24 +90,29 @@ export function hasMarkup(text: string | null | undefined): boolean {
   return !!text && /<[a-z][^>]*>/i.test(text);
 }
 
-/** Visible text of a sanitised description, for JSON-LD (which must not carry HTML). */
+const NAMED_ENTITIES: Record<string, string> = { nbsp: ' ', lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+
+/** Decodes each entity once (`&amp;lt;` stays `&lt;`), the way the browser shows it. */
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, name: string) => {
+    if (name[0] === '#') {
+      const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
+  });
+}
+
+/**
+ * Visible text of a sanitised description, for JSON-LD (which must not carry HTML). The
+ * sanitiser escapes text even when it keeps no tag, so entities are always decoded (P14D-047).
+ */
 export function plainText(text: string | null | undefined): string {
   if (!text) {
     return '';
   }
-  if (!hasMarkup(text)) {
-    return text.trim();
-  }
-  return text
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const withoutTags = hasMarkup(text) ? text.replace(/<[^>]*>/g, ' ') : text;
+  return decodeEntities(withoutTags).replace(/\s+/g, ' ').trim();
 }
 
 function localized(raw: unknown): string | null {
