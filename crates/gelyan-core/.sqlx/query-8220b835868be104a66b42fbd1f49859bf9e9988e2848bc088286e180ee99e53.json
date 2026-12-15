@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.role FROM product_media m JOIN products p ON p.id = m.product_id\n         WHERE p.sku = 'KP-HIDE' ORDER BY m.position",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "role",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "product_media",
+            "name": "role"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8220b835868be104a66b42fbd1f49859bf9e9988e2848bc088286e180ee99e53"
+}

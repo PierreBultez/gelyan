@@ -99,3 +99,51 @@ opt-level = 3
 # 1 GB zero-filled entry, which takes minutes unoptimized.
 [profile.dev.package.miniz_oxide]
 opt-level = 3
+
+# Real product photos (the P1.4d fixture ZIP holds eight 1600x2000 JPEGs): decoding, resizing,
+# colour management and the WebP encoder are 10-30x slower unoptimized.
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package."zune-jpeg"]
+opt-level = 3
+
+[profile.dev.package."zune-core"]
+opt-level = 3
+
+[profile.dev.package.moxcms]
+opt-level = 3
+
+[profile.dev.package.pxfm]
+opt-level = 3
+
+[profile.dev.package."libwebp-sys"]
+opt-level = 3
+
+[profile.dev.package.webp]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.imgref]
+opt-level = 3
+
+[profile.dev.package.loop9]
+opt-level = 3
+
+[profile.dev.package.rgb]
+opt-level = 3
+
+[profile.dev.package.v_frame]
+opt-level = 3
+
+[profile.dev.package."av1-grain"]
+opt-level = 3
+
+[profile.dev.package."bitstream-io"]
+opt-level = 3

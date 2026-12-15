@@ -31,7 +31,7 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
 5. **Read the dry run (browser).**
 
-   ✅ À créer **12**, À mettre à jour **0**, Inchangés **0**, En erreur **0**, Catégories à créer **5**, Options à créer **3**, Images à ajouter **7**, Variantes à rattacher **8**. The price preview lists five products with the price of the file and the price shown to customers. The report has no error. It lists 19 lines: warnings for the unknown attributes « entretien » and « matiere » and for the columns Gelyan does not import (line 2), the ignored store view « en » (line 9) and the draft of `KP-BOUGIE-ANCIENNE` (line 20, disabled on every channel); informations for the cleaned description (line 2), the 3 new options and the 5 new categories. No technical code is displayed.
+   ✅ À créer **12**, À mettre à jour **0**, Inchangés **0**, En erreur **0**, Catégories à créer **5**, Options à créer **3**, Images à ajouter **14**, Variantes à rattacher **8**. The price preview lists five products with the price of the file and the price shown to customers. The report has no error. It lists 19 lines: warnings for the unknown attributes « entretien » and « matiere » and for the columns Gelyan does not import (line 2), the ignored store view « en » (line 9) and the draft of `KP-BOUGIE-ANCIENNE` (line 20, disabled on every channel); informations for the cleaned description (line 2), the 3 new options and the 5 new categories. No technical code is displayed.
 
 6. **Filter and download the report (browser).** Click **Avertissements**, then **Tout**, then **Télécharger le rapport (CSV)**.
 
@@ -39,11 +39,11 @@ You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm pa
 
 7. **Import (browser).** Click **Importer 12 produits**.
 
-   ✅ « Terminé » after a few seconds: Créés **12**, Mis à jour **0**, Inchangés **0**, Non importés **0**. **Produits créés (12 premiers)** opens the list of SKUs; `KP-PLAID-GRANIT` opens its product page in the Admin.
+   ✅ « Terminé » after about a minute (the development server is a debug build and encodes 14 product photos in WebP and AVIF; a release build is much faster): Créés **12**, Mis à jour **0**, Inchangés **0**, Non importés **0**. **Produits créés (12 premiers)** opens the list of SKUs; `KP-PLAID-GRANIT` opens its product page in the Admin.
 
 8. **See a product in the shop (browser).** Open `http://127.0.0.1:4200/p/plaid-granit`.
 
-   ✅ « Plaid Granit » is displayed with its photo. The description is a formatted paragraph; the script that the file contained is gone.
+   ✅ « Plaid Granit » is displayed with three photos: the plaid laid flat, the knotted fringes, the plaid on an armchair. The description is a formatted paragraph; the script that the file contained is gone. On `http://127.0.0.1:4200/p/cabas-kopang`, choosing « Noir » or « Gris granit » shows the photo of that colour.
 
 9. **Import the same files again (browser).** Back on **Catalogue → Import CSV**, click **Nouvel import** if the finished import is still shown, then send the same two files as in step 3 and click **Vérifier le fichier** without changing anything.
 

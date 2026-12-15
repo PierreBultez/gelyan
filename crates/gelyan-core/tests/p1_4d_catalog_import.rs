@@ -305,6 +305,38 @@ fn dump(report: &[ReportEntry]) -> String {
         .join("\n")
 }
 
+/// Spec §5 "Roles": an image listed in `hide_from_product_page` is not added to the product.
+#[sqlx::test(migrations = "./migrations")]
+async fn hidden_images_are_not_imported(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let csv = csv_of(&[simple(
+        "KP-HIDE",
+        &[
+            ("base_image", "/k/p/kp-bougie.jpg"),
+            (
+                "additional_images",
+                "/k/p/kp-cabas.jpg,/k/p/kp-carte-cadeau.jpg",
+            ),
+            ("hide_from_product_page", "/k/p/kp-carte-cadeau.jpg"),
+        ],
+    )]);
+    let up = h.upload(&csv, Some(&fixture("images_kopang.zip"))).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    let report = h.report(checked.id).await;
+    assert_eq!(checked.counts.images_added, 2, "{}", dump(&report));
+    let done = h.apply(checked.id).await;
+    assert_eq!(done.counts.images_added, 2);
+    let roles: Vec<String> = sqlx::query_scalar!(
+        "SELECT m.role FROM product_media m JOIN products p ON p.id = m.product_id
+         WHERE p.sku = 'KP-HIDE' ORDER BY m.position",
+    )
+    .fetch_all(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(roles, vec!["main", "gallery"]);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn i1_i2_fixture_imports_then_reimports_unchanged(migrator_pool: PgPool) {
     let shop = setup_shop(&migrator_pool).await;
@@ -343,7 +375,7 @@ async fn i1_i2_fixture_imports_then_reimports_unchanged(migrator_pool: PgPool) {
     assert_eq!(done.status, ImportStatus::Completed, "{}", dump(&report));
     assert_eq!(done.counts.created, 12);
     assert_eq!(done.counts.variants_linked, 8);
-    assert_eq!(done.counts.images_added, 7);
+    assert_eq!(done.counts.images_added, 14);
     assert_eq!(done.counts.categories_created, 5);
     assert_eq!(done.counts.options_created, 1);
     let found = codes(&report);
@@ -516,9 +548,10 @@ async fn assert_fixture_catalogue(pool: &PgPool, shop: &Shop) {
     .fetch_all(pool)
     .await
     .unwrap();
-    assert_eq!(media.len(), 2, "the hidden image is not imported");
+    assert_eq!(media.len(), 3, "main photo, then the two gallery photos");
     assert_eq!(media[0].role, "main");
-    assert_eq!(media[0].alt_i18n["fr"], "Plaid Granit plié");
+    assert_eq!(media[0].alt_i18n["fr"], "Plaid Granit déplié à plat");
+    assert_eq!(media[2].alt_i18n["fr"], "Plaid posé sur un fauteuil");
     assert!(media.iter().all(|m| m.has_sha));
 
     // The configurable parent and its eight variants, two out of stock.
@@ -604,6 +637,8 @@ const HEADER: &[&str] = &[
     "manage_stock",
     "use_config_manage_stock",
     "configurable_variations",
+    "additional_images",
+    "hide_from_product_page",
 ];
 
 /// A simple product row; `extra` overrides cells by column name.
