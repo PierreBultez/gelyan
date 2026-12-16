@@ -388,6 +388,7 @@ Every generated `factur-x.xml` MUST conform to **UN/CEFACT CrossIndustryInvoice 
     - `ram:InvoiceReferencedDocument` (`BG-3`): `ram:IssuerAssignedID` (`BT-25`) = parent `invoice_number`, `ram:FormattedIssueDateTime` (`BT-26`) = parent `issued_at` (`YYYYMMDD`, `format="102"`).
 - **`IncludedSupplyChainTradeLineItem` (`BG-25`)**:
   - One line per `invoice_items` / `credit_memo_items` row: sequential `LineID` (`1`, `2`, …), `ram:SpecifiedTradeProduct` (`SellerAssignedID = sku`, `Name = product_name`), net unit price (`BT-146`), billed quantity (`unitCode="C62"`), `ApplicableTradeTax` (`TypeCode="VAT"`, `CategoryCode`, `RateApplicablePercent`), `LineTotalAmount` (`BT-131` = `row_total_excl_tax`).
+  - **Line-level allowances (`BG-27`, P1.4e)**: whenever an invoice or credit-memo line carries a positive `row_discount_amount` and its VAT-exclusive allowance `round_currency(unit_price_excl_tax * qty, d) - row_total_excl_tax > 0`, `SpecifiedLineTradeSettlement` emits a `ram:SpecifiedTradeAllowanceCharge` with `ChargeIndicator = false`, `ActualAmount` = HT line allowance, `ReasonCode = "95"` (`BT-140`, UNTDID 5189 *Discount*), and `Reason` = customer-facing rule label from `applied_rules_snapshot` (`BT-139`). Shipping discounts reduce the document-level shipping charge (`BG-21`, `shipping_excl_tax`) directly before VAT grouping.
 - **Sign Convention on Credit Notes (`TypeCode = 381`)**:
   - Under EN 16931 / Factur-X, a Credit Note (`381`) represents positive credited quantities and positive monetary amounts (the `381` type code carries the credit sign). Negative quantities MUST NOT be emitted on standard `381` credit notes.
 
@@ -422,12 +423,14 @@ Every generated `factur-x.xml` MUST conform to **UN/CEFACT CrossIndustryInvoice 
 
 Before Sprint P1.2b merges, the test suite and CI workflow MUST validate generated Factur-X PDF/A-3b artifacts against **both**:
 1. **PDF/A-3b + XMP Structural Validation** (e.g., `veraPDF` CLI in CI or native Rust XMP/PDF-A3 structural assertions + CI `veraPDF` job) confirming zero PDF/A-3b violations, valid `/AF` attachment `factur-x.xml`, and valid `fx:` XMP extension schema.
-2. **EN 16931 / Factur-X Schematron Validation** (official `ConnectingEurope/eInvoicing-EN16931` CII Schematron / XSD ruleset) across 5 mandatory test fixtures:
-   - Standard French B2C 20% VAT invoice (`380`)
-   - Multi-rate 20% + 5.5% VAT invoice with shipping (`380`)
-   - Micro-enterprise Art. 293 B CGI exempt invoice (`category = E`, `BT-121 = VATEX-FR-FRANCHISE`, `380`)
-   - French B2B invoice with buyer SIREN + EU VAT number (`380`)
-   - Partial Credit Memo with shipping refund + adjustment (`381`, referencing parent invoice `BT-25`/`BT-26`)
+2. **EN 16931 / Factur-X Schematron Validation** (official `ConnectingEurope/eInvoicing-EN16931` CII Schematron / XSD ruleset) across the mandatory normative test fixtures (`./scripts/check-facturx.sh`):
+   - `01-b2c-20`: Standard French B2C 20% VAT invoice (`380`)
+   - `02-multi-rate-shipping`: Multi-rate 20% + 5.5% VAT invoice with shipping (`380`)
+   - `03-franchise-293b`: Micro-enterprise Art. 293 B CGI exempt invoice (`category = E`, `BT-121 = VATEX-FR-FRANCHISE`, `380`)
+   - `04-b2b-siren-vat`: French B2B invoice with buyer SIREN + EU VAT number (`380`)
+   - `05-partial-credit-note`: Partial Credit Memo with shipping refund + adjustment (`381`, referencing parent invoice `BT-25`/`BT-26`)
+   - `06-pickup-point-delivery`: B2C invoice with pick-up point delivery location (`BG-13`, P1.4b)
+   - `07-coupon-discount`: Multi-rate 20% + 5.5% VAT invoice with coupon BG-27 line allowances (`BT-139` label, `BT-140 = 95`) and discounted shipping (`380`, P1.4e)
 
 ---
 

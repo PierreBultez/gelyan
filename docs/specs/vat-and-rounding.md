@@ -319,6 +319,7 @@ Rust `proptest` suites MUST distinguish **exact conservation invariants** (zero 
 | **Exact** | Every VAT group $g$: `SUM(N_e) == B_g`, `SUM(v_e) == V_g`, `B_g + V_g == T_g` | `0` |
 | **Exact** | Document headers: `subtotal_excl_tax == SUM(prod.N_i)`, `tax_amount == SUM(prod.v_i) + shipping_tax_amount == SUM(V_g)`, `grand_total == subtotal_excl_tax + shipping_excl_tax + tax_amount` | `0` |
 | **Exact** | Discount conservation: `SUM(row_discount_amount) == min(requested_discount, eligible_total)` | `0` |
+| **Exact** | Stacked cart price rules (P1.4e): `SUM(row_discount_amount) == SUM(applied_rules.discount_amount)`, `total_shipping_discount == SUM(applied_rules.shipping_discount_amount)`, `0 <= row_discount_amount <= raw_line_total`, and `0 <= total_shipping_discount <= raw_shipping_amount` | `0` |
 | **Exact** | TTC consumer preservation (Mode B): `grand_total == SUM(G_{i,raw}) - total_discount + G_ship` | `0` |
 | **Exact** | Art. 293 B / DOM export / B2B-K: `tax_amount == 0`, every `row_tax_amount == 0`, `subtotal_excl_tax == subtotal_incl_tax` | `0` |
 | **Exact (Mode A)** | In HT mode (`tax_included = FALSE`): `V_g == round_currency(B_g * r_g, d)` for every rate group $g$ | `0` |

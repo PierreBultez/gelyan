@@ -1,0 +1,134 @@
+# Sprint P1.4e — Cart price rules and coupon codes
+
+This list runs locally with a disposable database (`gelyan_p14e`), native PostgreSQL 18, Meilisearch CE, Admin on `http://127.0.0.1:8090/admin/` and the Kopang storefront on `http://127.0.0.1:4200/`. Port `8080` is not used.
+
+You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_app`, `gelyan_privacy`), Meilisearch CE (`~/.local/bin/meilisearch` or on `PATH`), Rust/Cargo, `pdfdetach` (from `poppler-utils`) and the npm packages installed. Every command below runs from the repository root and uses only the disposable database dropped at the end.
+
+1. **Start the disposable stack (terminal 1).** Keep this terminal open until the cleanup step.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14e GELYAN_DEV_LOG_FILE=.gelyan-dev/p14e.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The startup summary lists the storefront at `http://127.0.0.1:4200/`, the Admin at `http://127.0.0.1:8090/admin/`, and Meilisearch on port `7700`.
+
+2. **Check Admin role restriction (browser or terminal 2).** Open `http://127.0.0.1:8090/admin/login` and sign in with `ops@gelyan.local` / `OperatorPassword!2026`.
+
+   ✅ **Marketing › Règles panier** is hidden from the sidebar for `operator`, and opening `http://127.0.0.1:8090/admin/marketing/sales-rules` directly shows « Accès réservé » (`GET /api/admin/v1/marketing/sales-rules` returns HTTP `403 insufficient_role`). Sign out and sign in with `owner@gelyan.local` / `OwnerPassword!2026`.
+
+3. **Create one rule per action in the Admin (browser).** Open **Marketing › Règles panier** (`http://127.0.0.1:8090/admin/marketing/sales-rules`) and click **Nouvelle règle** to create these four active rules on `Default Channel` (all customer groups selected, start time now, no end date):
+   - **Pourcentage** (`percent`): internal name `Bienvenue -10 %`, customer label `Remise bienvenue -10 %`, priority `10`, scope **Personnelle**, value `10`, tick **Appliquer aussi ce pourcentage aux frais de livraison**, mode **Code unique**, code `BIENVENUE10`.
+   - **Montant fixe par article** (`fixed_per_item`): internal name `-5 € par article`, customer label `-5 € par article (max 2)`, priority `20`, scope **Personnelle**, value `5.00`, max discounted units `2`, mode **Code unique**, code `ARTICLE5`.
+   - **Montant fixe sur le panier** (`fixed_cart`): internal name `-20 € dès 150 €`, customer label `-20 € dès 150 €`, priority `30`, scope **Publique**, minimum subtotal `150.00`, value `20.00`, mode **Code unique**, code `SEUIL150`.
+   - **Livraison offerte** (`free_shipping`): internal name `Livraison offerte`, customer label `Livraison offerte`, priority `40`, scope **Publique**, mode **Code unique**, code `FRANCO`.
+
+   ✅ Each rule saves with « Règle panier créée. ». In **Marketing › Règles panier**, the list displays French statuses (**Active**), `fr-FR` periods (never raw ISO), and server-formatted values (`10.00 %`, `5,00 €`, `20,00 €`, `Livraison offerte`). Trying to save a second active rule with priority `10` displays an inline error directly under the priority field (`409 sales_rule_priority_conflict`).
+
+4. **Simulate a multi-rate basket without writing to the database (browser).** Open the `Bienvenue -10 %` rule and switch to the **Simulation** tab. Add **Hoodie Essentiel Kopang — Noir** (`KPG-HOODIE-001`, `89,90 €`, 20 % VAT, qty `1`) and **Lookbook Printemps-Été — Édition Imprimée** (`KPG-BOOK-003`, `18,00 €`, 5,5 % VAT, qty `1`), set destination `FR`, coupon `BIENVENUE10`, shipping `6.90`, and click **Simuler le calcul**.
+
+   ✅ The simulation table shows server-formatted amounts matching the single calculation engine: discounted subtotal `97,11 €` (`−10,79 €`), discounted shipping `6,21 €`, VAT `15,36 €`, grand total `103,32 €`, and applied rule `Remise bienvenue -10 % (BIENVENUE10)`.
+
+5. **Apply, replace, trigger `not_applicable`, and remove a coupon in the storefront (browser).** Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir` and click **Ajouter au panier**, then open `http://127.0.0.1:4200/cart`.
+   - Enter `BIENVENUE10` in the **Code promo** field and press `Enter` (or click **Appliquer**).
+   - Replace it with `SEUIL150` and click **Appliquer**.
+   - Increase quantity from `1` to `2`.
+   - Click **Retirer** next to the coupon.
+
+   ✅
+   - With `BIENVENUE10`, the discount line displays `Remise bienvenue -10 %` and `−8,99 €` (total `80,91 €`), and the polite `aria-live` status announces the applied code.
+   - Replacing with `SEUIL150` keeps the code attached as non-applicable with the French reason showing the missing amount (`60,10 €` missing to reach `150,00 €`).
+   - Raising quantity to `2` (`179,80 €`) automatically activates `SEUIL150` (`−20,00 €`, total `159,80 €`) without re-entering the code.
+   - Clicking **Retirer** removes the code and restores the undiscounted total (`179,80 €`), returning focus cleanly.
+
+6. **Compare an announced public reduction with a conditional reduction (Omnibus 30-day rule — terminal 2 + browser).** Insert a past 5-day promotion at `70,00 €` on `KPG-HOODIE-001` (currently `89,90 €`) inside the last 30 days so its 30-day lowest price is `70,00 €`:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e" -c \
+     "INSERT INTO product_promotions (product_id, channel_id, customer_group_id, currency_code, tax_included, promotional_price, valid_period) SELECT id, (SELECT id FROM channels LIMIT 1), NULL, 'EUR', TRUE, 70.00, tstzrange(now() - interval '15 days', now() - interval '10 days', '[)') FROM products WHERE sku = 'KPG-HOODIE-001';"
+   ```
+
+   In Admin **Marketing › Règles panier**, create two active `percent` (`20`) rules on `Default Channel` (all groups, scope **Publique**):
+   - Priority `50`, label `Offre publique -20 %`, no min subtotal / no min qty, code `NOEL20` → the editor banner states **Réduction annoncée (prix de référence 30 jours)**.
+   - Priority `60`, label `-20 % dès 2 articles`, **Quantité minimum éligible** `2`, code `LOT20` → the editor banner states **Offre conditionnelle (hors art. L112-1-1)**.
+
+   Simulate `2 × KPG-HOODIE-001` in the **Simulation** tab with `NOEL20`, then with `LOT20`. Also reload `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`.
+
+   ✅
+   - With `NOEL20` (announced), the 20 % cut applies to the 30-day reference `70,00 € × 2 = 140,00 €`: discount `−67,80 €`, grand total **`112,00 €`** (`56,00 €` per hoodie).
+   - With `LOT20` (conditional), the 20 % cut applies to the current `89,90 € × 2 = 179,80 €`: discount `−35,96 €`, grand total **`143,84 €`** (`71,92 €` per hoodie).
+   - The product page `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir` never shows any crossed-out price or percentage derived from `NOEL20`.
+
+7. **Verify coupon usage exhaustion (browser).** In Admin, create a `fixed_cart` rule (`10.00`, priority `70`, label `Bon unique -10 €`, scope **Personnelle**, single code `UNIQUE10`, **Nombre total d’utilisations du code** `1`).
+   - In browser window A (storefront `http://127.0.0.1:4200/`), add `1 × KPG-HOODIE-001` (`89,90 €`) and `1 × KPG-BOOK-003` (`18,00 €`), apply `UNIQUE10`, go to `/checkout`, enter `recette-p14e-exp@example.test`, French address (`10 rue de Rivoli, 75001 Paris`), choose **Livraison standard** (`6,90 €`) and **Virement bancaire**, accept terms, and click **Commande avec obligation de paiement**.
+   - In a private/incognito window B, add the Hoodie to a new cart and try to apply `UNIQUE10`.
+
+   ✅ Order 1 (`ORD-2026-000001`) succeeds at `104,80 €` (`89,90 + 18,00 + 6,90 − 10,00`) and shows `Bon unique -10 €`. Window B receives the French exhausted error (`422 coupon_usage_exhausted`).
+
+8. **Verify exactly-once usage release after unpaid order expiration (terminal 2).** Backdate `expires_at` on `ORD-2026-000001` and wait up to 10 seconds for the 5-second expiration sweep:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e" -c \
+     "UPDATE orders SET expires_at = now() - interval '1 minute' WHERE order_number = 'ORD-2026-000001';"
+   sleep 7
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e" -Atc \
+     "SELECT o.order_status || '|' || u.status || '|' || c.times_used FROM sales_rule_usages u JOIN sales_rule_coupons c ON c.id = u.coupon_id JOIN orders o ON o.id = u.order_id WHERE o.order_number = 'ORD-2026-000001';"
+   ```
+
+   ✅ Prints `canceled|released|0`.
+
+9. **Reuse the released code, confirm payment, inspect Factur-X BG-27, and issue partial then final credit memos (browser + terminal 2).**
+   - In window B, add `1 × KPG-BOOK-003` alongside the Hoodie, apply `UNIQUE10` (now accepted again!), and place Order 2 (`ORD-2026-000002`, `104,80 €`, e-mail `recette-p14e-paid@example.test`) by bank transfer.
+   - In Admin **Ventes › Commandes**, open `ORD-2026-000002`, verify `Bon unique -10 € (−10,00 €)` appears on the order detail, confirm the bank transfer (`104.80`, ref `VIR-P14E-001`), wait a few seconds for the Factur-X invoice PDF, and download it as `/tmp/p14e-invoice.pdf`.
+   - Extract the embedded CII XML and check the `BG-27` line allowances and the captured confirmation e-mail:
+
+   ```bash
+   pdfdetach -savefile factur-x.xml -o /tmp/p14e-invoice.xml /tmp/p14e-invoice.pdf
+   grep -n "ReasonCode>95\|Bon unique -10" /tmp/p14e-invoice.xml
+   grep -rn "Bon unique -10" .gelyan-dev/mail/
+   ```
+
+   - In Admin on `ORD-2026-000002`, create a **partial offline credit memo** for `1 × KPG-HOODIE-001` (`81,57 €`, marked settled), then create a **second (final) offline credit memo** for `1 × KPG-BOOK-003` + shipping refund (`16,33 € + 6,90 € = 23,23 €`, marked settled). Check the coupon counter and try to open the `UNIQUE10` rule in **Marketing › Règles panier**:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e" -Atc \
+     "SELECT u.status || '|' || c.times_used FROM sales_rule_usages u JOIN sales_rule_coupons c ON c.id = u.coupon_id JOIN orders o ON o.id = u.order_id WHERE o.order_number = 'ORD-2026-000002';"
+   ```
+
+   ✅
+   - `/tmp/p14e-invoice.xml` contains `<ram:ReasonCode>95</ram:ReasonCode>` and `<ram:Reason>Bon unique -10 €</ram:Reason>` on discounted lines, and `.gelyan-dev/mail/` shows `Remise (Bon unique -10 €) : -10,00 €`.
+   - The two credit memos sum to `81,57 € + 23,23 € = 104,80 €` (exact match to the invoice, zero cent drift).
+   - The SQL check prints `consumed|1` (refunds do **not** release coupon usage).
+   - Opening the `UNIQUE10` rule in Admin offers only **Désactiver la règle** (never **Supprimer**).
+
+10. **Generate a batch of unique codes and export CSV (browser).** In Admin **Marketing › Règles panier**, create a rule with priority `80`, action **Montant fixe sur le panier** `5.00`, mode **Codes générés** (note the announcement defaults to **Personnelle**), and save. Open the **Codes** tab, enter quantity `5`, length `12`, format **Lettres et chiffres**, prefix `VIP-`, dash every `4`, usage limit `1`, and click **Générer le lot**. Wait 2–3 seconds until the batch badge shows **Terminé (`5 / 5`)**, then click **Exporter CSV**.
+
+    ✅ The downloaded CSV starts with `code;usage_limit;times_used;created_at` followed by 5 unique `VIP-XXXX-XXXX-XXXX` rows containing none of the ambiguous characters `0`, `O`, `1`, `I`, `L`. Delete the downloaded CSV file after inspection (never commit code lists).
+
+11. **Run the automated Factur-X validation gate including fixture `07-coupon-discount` (terminal 2).**
+
+    ```bash
+    ./scripts/check-facturx.sh
+    ```
+
+    ✅ All seven fixtures (`01-b2c-20` through `07-coupon-discount`) print `PASS (PDF/A-3b, XSD and EN 16931 Schematron)`.
+
+12. **Verify brute-force throttling — destructive last step (browser).** In a fresh incognito window on `http://127.0.0.1:4200/`, add the Hoodie to the cart and open `/cart`. Submit 10 distinct nonexistent codes (`FAUX-CODE-01` through `FAUX-CODE-10`). On the 11th submission, enter a valid code (`BIENVENUE10`).
+
+    ✅ Attempts 1–10 each show the same generic French invalid-code error (no enumeration). Attempt 11 is blocked with HTTP `429 too_many_attempts` (`Retry-After: 3600`) and displays the French « Trop de tentatives » message.
+
+13. **Verify zero leaked secrets or personal data in logs (terminal 2).**
+
+    ```bash
+    grep -E "FAUX-CODE-01|BIENVENUE10|UNIQUE10|recette-p14e-exp@example\.test" .gelyan-dev/p14e.log || echo "OK: zero leaked codes or emails"
+    ```
+
+    ✅ Prints `OK: zero leaked codes or emails`.
+
+14. **Clean up (terminal 1, then terminal 2).** Press `Ctrl+C` in terminal 1 to stop the stack, then remove temporary files and drop the disposable database:
+
+    ```bash
+    rm -f /tmp/p14e-invoice.pdf /tmp/p14e-invoice.xml .gelyan-dev/p14e.log
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14e WITH (FORCE);"
+    ```
+
+    ✅ Both commands succeed and no disposable database remains.
