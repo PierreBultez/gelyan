@@ -8,9 +8,12 @@ description = "Core domain services, PostgreSQL 18+ migrations, and compile-time
 
 [dependencies]
 aes-gcm.workspace = true
+html5ever.workspace = true
+markup5ever_rcdom.workspace = true
 argon2.workspace = true
 async-trait.workspace = true
 base64.workspace = true
+csv.workspace = true
 gelyan-ext.workspace = true
 gelyan-types.workspace = true
 hex.workspace = true
@@ -42,6 +45,7 @@ tracing.workspace = true
 uuid.workspace = true
 webp.workspace = true
 ravif.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 gelyan-payment-bank-transfer.workspace = true

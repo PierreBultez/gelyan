@@ -305,6 +305,52 @@ Both can be active. Each has its own points, prices and refusals, so one can fai
 - Create the label on your Chronopost customer site with the recipient's name, mobile number and the point id copied from the order. Then create the shipment in Gelyan with carrier `Chronopost` and the parcel number.
 - Gelyan never creates a Chronopost shipment or label by itself in this version.
 
+## Import products from Magento (P1.4d)
+
+Gelyan reads the file produced by Magento 2.4 in *System → Data Transfer → Export*, entity *Products*, format CSV, **without editing it**. It imports simple, virtual and configurable products, their translations, prices, special prices, stock, categories, attribute values and images. Bundle, grouped and downloadable products, custom options, tier prices and related products are reported and left out until P2.
+
+### 1. Prepare the files
+
+1. In Magento, export the products in CSV with the default separators. Keep the export as UTF-8: do not open and save it in a spreadsheet first, which can change the encoding and the dates.
+2. Optionally, compress the folder `pub/media/catalog/product` of the old shop into a ZIP. Leave out its `cache` sub-folder: Gelyan ignores it, and the ZIP is much smaller without it. Gelyan never downloads images from the old shop.
+3. Create in Gelyan, before importing: the attributes used in `additional_attributes` (Gelyan never guesses an attribute type), the variant axes of configurable products (*select*, not translatable), the attribute sets, the stores of each channel with their root category, and the product tax classes.
+
+Limits by default: CSV 100 MB and 200,000 lines, ZIP 2 GB. Change them with `GELYAN_CATALOG_IMPORT_MAX_CSV_MB`, `GELYAN_CATALOG_IMPORT_MAX_CSV_ROWS` and `GELYAN_CATALOG_IMPORT_MAX_ZIP_MB`, and keep the reverse proxy's upload limit above them for `/api/admin/v1/catalog-imports`.
+
+### 2. Run the import
+
+Only `super_admin` and `admin` accounts see **Catalogue → Import CSV**. One import can be open at a time.
+
+1. **Fichiers.** Choose the CSV and, optionally, the ZIP, then *Envoyer et analyser*. The analysis reads the whole file once; you can leave the page.
+2. **Correspondances.** Map each website to a channel, each store view to a store (or *Ignorer ces lignes*), each root category to a store root, each tax class and each attribute set. Your choices are remembered for the next import. Check the options: export language (labels such as « Catalogue, Recherche »), prices TTC or HT (prefilled from the channel), weight unit, date format, rounding, creation of missing categories and options, and error handling (stop above *n* errors, or skip the lines in error).
+3. **Vérification.** A dry run: nothing is written. Read the counts, the five prices **as customers will see them** (a wrong TTC/HT choice is visible here) and the report. *Modifier les correspondances* runs the check again.
+4. **Import.** *Importer* writes the products in batches of 100 in the background; checkout keeps working. *Arrêter l’import* stops the run: the batches already written stay, the batch in progress is rolled back whole, and a stopped import cannot be resumed (upload the same file again: the products already written come back « inchangés »).
+
+A product becomes **active** only when it is enabled on at least one channel and complete (price, weight for physical goods, required attributes). Otherwise it is imported as a **draft**, and the report says what is missing.
+
+### 3. Read the report
+
+Each line gives the line number in the file (as shown by a text editor), the SKU, the column, the severity and a French message. *Télécharger le rapport (CSV)* gives the same lines; cells that a spreadsheet would run as formulas are prefixed with `'`.
+
+| Problem reported | What to do |
+| --- | --- |
+| The file is not UTF-8 | Export again from Magento, without opening the file in a spreadsheet. |
+| Unknown label (visibility, status…) | Check the export language option, then the label in Magento. |
+| Unknown attribute | Create the attribute in Gelyan, then import again. |
+| Price with more decimals than the currency | Correct the price, or allow rounding in the options. |
+| Image missing from the ZIP | Add the file to the ZIP, or import without it and add it in the product page. |
+| Several images with that name | Keep the full folder tree in the ZIP (`m/e/photo.jpg`), not a flat folder. |
+| Quantity below the reservations | Wait for the pending orders, or raise the quantity. |
+| Missing variant, duplicate combination | The parent stays a draft: fix the variants in Magento and import again, or in the Admin. |
+
+### 4. Import again, resume, clean up
+
+- Importing the same files again changes nothing and adds no image twice. Changed values are updated, through the same price, stock and Omnibus rules as an Admin edit.
+- **A failure the server catches** (database or disk error during a batch): the import shows **Échec**. The batch in progress is rolled back whole; the batches already written stay. *Reprendre l’import* appears only when at least one batch was written and the files are still there; it restarts after the last written batch. Otherwise, upload the same files again: the products already written come back « inchangés ».
+- **An abrupt stop** (process killed, power cut, restart during a batch): the page keeps showing **Import en cours** without progress. Nothing to do: the import job is claimed again once its claim expires — at most **2 hours** after the stop — and it continues after the last written batch. To avoid waiting, click *Arrêter l’import* and upload the same files again.
+- **A stop before the first batch was written**: there is nothing to resume; upload the same files again.
+- Files and reports are deleted 30 days after the import ends. They stay in `GELYAN_CATALOG_IMPORT_DIR`, a private folder that must not be inside `GELYAN_MEDIA_DIR`; include it in backups only if you want to keep reports longer.
+
 ---
 
 ## Cart price rules and coupon codes (P1.4e)

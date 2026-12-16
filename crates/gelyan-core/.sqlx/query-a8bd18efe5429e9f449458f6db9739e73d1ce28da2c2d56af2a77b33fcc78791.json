@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE catalog_imports\n        SET status = 'checking', mappings = $3, options = $4, preview = '[]'::jsonb\n        WHERE id = $1 AND status = $2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a8bd18efe5429e9f449458f6db9739e73d1ce28da2c2d56af2a77b33fcc78791"
+}

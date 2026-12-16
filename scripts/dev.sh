@@ -29,7 +29,7 @@
 #   GELYAN_DEV_KULAMAIL_MOCK_PORT  local KulaMail mock port (--kulamail-mock) (12112)
 #   GELYAN_DEV_MONDIAL_RELAY_MOCK_PORT  local Mondial Relay mock port (--mondial-relay-mock) (12113)
 #   GELYAN_DEV_CHRONOPOST_MOCK_PORT  local Chronopost mock port (--chronopost-mock) (12114)
-#   GELYAN_DEV_STATE_DIR     media + Meilisearch data directory    (.gelyan-dev)
+#   GELYAN_DEV_STATE_DIR     media, Meilisearch and catalog-import data directory (.gelyan-dev)
 #                            demo e-mails are also dropped as text files in <state dir>/mail
 #   GELYAN_DEV_LOG_FILE      also append every service log line to this file (unset = no file)
 #   GELYAN_DEV_API_RATE_LIMIT_PER_MIN         override API req/min per IP (unset = 300)
@@ -95,6 +95,7 @@ DEV_MASTER_KEY="00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 DEV_SEARCH_KEY="${GELYAN_DEV_SEARCH_KEY:-gelyan_dev_meilisearch_master_key_32chars}"
 DEV_STATE_DIR="${GELYAN_DEV_STATE_DIR:-.gelyan-dev}"
 MEDIA_DIR="${DEV_STATE_DIR}/media"
+CATALOG_IMPORT_DIR="${DEV_STATE_DIR}/catalog-imports"
 MEILI_DATA_DIR="${DEV_STATE_DIR}/meilisearch"
 KULAMAIL_STATE_FILE="${DEV_STATE_DIR}/kulamail-mock.json"
 MAIL_DROP_DIR="${DEV_STATE_DIR}/mail"
@@ -167,7 +168,7 @@ if $FRESH; then
     psql "${MIG_ROOT}/postgres" -qc "DROP DATABASE ${DB} WITH (FORCE)"
     db_exists=""
   fi
-  rm -rf "$MEILI_DATA_DIR" "$MEDIA_DIR" "$KULAMAIL_STATE_FILE" "$MAIL_DROP_DIR"
+  rm -rf "$MEILI_DATA_DIR" "$MEDIA_DIR" "$CATALOG_IMPORT_DIR" "$KULAMAIL_STATE_FILE" "$MAIL_DROP_DIR"
 fi
 mkdir -p "$MEDIA_DIR"
 
@@ -331,6 +332,7 @@ run_prefixed api 36 env \
   GELYAN_BIND_ADDR="127.0.0.1:${API_PORT}" \
   GELYAN_ADMIN_STATIC_DIR=dist/admin/browser \
   GELYAN_MEDIA_DIR="$MEDIA_DIR" \
+  GELYAN_CATALOG_IMPORT_DIR="$CATALOG_IMPORT_DIR" \
   GELYAN_EXPIRY_SWEEP_SECS="$SWEEP_SECS" \
   GELYAN_LOG_FORMAT=pretty \
   ${RATE_LIMIT_ENV[@]+"${RATE_LIMIT_ENV[@]}"} \

@@ -4,7 +4,7 @@ mod demo_mail_drop;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,6 +114,64 @@ fn init_tracing() {
             .with_env_filter(filter)
             .init();
     }
+}
+
+/// True when the private import folder lies inside (or is) the public media folder. Both are
+/// created then canonicalised, so `./var/media`, `..` segments and symlinks cannot hide it.
+fn import_dir_inside_media(import_dir: &Path, media_dir: &Path) -> Result<bool, GelyanError> {
+    let resolve = |dir: &Path| -> Result<PathBuf, GelyanError> {
+        std::fs::create_dir_all(dir)
+            .and_then(|()| dir.canonicalize())
+            .map_err(|err| GelyanError::Internal {
+                message: format!("cannot prepare a storage folder: {}", err.kind()),
+            })
+    };
+    Ok(resolve(import_dir)?.starts_with(resolve(media_dir)?))
+}
+
+/// P1.4d import limits and private folder from the environment (`.env.example`).
+fn resolve_catalog_import_config<F>(
+    get_env: F,
+) -> Result<(PathBuf, gelyan_core::catalog_import::CatalogImportLimits), GelyanError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let defaults = gelyan_core::catalog_import::CatalogImportLimits::default();
+    let read = |key: &str, default: u64| -> Result<u64, GelyanError> {
+        match get_env(key)
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+        {
+            None => Ok(default),
+            Some(v) => {
+                v.parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| GelyanError::Internal {
+                        message: format!("{key} must be a positive integer"),
+                    })
+            }
+        }
+    };
+    let dir = get_env("GELYAN_CATALOG_IMPORT_DIR")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| PathBuf::from("var/catalog-imports"), PathBuf::from);
+    let mb = 1024 * 1024;
+    let limits = gelyan_core::catalog_import::CatalogImportLimits {
+        max_csv_bytes: read(
+            "GELYAN_CATALOG_IMPORT_MAX_CSV_MB",
+            defaults.max_csv_bytes / mb,
+        )?
+        .saturating_mul(mb),
+        max_csv_rows: read("GELYAN_CATALOG_IMPORT_MAX_CSV_ROWS", defaults.max_csv_rows)?,
+        max_zip_bytes: read(
+            "GELYAN_CATALOG_IMPORT_MAX_ZIP_MB",
+            defaults.max_zip_bytes / mb,
+        )?
+        .saturating_mul(mb),
+    };
+    Ok((dir, limits))
 }
 
 fn parse_bool_env(raw: Option<String>, default: bool) -> bool {
@@ -766,6 +824,21 @@ async fn serve() -> Result<(), GelyanError> {
         .filter(|s| !s.is_empty())
         .map_or_else(|| PathBuf::from("var/media"), PathBuf::from);
     let media_storage = Arc::new(LocalMediaStorage::new(media_dir.clone()));
+    let (import_dir, import_limits) = resolve_catalog_import_config(|k| std::env::var(k).ok())?;
+    if import_dir_inside_media(&import_dir, &media_dir)? {
+        return Err(GelyanError::Internal {
+            message: "GELYAN_CATALOG_IMPORT_DIR must be outside the public GELYAN_MEDIA_DIR"
+                .to_owned(),
+        });
+    }
+    let catalog_import = Arc::new(gelyan_core::catalog_import::runner::CatalogImportRuntime {
+        limits: import_limits,
+        ..gelyan_core::catalog_import::runner::CatalogImportRuntime::new(
+            pool.clone(),
+            gelyan_core::catalog_import::files::ImportFileStore::new(import_dir),
+            media_storage.clone(),
+        )
+    });
 
     if let Some((version, text)) = &terms_document {
         let reference =
@@ -973,7 +1046,8 @@ async fn serve() -> Result<(), GelyanError> {
     .with_privacy_db(privacy_pool.clone())
     .with_worker_heartbeat(worker_heartbeat.clone())
     .with_native_withdrawal(native_withdrawal)
-    .with_kulamail(kulamail_api);
+    .with_kulamail(kulamail_api)
+    .with_catalog_import(catalog_import.clone());
 
     let stripe_webhook_ext = StripeWebhookExtension::new(stripe.clone());
     let extensions: [&dyn ApiModuleExtension; 1] = [&stripe_webhook_ext];
@@ -1052,8 +1126,59 @@ async fn serve() -> Result<(), GelyanError> {
             .with_handler(kulamail::JOB_TYPE_KULAMAIL_SWEEP, kulamail_jobs);
         let recovered = recover_unsealed_documents(&pool).await?;
         tracing::info!(recovered, "recovered unsealed Factur-X documents");
+        // P1.4d: the catalogue import runs on its own queue so a long import never delays
+        // mail, payments or search jobs. Its jobs work in time slices under a lease.
+        let import_worker = AsyncWorker::new(
+            pool.clone(),
+            WorkerConfig {
+                queue: gelyan_core::catalog_import::CATALOG_IMPORT_QUEUE.to_owned(),
+                poll_interval: Duration::from_millis(poll_ms),
+                visibility_timeout: Duration::from_secs(2 * 3600),
+                run_maintenance: false,
+                ..WorkerConfig::default()
+            },
+            &registry,
+        )
+        .with_handler(
+            gelyan_core::catalog_import::JOB_TYPE_CATALOG_IMPORT_ANALYSE_CHECK,
+            Arc::new(
+                gelyan_core::catalog_import::runner::CatalogImportJobHandler {
+                    runtime: catalog_import.clone(),
+                },
+            ),
+        )
+        .with_handler(
+            gelyan_core::catalog_import::JOB_TYPE_CATALOG_IMPORT_APPLY,
+            Arc::new(
+                gelyan_core::catalog_import::runner::CatalogImportJobHandler {
+                    runtime: catalog_import.clone(),
+                },
+            ),
+        );
+        let mut purge_shutdown = shutdown_rx.clone();
+        let purge_runtime = catalog_import.clone();
+        let purge_task = async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        if let Err(err) = gelyan_core::catalog_import::service::purge_expired_import_files(
+                            &purge_runtime.pool,
+                            &purge_runtime.files,
+                        )
+                        .await
+                        {
+                            tracing::warn!(error = %err, "catalog import file purge failed");
+                        }
+                    }
+                    _ = purge_shutdown.wait_for(|v| *v) => break,
+                }
+            }
+            Ok::<(), GelyanError>(())
+        };
+        let import_task = import_worker.run(shutdown_rx.clone());
         let worker_task = worker.run(shutdown_rx);
-        tokio::try_join!(http_srv, worker_task)?;
+        tokio::try_join!(http_srv, worker_task, import_task, purge_task)?;
     } else {
         http_srv.await?;
     }
@@ -1088,6 +1213,18 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
+    /// Review R8: `./var/media/…` and `..` segments cannot slip the import folder into the
+    /// public media folder.
+    #[test]
+    fn import_dir_inside_media_is_detected_after_canonicalisation() {
+        let root = std::env::temp_dir().join(format!("gelyan-r8-{}", std::process::id()));
+        let media = root.join("media");
+        assert!(import_dir_inside_media(&root.join("media/imp"), &root.join("./media")).unwrap());
+        assert!(import_dir_inside_media(&root.join("other/../media/imp"), &media).unwrap());
+        assert!(!import_dir_inside_media(&root.join("imports"), &media).unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn storefront_origins_are_validated_and_normalised() {
         assert_eq!(

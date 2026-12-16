@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ct.name FROM product_categories pc\n           JOIN category_translations ct ON ct.category_id = pc.category_id AND ct.store_id = $2\n           WHERE pc.product_id = $1 ORDER BY ct.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "category_translations",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0760913517f8fb12bffb15f94f6ffaa780ff55fd170719ab147bd30db17f8c57"
+}

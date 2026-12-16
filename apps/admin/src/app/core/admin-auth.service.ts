@@ -49,6 +49,12 @@ export class AdminAuthService {
     return role === 'super_admin' || role === 'admin';
   });
 
+  /** « Catalogue — import » permission (`CATALOG_IMPORT_ROLES`): `super_admin` and `admin`. */
+  readonly canImportCatalog = computed(() => {
+    const role = this._admin()?.role_code;
+    return role === 'super_admin' || role === 'admin';
+  });
+
   /**
    * Verify whether the browser already holds a valid `HttpOnly` Admin session cookie.
    * Deduplicates concurrent route-guard invocations.

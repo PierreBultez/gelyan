@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE catalog_imports\n            SET status = $3,\n                finished_at = CASE WHEN $4 THEN now() ELSE finished_at END\n            WHERE id = $1 AND status = $2\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "45253ae3f507184ef119471b80e5c76c0d0471d2cdec9febfc3c9d8a2e106043"
+}

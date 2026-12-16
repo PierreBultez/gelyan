@@ -5,6 +5,7 @@
 
 pub mod admin;
 pub mod admin_catalog;
+pub mod admin_catalog_import;
 pub mod admin_customers;
 pub mod admin_invoicing;
 pub mod admin_kulamail;
@@ -101,6 +102,8 @@ pub struct AppState {
     pub pickup_cart_limiter: Arc<KeyRateLimiter<Uuid>>,
     /// Carrier connection tests per administrator (10 / 10 minutes).
     pub pickup_test_limiter: Arc<KeyRateLimiter<Uuid>>,
+    /// P1.4d product CSV import (private file store, limits); `None` = routes answer 503.
+    pub catalog_import: Option<Arc<gelyan_core::catalog_import::runner::CatalogImportRuntime>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -221,7 +224,18 @@ impl AppState {
             pickup_ip_limiter: Arc::new(IpRateLimiter::new(60, Duration::from_secs(3600))),
             pickup_cart_limiter: Arc::new(KeyRateLimiter::new(30, Duration::from_secs(3600))),
             pickup_test_limiter: Arc::new(KeyRateLimiter::new(10, Duration::from_secs(600))),
+            catalog_import: None,
         }
+    }
+
+    /// Enable the P1.4d product CSV import routes.
+    #[must_use]
+    pub fn with_catalog_import(
+        mut self,
+        runtime: Arc<gelyan_core::catalog_import::runner::CatalogImportRuntime>,
+    ) -> Self {
+        self.catalog_import = Some(runtime);
+        self
     }
 
     /// Override the pick-up search cache (e.g. deterministic clock in tests).
@@ -1058,6 +1072,47 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/products/{id}/attachable-candidates",
             get(admin_catalog::get_attachable_variant_candidates),
+        )
+        // Sprint P1.4d — Product CSV import
+        .route(
+            "/catalog-imports",
+            // The body limit is raised for the upload only (CSV + ZIP + multipart framing).
+            get(admin_catalog_import::list_catalog_imports).merge(
+                post(admin_catalog_import::post_catalog_import).layer(DefaultBodyLimit::max(
+                    state
+                        .catalog_import
+                        .as_deref()
+                        .map_or(64 * 1024, admin_catalog_import::upload_body_limit),
+                )),
+            ),
+        )
+        .route(
+            "/catalog-imports/{id}",
+            get(admin_catalog_import::get_catalog_import),
+        )
+        .route(
+            "/catalog-imports/{id}/mappings",
+            put(admin_catalog_import::put_catalog_import_mappings),
+        )
+        .route(
+            "/catalog-imports/{id}/apply",
+            post(admin_catalog_import::post_apply_catalog_import),
+        )
+        .route(
+            "/catalog-imports/{id}/resume",
+            post(admin_catalog_import::post_resume_catalog_import),
+        )
+        .route(
+            "/catalog-imports/{id}/cancel",
+            post(admin_catalog_import::post_cancel_catalog_import),
+        )
+        .route(
+            "/catalog-imports/{id}/report",
+            get(admin_catalog_import::get_catalog_import_report),
+        )
+        .route(
+            "/catalog-imports/{id}/report.csv",
+            get(admin_catalog_import::get_catalog_import_report_csv),
         )
         .route_layer(middleware::from_fn(security::require_admin_csrf_header))
         .route_layer(middleware::from_fn(security::disable_admin_cache))

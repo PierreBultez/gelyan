@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE catalog_imports\n            SET lease_owner = $2, lease_expires_at = now() + $3::bigint * interval '1 second'\n            WHERE id = $1 AND status = 'importing'\n              AND (lease_owner IS NULL OR lease_expires_at < now())\n            RETURNING id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "catalog_imports",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3f47b8d5c7da23dbe8a9a301ebdbf3e8aae851818ccfca26ed7e7486a3490297"
+}

@@ -471,12 +471,23 @@ pub async fn set_product_variant_axes(
     product_id: Uuid,
     axes: &[VariantAxisInput],
 ) -> Result<Vec<AdminVariantAxisView>, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let out = set_product_variant_axes_tx(&mut tx, product_id, axes).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(out)
+}
+
+/// [`set_product_variant_axes`] inside the caller's transaction (P1.4d import batches).
+pub(crate) async fn set_product_variant_axes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    axes: &[VariantAxisInput],
+) -> Result<Vec<AdminVariantAxisView>, GelyanError> {
     validate_axes_count_and_duplicates(axes)?;
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
-    let parent = lock_configurable_parent_tx(&mut tx, product_id).await?;
+    let parent = lock_configurable_parent_tx(tx, product_id).await?;
 
-    let resolved_axes = validate_axes_for_set_tx(&mut tx, parent.attribute_set_id, axes).await?;
+    let resolved_axes = validate_axes_for_set_tx(tx, parent.attribute_set_id, axes).await?;
 
     // Validate & recompute `variant_combination_key` on all existing children.
     let children = sqlx::query!(
@@ -489,7 +500,7 @@ pub async fn set_product_variant_axes(
         "#,
         product_id,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -539,7 +550,7 @@ pub async fn set_product_variant_axes(
         "DELETE FROM product_variant_axes WHERE product_id = $1",
         product_id,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -553,7 +564,7 @@ pub async fn set_product_variant_axes(
             ax.attribute_id,
             ax.position,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_err)?;
     }
@@ -564,7 +575,7 @@ pub async fn set_product_variant_axes(
             "UPDATE products SET variant_combination_key = '__rekey_' || id::text WHERE parent_id = $1",
             product_id,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_err)?;
 
@@ -574,15 +585,14 @@ pub async fn set_product_variant_axes(
                 child_id,
                 key,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db_err)?;
         }
     }
 
-    enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
-    let out = load_product_variant_axes_tx(&mut tx, product_id).await?;
-    tx.commit().await.map_err(db_err)?;
+    enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+    let out = load_product_variant_axes_tx(tx, product_id).await?;
     Ok(out)
 }
 
@@ -1320,6 +1330,18 @@ pub async fn attach_product_variants(
     parent_id: Uuid,
     product_ids: &[Uuid],
 ) -> Result<Vec<AdminProductVariantSummaryView>, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let out = attach_product_variants_tx(&mut tx, parent_id, product_ids).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(out)
+}
+
+/// [`attach_product_variants`] inside the caller's transaction (P1.4d import batches).
+pub(crate) async fn attach_product_variants_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    parent_id: Uuid,
+    product_ids: &[Uuid],
+) -> Result<Vec<AdminProductVariantSummaryView>, GelyanError> {
     if product_ids.is_empty() {
         return Err(GelyanError::Validation {
             code: "validation_failed".to_owned(),
@@ -1331,8 +1353,7 @@ pub async fn attach_product_variants(
         });
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
-    let parent = lock_configurable_parent_tx(&mut tx, parent_id).await?;
+    let parent = lock_configurable_parent_tx(tx, parent_id).await?;
 
     let axes_rows = sqlx::query!(
         r#"
@@ -1344,7 +1365,7 @@ pub async fn attach_product_variants(
         "#,
         parent_id,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -1362,7 +1383,7 @@ pub async fn attach_product_variants(
         "SELECT attribute_id, code FROM attribute_options WHERE attribute_id = ANY($1) ORDER BY attribute_id, id FOR KEY SHARE",
         &axis_ids,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -1382,7 +1403,7 @@ pub async fn attach_product_variants(
         "#,
         parent_id,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?
     .into_iter()
@@ -1417,7 +1438,7 @@ pub async fn attach_product_variants(
             "#,
             candidate_id,
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?
         .ok_or_else(|| GelyanError::NotFound {
@@ -1504,15 +1525,14 @@ pub async fn attach_product_variants(
             parent_id,
             combo_key,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|err| map_variant_insert_err(err, ""))?;
     }
 
-    enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, parent_id).await?;
-    let axes = load_product_variant_axes_tx(&mut tx, parent_id).await?;
-    let variants = load_product_variants_tx(&mut tx, parent_id, &axes).await?;
-    tx.commit().await.map_err(db_err)?;
+    enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, parent_id).await?;
+    let axes = load_product_variant_axes_tx(tx, parent_id).await?;
+    let variants = load_product_variants_tx(tx, parent_id, &axes).await?;
     Ok(variants)
 }
 

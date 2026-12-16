@@ -240,6 +240,17 @@ pub async fn create_category(
     pool: &PgPool,
     input: &CreateCategoryInput,
 ) -> Result<CategoryDetailView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let out = create_category_tx(&mut tx, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(out)
+}
+
+/// [`create_category`] inside the caller's transaction (P1.4d import batches).
+pub(crate) async fn create_category_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    input: &CreateCategoryInput,
+) -> Result<CategoryDetailView, GelyanError> {
     let name = input.name.trim();
     let slug = input.slug.trim();
     let mut fields = BTreeMap::new();
@@ -260,13 +271,11 @@ pub async fn create_category(
         });
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
-
     let store_root: Option<Uuid> = sqlx::query_scalar!(
         "SELECT root_category_id FROM stores WHERE id = $1",
         input.store_id,
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -286,7 +295,7 @@ pub async fn create_category(
                 "#,
                 parent_id,
             )
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(db_err)?;
             max_pos.map_or(0, |m| m.saturating_add(1))
@@ -305,7 +314,7 @@ pub async fn create_category(
         input.is_active,
         input.include_in_menu,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(map_category_db_err)?;
 
@@ -324,15 +333,12 @@ pub async fn create_category(
         input.meta_title.as_deref().map(str::trim),
         input.meta_description.as_deref().map(str::trim),
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|err| map_category_slug_conflict(err, slug))?;
 
-    let _ = sync_subtree_route_aliases_tx(&mut tx, inserted.id).await?;
-    let canonical_path =
-        get_canonical_category_path_tx(&mut tx, input.store_id, inserted.id).await?;
-
-    tx.commit().await.map_err(db_err)?;
+    let _ = sync_subtree_route_aliases_tx(tx, inserted.id).await?;
+    let canonical_path = get_canonical_category_path_tx(tx, input.store_id, inserted.id).await?;
 
     Ok(CategoryDetailView {
         id: inserted.id,
@@ -366,6 +372,19 @@ pub async fn update_category(
     category_id: Uuid,
     input: &UpdateCategoryInput,
 ) -> Result<CategoryDetailView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let view = update_category_tx(&mut tx, category_id, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(view)
+}
+
+/// [`update_category`] inside the caller's transaction (P1.4d import: the name of a created
+/// category in the other stores of the channel).
+pub(crate) async fn update_category_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    category_id: Uuid,
+    input: &UpdateCategoryInput,
+) -> Result<CategoryDetailView, GelyanError> {
     let mut fields = BTreeMap::new();
     if let Some(ref n) = input.name
         && n.trim().is_empty()
@@ -388,8 +407,6 @@ pub async fn update_category(
         });
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
-
     let cat = sqlx::query!(
         r#"
         SELECT id, parent_id, path::text AS "ltree_path!", position, is_active, include_in_menu, created_at, updated_at
@@ -399,7 +416,7 @@ pub async fn update_category(
         "#,
         category_id,
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -425,7 +442,7 @@ pub async fn update_category(
         new_is_active,
         new_include_in_menu,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -438,7 +455,7 @@ pub async fn update_category(
         category_id,
         input.store_id,
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?;
 
@@ -517,23 +534,21 @@ pub async fn update_category(
         new_meta_title,
         new_meta_desc,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(|err| map_category_slug_conflict(err, &new_slug))?;
 
     let redirects_generated = if new_slug != old_slug {
-        sync_subtree_route_aliases_tx(&mut tx, category_id).await?
+        sync_subtree_route_aliases_tx(tx, category_id).await?
     } else {
         0
     };
 
     if new_name != old_name || new_slug != old_slug || new_is_active != cat.is_active {
-        enqueue_search_reindex_for_category_subtree_tx(&mut tx, category_id).await?;
+        enqueue_search_reindex_for_category_subtree_tx(tx, category_id).await?;
     }
 
-    let canonical_path =
-        get_canonical_category_path_tx(&mut tx, input.store_id, category_id).await?;
-    tx.commit().await.map_err(db_err)?;
+    let canonical_path = get_canonical_category_path_tx(tx, input.store_id, category_id).await?;
 
     Ok(CategoryDetailView {
         id: cat.id,

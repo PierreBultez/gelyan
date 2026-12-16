@@ -98,6 +98,10 @@ pub struct WorkerConfig {
     pub housekeeping_retention: StdDuration,
     /// P1.3c restricted archive and due-record disposal.
     pub privacy_disposal: crate::privacy::disposal::DisposalConfig,
+    /// Run the periodic maintenance loop (expiry sweep, housekeeping, privacy disposal). Only
+    /// the main worker does; a worker dedicated to another queue (P1.4d `catalog_import`)
+    /// runs its jobs only.
+    pub run_maintenance: bool,
 }
 
 impl Default for WorkerConfig {
@@ -113,6 +117,7 @@ impl Default for WorkerConfig {
             visibility_timeout: StdDuration::from_secs(300),
             housekeeping_retention: StdDuration::from_secs(7 * 86_400),
             privacy_disposal: crate::privacy::disposal::DisposalConfig::default(),
+            run_maintenance: true,
         }
     }
 }
@@ -156,6 +161,32 @@ pub async fn enqueue_async_job(
     .map_err(db_err)?;
 
     Ok(id)
+}
+
+/// [`enqueue_async_job`] on the caller's connection, so the job becomes visible only when the
+/// caller's transaction commits (P1.4d import status change + job in one transaction).
+pub async fn enqueue_async_job_on(
+    conn: &mut sqlx::PgConnection,
+    queue: &str,
+    job_type: &str,
+    payload: &serde_json::Value,
+    max_attempts: i32,
+) -> Result<Uuid, GelyanError> {
+    let clamped_max = max_attempts.max(1);
+    sqlx::query_scalar!(
+        r#"
+        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+        VALUES ($1, $2, $3, $4)
+        RETURNING id
+        "#,
+        queue,
+        job_type,
+        payload,
+        clamped_max,
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)
 }
 
 /// Atomically claim the next ready job on `queue` using PostgreSQL `FOR UPDATE SKIP LOCKED`.
@@ -845,10 +876,14 @@ impl AsyncWorker {
             "PostgreSQL SKIP LOCKED async worker started"
         );
 
-        tokio::join!(
-            self.run_job_loop(shutdown_rx.clone()),
-            self.run_maintenance_loop(shutdown_rx)
-        );
+        if self.config.run_maintenance {
+            tokio::join!(
+                self.run_job_loop(shutdown_rx.clone()),
+                self.run_maintenance_loop(shutdown_rx)
+            );
+        } else {
+            self.run_job_loop(shutdown_rx).await;
+        }
         Ok(())
     }
 

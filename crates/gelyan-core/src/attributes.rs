@@ -969,11 +969,23 @@ pub async fn create_attribute_option(
     attribute_id: Uuid,
     input: &CreateAttributeOptionInput,
 ) -> Result<AttributeOptionView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let out = create_attribute_option_tx(&mut tx, attribute_id, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(out)
+}
+
+/// [`create_attribute_option`] inside the caller's transaction (P1.4d import batches).
+pub(crate) async fn create_attribute_option_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    attribute_id: Uuid,
+    input: &CreateAttributeOptionInput,
+) -> Result<AttributeOptionView, GelyanError> {
     let attr = sqlx::query!(
         "SELECT data_type FROM attribute_definitions WHERE id = $1",
         attribute_id,
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -1057,7 +1069,7 @@ pub async fn create_attribute_option(
         swatch_value,
         input.sort_order,
     )
-    .fetch_one(pool)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|err| {
         map_unique_err(

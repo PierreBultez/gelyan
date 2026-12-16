@@ -101,6 +101,9 @@ import type {
   CancelOrderRequestDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
+  CatalogImportDto,
+  CatalogImportListDto,
+  CatalogImportReportPageDto,
   ChangeCustomerPasswordParams,
   ConfirmBankTransferRequestDto,
   ConfirmCustomerEmailChangeParams,
@@ -127,6 +130,7 @@ import type {
   GenerateAdminCouponsRequestDto,
   GenerateVariantsRequestDto,
   GenerateVariantsResponseDto,
+  GetAdminCatalogImportReportParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
@@ -150,6 +154,7 @@ import type {
   KulamailWebhookRequest,
   KulamailWebhookSecretRequest,
   ListAdminAttachableVariantCandidatesParams,
+  ListAdminCatalogImportsParams,
   ListAdminCreditMemosParams,
   ListAdminCustomersParams,
   ListAdminInvoicesParams,
@@ -245,8 +250,10 @@ import type {
   UpdateAdminTaxRuleRequestDto,
   UpdateCartDestinationRequestDto,
   UpdateCartItemRequestDto,
+  UpdateCatalogImportMappingsDto,
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
+  UploadCatalogImportFormDto,
   UploadSwatchImageFormDto,
   UpsertAdminSalesRuleRequestDto,
   VerifyCustomerEmailParams,
@@ -1057,6 +1064,344 @@ issuing an `HttpOnly; SameSite=Lax` PostgreSQL-backed session cookie.
 
     return this.http.get<TData>(
       `/api/admin/v1/auth/me`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary List imports, newest first.
+ */
+ listAdminCatalogImports<TData = CatalogImportListDto>(params?: ListAdminCatalogImportsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminCatalogImports<TData = CatalogImportListDto>(params?: ListAdminCatalogImportsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminCatalogImports<TData = CatalogImportListDto>(params?: ListAdminCatalogImportsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminCatalogImports<TData = CatalogImportListDto>(
+    params?: ListAdminCatalogImportsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Upload a product export and, optionally, a ZIP of the image folder; the analysis starts.
+ */
+ createAdminCatalogImport<TData = CatalogImportDto>(uploadCatalogImportFormDto: UploadCatalogImportFormDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminCatalogImport<TData = CatalogImportDto>(uploadCatalogImportFormDto: UploadCatalogImportFormDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminCatalogImport<TData = CatalogImportDto>(uploadCatalogImportFormDto: UploadCatalogImportFormDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminCatalogImport<TData = CatalogImportDto>(
+    uploadCatalogImportFormDto: UploadCatalogImportFormDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {const formData = new FormData();
+formData.append(`csv`, uploadCatalogImportFormDto.csv);
+if(uploadCatalogImportFormDto.images !== undefined && uploadCatalogImportFormDto.images !== null) {
+ formData.append(`images`, uploadCatalogImportFormDto.images);
+ }
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary One import (polled by the Admin while a job runs).
+ */
+ getAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminCatalogImport<TData = CatalogImportDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Start writing the checked import into the catalogue.
+ */
+ applyAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ applyAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ applyAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  applyAdminCatalogImport<TData = CatalogImportDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/apply`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/apply`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/apply`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Cancel an open import (batches already committed stay).
+ */
+ cancelAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ cancelAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ cancelAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  cancelAdminCatalogImport<TData = CatalogImportDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/cancel`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/cancel`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/cancel`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Save the mappings and options and run the check (step 2 → 3).
+ */
+ updateAdminCatalogImportMappings<TData = CatalogImportDto>(id: string,
+    updateCatalogImportMappingsDto: UpdateCatalogImportMappingsDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateAdminCatalogImportMappings<TData = CatalogImportDto>(id: string,
+    updateCatalogImportMappingsDto: UpdateCatalogImportMappingsDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateAdminCatalogImportMappings<TData = CatalogImportDto>(id: string,
+    updateCatalogImportMappingsDto: UpdateCatalogImportMappingsDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateAdminCatalogImportMappings<TData = CatalogImportDto>(
+    id: string,
+    updateCatalogImportMappingsDto: UpdateCatalogImportMappingsDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/catalog-imports/${id}/mappings`,
+      updateCatalogImportMappingsDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/catalog-imports/${id}/mappings`,
+      updateCatalogImportMappingsDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/catalog-imports/${id}/mappings`,
+      updateCatalogImportMappingsDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary A page of the report, filtered by severity (grouped entries first).
+ */
+ getAdminCatalogImportReport<TData = CatalogImportReportPageDto>(id: string,
+    params?: GetAdminCatalogImportReportParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminCatalogImportReport<TData = CatalogImportReportPageDto>(id: string,
+    params?: GetAdminCatalogImportReportParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminCatalogImportReport<TData = CatalogImportReportPageDto>(id: string,
+    params?: GetAdminCatalogImportReportParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminCatalogImportReport<TData = CatalogImportReportPageDto>(
+    id: string,
+    params?: GetAdminCatalogImportReportParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports/${id}/report`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports/${id}/report`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/catalog-imports/${id}/report`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Download the report as CSV (UTF-8 BOM, `;`, formulas escaped).
+ */
+ downloadAdminCatalogImportReport(id: string, options?: HttpClientBodyOptions): Observable<string>;
+ downloadAdminCatalogImportReport(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<string>>;
+ downloadAdminCatalogImportReport(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<string>>;
+  downloadAdminCatalogImportReport(
+    id: string, options?: HttpClientObserveOptions): Observable<string | HttpEvent<string> | AngularHttpResponse<string>> {
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/admin/v1/catalog-imports/${id}/report.csv`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<string>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/admin/v1/catalog-imports/${id}/report.csv`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<string>>;
+    }
+
+    return this.http.get(
+      `/api/admin/v1/catalog-imports/${id}/report.csv`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<string>;
+  }
+
+/**
+ * @summary Resume an interrupted import from its last committed batch.
+ */
+ resumeAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ resumeAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ resumeAdminCatalogImport<TData = CatalogImportDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  resumeAdminCatalogImport<TData = CatalogImportDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/resume`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/resume`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/catalog-imports/${id}/resume`,
+      undefined,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -8199,6 +8544,15 @@ export type UpdateAdminAttributeOptionClientResult = NonNullable<AdminAttributeO
 export type LoginAdminClientResult = NonNullable<AdminAuthResponseDto>
 export type LogoutAdminClientResult = NonNullable<void>
 export type GetAdminMeClientResult = NonNullable<AdminAuthResponseDto>
+export type ListAdminCatalogImportsClientResult = NonNullable<CatalogImportListDto>
+export type CreateAdminCatalogImportClientResult = NonNullable<CatalogImportDto>
+export type GetAdminCatalogImportClientResult = NonNullable<CatalogImportDto>
+export type ApplyAdminCatalogImportClientResult = NonNullable<CatalogImportDto>
+export type CancelAdminCatalogImportClientResult = NonNullable<CatalogImportDto>
+export type UpdateAdminCatalogImportMappingsClientResult = NonNullable<CatalogImportDto>
+export type GetAdminCatalogImportReportClientResult = NonNullable<CatalogImportReportPageDto>
+export type DownloadAdminCatalogImportReportClientResult = NonNullable<string>
+export type ResumeAdminCatalogImportClientResult = NonNullable<CatalogImportDto>
 export type CreateAdminCategoryClientResult = NonNullable<AdminCategoryDetailDto>
 export type GetAdminCategoryTreeClientResult = NonNullable<AdminCategoryTreeResponseDto>
 export type DeleteAdminCategoryClientResult = NonNullable<void>

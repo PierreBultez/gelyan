@@ -10,6 +10,10 @@ export function adminProblemCode(error: unknown): string | null {
 
 const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   ...KULAMAIL_CODE_LABELS,
+  import_already_running: 'Un autre import est déjà ouvert. Terminez-le ou annulez-le avant d’en commencer un nouveau.',
+  import_state_conflict: 'L’import a changé d’étape entre-temps. La page a été actualisée.',
+  file_too_large: 'Un fichier dépasse la taille autorisée. Retirez le dossier « cache » du ZIP ou découpez l’export.',
+  mapping_missing: 'Choisissez une correspondance pour chaque valeur du fichier.',
   already_sent: 'Cet e-mail a déjà été remis : aucune relance possible.',
   not_retryable: 'Relance impossible : l’envoi n’est plus dans un état relançable.',
   delivery_changed: 'L’état du message a changé. Relisez-le ci-dessus avant de décider.',

@@ -35,6 +35,8 @@ interface ShellNavEntry {
   readonly mailQueueOnly?: boolean;
   /** Entry shown only to roles allowed to manage marketing cart price rules. */
   readonly marketingRulesOnly?: boolean;
+  /** Shown only with the « Catalogue — import » permission. */
+  readonly catalogImportOnly?: boolean;
 }
 
 interface ShellNavGroup {
@@ -72,6 +74,13 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
       { id: 'products', label: 'Produits', path: '/products', icon: 'products' },
       { id: 'categories', label: 'Catégories', path: '/categories', icon: 'categories' },
       { id: 'attributes', label: 'Attributs', path: '/attributes', icon: 'attributes' },
+      {
+        id: 'catalog-import',
+        label: 'Import CSV',
+        path: '/catalog/import',
+        icon: 'upload',
+        catalogImportOnly: true,
+      },
     ],
   },
   {
@@ -127,6 +136,7 @@ export function buildShellNav(
   access: {
     readonly canManageMailQueue: boolean;
     readonly canManageMarketingRules?: boolean;
+    readonly canImportCatalog?: boolean;
   } = { canManageMailQueue: true, canManageMarketingRules: true },
 ): readonly ShellNavGroup[] {
   const canManageMarketing = access.canManageMarketingRules ?? true;
@@ -143,7 +153,8 @@ export function buildShellNav(
     const own = group.entries.filter(
       (entry) =>
         (!entry.mailQueueOnly || access.canManageMailQueue) &&
-        (!entry.marketingRulesOnly || canManageMarketing),
+        (!entry.marketingRulesOnly || canManageMarketing) &&
+        (!entry.catalogImportOnly || (access.canImportCatalog ?? access.canManageMailQueue)),
     );
     return { ...group, entries: [...own, ...extra] };
   }).filter((group) => group.entries.length > 0);
@@ -321,6 +332,7 @@ export class AdminShellComponent {
     buildShellNav(flattenAdminExtensions(this.navExtensions), {
       canManageMailQueue: this.auth.canManageMailQueue(),
       canManageMarketingRules: this.auth.canManageMarketingRules(),
+      canImportCatalog: this.auth.canImportCatalog(),
     }),
   );
   protected readonly stores = computed(() => this.scope.allStores().filter((s) => s.is_active));
