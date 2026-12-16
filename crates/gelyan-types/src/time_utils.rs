@@ -265,4 +265,50 @@ mod tests {
         assert!(parse_local_date_midnight_utc("2027-13-01", "Europe/Paris").is_err());
         assert!(parse_local_date_midnight_utc("2027-01-01", "Invalid/Zone").is_err());
     }
+
+    #[test]
+    fn parse_and_format_local_datetime_handles_paris_dst_transitions() {
+        // Winter CET (UTC+1): 2026-01-15 10:30 Europe/Paris == 09:30 UTC.
+        let winter = parse_local_datetime_utc("2026-01-15T10:30", "Europe/Paris").unwrap();
+        assert_eq!(winter, datetime!(2026-01-15 09:30:00 UTC));
+        assert_eq!(
+            format_local_datetime_in_timezone(winter, "Europe/Paris").unwrap(),
+            "2026-01-15T10:30"
+        );
+
+        // Summer CEST (UTC+2): 2026-07-15 10:30 Europe/Paris == 08:30 UTC.
+        let summer = parse_local_datetime_utc("2026-07-15 10:30:00", "Europe/Paris").unwrap();
+        assert_eq!(summer, datetime!(2026-07-15 08:30:00 UTC));
+        assert_eq!(
+            format_local_datetime_in_timezone(summer, "Europe/Paris").unwrap(),
+            "2026-07-15T10:30"
+        );
+
+        // Spring-forward nonexistent gap (2026-03-29 02:30 Europe/Paris -> 03:30 CEST == 01:30 UTC).
+        let spring_gap = parse_local_datetime_utc("2026-03-29T02:30", "Europe/Paris").unwrap();
+        assert_eq!(spring_gap, datetime!(2026-03-29 01:30:00 UTC));
+        assert_eq!(
+            format_local_datetime_in_timezone(spring_gap, "Europe/Paris").unwrap(),
+            "2026-03-29T03:30"
+        );
+
+        // Fall-back ambiguous fold (2026-10-25 02:30 Europe/Paris -> compatible picks first occurrence 02:30 CEST == 00:30 UTC).
+        let fall_fold = parse_local_datetime_utc("2026-10-25T02:30", "Europe/Paris").unwrap();
+        assert_eq!(fall_fold, datetime!(2026-10-25 00:30:00 UTC));
+        assert_eq!(
+            format_local_datetime_in_timezone(fall_fold, "Europe/Paris").unwrap(),
+            "2026-10-25T02:30"
+        );
+
+        // Explicit RFC 3339 offset passes through converted to UTC.
+        let rfc3339 =
+            parse_local_datetime_utc("2026-07-15T10:30:00+02:00", "Europe/Paris").unwrap();
+        assert_eq!(rfc3339, datetime!(2026-07-15 08:30:00 UTC));
+
+        // Reject empty / invalid formats & unknown timezone.
+        assert!(parse_local_datetime_utc("   ", "Europe/Paris").is_err());
+        assert!(parse_local_datetime_utc("not-a-date", "Europe/Paris").is_err());
+        assert!(parse_local_datetime_utc("2026-01-15T10:30", "Invalid/Zone").is_err());
+        assert!(format_local_datetime_in_timezone(winter, "Invalid/Zone").is_err());
+    }
 }

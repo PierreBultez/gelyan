@@ -318,18 +318,15 @@ fn check_rule_conditions(
 ) -> Result<Vec<usize>, CouponNotApplicableReason> {
     let cond = &rule.conditions;
 
-    // 1. Destination country (`§2`: pending_destination until address/country is known).
-    if !cond.destination_countries.is_empty() {
-        if !input.has_explicit_destination {
-            return Err(CouponNotApplicableReason::PendingDestination);
-        }
-        if !cond
+    // 1. Explicit destination mismatch fails immediately once a country is known.
+    if !cond.destination_countries.is_empty()
+        && input.has_explicit_destination
+        && !cond
             .destination_countries
             .iter()
             .any(|c| c.eq_ignore_ascii_case(&input.destination_country))
-        {
-            return Err(CouponNotApplicableReason::Destination);
-        }
+    {
+        return Err(CouponNotApplicableReason::Destination);
     }
 
     // 2. Eligible lines filter (categories incl. subcategories, SKU, attribute options, exclude_on_sale).
@@ -345,11 +342,11 @@ fn check_rule_conditions(
         return Err(CouponNotApplicableReason::NoEligibleItems);
     }
 
-    // 3. Minimum quantity of eligible items.
+    // 3. Minimum quantity of eligible items (compare exact decimal so e.g. 2.5 never rounds up to 3).
     if let Some(min_qty) = cond.min_qty {
         let current_qty_dec: Decimal = eligible.iter().map(|&idx| input.lines[idx].qty).sum();
-        let current_qty = i64::try_from(round_currency(current_qty_dec, 0)).unwrap_or(i64::MAX);
-        if current_qty < min_qty {
+        if current_qty_dec < Decimal::from(min_qty) {
+            let current_qty = i64::try_from(current_qty_dec.trunc()).unwrap_or(i64::MAX);
             return Err(CouponNotApplicableReason::MinimumQuantity {
                 min_qty,
                 current_qty,
@@ -375,6 +372,11 @@ fn check_rule_conditions(
                 missing_amount_display: missing_display,
             });
         }
+    }
+
+    // 5. All cart-side conditions hold; wait for destination country if restricted (`§2`).
+    if !cond.destination_countries.is_empty() && !input.has_explicit_destination {
+        return Err(CouponNotApplicableReason::PendingDestination);
     }
 
     Ok(eligible)
@@ -980,6 +982,102 @@ mod tests {
         assert_eq!(
             out_de.coupon_status.as_ref().and_then(|s| s.reason.clone()),
             Some(CouponNotApplicableReason::Destination)
+        );
+    }
+
+    #[test]
+    fn fractional_qty_does_not_round_up_to_meet_min_qty() {
+        let mut r = mk_rule(
+            10,
+            RuleAction::Percent {
+                value: dec!(10),
+                applies_to_shipping: false,
+            },
+        );
+        r.conditions.min_qty = Some(3);
+        r.coupon_code = Some("MIN3".to_owned());
+
+        let out = evaluate_cart_promotions(&PromotionCalcInput {
+            currency: CurrencyCode::EUR,
+            minor_units: 2,
+            locale: "fr-FR".to_owned(),
+            requires_shipping: false,
+            has_explicit_destination: true,
+            destination_country: "FR".to_owned(),
+            selected_shipping: None,
+            raw_shipping_amount: Decimal::ZERO,
+            lines: vec![mk_line(dec!(20.00), dec!(2.5), None)],
+            rules: vec![r.clone()],
+            cart_coupon_rule_id: Some(r.rule_id),
+            cart_coupon_code: Some("MIN3".to_owned()),
+        })
+        .unwrap();
+        assert_eq!(
+            out.coupon_status.as_ref().and_then(|s| s.reason.clone()),
+            Some(CouponNotApplicableReason::MinimumQuantity {
+                min_qty: 3,
+                current_qty: 2,
+            })
+        );
+        assert!(out.applied_rules.is_empty());
+    }
+
+    #[test]
+    fn threshold_reason_precedes_pending_destination_until_cart_qualifies() {
+        let mut r = mk_rule(
+            10,
+            RuleAction::FreeShipping {
+                methods: Vec::new(),
+            },
+        );
+        r.conditions.destination_countries = vec!["FR".to_owned()];
+        r.conditions.min_subtotal = Some(dec!(60.00));
+        r.coupon_code = Some("FRANCO60".to_owned());
+
+        // Cart at 30 € with unknown destination -> shopper must see missing 30,00 € first.
+        let below = evaluate_cart_promotions(&PromotionCalcInput {
+            currency: CurrencyCode::EUR,
+            minor_units: 2,
+            locale: "fr-FR".to_owned(),
+            requires_shipping: true,
+            has_explicit_destination: false,
+            destination_country: "FR".to_owned(),
+            selected_shipping: None,
+            raw_shipping_amount: Decimal::ZERO,
+            lines: vec![mk_line(dec!(30.00), dec!(1), None)],
+            rules: vec![r.clone()],
+            cart_coupon_rule_id: Some(r.rule_id),
+            cart_coupon_code: Some("FRANCO60".to_owned()),
+        })
+        .unwrap();
+        assert!(matches!(
+            below.coupon_status.as_ref().and_then(|s| s.reason.as_ref()),
+            Some(CouponNotApplicableReason::MinimumSubtotal { missing_amount, .. })
+                if missing_amount.amount == dec!(30.00)
+        ));
+
+        // Once cart reaches 60 € with unknown destination -> pending_destination.
+        let reached = evaluate_cart_promotions(&PromotionCalcInput {
+            currency: CurrencyCode::EUR,
+            minor_units: 2,
+            locale: "fr-FR".to_owned(),
+            requires_shipping: true,
+            has_explicit_destination: false,
+            destination_country: "FR".to_owned(),
+            selected_shipping: None,
+            raw_shipping_amount: Decimal::ZERO,
+            lines: vec![mk_line(dec!(60.00), dec!(1), None)],
+            rules: vec![r.clone()],
+            cart_coupon_rule_id: Some(r.rule_id),
+            cart_coupon_code: Some("FRANCO60".to_owned()),
+        })
+        .unwrap();
+        assert_eq!(
+            reached
+                .coupon_status
+                .as_ref()
+                .and_then(|s| s.reason.clone()),
+            Some(CouponNotApplicableReason::PendingDestination)
         );
     }
 

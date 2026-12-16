@@ -253,7 +253,11 @@ impl Layout<'_> {
             self.amount(&mut rows, &entry.label, doc.money_display(amount), false);
         }
         if !doc.applied_rules.is_empty() {
-            rows.push(self.heading("Remises commerciales appliquées"));
+            rows.push(self.heading(if doc.channel_tax_included {
+                "Remises commerciales appliquées (commande TTC)"
+            } else {
+                "Remises commerciales appliquées (commande HT)"
+            }));
             for rule in &doc.applied_rules {
                 let title = match &rule.coupon_code {
                     Some(code) => format!("{} (code {})", rule.label, code),

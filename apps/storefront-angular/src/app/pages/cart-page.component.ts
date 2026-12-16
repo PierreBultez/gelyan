@@ -2,7 +2,7 @@ import { Component, ElementRef, OnInit, computed, inject, signal, viewChild, vie
 import { RouterLink } from '@angular/router';
 import type { CartCouponStatusDto, CartItemDto } from '@gelyan/sdk-angular';
 
-import { CartStateService, exemptionMention, taxRatesLabel } from '../core/cart-state.service';
+import { CartStateService, couponNotApplicableMessage, exemptionMention, taxRatesLabel } from '../core/cart-state.service';
 import { discountLabel, parseQty } from '../core/format';
 import { problemMessage } from '../core/problem';
 import { SeoService } from '../core/seo.service';
@@ -403,26 +403,7 @@ export class CartPageComponent implements OnInit {
   }
 
   protected notApplicableMessage(status: CartCouponStatusDto | null | undefined): string | null {
-    if (!status || status.status !== 'not_applicable' || !status.reason) {
-      return null;
-    }
-    const reason = status.reason;
-    switch (reason.code) {
-      case 'minimum_subtotal':
-        return `Code ${status.code} non applicable : il manque ${reason.missing_amount_display} d’articles éligibles.`;
-      case 'minimum_quantity': {
-        const unit = reason.min_qty === 1 ? 'article éligible' : 'articles éligibles';
-        return `Code ${status.code} non applicable : minimum ${reason.min_qty} ${unit} requis (${reason.current_qty} actuellement).`;
-      }
-      case 'no_eligible_items':
-        return `Code ${status.code} non applicable : aucun article de votre panier n’est éligible.`;
-      case 'destination':
-        return `Code ${status.code} non applicable pour le pays de livraison sélectionné.`;
-      case 'pending_destination':
-        return `Code ${status.code} en attente : renseignez votre pays de livraison à l’étape suivante pour vérifier son application.`;
-      default:
-        return `Code ${status.code} non applicable à ce panier.`;
-    }
+    return couponNotApplicableMessage(status);
   }
 
   protected async submitCoupon(event: Event): Promise<void> {

@@ -198,6 +198,34 @@ async fn create_priced_product(
     stock: Decimal,
     prior_30d_price: Option<Decimal>,
 ) -> Uuid {
+    create_priced_product_of_type(
+        migrator,
+        channel_id,
+        sku,
+        name,
+        "simple",
+        price,
+        tax_included,
+        tax_class_code,
+        stock,
+        prior_30d_price,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_priced_product_of_type(
+    migrator: &PgPool,
+    channel_id: Uuid,
+    sku: &str,
+    name: &str,
+    product_type: &str,
+    price: Decimal,
+    tax_included: bool,
+    tax_class_code: &str,
+    stock: Decimal,
+    prior_30d_price: Option<Decimal>,
+) -> Uuid {
     let tax_class_id: Uuid = sqlx::query_scalar("SELECT id FROM tax_classes WHERE code = $1")
         .bind(tax_class_code)
         .fetch_one(migrator)
@@ -219,18 +247,22 @@ async fn create_priced_product(
     let now = OffsetDateTime::now_utc();
     let published_at = now - Duration::days(45);
 
+    let weight_grams =
+        (product_type != "virtual" && product_type != "downloadable").then_some(500_i32);
     sqlx::query(
         r#"
         INSERT INTO products (
             id, sku, product_type, attribute_set_id, status, tax_class_id, weight_grams, attributes, created_at, updated_at
         )
-        VALUES ($1, $2, 'simple', $3, 'active', $4, 500, '{}'::jsonb, $5, $5)
+        VALUES ($1, $2, $3, $4, 'active', $5, $6, '{}'::jsonb, $7, $7)
         "#,
     )
     .bind(product_id)
     .bind(sku)
+    .bind(product_type)
     .bind(attribute_set_id)
     .bind(tax_class_id)
+    .bind(weight_grams)
     .bind(published_at)
     .execute(migrator)
     .await
@@ -2281,6 +2313,11 @@ async fn p4_facturx_bg27_and_partial_then_final_credit_memo_exact(migrator: PgPo
     )
     .await
     .expect("download sealed Factur-X PDF");
+    if let Ok(dump_dir) = std::env::var("GELYAN_P4_FACTURX_DUMP_DIR") {
+        let dir = std::path::Path::new(&dump_dir).join("invoice");
+        std::fs::create_dir_all(&dir).expect("create dump dir");
+        std::fs::write(dir.join("document.pdf"), &sealed_pdf.bytes).expect("write inv pdf");
+    }
     let pdf_doc = lopdf::Document::load_mem(&sealed_pdf.bytes).expect("parse Factur-X PDF");
     let embedded_xml = pdf_doc
         .objects
@@ -2309,7 +2346,6 @@ async fn p4_facturx_bg27_and_partial_then_final_credit_memo_exact(migrator: PgPo
         )),
         "XML GrandTotalAmount must equal invoice grand_total"
     );
-    let _ = std::fs::remove_dir_all(&tmp_media_dir);
     // Partial credit memo: qty 1 of each line, no shipping refund
     let cm1 = create_credit_memo(
         &app,
@@ -2397,6 +2433,61 @@ async fn p4_facturx_bg27_and_partial_then_final_credit_memo_exact(migrator: PgPo
             "credit memos must return exact row_discount_amount without losing a cent"
         );
     }
+
+    // Also render Factur-X PDFs for BOTH partial and final credit memos and verify BG-27 + TypeCode=381.
+    for _ in 0..12 {
+        if worker.process_one().await.expect("cm worker step") == WorkerStepOutcome::Idle {
+            break;
+        }
+    }
+    for (label, cm_id, expected_grand) in [
+        ("partial credit memo", cm1.id, cm1.grand_total),
+        ("final credit memo", cm2.id, cm2.grand_total),
+    ] {
+        let cm_pdf = download_pdf(
+            &app,
+            storage.as_ref(),
+            AccountingDocumentKind::CreditMemo,
+            cm_id,
+        )
+        .await
+        .expect("download sealed credit memo Factur-X PDF");
+        if let Ok(dump_dir) = std::env::var("GELYAN_P4_FACTURX_DUMP_DIR") {
+            let slug = label.replace(' ', "-");
+            let dir = std::path::Path::new(&dump_dir).join(slug);
+            std::fs::create_dir_all(&dir).expect("create cm dump dir");
+            std::fs::write(dir.join("document.pdf"), &cm_pdf.bytes).expect("write cm pdf");
+        }
+        let cm_doc = lopdf::Document::load_mem(&cm_pdf.bytes).expect("parse CM Factur-X PDF");
+        let cm_xml = cm_doc
+            .objects
+            .values()
+            .filter_map(|obj| obj.as_stream().ok())
+            .filter_map(|stream| stream.decompressed_content().ok())
+            .filter_map(|bytes| String::from_utf8(bytes).ok())
+            .find(|text| text.contains("CrossIndustryInvoice"))
+            .expect("embedded factur-x.xml inside credit memo PDF");
+        assert!(
+            cm_xml.contains("<ram:TypeCode>381</ram:TypeCode>"),
+            "{label} must be TypeCode 381"
+        );
+        assert!(
+            cm_xml.contains("<ram:ReasonCode>95</ram:ReasonCode>"),
+            "{label} must emit BG-27 BT-140=95"
+        );
+        assert!(
+            cm_xml.contains("<ram:Reason>Remise Code PRINTEMPS15</ram:Reason>"),
+            "{label} must carry customer rule label in BT-139"
+        );
+        assert!(
+            cm_xml.contains(&format!(
+                "<ram:GrandTotalAmount>{}</ram:GrandTotalAmount>",
+                round_currency(expected_grand, 2).normalize()
+            )),
+            "{label} XML GrandTotalAmount must equal credit memo grand_total"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&tmp_media_dir);
 
     // Order confirmation intent is enqueued with zero-PII payload (ID only) and `orders.applied_rules_snapshot`
     // supplies the frozen label + display amount at mail render time.
@@ -2923,5 +3014,437 @@ async fn cart_merge_gdpr_export_anonymisation_dst_and_batch_idempotence(migrator
     assert!(
         dangerous_csv.contains("'@AT;"),
         "leading '@' must be formula-escaped"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn p3_concurrent_per_subject_caps_rename_guard_and_simulation_order_independence(
+    migrator: PgPool,
+) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 24).await;
+    let admin_id = create_test_admin(&migrator).await;
+    let (channel_id, all_groups, _guest_group_id, _general_group_id) =
+        default_channel_and_groups(&app).await;
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![Arc::new(FlatTestCarrier {
+        amount: dec("5.00"),
+        price_tax_included: true,
+    })];
+
+    let phys_prod = create_priced_product(
+        &migrator,
+        channel_id,
+        "P3-SUBJ-PHYS",
+        "Article Physique Concurrence",
+        dec("50.00"),
+        true,
+        "product_standard",
+        dec("200"),
+        None,
+    )
+    .await;
+
+    // Also create a virtual product to test simulation line-order independence on non-EU export (`US`).
+    let virt_prod = create_priced_product_of_type(
+        &migrator,
+        channel_id,
+        "P3-SUBJ-VIRT",
+        "Guide Numérique",
+        "virtual",
+        dec("24.00"),
+        true,
+        "product_standard",
+        dec("200"),
+        None,
+    )
+    .await;
+
+    // 1. Real concurrent PostgreSQL `uses_per_customer = 1` race (12 connections, same customer).
+    let mut cust_rule_in = base_rule_input(
+        channel_id,
+        all_groups.clone(),
+        "Concurrent Per-Customer Cap",
+        "1 par client -10 €",
+        10,
+        CouponMode::SingleCode,
+        RuleActionType::FixedCart,
+        dec("10.00"),
+    );
+    cust_rule_in.uses_per_customer = Some(1);
+    cust_rule_in.single_coupon_code = Some("RACECUST1".to_owned());
+    create_sales_rule(&app, &cust_rule_in, &carriers)
+        .await
+        .expect("create per-customer rule");
+
+    let acc_keys = AccountKeys {
+        tokens: AccountTokenKey::new([9; 32]),
+        throttle: throttle_key(),
+    };
+    let svc = AccountsService::new(app.clone(), acc_keys)
+        .with_clock(Clock::fixed(OffsetDateTime::now_utc()));
+    let scope = resolve_store_scope(&app, None).await.expect("scope");
+    svc.register(
+        &scope,
+        &RegistrationInput {
+            email: "race.customer@example.test".to_owned(),
+            password: "Kopang-Granit-2026".to_owned(),
+            first_name: "Claire".to_owned(),
+            last_name: "Moreau".to_owned(),
+            company_name: None,
+            siren: None,
+            vat_number: None,
+            order_id: None,
+            order_token: None,
+        },
+    )
+    .await
+    .expect("register customer");
+    let customer_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM customers WHERE email = 'race.customer@example.test'")
+            .fetch_one(&migrator)
+            .await
+            .expect("customer_id");
+
+    let mut cust_carts = Vec::with_capacity(12);
+    for _ in 0..12 {
+        let c = add_cart_item_for_customer(
+            &app,
+            None,
+            None,
+            phys_prod,
+            dec("1"),
+            json!({}),
+            None,
+            &carriers,
+            &[],
+        )
+        .await
+        .expect("add item");
+        let tok = c.cart_token.expect("token");
+        let _ = update_cart_destination(&app, Some(&tok), None, "FR", Some("75004"))
+            .await
+            .expect("dest");
+        let _ = select_cart_shipping_method_with_pickup_for_customer(
+            &app,
+            &tok,
+            "flat_test",
+            "standard",
+            None,
+            None,
+            None,
+            None,
+            &carriers,
+            &[],
+        )
+        .await
+        .expect("ship");
+        let cart = apply_cart_coupon_with_services(
+            &app,
+            &throttle_key(),
+            &tok,
+            "RACECUST1",
+            test_ip(),
+            None,
+            &carriers,
+            &[],
+        )
+        .await
+        .expect("apply");
+        cust_carts.push((tok, cart.cart.grand_total));
+    }
+
+    let barrier = Arc::new(Barrier::new(12));
+    let mut handles = Vec::with_capacity(12);
+    for (tok, expected_total) in cust_carts {
+        let pool_c = app.clone();
+        let carriers_c = carriers.clone();
+        let bar_c = Arc::clone(&barrier);
+        handles.push(tokio::spawn(async move {
+            bar_c.wait().await;
+            place_order_for_storefront(
+                &pool_c,
+                &PlaceOrderInput {
+                    cart_token: tok,
+                    customer_email: "race.customer@example.test".to_owned(),
+                    customer_first_name: "Claire".to_owned(),
+                    customer_last_name: "Moreau".to_owned(),
+                    billing_address: fr_addr(),
+                    shipping_address: Some(fr_addr()),
+                    buyer_company_name: None,
+                    buyer_siren: None,
+                    buyer_vat_number: None,
+                    payment_provider_code: "bank_transfer".to_owned(),
+                    terms_accepted: true,
+                    terms_version: "v1.0-fr".to_owned(),
+                    expected_grand_total: expected_total,
+                },
+                &BankTransferProvider::demo(),
+                &carriers_c,
+                None,
+                &[],
+                &CheckoutAccount {
+                    customer_id: Some(customer_id),
+                    tracking_key: None,
+                    coupon_subject_key: Some(subject_key()),
+                },
+            )
+            .await
+        }));
+    }
+    let mut cust_ok = 0usize;
+    let mut cust_exhausted = 0usize;
+    for h in handles {
+        match h.await.expect("join") {
+            Ok(_) => cust_ok += 1,
+            Err(GelyanError::Conflict { code, .. }) if code == "coupon_usage_exhausted" => {
+                cust_exhausted += 1;
+            }
+            Err(other) => panic!("unexpected concurrent customer cap error: {other:?}"),
+        }
+    }
+    assert_eq!(cust_ok, 1, "uses_per_customer=1 must allow exactly 1 order");
+    assert_eq!(
+        cust_exhausted, 11,
+        "all 11 losing concurrent customer orders must get coupon_usage_exhausted"
+    );
+
+    // 2. Real concurrent PostgreSQL `uses_per_guest_email = 1` race (12 connections, mixed email casing).
+    let mut guest_rule_in = base_rule_input(
+        channel_id,
+        all_groups.clone(),
+        "Concurrent Per-Guest-Email Cap",
+        "1 par email invité -10 €",
+        20,
+        CouponMode::SingleCode,
+        RuleActionType::FixedCart,
+        dec("10.00"),
+    );
+    guest_rule_in.uses_per_guest_email = Some(1);
+    guest_rule_in.single_coupon_code = Some("RACEGUEST1".to_owned());
+    let guest_rule = create_sales_rule(&app, &guest_rule_in, &carriers)
+        .await
+        .expect("create per-guest rule");
+
+    let mut guest_carts = Vec::with_capacity(12);
+    for _ in 0..12 {
+        let c = add_cart_item_for_customer(
+            &app,
+            None,
+            None,
+            phys_prod,
+            dec("1"),
+            json!({}),
+            None,
+            &carriers,
+            &[],
+        )
+        .await
+        .expect("add item");
+        let tok = c.cart_token.expect("token");
+        let _ = update_cart_destination(&app, Some(&tok), None, "FR", Some("75004"))
+            .await
+            .expect("dest");
+        let _ = select_cart_shipping_method_with_pickup_for_customer(
+            &app,
+            &tok,
+            "flat_test",
+            "standard",
+            None,
+            None,
+            None,
+            None,
+            &carriers,
+            &[],
+        )
+        .await
+        .expect("ship");
+        let cart = apply_cart_coupon_with_services(
+            &app,
+            &throttle_key(),
+            &tok,
+            "RACEGUEST1",
+            test_ip(),
+            None,
+            &carriers,
+            &[],
+        )
+        .await
+        .expect("apply");
+        guest_carts.push((tok, cart.cart.grand_total));
+    }
+
+    let barrier = Arc::new(Barrier::new(12));
+    let mut g_handles = Vec::with_capacity(12);
+    for (idx, (tok, expected_total)) in guest_carts.into_iter().enumerate() {
+        let pool_c = app.clone();
+        let carriers_c = carriers.clone();
+        let bar_c = Arc::clone(&barrier);
+        let email = if idx % 2 == 0 {
+            "  Guest.Race@Example.Test ".to_owned()
+        } else {
+            "guest.race@example.test".to_owned()
+        };
+        g_handles.push(tokio::spawn(async move {
+            bar_c.wait().await;
+            place_order_for_storefront(
+                &pool_c,
+                &PlaceOrderInput {
+                    cart_token: tok,
+                    customer_email: email,
+                    customer_first_name: "Sam".to_owned(),
+                    customer_last_name: "Guest".to_owned(),
+                    billing_address: fr_addr(),
+                    shipping_address: Some(fr_addr()),
+                    buyer_company_name: None,
+                    buyer_siren: None,
+                    buyer_vat_number: None,
+                    payment_provider_code: "bank_transfer".to_owned(),
+                    terms_accepted: true,
+                    terms_version: "v1.0-fr".to_owned(),
+                    expected_grand_total: expected_total,
+                },
+                &BankTransferProvider::demo(),
+                &carriers_c,
+                None,
+                &[],
+                &CheckoutAccount {
+                    customer_id: None,
+                    tracking_key: None,
+                    coupon_subject_key: Some(subject_key()),
+                },
+            )
+            .await
+        }));
+    }
+    let mut guest_winner: Option<Uuid> = None;
+    let mut guest_exhausted = 0usize;
+    for h in g_handles {
+        match h.await.expect("join") {
+            Ok(placed) => {
+                assert!(guest_winner.is_none(), "at most 1 guest order may succeed");
+                guest_winner = Some(placed.order_id);
+            }
+            Err(GelyanError::Conflict { code, .. }) if code == "coupon_usage_exhausted" => {
+                guest_exhausted += 1;
+            }
+            Err(other) => panic!("unexpected concurrent guest cap error: {other:?}"),
+        }
+    }
+    let winning_guest_order = guest_winner.expect("exactly 1 guest order must succeed");
+    assert_eq!(guest_exhausted, 11);
+
+    // 3. Cancel the guest order -> `times_used` drops back to 0, yet renaming the single_code coupon
+    // MUST still be rejected (`409 sales_rule_in_use`) because `sales_rule_usages` references it.
+    cancel_order(
+        &app,
+        winning_guest_order,
+        Some("Cancel before rename check"),
+        Some(admin_id),
+    )
+    .await
+    .expect("cancel winning guest order");
+
+    let times_used_after_cancel: i32 = sqlx::query_scalar(
+        "SELECT times_used FROM sales_rule_coupons WHERE code_normalized = 'RACEGUEST1'",
+    )
+    .fetch_one(&app)
+    .await
+    .expect("times_used");
+    assert_eq!(times_used_after_cancel, 0);
+
+    let mut rename_attempt = guest_rule_in.clone();
+    rename_attempt.single_coupon_code = Some("RENAMED-CODE".to_owned());
+    let rename_err = update_sales_rule(&app, guest_rule.id, &rename_attempt, &carriers)
+        .await
+        .expect_err("renaming a coupon referenced by a canceled order must fail");
+    assert!(
+        matches!(rename_err, GelyanError::Conflict { ref code, .. } if code == "sales_rule_in_use"),
+        "expected sales_rule_in_use, got {rename_err:?}"
+    );
+
+    // 4. Simulation line-order independence: [virtual, physical] == [physical, virtual] on non-EU export (`US`).
+    let sim_vp = simulate_cart_rules(
+        &app,
+        &SimulationInput {
+            channel_id,
+            customer_group_id: None,
+            destination_country: Some("US".to_owned()),
+            shipping_carrier_code: None,
+            shipping_method_code: None,
+            shipping_amount: Some(dec("12.00")),
+            coupon_code: Some("RACEGUEST1".to_owned()),
+            items: vec![
+                SimulationLineInput {
+                    product_id: virt_prod,
+                    qty: dec("1"),
+                },
+                SimulationLineInput {
+                    product_id: phys_prod,
+                    qty: dec("1"),
+                },
+            ],
+            draft_rule_id: None,
+            draft_rule: None,
+        },
+        &carriers,
+    )
+    .await
+    .expect("sim virtual then physical");
+    let sim_pv = simulate_cart_rules(
+        &app,
+        &SimulationInput {
+            channel_id,
+            customer_group_id: None,
+            destination_country: Some("US".to_owned()),
+            shipping_carrier_code: None,
+            shipping_method_code: None,
+            shipping_amount: Some(dec("12.00")),
+            coupon_code: Some("RACEGUEST1".to_owned()),
+            items: vec![
+                SimulationLineInput {
+                    product_id: phys_prod,
+                    qty: dec("1"),
+                },
+                SimulationLineInput {
+                    product_id: virt_prod,
+                    qty: dec("1"),
+                },
+            ],
+            draft_rule_id: None,
+            draft_rule: None,
+        },
+        &carriers,
+    )
+    .await
+    .expect("sim physical then virtual");
+    assert_eq!(sim_vp.grand_total, sim_pv.grand_total);
+    assert_eq!(sim_vp.tax_amount, sim_pv.tax_amount);
+    assert_eq!(sim_vp.discount_amount, sim_pv.discount_amount);
+
+    // Negative simulated shipping_amount must fail cleanly with 422 validation_failed.
+    let neg_ship_err = simulate_cart_rules(
+        &app,
+        &SimulationInput {
+            channel_id,
+            customer_group_id: None,
+            destination_country: Some("FR".to_owned()),
+            shipping_carrier_code: None,
+            shipping_method_code: None,
+            shipping_amount: Some(dec("-5.00")),
+            coupon_code: None,
+            items: vec![SimulationLineInput {
+                product_id: phys_prod,
+                qty: dec("1"),
+            }],
+            draft_rule_id: None,
+            draft_rule: None,
+        },
+        &carriers,
+    )
+    .await
+    .expect_err("negative shipping_amount must fail validation");
+    assert!(
+        matches!(neg_ship_err, GelyanError::Validation { ref code, .. } if code == "validation_failed"),
+        "expected validation_failed, got {neg_ship_err:?}"
     );
 }

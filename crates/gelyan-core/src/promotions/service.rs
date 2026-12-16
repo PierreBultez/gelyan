@@ -2,13 +2,14 @@
 //! and PlaceOrder / settlement / cancellation usage lifecycle (`docs/specs/cart-price-rules-and-coupons.md`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 
 use gelyan_ext::ShippingCarrier;
 use gelyan_types::{
-    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, format_local_datetime_in_timezone,
-    format_rate, parse_local_datetime_utc, round_currency,
+    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, fits_minor_units,
+    format_local_datetime_in_timezone, format_rate, format_rate_display_for_locale,
+    parse_local_datetime_utc, round_currency,
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
@@ -49,8 +50,25 @@ pub const COUPON_ATTEMPTS_PER_CART_HOUR: i32 = 10;
 pub const COUPON_ATTEMPTS_PER_IP_HOUR: i32 = 30;
 const COUPON_THROTTLE_WINDOW: Duration = Duration::hours(1);
 
-/// Format a rule's action value for display in the Admin (`fr-FR` via `Money::display_for_locale_with_minor_units`,
-/// never raw decimal + ISO currency concatenation in the browser).
+/// Maximum monetary threshold/discount accepted on a cart price rule (fits `NUMERIC(19, 4)` safely).
+const MAX_RULE_AMOUNT_WHOLE: i64 = 999_999_999_999;
+
+/// Normalize a client IP address for brute-force throttling so IPv4-mapped IPv6 addresses
+/// (`::ffff:1.2.3.4`) share the IPv4 bucket and IPv6 addresses are grouped by `/64` prefix
+/// (preventing trivial `/64` rotation bypasses).
+#[must_use]
+pub(crate) fn normalize_throttle_ip(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let masked = u128::from(v6) & (u128::MAX << 64);
+            format!("{}/64", Ipv6Addr::from(masked))
+        }
+    }
+}
+
+/// Format a rule's action value for display in the Admin (`fr-FR` via `Money::display_for_locale_with_minor_units`
+/// and `format_rate_display_for_locale`, never raw decimal + ISO currency concatenation in the browser).
 #[must_use]
 pub fn format_action_value_display(
     action_type: RuleActionType,
@@ -60,7 +78,7 @@ pub fn format_action_value_display(
     locale: &str,
 ) -> String {
     match action_type {
-        RuleActionType::Percent => format!("{} %", format_rate(action_value, 2)),
+        RuleActionType::Percent => format_rate_display_for_locale(action_value, locale),
         RuleActionType::FixedPerItem | RuleActionType::FixedCart => {
             Money::rounded(action_value, currency, minor_units)
                 .display_for_locale_with_minor_units(locale, minor_units)
@@ -815,7 +833,8 @@ pub async fn validate_and_resolve_storefront_coupon(
 ) -> Result<String, GelyanError> {
     let now = now_override.unwrap_or_else(OffsetDateTime::now_utc);
     let cart_subject = throttle_key.subject("coupon_cart", channel_id, &cart_id.to_string());
-    let ip_subject = throttle_key.subject("coupon_ip", channel_id, &client_ip.to_string());
+    let ip_prefix = normalize_throttle_ip(client_ip);
+    let ip_subject = throttle_key.subject("coupon_ip", channel_id, &ip_prefix);
 
     if let Some(wait) = throttle::reserve_fixed_window_pair(
         pool,
@@ -1383,6 +1402,7 @@ async fn validate_upsert_input_tx(
     }
 
     // Action validation.
+    let max_rule_amount = Decimal::from(MAX_RULE_AMOUNT_WHOLE);
     let mut action_value = input.action_value;
     match input.action_type {
         RuleActionType::Percent => {
@@ -1390,6 +1410,11 @@ async fn validate_upsert_input_tx(
                 fields.insert(
                     "action_value".to_owned(),
                     vec!["percentage must be > 0 and <= 100".to_owned()],
+                );
+            } else if !fits_minor_units(action_value, 4) {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec!["percentage supports at most 4 decimal places".to_owned()],
                 );
             }
             if input.max_discounted_units.is_some() {
@@ -1405,8 +1430,23 @@ async fn validate_upsert_input_tx(
                     "action_value".to_owned(),
                     vec!["discount amount must be > 0".to_owned()],
                 );
+            } else if action_value > max_rule_amount {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec![format!(
+                        "discount amount must be <= {MAX_RULE_AMOUNT_WHOLE}"
+                    )],
+                );
+            } else if !fits_minor_units(action_value, minor_units) {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec![format!(
+                        "discount amount must have at most {minor_units} decimal places"
+                    )],
+                );
+            } else {
+                action_value = round_currency(action_value, minor_units);
             }
-            action_value = round_currency(action_value, minor_units);
             if input.max_discounted_units.is_some_and(|u| u <= 0) {
                 fields.insert(
                     "max_discounted_units".to_owned(),
@@ -1426,8 +1466,23 @@ async fn validate_upsert_input_tx(
                     "action_value".to_owned(),
                     vec!["discount amount must be > 0".to_owned()],
                 );
+            } else if action_value > max_rule_amount {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec![format!(
+                        "discount amount must be <= {MAX_RULE_AMOUNT_WHOLE}"
+                    )],
+                );
+            } else if !fits_minor_units(action_value, minor_units) {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec![format!(
+                        "discount amount must have at most {minor_units} decimal places"
+                    )],
+                );
+            } else {
+                action_value = round_currency(action_value, minor_units);
             }
-            action_value = round_currency(action_value, minor_units);
             if input.max_discounted_units.is_some() {
                 fields.insert(
                     "max_discounted_units".to_owned(),
@@ -1535,6 +1590,23 @@ async fn validate_upsert_input_tx(
     if let Err(GelyanError::Validation { fields: cond_f, .. }) = conditions.normalize_and_validate()
     {
         fields.extend(cond_f);
+    }
+    if let Some(min_sub) = conditions.min_subtotal
+        && min_sub > Decimal::ZERO
+    {
+        if min_sub > max_rule_amount {
+            fields.insert(
+                "conditions.min_subtotal".to_owned(),
+                vec![format!("must be <= {MAX_RULE_AMOUNT_WHOLE}")],
+            );
+        } else if !fits_minor_units(min_sub, minor_units) {
+            fields.insert(
+                "conditions.min_subtotal".to_owned(),
+                vec![format!("must have at most {minor_units} decimal places")],
+            );
+        } else {
+            conditions.min_subtotal = Some(round_currency(min_sub, minor_units));
+        }
     }
     if !conditions.destination_countries.is_empty() {
         let valid_countries: i64 = sqlx::query_scalar(
@@ -1927,7 +1999,7 @@ pub async fn update_sales_rule(
                                 )]),
                             });
                         }
-                        if times_used > 0 && old_norm != *norm_code {
+                        if (times_used > 0 || has_orders) && old_norm != *norm_code {
                             return Err(GelyanError::Conflict {
                                 code: "sales_rule_in_use".to_owned(),
                                 message: "cannot rename a coupon code that has already been used"
@@ -2788,10 +2860,28 @@ pub async fn simulate_cart_rules(
     .map_err(db_err)?
     .unwrap_or_else(|| "customer_retail".to_owned());
 
-    let mut promo_line_metas: Vec<PromotionsLineMeta> = Vec::with_capacity(input.items.len());
-    let mut calc_lines: Vec<CalculationLineInput> = Vec::with_capacity(input.items.len());
-    let mut line_names: Vec<(Uuid, String, String, Decimal)> =
-        Vec::with_capacity(input.items.len());
+    if input.shipping_amount.is_some_and(|amt| amt < Decimal::ZERO) {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "simulation shipping_amount cannot be negative".to_owned(),
+            fields: BTreeMap::from([(
+                "shipping_amount".to_owned(),
+                vec!["must be >= 0".to_owned()],
+            )]),
+        });
+    }
+
+    // Pass 1: resolve all product rows & compute basket-level `requires_shipping` BEFORE resolving
+    // VAT territories so line ordering (e.g. virtual before physical) never changes tax treatment.
+    struct SimProductMeta {
+        product_id: Uuid,
+        parent_id: Option<Uuid>,
+        sku: String,
+        product_name: String,
+        tax_class_id: Uuid,
+        qty: Decimal,
+    }
+    let mut loaded_items: Vec<SimProductMeta> = Vec::with_capacity(input.items.len());
     let mut requires_shipping = false;
 
     for sim_item in &input.items {
@@ -2829,24 +2919,43 @@ pub async fn simulate_cart_rules(
         if !matches!(prod_type.as_str(), "virtual" | "downloadable") {
             requires_shipping = true;
         }
-        let sku: String = prod.try_get("sku").map_err(db_err)?;
-        let product_name: String = prod.try_get("product_name").map_err(db_err)?;
-        let parent_id: Option<Uuid> = prod.try_get("parent_id").map_err(db_err)?;
-        let tax_class_id: Uuid = prod.try_get("tax_class_id").map_err(db_err)?;
+        loaded_items.push(SimProductMeta {
+            product_id: sim_item.product_id,
+            parent_id: prod.try_get("parent_id").map_err(db_err)?,
+            sku: prod.try_get("sku").map_err(db_err)?,
+            product_name: prod.try_get("product_name").map_err(db_err)?,
+            tax_class_id: prod.try_get("tax_class_id").map_err(db_err)?,
+            qty: sim_item.qty,
+        });
+    }
 
+    let mut promo_line_metas: Vec<PromotionsLineMeta> = Vec::with_capacity(loaded_items.len());
+    let mut calc_lines: Vec<CalculationLineInput> = Vec::with_capacity(loaded_items.len());
+    let mut line_names: Vec<(Uuid, String, String, Decimal)> =
+        Vec::with_capacity(loaded_items.len());
+
+    let dest_territory = resolve_vat_territory(&dest_country, "", requires_shipping, dest_is_eu);
+
+    for meta in loaded_items {
         let origin_tax_rate = if is_vat_exempt {
             Decimal::ZERO
         } else {
             lookup_tax_rule_tx(
                 &mut tx,
-                tax_class_id,
+                meta.tax_class_id,
                 &customer_tax_class_code,
                 &origin_country,
                 "",
                 "",
             )
             .await?
-            .map_or(Decimal::ZERO, |r| r.rate)
+            .map(|r| r.rate)
+            .ok_or_else(|| GelyanError::Internal {
+                message: format!(
+                    "missing origin tax rule for product {} in country {}",
+                    meta.sku, origin_country
+                ),
+            })?
         };
 
         let base_price: Option<(Decimal, bool, Decimal)> = sqlx::query_as(
@@ -2864,10 +2973,10 @@ pub async fn simulate_cart_rules(
             LIMIT 1
             "#,
         )
-        .bind(sim_item.product_id)
+        .bind(meta.product_id)
         .bind(input.channel_id)
         .bind(currency.as_str())
-        .bind(sim_item.qty)
+        .bind(meta.qty)
         .bind(channel_tax_included)
         .bind(origin_tax_rate)
         .bind(eval_now)
@@ -2878,7 +2987,7 @@ pub async fn simulate_cart_rules(
         let Some((base_p, base_inc, base_comp)) = base_price else {
             return Err(GelyanError::Conflict {
                 code: "product_price_missing".to_owned(),
-                message: format!("no active price found for product {sku}"),
+                message: format!("no active price found for product {}", meta.sku),
             });
         };
 
@@ -2896,7 +3005,7 @@ pub async fn simulate_cart_rules(
             LIMIT 1
             "#,
         )
-        .bind(sim_item.product_id)
+        .bind(meta.product_id)
         .bind(input.channel_id)
         .bind(currency.as_str())
         .bind(channel_tax_included)
@@ -2911,8 +3020,6 @@ pub async fn simulate_cart_rules(
             _ => (base_p, base_inc, false),
         };
 
-        let dest_territory =
-            resolve_vat_territory(&dest_country, "", requires_shipping, dest_is_eu);
         let eff_tax_country = if is_vat_exempt || !dest_territory.is_inside_eu_vat() {
             origin_country.as_str()
         } else if tax_settings.oss_opted_in {
@@ -2927,7 +3034,7 @@ pub async fn simulate_cart_rules(
         } else {
             lookup_tax_rule_tx(
                 &mut tx,
-                tax_class_id,
+                meta.tax_class_id,
                 &customer_tax_class_code,
                 eff_tax_country,
                 "",
@@ -2941,10 +3048,10 @@ pub async fn simulate_cart_rules(
         let item_id = Uuid::now_v7();
         promo_line_metas.push(PromotionsLineMeta {
             item_id,
-            product_id: sim_item.product_id,
-            parent_product_id: parent_id,
-            sku: sku.clone(),
-            qty: sim_item.qty,
+            product_id: meta.product_id,
+            parent_product_id: meta.parent_id,
+            sku: meta.sku.clone(),
+            qty: meta.qty,
             raw_unit_price: unit_price,
             price_tax_included,
             origin_tax_rate,
@@ -2953,13 +3060,13 @@ pub async fn simulate_cart_rules(
         });
         calc_lines.push(CalculationLineInput {
             item_id,
-            qty: sim_item.qty,
+            qty: meta.qty,
             unit_price,
             price_tax_included,
             origin_tax_rate,
             tax: resolved_tax,
         });
-        line_names.push((sim_item.product_id, sku, product_name, sim_item.qty));
+        line_names.push((meta.product_id, meta.sku, meta.product_name, meta.qty));
     }
 
     // Optional simulated shipping.
@@ -3004,7 +3111,10 @@ pub async fn simulate_cart_rules(
                 "",
             )
             .await?
-            .map_or(Decimal::ZERO, |r| r.rate)
+            .map(|r| r.rate)
+            .ok_or_else(|| GelyanError::Internal {
+                message: format!("missing origin shipping tax rule in country {origin_country}"),
+            })?
         };
         let dest_territory = resolve_vat_territory(&dest_country, "", true, dest_is_eu);
         let eff_tax_country = if is_vat_exempt || !dest_territory.is_inside_eu_vat() {
@@ -3282,5 +3392,75 @@ fn db_err(err: sqlx::Error) -> GelyanError {
 fn ser_err(err: serde_json::Error) -> GelyanError {
     GelyanError::Internal {
         message: format!("promotions serialization error: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+
+    #[test]
+    fn normalize_throttle_ip_groups_ipv6_by_64_and_canonicalizes_mapped_ipv4() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        let v4_mapped = IpAddr::V6("::ffff:203.0.113.7".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(normalize_throttle_ip(v4), "203.0.113.7");
+        assert_eq!(normalize_throttle_ip(v4_mapped), "203.0.113.7");
+
+        let v6_a = IpAddr::V6("2001:db8:abcd:1234::1".parse::<Ipv6Addr>().unwrap());
+        let v6_b = IpAddr::V6(
+            "2001:db8:abcd:1234:ffff:eeee:dddd:cccc"
+                .parse::<Ipv6Addr>()
+                .unwrap(),
+        );
+        let v6_other = IpAddr::V6("2001:db8:abcd:5678::1".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(normalize_throttle_ip(v6_a), "2001:db8:abcd:1234::/64");
+        assert_eq!(normalize_throttle_ip(v6_a), normalize_throttle_ip(v6_b));
+        assert_ne!(normalize_throttle_ip(v6_a), normalize_throttle_ip(v6_other));
+    }
+
+    #[test]
+    fn format_action_value_display_uses_french_percent_and_money_formatting() {
+        assert_eq!(
+            format_action_value_display(
+                RuleActionType::Percent,
+                "10.00".parse().unwrap(),
+                CurrencyCode::EUR,
+                2,
+                "fr-FR",
+            ),
+            "10\u{202F}%"
+        );
+        assert_eq!(
+            format_action_value_display(
+                RuleActionType::Percent,
+                "12.50".parse().unwrap(),
+                CurrencyCode::EUR,
+                2,
+                "fr-FR",
+            ),
+            "12,5\u{202F}%"
+        );
+        assert_eq!(
+            format_action_value_display(
+                RuleActionType::FixedCart,
+                "15.5".parse().unwrap(),
+                CurrencyCode::EUR,
+                2,
+                "fr-FR",
+            ),
+            "15,50\u{202F}€"
+        );
+        assert_eq!(
+            format_action_value_display(
+                RuleActionType::FreeShipping,
+                Decimal::ZERO,
+                CurrencyCode::EUR,
+                2,
+                "fr-FR",
+            ),
+            "Livraison offerte"
+        );
     }
 }

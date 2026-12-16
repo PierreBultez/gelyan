@@ -192,6 +192,29 @@ function parseOptionalInt(raw: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/**
+ * Return the first malformed non-empty line in an `attribute=opt1,opt2` textarea, or `null` when
+ * every line is valid (prevents silently dropping typos and broadening a rule's scope).
+ */
+export function findInvalidAttributeOptionLine(raw: string): string | null {
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf('=');
+    if (sep <= 0) return trimmed;
+    const attribute_code = trimmed.slice(0, sep).trim();
+    const option_codes = trimmed
+      .slice(sep + 1)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!attribute_code || option_codes.length === 0) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
 function parseAttributeOptionLines(raw: string): AdminAttributeOptionConditionDto[] {
   const out: AdminAttributeOptionConditionDto[] = [];
   for (const line of raw.split('\n')) {
@@ -214,6 +237,21 @@ function parseAttributeOptionLines(raw: string): AdminAttributeOptionConditionDt
 
 function formatAttributeOptionLines(list: readonly AdminAttributeOptionConditionDto[]): string {
   return list.map((item) => `${item.attribute_code}=${item.option_codes.join(',')}`).join('\n');
+}
+
+/**
+ * Return the first malformed token in a `carrier:method` shipping restriction field, or `null`
+ * when every token is valid (prevents a typo from silently becoming "all shipping methods free").
+ */
+export function findInvalidFreeShippingMethodToken(raw: string): string | null {
+  for (const token of parseList(raw)) {
+    const idx = token.indexOf(':');
+    if (idx <= 0 || idx === token.length - 1) return token;
+    const carrier = token.slice(0, idx).trim();
+    const method = token.slice(idx + 1).trim();
+    if (!carrier || !method || method.includes(':')) return token;
+  }
+  return null;
 }
 
 function parseFreeShippingMethods(raw: string): AdminFreeShippingMethodDto[] {
@@ -412,6 +450,34 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
               kind: 'coupon_code',
               message: 'Le code doit contenir entre 4 et 32 caractères (A–Z, 0–9 et tiret -).',
             };
+      });
+      validate(path.freeShippingMethodsText, ({ value }) => {
+        if (this.model().actionType !== 'free_shipping') return null;
+        const bad = findInvalidFreeShippingMethodToken(value());
+        return bad
+          ? {
+              kind: 'free_shipping_methods',
+              message: `Format invalide (« ${bad} ») : utilisez transporteur:methode (ex. standard:flat_rate).`,
+            }
+          : null;
+      });
+      validate(path.includeAttrOptionsText, ({ value }) => {
+        const bad = findInvalidAttributeOptionLine(value());
+        return bad
+          ? {
+              kind: 'include_attr_options',
+              message: `Format invalide (« ${bad} ») : utilisez attribut=opt1,opt2 (une ligne par attribut).`,
+            }
+          : null;
+      });
+      validate(path.excludeAttrOptionsText, ({ value }) => {
+        const bad = findInvalidAttributeOptionLine(value());
+        return bad
+          ? {
+              kind: 'exclude_attr_options',
+              message: `Format invalide (« ${bad} ») : utilisez attribut=opt1,opt2 (une ligne par attribut).`,
+            }
+          : null;
       });
     },
     { submission: { action: () => this.save() } },
@@ -916,7 +982,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     return {
       channel_id: m.channelId,
       name: m.name.trim(),
-      label_i18n: { 'fr-FR': m.labelFr.trim() },
+      label_i18n: { ...(this.ruleDetail()?.label_i18n ?? {}), 'fr-FR': m.labelFr.trim() },
       is_active: m.isActive,
       valid_from_local: m.validFromLocal.trim(),
       valid_to_local: m.validToLocal.trim() || undefined,

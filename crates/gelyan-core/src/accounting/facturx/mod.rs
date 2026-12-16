@@ -165,6 +165,7 @@ struct Document {
     delivery_date: Option<Date>,
     currency: CurrencyCode,
     minor_units: u32,
+    channel_tax_included: bool,
     lines: Vec<Line>,
     allowances_charges: Vec<AllowanceCharge>,
     applied_rules: Vec<AppliedRuleNote>,

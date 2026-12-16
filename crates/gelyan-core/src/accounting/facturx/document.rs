@@ -29,6 +29,7 @@ struct DocumentContext {
     shipping_address: Option<sqlx::types::Json<PostalAddress>>,
     pickup_point_snapshot: Option<Value>,
     applied_rules_snapshot: Value,
+    channel_tax_included: bool,
     delivered_at: Option<OffsetDateTime>,
     provider_code: Option<String>,
 }
@@ -58,6 +59,7 @@ async fn document_context(
                o.shipping_address_snapshot AS "shipping_address?: sqlx::types::Json<PostalAddress>",
                o.pickup_point_snapshot AS "pickup_point_snapshot?",
                o.applied_rules_snapshot AS "applied_rules_snapshot!",
+               ch.default_tax_included AS "channel_tax_included!",
                (SELECT max(s.delivered_at) FROM shipments s
                 WHERE s.order_id = d.order_id AND s.delivered_at <= d.issued_at) AS "delivered_at?",
                COALESCE(
@@ -70,6 +72,7 @@ async fn document_context(
                ) AS "provider_code?"
         FROM document d
         JOIN orders o ON o.id = d.order_id
+        JOIN channels ch ON ch.id = o.channel_id
         JOIN legal_entities le ON le.id = d.legal_entity_id
         JOIN invoices i ON i.id = d.invoice_id
         "#,
@@ -428,6 +431,7 @@ pub(super) async fn load_document(
             .transpose()?,
         currency,
         minor_units,
+        channel_tax_included: ctx.channel_tax_included,
         lines,
         allowances_charges: charges,
         applied_rules,

@@ -13,9 +13,11 @@
 //!   `409 sales_rule_changed`, zero-write simulation, batch generation & CSV export.
 
 use std::io::Write;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use gelyan_api::{AppState, CSRF_CLIENT_HEADER, build_app_router};
 use gelyan_core::{AsyncWorker, CreateAdminInput, WorkerConfig, create_admin_user};
@@ -97,7 +99,8 @@ impl Reply {
     }
 }
 
-async fn send_req(
+#[allow(clippy::too_many_arguments)]
+async fn send_req_with_ip(
     app: &axum::Router,
     method: Method,
     uri: &str,
@@ -105,6 +108,7 @@ async fn send_req(
     cart_token: Option<&str>,
     admin_csrf: bool,
     body: Option<Value>,
+    client_ip: Option<IpAddr>,
 ) -> Reply {
     let mut b = Request::builder()
         .method(method)
@@ -119,13 +123,17 @@ async fn send_req(
     if admin_csrf {
         b = b.header(CSRF_CLIENT_HEADER, "gelyan-admin-test");
     }
-    let req = match body {
+    let mut req = match body {
         Some(v) => b
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(v.to_string())),
         None => b.body(Body::empty()),
     }
     .expect("request");
+    if let Some(ip) = client_ip {
+        req.extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(ip, 44321)));
+    }
     let resp = app.clone().oneshot(req).await.expect("response");
     let status = resp.status();
     let headers = resp.headers().clone();
@@ -140,6 +148,18 @@ async fn send_req(
         raw,
         body,
     }
+}
+
+async fn send_req(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    cookie: Option<&str>,
+    cart_token: Option<&str>,
+    admin_csrf: bool,
+    body: Option<Value>,
+) -> Reply {
+    send_req_with_ip(app, method, uri, cookie, cart_token, admin_csrf, body, None).await
 }
 
 async fn admin_login(app: &axum::Router, email: &str) -> String {
@@ -494,7 +514,7 @@ async fn p1_4e_storefront_and_admin_http_contract(owner: PgPool) {
     .await
     .expect("exhaust code");
 
-    // 4f. Invalid enum values return 422 validation_failed (never 500)
+    // 4f. Invalid enum values and sub-cent / overflowing decimal inputs return 422 validation_failed (never 500)
     let r_bad_enum = send_req(
         &app,
         Method::GET,
@@ -507,6 +527,53 @@ async fn p1_4e_storefront_and_admin_http_contract(owner: PgPool) {
     .await;
     assert_eq!(r_bad_enum.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(r_bad_enum.code(), "validation_failed");
+
+    for (label, action_type, action_value, min_sub) in [
+        ("sub-cent fixed_cart", "fixed_cart", "0.001", None),
+        ("sub-4dp percent", "percent", "0.00001", None),
+        (
+            "overflowing fixed_cart",
+            "fixed_cart",
+            "1000000000000.00",
+            None,
+        ),
+        ("sub-cent min_subtotal", "fixed_cart", "5.00", Some("0.001")),
+    ] {
+        let cond = match min_sub {
+            Some(ms) => json!({ "min_subtotal": ms }),
+            None => json!({}),
+        };
+        let r_bad_dec = send_req(
+            &app,
+            Method::POST,
+            "/api/admin/v1/marketing/sales-rules",
+            Some(&admin_cookie),
+            None,
+            true,
+            Some(json!({
+                "channel_id": channel_id,
+                "name": format!("Bad Decimal {label}"),
+                "label_i18n": { "fr-FR": "Invalide" },
+                "is_active": false,
+                "valid_from_local": "2026-01-01T00:00",
+                "coupon_mode": "automatic",
+                "priority": 999,
+                "action_type": action_type,
+                "action_value": action_value,
+                "conditions": cond,
+                "customer_group_ids": all_group_ids
+            })),
+        )
+        .await;
+        assert_eq!(
+            r_bad_dec.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{label} must return 422, got {} ({})",
+            r_bad_dec.status,
+            r_bad_dec.body
+        );
+        assert_eq!(r_bad_dec.code(), "validation_failed", "{label}");
+    }
 
     // 4g. Create a second channel with a valid active code `OTHER-CHAN-CODE` for cross-channel non-enumeration
     let legal_entity_id: Uuid =
@@ -967,6 +1034,87 @@ async fn p1_4e_storefront_and_admin_http_contract(owner: PgPool) {
     );
     assert_eq!(r_ip_cap.code(), "too_many_attempts");
 
+    // 10b. IPv4-mapped IPv6 (`::ffff:127.0.0.1`) shares the exhausted IPv4 bucket (`127.0.0.1`) -> immediate 429!
+    let r_v4_mapped = send_req_with_ip(
+        &app,
+        Method::POST,
+        "/api/store/v1/cart/coupon",
+        None,
+        Some(tok4),
+        false,
+        Some(json!({ "code": "IPV4-MAPPED-TEST" })),
+        Some("::ffff:127.0.0.1".parse().expect("ipv4-mapped")),
+    )
+    .await;
+    assert_eq!(
+        r_v4_mapped.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "IPv4-mapped IPv6 must share IPv4 throttle bucket"
+    );
+    assert_eq!(r_v4_mapped.code(), "too_many_attempts");
+
+    // 10c. IPv6 /64 rotation resistance: 30 failed codes across distinct host IDs in `2001:db8:cafe:1::/64`
+    // share one /64 bucket -> 31st attempt from a fresh host ID in the SAME /64 gets 429!
+    for cart_idx in 0..3 {
+        let c = send_req(
+            &app,
+            Method::POST,
+            "/api/store/v1/cart/items",
+            None,
+            None,
+            false,
+            Some(json!({ "product_id": product_id, "qty": "1" })),
+        )
+        .await;
+        let tok = c.body["cart_token"].as_str().expect("tok");
+        for try_n in 0..10 {
+            let host_id = cart_idx * 10 + try_n + 1;
+            let v6: IpAddr = format!("2001:db8:cafe:1::{host_id:x}")
+                .parse()
+                .expect("ipv6");
+            let r = send_req_with_ip(
+                &app,
+                Method::POST,
+                "/api/store/v1/cart/coupon",
+                None,
+                Some(tok),
+                false,
+                Some(json!({ "code": format!("V6-TRY-{host_id}") })),
+                Some(v6),
+            )
+            .await;
+            assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+    let c_v6_final = send_req(
+        &app,
+        Method::POST,
+        "/api/store/v1/cart/items",
+        None,
+        None,
+        false,
+        Some(json!({ "product_id": product_id, "qty": "1" })),
+    )
+    .await;
+    let tok_v6_final = c_v6_final.body["cart_token"].as_str().expect("tok");
+    let r_v6_cap = send_req_with_ip(
+        &app,
+        Method::POST,
+        "/api/store/v1/cart/coupon",
+        None,
+        Some(tok_v6_final),
+        false,
+        Some(json!({ "code": "V6-CAP-31ST" })),
+        Some("2001:db8:cafe:1:aaaa:bbbb:cccc:dddd".parse().expect("ipv6")),
+    )
+    .await;
+    assert_eq!(
+        r_v6_cap.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "31st attempt within same IPv6 /64 prefix must be 429"
+    );
+    assert_eq!(r_v6_cap.code(), "too_many_attempts");
+
     // 11. Zero-secret logging check: NO submitted coupon code leaked in TRACE logs!
     let log_text = logs.text();
     for secret in [
@@ -974,6 +1122,8 @@ async fn p1_4e_storefront_and_admin_http_contract(owner: PgPool) {
         "OTHER-CHAN-CODE",
         "WRONG-TRY-8",
         "IP-CAP-31ST",
+        "V6-CAP-31ST",
+        "IPV4-MAPPED-TEST",
         "INACTIVE-CODE",
     ] {
         assert!(

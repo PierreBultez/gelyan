@@ -24,6 +24,7 @@ import {
   CartStateService,
   type OrderSnapshot,
   type PaymentMethodCode,
+  couponNotApplicableMessage,
   exemptionMention,
   isResumableStripeOrder,
   taxRatesLabel,
@@ -605,6 +606,11 @@ const NOTHING_LEFT =
                     <span>−{{ rule.total_discount_amount_display }}</span>
                   </div>
                 }
+                @if (couponNotApplicable(); as couponNotice) {
+                  <kp-alert tone="warning" data-testid="checkout-coupon-not-applicable">
+                    {{ couponNotice }}
+                  </kp-alert>
+                }
                 @if (cart.requires_shipping) {
                   <div class="kp-sum" data-testid="summary-shipping">
                     @if (selectedRate(); as rate) {
@@ -1000,6 +1006,9 @@ export class CheckoutPageComponent implements OnInit {
     const cart = this.cartState.cart();
     return cart ? exemptionMention(cart) : null;
   });
+  protected readonly couponNotApplicable = computed(() =>
+    couponNotApplicableMessage(this.cartState.cart()?.coupon_status),
+  );
   protected readonly excludedNames = computed(() =>
     (this.cartState.cart()?.items ?? [])
       .filter((item) => item.is_withdrawal_excluded)

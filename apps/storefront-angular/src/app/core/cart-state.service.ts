@@ -2,6 +2,7 @@ import { isPlatformBrowser } from '@angular/common';
 import { PLATFORM_ID, Service, computed, inject, signal } from '@angular/core';
 import {
   type BankTransferInstructionsDto,
+  type CartCouponStatusDto,
   type CartDto,
   type CartResponseDto,
   GelyanAPIService,
@@ -18,6 +19,32 @@ import { formatPercentLabel, parseQty } from './format';
 import { problemOf, problemString } from './problem';
 
 const LAST_ORDER_STORAGE_KEY = 'gelyan_last_order_confirmation';
+
+/** French explanation for a valid cart coupon whose conditions are not currently met. */
+export function couponNotApplicableMessage(
+  status: CartCouponStatusDto | null | undefined,
+): string | null {
+  if (!status || status.status !== 'not_applicable' || !status.reason) {
+    return null;
+  }
+  const reason = status.reason;
+  switch (reason.code) {
+    case 'minimum_subtotal':
+      return `Code ${status.code} non applicable : il manque ${reason.missing_amount_display} d’articles éligibles.`;
+    case 'minimum_quantity': {
+      const unit = reason.min_qty === 1 ? 'article éligible' : 'articles éligibles';
+      return `Code ${status.code} non applicable : minimum ${reason.min_qty} ${unit} requis (${reason.current_qty} actuellement).`;
+    }
+    case 'no_eligible_items':
+      return `Code ${status.code} non applicable : aucun article de votre panier n’est éligible.`;
+    case 'destination':
+      return `Code ${status.code} non applicable pour le pays de livraison sélectionné.`;
+    case 'pending_destination':
+      return `Code ${status.code} en attente : renseignez votre pays de livraison à l’étape suivante pour vérifier son application.`;
+    default:
+      return `Code ${status.code} non applicable à ce panier.`;
+  }
+}
 
 /** Payment module code (`bank_transfer`, `stripe`, …) as listed by `/bootstrap` `payment_methods`. */
 export type PaymentMethodCode = string;

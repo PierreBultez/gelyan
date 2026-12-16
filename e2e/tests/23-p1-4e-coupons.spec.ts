@@ -183,8 +183,9 @@ test('P5 + P2: storefront coupon apply, replace (not_applicable reason), remove,
   await dismissCookieNotice(page);
 
   // P2: Product page must NEVER show a coupon-derived strikethrough or percentage
-  await page.goto(`${E2E.storeUrl}/hoodie-essentiel-kopang-noir`);
-  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  await page.goto(`${E2E.storeUrl}/p/hoodie-essentiel-kopang-noir`);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Hoodie Essentiel Kopang');
+  await expect(page.locator('del')).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText(CODE_WELCOME);
   await expect(page.locator('body')).not.toContainText('Offre bienvenue');
 

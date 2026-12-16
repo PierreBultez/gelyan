@@ -343,6 +343,14 @@ BEGIN
                updated_at = transaction_timestamp()
          WHERE id = rec.id;
 
+        -- Serialize with any concurrent PlaceOrder incrementing the same guest counter before
+        -- deciding whether this counter is orphaned. Disjoint order_id rows avoid lock cycles.
+        PERFORM 1
+        FROM sales_rule_usage_counters
+        WHERE rule_id = rec.rule_id
+          AND subject_key = rec.subject_key
+        FOR UPDATE;
+
         IF NOT EXISTS (
             SELECT 1
             FROM sales_rule_usages u

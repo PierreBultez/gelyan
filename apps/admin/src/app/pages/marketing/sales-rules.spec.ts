@@ -22,6 +22,8 @@ import {
 import {
   SalesRuleEditPageComponent,
   evaluateAnnouncedNotice,
+  findInvalidAttributeOptionLine,
+  findInvalidFreeShippingMethodToken,
 } from './sales-rule-edit-page.component';
 import { SalesRulesListPageComponent } from './sales-rules-list-page.component';
 
@@ -118,6 +120,21 @@ describe('Marketing — sales rule labels and Omnibus qualification (P1.4e)', ()
         minQty: '',
       }).isAnnounced,
     ).toBe(false);
+  });
+
+  it('rejects malformed free_shipping_methods and attribute_options entries instead of dropping them silently', () => {
+    expect(findInvalidFreeShippingMethodToken('')).toBeNull();
+    expect(findInvalidFreeShippingMethodToken('standard:flat_rate\ncolissimo:home')).toBeNull();
+    expect(findInvalidFreeShippingMethodToken('standard_flat_rate')).toBe('standard_flat_rate');
+    expect(findInvalidFreeShippingMethodToken('standard:')).toBe('standard:');
+    expect(findInvalidFreeShippingMethodToken(':flat_rate')).toBe(':flat_rate');
+    expect(findInvalidFreeShippingMethodToken('a:b:c')).toBe('a:b:c');
+
+    expect(findInvalidAttributeOptionLine('')).toBeNull();
+    expect(findInvalidAttributeOptionLine('color=noir,granite\nsize=m')).toBeNull();
+    expect(findInvalidAttributeOptionLine('color_noir')).toBe('color_noir');
+    expect(findInvalidAttributeOptionLine('color=')).toBe('color=');
+    expect(findInvalidAttributeOptionLine('=noir')).toBe('=noir');
   });
 });
 

@@ -110,7 +110,7 @@
                 <mat-label>Canal</mat-label>
                 <mat-select
                   [value]="model().channelId"
-                  [disabled]="!!ruleDetail()?.has_orders"
+                  [disabled]="!isNew()"
                   (selectionChange)="model.update(m => ({ ...m, channelId: $event.value }))"
                   data-testid="rule-channel-select"
                 >
@@ -318,11 +318,17 @@
               <mat-form-field appearance="outline">
                 <mat-label>Options d’attribut incluses (code=opt1,opt2 par ligne)</mat-label>
                 <textarea matInput rows="2" [formField]="ruleForm.includeAttrOptionsText" placeholder="color=noir,granite"></textarea>
+                @for (error of ruleForm.includeAttrOptionsText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
 
               <mat-form-field appearance="outline">
                 <mat-label>Options d’attribut exclues (code=opt1,opt2 par ligne)</mat-label>
                 <textarea matInput rows="2" [formField]="ruleForm.excludeAttrOptionsText" placeholder="edition=limitee"></textarea>
+                @for (error of ruleForm.excludeAttrOptionsText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
             </div>
           </section>
@@ -387,6 +393,9 @@
                     data-testid="action-free-shipping-methods"
                   ></textarea>
                   <mat-hint>Laisser vide pour offrir tous les modes de livraison disponibles.</mat-hint>
+                  @for (error of ruleForm.freeShippingMethodsText().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
                 </mat-form-field>
               }
             </div>
@@ -481,11 +490,17 @@
                     <mat-form-field appearance="outline">
                       <mat-label>Quantité (1 à 100 000)</mat-label>
                       <input matInput type="number" [formField]="batchForm.quantity" data-testid="batch-qty-input" />
+                      @for (error of batchForm.quantity().errors(); track error.kind) {
+                        <mat-error>{{ error.message }}</mat-error>
+                      }
                     </mat-form-field>
 
                     <mat-form-field appearance="outline">
                       <mat-label>Longueur aléatoire</mat-label>
                       <input matInput type="number" [formField]="batchForm.codeLength" />
+                      @for (error of batchForm.codeLength().errors(); track error.kind) {
+                        <mat-error>{{ error.message }}</mat-error>
+                      }
                     </mat-form-field>
 
                     <mat-form-field appearance="outline">

@@ -115,6 +115,7 @@ fn fixtures() -> [(&'static str, Document); 7] {
         delivery_date: Some(Date::new(2026, 12, 8).unwrap()),
         currency: CurrencyCode::EUR,
         minor_units: 2,
+        channel_tax_included: false,
         lines: vec![line("Écharpe « Granite »", "2", "50", "100", std)],
         allowances_charges: vec![],
         applied_rules: vec![],

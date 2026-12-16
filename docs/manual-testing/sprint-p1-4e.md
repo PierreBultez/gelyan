@@ -22,7 +22,7 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    - **Montant fixe sur le panier** (`fixed_cart`): internal name `-20 € dès 150 €`, customer label `-20 € dès 150 €`, priority `30`, scope **Publique**, minimum subtotal `150.00`, value `20.00`, mode **Code unique**, code `SEUIL150`.
    - **Livraison offerte** (`free_shipping`): internal name `Livraison offerte`, customer label `Livraison offerte`, priority `40`, scope **Publique**, mode **Code unique**, code `FRANCO`.
 
-   ✅ Each rule saves with « Règle panier créée. ». In **Marketing › Règles panier**, the list displays French statuses (**Active**), `fr-FR` periods (never raw ISO), and server-formatted values (`10.00 %`, `5,00 €`, `20,00 €`, `Livraison offerte`). Trying to save a second active rule with priority `10` displays an inline error directly under the priority field (`409 sales_rule_priority_conflict`).
+   ✅ Each rule saves with « Règle panier créée. ». In **Marketing › Règles panier**, the list displays French statuses (**Active**), `fr-FR` periods (never raw ISO), and server-formatted values (`10 %`, `5,00 €`, `20,00 €`, `Livraison offerte`). Trying to save a second active rule with priority `10` displays an inline error directly under the priority field (`409 sales_rule_priority_conflict`).
 
 4. **Simulate a multi-rate basket without writing to the database (browser).** Open the `Bienvenue -10 %` rule and switch to the **Simulation** tab. Add **Hoodie Essentiel Kopang — Noir** (`KPG-HOODIE-001`, `89,90 €`, 20 % VAT, qty `1`) and **Lookbook Printemps-Été — Édition Imprimée** (`KPG-BOOK-003`, `18,00 €`, 5,5 % VAT, qty `1`), set destination `FR`, coupon `BIENVENUE10`, shipping `6.90`, and click **Simuler le calcul**.
 
@@ -49,7 +49,7 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
 
    In Admin **Marketing › Règles panier**, create two active `percent` (`20`) rules on `Default Channel` (all groups, scope **Publique**):
    - Priority `50`, label `Offre publique -20 %`, no min subtotal / no min qty, code `NOEL20` → the editor banner states **Réduction annoncée (prix de référence 30 jours)**.
-   - Priority `60`, label `-20 % dès 2 articles`, **Quantité minimum éligible** `2`, code `LOT20` → the editor banner states **Offre conditionnelle (hors art. L112-1-1)**.
+   - Priority `60`, label `-20 % dès 2 articles`, **Quantité minimum éligible** `2`, code `LOT20` → the editor banner states **Calcul sur le prix courant** (« Offre conditionnelle (sous-total ou quantité minimum) »).
 
    Simulate `2 × KPG-HOODIE-001` in the **Simulation** tab with `NOEL20`, then with `LOT20`. Also reload `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`.
 
@@ -132,3 +132,31 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
     ```
 
     ✅ Both commands succeed and no disposable database remains.
+
+## Retest after fix
+
+Only scenarios impacted by the independent review fixes need to be re-verified:
+
+1. **Admin list percentage formatting, channel lock & malformed field guard (browser).** With the disposable stack running (`GELYAN_DEV_DB=gelyan_p14e npm run dev -- --fresh`), sign in as `owner@gelyan.local` / `OwnerPassword!2026`, open **Marketing › Règles panier**, and create a `percent` (`10`) rule.
+   - Check the list value (`10 %`, French formatting — not `10.00 %`).
+   - Open the saved rule for editing: verify the **Canal** selector is disabled even before any order uses the rule.
+   - Switch action to **Livraison offerte** (`free_shipping`), enter a malformed shipping restriction without `:` (e.g. `standard_flat_rate`), or enter a malformed attribute filter without `=` (e.g. `color_noir`), and try to submit.
+
+   ✅ Inline French `<mat-error>` validation messages block submission instead of silently dropping the restriction.
+
+2. **Checkout `not_applicable` coupon banner & product-page P2 check (browser).** Create an active `single_code` rule restricted to destination `FR` (code `FRANCE10`).
+   - Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir` and verify the product page heading renders **Hoodie Essentiel Kopang** with zero `<del>` crossed-out price and zero mention of `FRANCE10`.
+   - Add the Hoodie to cart, apply `FRANCE10` on `/cart`, proceed to `/checkout`, and switch delivery country to `BE` (Belgique).
+
+   ✅ The checkout summary displays the warning banner explaining that `FRANCE10` is not applicable for the selected destination country (`data-testid="checkout-coupon-not-applicable"`).
+
+3. **Automated verification of review-hardened paths (terminal 2).** Run the full Definition-of-Done suite and Factur-X gate (covering IPv6 `/64` + IPv4-mapped IPv6 brute-force throttling, sub-cent/overflowing `422` validation, fractional `min_qty`, `min_subtotal` before `pending_destination`, canceled-order coupon rename guard, concurrent `uses_per_customer` and `uses_per_guest_email`, order-independent simulation, and real TTC invoice + partial/final credit memo Factur-X BG-27):
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_check_all WITH (FORCE);"
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_check_all OWNER gelyan_migrator;"
+   DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_check_all" ./scripts/check-all.sh
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_check_all WITH (FORCE);"
+   ```
+
+   ✅ All 14 steps of `./scripts/check-all.sh` pass, including all 7 Factur-X fixtures (`01-b2c-20` through `07-coupon-discount`) and all Playwright + axe E2E tests (including `e2e/tests/23-p1-4e-coupons.spec.ts`).

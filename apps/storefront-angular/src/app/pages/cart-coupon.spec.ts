@@ -3,6 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
+import { couponNotApplicableMessage } from '../core/cart-state.service';
 import {
   cartFixture,
   flushBootstrap,
@@ -200,5 +201,39 @@ describe('CartPageComponent — coupon codes (P1.4e)', () => {
     expect(el.querySelector('[data-testid="coupon-error"]')?.textContent?.toLowerCase()).toContain(
       'trop de tentatives',
     );
+  });
+});
+
+describe('couponNotApplicableMessage (P1.4e)', () => {
+  it('formats all five coupon not_applicable reasons in French for both cart and checkout summaries', () => {
+    expect(couponNotApplicableMessage({ status: 'applied', code: 'OK10' })).toBeNull();
+    expect(
+      couponNotApplicableMessage({
+        status: 'not_applicable',
+        code: 'MIN3',
+        reason: { code: 'minimum_quantity', min_qty: 3, current_qty: 1 },
+      }),
+    ).toContain('minimum 3 articles éligibles requis (1 actuellement)');
+    expect(
+      couponNotApplicableMessage({
+        status: 'not_applicable',
+        code: 'PULLS',
+        reason: { code: 'no_eligible_items' },
+      }),
+    ).toContain('aucun article');
+    expect(
+      couponNotApplicableMessage({
+        status: 'not_applicable',
+        code: 'FRONLY',
+        reason: { code: 'destination' },
+      }),
+    ).toContain('pays de livraison sélectionné');
+    expect(
+      couponNotApplicableMessage({
+        status: 'not_applicable',
+        code: 'FRONLY',
+        reason: { code: 'pending_destination' },
+      }),
+    ).toContain('en attente');
   });
 });
