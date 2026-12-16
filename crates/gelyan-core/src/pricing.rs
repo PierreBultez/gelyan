@@ -728,6 +728,145 @@ pub async fn compute_lowest_price_30d_display(
     ))
 }
 
+/// Compute the 30-day lowest offered unit price inside an active SQL transaction for a
+/// `(product_id, channel_id, customer_group_id, currency_code)` scope in the channel's tax basis
+/// (`docs/specs/vat-and-rounding.md §6`, `docs/specs/cart-price-rules-and-coupons.md §4`).
+///
+/// Returns `Ok(None)` when no prior offered price exists inside `[eval_ts - 30 days, eval_ts)`
+/// (e.g. a newly published item); callers must never invent a higher reference price favorable to
+/// the merchant.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn compute_lowest_price_30d_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    channel_id: Uuid,
+    customer_group_id: Option<Uuid>,
+    currency_code: CurrencyCode,
+    target_tax_included: bool,
+    origin_tax_rate: Decimal,
+    minor_units: u32,
+    legal_entity_timezone: &str,
+    eval_ts: OffsetDateTime,
+) -> Result<Option<Decimal>, GelyanError> {
+    let price_rows: Vec<(Decimal, bool, OffsetDateTime, Option<OffsetDateTime>)> = sqlx::query_as(
+        r#"
+        SELECT
+            price,
+            tax_included,
+            lower(valid_period) AS valid_from,
+            CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS valid_to
+        FROM offered_prices
+        WHERE product_id = $1
+          AND channel_id = $2
+          AND (customer_group_id IS NULL OR ($3::uuid IS NOT NULL AND customer_group_id = $3))
+          AND currency_code = $4
+          AND min_qty = 1
+          AND lower(valid_period) <= $5
+        ORDER BY lower(valid_period) ASC
+        "#,
+    )
+    .bind(product_id)
+    .bind(channel_id)
+    .bind(customer_group_id)
+    .bind(currency_code.as_str())
+    .bind(eval_ts)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let promo_rows: Vec<(Decimal, bool, OffsetDateTime, Option<OffsetDateTime>)> = sqlx::query_as(
+        r#"
+        SELECT
+            promotional_price,
+            tax_included,
+            lower(valid_period) AS valid_from,
+            CASE WHEN upper_inf(valid_period) THEN NULL ELSE upper(valid_period) END AS valid_to
+        FROM offered_promotions
+        WHERE product_id = $1
+          AND channel_id = $2
+          AND (customer_group_id IS NULL OR ($3::uuid IS NOT NULL AND customer_group_id = $3))
+          AND currency_code = $4
+          AND lower(valid_period) <= $5
+        ORDER BY lower(valid_period) ASC
+        "#,
+    )
+    .bind(product_id)
+    .bind(channel_id)
+    .bind(customer_group_id)
+    .bind(currency_code.as_str())
+    .bind(eval_ts)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let history_rows: Vec<(Decimal, bool, OffsetDateTime)> = sqlx::query_as(
+        r#"
+        SELECT effective_price, tax_included, recorded_at
+        FROM offered_history
+        WHERE product_id = $1
+          AND channel_id = $2
+          AND currency_code = $3
+          AND recorded_at <= $4
+        ORDER BY recorded_at ASC
+        "#,
+    )
+    .bind(product_id)
+    .bind(channel_id)
+    .bind(currency_code.as_str())
+    .bind(eval_ts)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let normalize = |amount: Decimal, tax_included: bool| -> Decimal {
+        if tax_included == target_tax_included {
+            round_currency(amount, minor_units)
+        } else {
+            convert_tax_basis(amount, target_tax_included, origin_tax_rate, minor_units)
+        }
+    };
+
+    let base_intervals: Vec<PriceInterval> = price_rows
+        .into_iter()
+        .map(|(price, tax_included, start, end)| PriceInterval {
+            start,
+            end,
+            amount: normalize(price, tax_included),
+        })
+        .collect();
+
+    let promo_intervals: Vec<PriceInterval> = promo_rows
+        .into_iter()
+        .map(|(promo, tax_included, start, end)| PriceInterval {
+            start,
+            end,
+            amount: normalize(promo, tax_included),
+        })
+        .collect();
+
+    let history_points: Vec<PriceHistoryPoint> = history_rows
+        .into_iter()
+        .map(|(price, tax_included, recorded_at)| PriceHistoryPoint {
+            recorded_at,
+            amount: normalize(price, tax_included),
+        })
+        .collect();
+
+    let window_start = subtract_calendar_days_in_timezone(eval_ts, 30, legal_entity_timezone)
+        .map_err(|err| GelyanError::Internal {
+            message: format!("failed to compute 30-day Omnibus lookback window: {err}"),
+        })?;
+
+    Ok(prior_price(
+        &base_intervals,
+        &promo_intervals,
+        &history_points,
+        window_start,
+        eval_ts,
+    )
+    .map(|p| round_currency(p, minor_units)))
+}
+
 /// Convert an amount recorded on the OPPOSITE tax basis into the `to_tax_included` basis (`m18`):
 /// TTC → HT is `amount × 100 / (100 + rate)`, HT → TTC is `amount × (100 + rate) / 100`, both
 /// rounded once with [`round_currency`] (`MidpointAwayFromZero`) to the currency minor units.

@@ -652,6 +652,10 @@ impl AsyncWorker {
     #[must_use]
     pub fn new(pool: PgPool, config: WorkerConfig, registry: &GelyanRegistry) -> Self {
         let mut handlers: HashMap<String, Arc<dyn AsyncJobHandler>> = HashMap::new();
+        handlers.insert(
+            crate::promotions::JOB_TYPE_PROMOTIONS_GENERATE_COUPONS.to_owned(),
+            Arc::new(crate::promotions::CouponBatchGenerateHandler { pool: pool.clone() }),
+        );
         if let Some(engine) = registry.search_engine() {
             let search_handler: Arc<dyn AsyncJobHandler> =
                 Arc::new(SearchAsyncJobHandler::new(pool.clone(), engine));

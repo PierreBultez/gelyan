@@ -501,7 +501,7 @@ pub(crate) fn format_tax_rate_4dp(rate: Decimal) -> String {
 
 /// Resolve effective unit price in channel mode (normalizing mismatched row flags and applying
 /// cross-border stripping / `fixed_net` conversion per `§2.5` & `§5.3`).
-fn effective_unit_price(
+pub(crate) fn effective_unit_price(
     raw_price: Decimal,
     price_tax_included: bool,
     channel_tax_included: bool,
@@ -583,6 +583,15 @@ struct GroupBucket {
 pub fn calculate_cart_totals(
     input: &CartCalculationInput,
 ) -> Result<CartCalculationOutput, GelyanError> {
+    calculate_cart_totals_with_line_discounts(input, None)
+}
+
+/// Compute cart/order totals using either pre-allocated per-line discounts from the cart price
+/// rule engine (`docs/specs/cart-price-rules-and-coupons.md §3`) or a flat `cart_discount_amount`.
+pub fn calculate_cart_totals_with_line_discounts(
+    input: &CartCalculationInput,
+    preallocated_line_discounts: Option<&[Decimal]>,
+) -> Result<CartCalculationOutput, GelyanError> {
     let d = input.minor_units;
     let zero = Decimal::new(0, d);
 
@@ -608,28 +617,49 @@ pub fn calculate_cart_totals(
     }
 
     // 2. Allocate cart-level merchandise discounts BEFORE rate grouping (§7.1).
-    let capped_discount =
-        if input.cart_discount_amount > Decimal::ZERO && eligible_sum > Decimal::ZERO {
+    let (capped_discount, line_discounts) = if let Some(preallocated) = preallocated_line_discounts
+    {
+        if preallocated.len() != input.lines.len() {
+            return Err(GelyanError::Internal {
+                message: format!(
+                    "preallocated line discounts length ({}) does not match cart lines ({})",
+                    preallocated.len(),
+                    input.lines.len()
+                ),
+            });
+        }
+        let mut clamped = Vec::with_capacity(preallocated.len());
+        let mut total = zero;
+        for (idx, raw_disc) in preallocated.iter().enumerate() {
+            let share = round_currency((*raw_disc).max(Decimal::ZERO).min(raw_totals[idx]), d);
+            total += share;
+            clamped.push(share);
+        }
+        (total, clamped)
+    } else {
+        let capped = if input.cart_discount_amount > Decimal::ZERO && eligible_sum > Decimal::ZERO {
             round_currency(input.cart_discount_amount.min(eligible_sum), d)
         } else {
             zero
         };
 
-    let line_discounts = if capped_discount > Decimal::ZERO {
-        let alloc_entries: Vec<AllocationEntry> = input
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(idx, line)| AllocationEntry {
-                entry_kind_rank: 0,
-                line_index: idx,
-                item_id: line.item_id,
-                exact_share: capped_discount * raw_totals[idx] / eligible_sum,
-            })
-            .collect();
-        allocate_largest_remainder(capped_discount, &alloc_entries, d)?
-    } else {
-        vec![zero; input.lines.len()]
+        let discounts = if capped > Decimal::ZERO {
+            let alloc_entries: Vec<AllocationEntry> = input
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(idx, line)| AllocationEntry {
+                    entry_kind_rank: 0,
+                    line_index: idx,
+                    item_id: line.item_id,
+                    exact_share: capped * raw_totals[idx] / eligible_sum,
+                })
+                .collect();
+            allocate_largest_remainder(capped, &alloc_entries, d)?
+        } else {
+            vec![zero; input.lines.len()]
+        };
+        (capped, discounts)
     };
 
     // 3. Resolve effective shipping amount (after any shipping discount).

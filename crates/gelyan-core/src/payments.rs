@@ -1863,6 +1863,9 @@ async fn reconcile_stripe_capture_tx(
         .await
         .map_err(db_err)?;
 
+        // P1.4e: transition any reserved cart-rule/coupon usages for this order to `consumed`.
+        crate::promotions::consume_order_usages_tx(tx, order_id).await?;
+
         // Void any sibling open attempts on this order and enqueue asynchronous expiration of
         // any still-open sibling Stripe Checkout Sessions (`M5`).
         let voided_siblings = sqlx::query!(

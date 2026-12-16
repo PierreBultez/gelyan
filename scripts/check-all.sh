@@ -77,7 +77,7 @@ else
   python3 scripts/check-consumer-rollout.py
 fi
 
-echo "==> 14. Validating five Factur-X PDFs and their embedded CII XML"
+echo "==> 14. Validating seven Factur-X PDFs and their embedded CII XML"
 ./scripts/check-facturx.sh
 
 echo "ALL DEFINITION-OF-DONE CHECKS PASSED."

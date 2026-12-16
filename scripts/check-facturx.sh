@@ -60,7 +60,7 @@ fi
 SQLX_OFFLINE=true GELYAN_FACTURX_FIXTURES_DIR="$artifacts" \
   cargo test --locked -p gelyan-core --lib accounting::facturx::tests::normative_fixtures -- --exact
 
-fixtures=(01-b2c-20 02-multi-rate-shipping 03-franchise-293b 04-b2b-siren-vat 05-partial-credit-note 06-pickup-point-delivery)
+fixtures=(01-b2c-20 02-multi-rate-shipping 03-franchise-293b 04-b2b-siren-vat 05-partial-credit-note 06-pickup-point-delivery 07-coupon-discount)
 for fixture in "${fixtures[@]}"; do
   dir="$artifacts/$fixture"
   pdfdetach -savefile factur-x.xml -o "$dir/extracted.xml" "$dir/document.pdf"

@@ -1225,6 +1225,7 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
         &CheckoutAccount {
             customer_id: None,
             tracking_key: Some(AccountTokenKey::new([7; 32])),
+            coupon_subject_key: None,
         },
         &PlaceOrderPickupOptions {
             recipient: Some(belgian_recipient()),

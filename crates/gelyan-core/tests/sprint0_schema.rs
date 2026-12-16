@@ -99,7 +99,30 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
             .expect("withdrawal table lookup");
     assert!(withdrawal_exists);
 
-    let forbidden_tables = ["sales_rules", "cms_pages"];
+    let p1_4e_phase: i64 = sqlx::query_scalar(
+        "SELECT min(version) FROM _sqlx_migrations_core WHERE description = 'p1 4e coupons'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("p1.4e migration recorded");
+    assert_eq!(p1_4e_phase, 20260101000033);
+    for table in [
+        "sales_rules",
+        "sales_rule_customer_groups",
+        "sales_rule_coupon_batches",
+        "sales_rule_coupons",
+        "sales_rule_usage_counters",
+        "sales_rule_usages",
+    ] {
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{table}"))
+            .fetch_one(&pool)
+            .await
+            .expect("to_regclass query failed");
+        assert!(exists, "P1.4e table `{table}` must exist");
+    }
+
+    let forbidden_tables = ["cms_pages"];
 
     for table in forbidden_tables {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")

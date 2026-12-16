@@ -234,6 +234,14 @@ impl Layout<'_> {
             if !line.sku.is_empty() {
                 self.paragraph(&mut rows, &format!("Réf. {}", line.sku));
             }
+            if let Some(allowance) = &line.allowance {
+                self.amount(
+                    &mut rows,
+                    &format!("Remise ({})", allowance.label),
+                    doc.money_display(-allowance.amount),
+                    false,
+                );
+            }
         }
 
         for entry in &doc.allowances_charges {
@@ -243,6 +251,22 @@ impl Layout<'_> {
                 -entry.amount
             };
             self.amount(&mut rows, &entry.label, doc.money_display(amount), false);
+        }
+        if !doc.applied_rules.is_empty() {
+            rows.push(self.heading("Remises commerciales appliquées"));
+            for rule in &doc.applied_rules {
+                let title = match &rule.coupon_code {
+                    Some(code) => format!("{} (code {})", rule.label, code),
+                    None => rule.label.clone(),
+                };
+                if let Some(display) = &rule.discount_amount_display {
+                    self.amount(&mut rows, &title, format!("-{display}"), false);
+                }
+                if let Some(ship_display) = &rule.shipping_discount_display {
+                    let ship_title = format!("{title} · livraison");
+                    self.amount(&mut rows, &ship_title, format!("-{ship_display}"), false);
+                }
+            }
         }
         rows.push(self.heading("Ventilation TVA"));
         for tax in &doc.vat_breakdown {

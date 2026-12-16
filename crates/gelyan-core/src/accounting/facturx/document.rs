@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use gelyan_ext::AccountingDocumentKind;
-use gelyan_types::GelyanError;
+use gelyan_types::{GelyanError, round_currency};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use rust_decimal::Decimal;
 use serde_json::Value;
@@ -13,10 +13,11 @@ use crate::invoicing::{
     ChannelInvoicingSettings, db_err, get_credit_memo_conn, get_invoice_conn, legacy_shipping_vat,
     snapshot_amount,
 };
+use crate::promotions::AppliedRuleSnapshot;
 
 use super::{
-    AllowanceCharge, Document, Line, Party, PaymentMeans, PostalAddress, Vat, VatBreakdown,
-    VatCategory, is_invoice, render_error,
+    AllowanceCharge, AppliedRuleNote, Document, Line, LineAllowance, Party, PaymentMeans,
+    PostalAddress, Vat, VatBreakdown, VatCategory, is_invoice, render_error,
 };
 
 struct DocumentContext {
@@ -27,6 +28,7 @@ struct DocumentContext {
     shipping_vat_group: Option<Value>,
     shipping_address: Option<sqlx::types::Json<PostalAddress>>,
     pickup_point_snapshot: Option<Value>,
+    applied_rules_snapshot: Value,
     delivered_at: Option<OffsetDateTime>,
     provider_code: Option<String>,
 }
@@ -55,6 +57,7 @@ async fn document_context(
                d.shipping_vat_group AS "shipping_vat_group?",
                o.shipping_address_snapshot AS "shipping_address?: sqlx::types::Json<PostalAddress>",
                o.pickup_point_snapshot AS "pickup_point_snapshot?",
+               o.applied_rules_snapshot AS "applied_rules_snapshot!",
                (SELECT max(s.delivered_at) FROM shipments s
                 WHERE s.order_id = d.order_id AND s.delivered_at <= d.issued_at) AS "delivered_at?",
                COALESCE(
@@ -84,6 +87,45 @@ pub(super) async fn load_document(
     id: Uuid,
 ) -> Result<(Document, Uuid), GelyanError> {
     let ctx = document_context(conn, kind, id).await?;
+    let order_applied_rules: Vec<AppliedRuleSnapshot> =
+        serde_json::from_value(ctx.applied_rules_snapshot.clone()).unwrap_or_default();
+    let line_allowance_label = {
+        let line_labels: Vec<&str> = order_applied_rules
+            .iter()
+            .filter(|rule| rule.discount_amount.amount > Decimal::ZERO)
+            .map(|rule| rule.label.trim())
+            .filter(|label| !label.is_empty())
+            .collect();
+        if !line_labels.is_empty() {
+            line_labels.join(" + ")
+        } else {
+            let all_labels: Vec<&str> = order_applied_rules
+                .iter()
+                .map(|rule| rule.label.trim())
+                .filter(|label| !label.is_empty())
+                .collect();
+            if all_labels.is_empty() {
+                "Remise".to_owned()
+            } else {
+                all_labels.join(" + ")
+            }
+        }
+    };
+    let applied_rules = if is_invoice(kind) {
+        order_applied_rules
+            .iter()
+            .map(|rule| AppliedRuleNote {
+                label: rule.label.clone(),
+                coupon_code: rule.coupon_code.clone(),
+                discount_amount_display: (rule.discount_amount.amount > Decimal::ZERO)
+                    .then(|| rule.discount_amount_display.clone()),
+                shipping_discount_display: (rule.shipping_discount_amount.amount > Decimal::ZERO)
+                    .then(|| rule.shipping_discount_amount_display.clone()),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let (
         number,
         entity,
@@ -106,6 +148,7 @@ pub(super) async fn load_document(
         mut lines,
     ) = if is_invoice(kind) {
         let row = get_invoice_conn(conn, id).await?;
+        let minor_units = row.currency_minor_units;
         let lines = row
             .items
             .into_iter()
@@ -116,6 +159,9 @@ pub(super) async fn load_document(
                     line.qty,
                     line.unit_price_excl_tax,
                     line.row_total_excl_tax,
+                    line.row_discount_amount,
+                    &line_allowance_label,
+                    minor_units,
                     &line.vat_category_code,
                     line.tax_rate,
                 )
@@ -126,7 +172,7 @@ pub(super) async fn load_document(
             row.legal_entity_id,
             row.order_number,
             row.currency_code,
-            row.currency_minor_units,
+            minor_units,
             row.seller_snapshot,
             row.buyer_snapshot,
             row.tax_breakdown_snapshot,
@@ -144,6 +190,7 @@ pub(super) async fn load_document(
         )
     } else {
         let row = get_credit_memo_conn(conn, id).await?;
+        let minor_units = row.currency_minor_units;
         let lines = row
             .items
             .into_iter()
@@ -154,6 +201,9 @@ pub(super) async fn load_document(
                     line.qty,
                     line.unit_price_excl_tax,
                     line.row_total_excl_tax,
+                    line.row_discount_amount,
+                    &line_allowance_label,
+                    minor_units,
                     &line.vat_category_code,
                     line.tax_rate,
                 )
@@ -265,6 +315,7 @@ pub(super) async fn load_document(
             unit_price: Decimal::ZERO,
             net: Decimal::ZERO,
             vat,
+            allowance: None,
         });
     }
     for line in &lines {
@@ -379,6 +430,7 @@ pub(super) async fn load_document(
         minor_units,
         lines,
         allowances_charges: charges,
+        applied_rules,
         vat_breakdown,
         line_total: subtotal,
         tax_total: tax,
@@ -494,12 +546,16 @@ fn vat(category: &str, rate: Decimal) -> Result<Vat, GelyanError> {
     Ok(Vat { category, rate })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_line(
     sku: String,
     name: String,
     quantity: Decimal,
     unit_price: Decimal,
     net: Decimal,
+    row_discount_amount: Decimal,
+    allowance_label: &str,
+    minor_units: u32,
     category: &str,
     rate: Decimal,
 ) -> Result<Line, GelyanError> {
@@ -508,6 +564,21 @@ fn make_line(
             "a line has non-positive quantity or negative prices",
         ));
     }
+    let allowance = if row_discount_amount > Decimal::ZERO {
+        let pre_discount_ht = round_currency(unit_price * quantity, minor_units);
+        let ht_allowance = pre_discount_ht - net;
+        if ht_allowance > Decimal::ZERO {
+            Some(LineAllowance {
+                amount: ht_allowance,
+                reason_code: "95",
+                label: allowance_label.to_owned(),
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     Ok(Line {
         sku,
         name,
@@ -515,5 +586,6 @@ fn make_line(
         unit_price,
         net,
         vat: vat(category, rate)?,
+        allowance,
     })
 }

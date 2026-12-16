@@ -135,6 +135,63 @@ pub fn parse_local_date_midnight_utc(
         .map_err(|err| TimeError::OutOfRange(err.to_string()))
 }
 
+/// Parse either an explicit RFC 3339 instant (`...Z` / `...+02:00`) OR a civil local date-time
+/// (`YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`, space or `T` separator) in `iana_timezone`
+/// into a UTC [`OffsetDateTime`] (DST-safe via `jiff` `.compatible()` disambiguation).
+///
+/// Used for store-timezone rule validity bounds (`docs/specs/cart-price-rules-and-coupons.md §2`).
+pub fn parse_local_datetime_utc(
+    raw: &str,
+    iana_timezone: &str,
+) -> Result<OffsetDateTime, TimeError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(TimeError::OutOfRange("empty datetime".to_owned()));
+    }
+    if let Ok(parsed) =
+        OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
+    {
+        return Ok(parsed.to_offset(time::UtcOffset::UTC));
+    }
+
+    let tz = TimeZone::get(iana_timezone)
+        .map_err(|_| TimeError::InvalidTimezone(iana_timezone.to_owned()))?;
+    let normalized = trimmed.replace(' ', "T");
+    let civil: jiff::civil::DateTime = normalized.parse().map_err(|err| {
+        TimeError::OutOfRange(format!("invalid local datetime '{trimmed}': {err}"))
+    })?;
+    let ts = tz
+        .to_ambiguous_timestamp(civil)
+        .compatible()
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))?;
+    OffsetDateTime::from_unix_timestamp_nanos(ts.as_nanosecond())
+        .map_err(|err| TimeError::OutOfRange(err.to_string()))
+}
+
+/// Format a UTC [`OffsetDateTime`] as a civil local `YYYY-MM-DDTHH:MM` string in `iana_timezone`
+/// for HTML `<input type="datetime-local">` editors (DST-safe via `jiff`).
+pub fn format_local_datetime_in_timezone(
+    utc_timestamp: OffsetDateTime,
+    iana_timezone: &str,
+) -> Result<String, TimeError> {
+    let tz = TimeZone::get(iana_timezone)
+        .map_err(|_| TimeError::InvalidTimezone(iana_timezone.to_owned()))?;
+    let ts = Timestamp::new(
+        utc_timestamp.unix_timestamp(),
+        utc_timestamp.nanosecond() as i32,
+    )
+    .map_err(|err| TimeError::OutOfRange(err.to_string()))?;
+    let dt = tz.to_datetime(ts);
+    Ok(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use time::macros::datetime;

@@ -101,6 +101,16 @@ fn line_item(w: &mut Xml, index: usize, line: &Line, minor_units: u32) -> io::Re
         })?;
         group(w, "ram:SpecifiedLineTradeSettlement", |w| {
             group(w, "ram:ApplicableTradeTax", |w| line_tax(w, line.vat))?;
+            if let Some(allowance) = &line.allowance {
+                group(w, "ram:SpecifiedTradeAllowanceCharge", |w| {
+                    group(w, "ram:ChargeIndicator", |w| {
+                        text(w, "udt:Indicator", "false")
+                    })?;
+                    decimal(w, "ram:ActualAmount", allowance.amount)?;
+                    text(w, "ram:ReasonCode", allowance.reason_code)?;
+                    text(w, "ram:Reason", &allowance.label)
+                })?;
+            }
             group(
                 w,
                 "ram:SpecifiedTradeSettlementLineMonetarySummation",

@@ -310,6 +310,23 @@ pub async fn merge_at_sign_in(
                     }
                 }
             }
+            // Preserve guest coupon when the account cart did not hold one (P1.4e).
+            let guest_coupon: Option<String> =
+                sqlx::query_scalar("SELECT coupon_code FROM carts WHERE id = $1")
+                    .bind(guest_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+            if let Some(code) = guest_coupon {
+                sqlx::query(
+                    "UPDATE carts SET coupon_code = COALESCE(coupon_code, $2), updated_at = now() WHERE id = $1",
+                )
+                .bind(own_id)
+                .bind(&code)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_err)?;
+            }
             // The guest cart is closed and keeps no personal data (same rule as housekeeping).
             sqlx::query("DELETE FROM cart_items WHERE cart_id = $1")
                 .bind(guest_id)
@@ -319,7 +336,8 @@ pub async fn merge_at_sign_in(
             sqlx::query(
                 "UPDATE carts SET status = 'abandoned', guest_token_hash = NULL,
                         customer_email = NULL, billing_address = NULL, shipping_address = NULL,
-                        pickup_point_snapshot = NULL, extension_data = '{}'::jsonb,
+                        pickup_point_snapshot = NULL, coupon_code = NULL,
+                        applied_rules_snapshot = '[]'::jsonb, extension_data = '{}'::jsonb,
                         updated_at = now()
                   WHERE id = $1",
             )
@@ -405,6 +423,13 @@ pub async fn merge_at_sign_in(
         .await
         .map_err(db_err)?;
 
+    let coupon_before: Option<String> =
+        sqlx::query_scalar("SELECT coupon_code FROM carts WHERE id = $1")
+            .bind(target)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
     let resolution = if reset_shipping {
         ShippingResolution::Cleared
     } else {
@@ -426,8 +451,10 @@ pub async fn merge_at_sign_in(
         cart_hooks,
     )
     .await;
+    let mut coupon_auto_removed = false;
     let cart = match recalculated {
-        Ok((cart, _)) => {
+        Ok((cart, ctx)) => {
+            coupon_auto_removed = ctx.coupon_auto_removed;
             savepoint.commit().await.map_err(db_err)?;
             Some(cart)
         }
@@ -437,6 +464,16 @@ pub async fn merge_at_sign_in(
             None
         }
     };
+
+    if coupon_before.is_some() && coupon_auto_removed {
+        adjustments.push(CartAdjustment {
+            kind: CartAdjustmentKind::CouponRemoved,
+            product_id: None,
+            product_name: coupon_before,
+            previous_qty: None,
+            new_qty: None,
+        });
+    }
 
     if let Some(cart) = &cart {
         // The recalculation may drop the delivery method or pick-up point snapshot on its own

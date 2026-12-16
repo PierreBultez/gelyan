@@ -78,7 +78,7 @@ pub fn portable_subset(data: &Value) -> Value {
             out
         }),
         "orders": map_array(&data["orders"], |o| {
-            let mut out = pick(o, &["order_number", "placed_at", "contact", "billing_address", "shipping_address", "pickup_point"]);
+            let mut out = pick(o, &["order_number", "placed_at", "contact", "billing_address", "shipping_address", "pickup_point", "coupon_code"]);
             out["items"] = map_array(&o["items"], |i| pick(i, &["sku", "name", "qty_ordered", "selected_options"]));
             out
         }),

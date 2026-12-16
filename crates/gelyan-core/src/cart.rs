@@ -20,15 +20,21 @@ use sqlx::{PgPool, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::accounts::ThrottleKey;
 use crate::catalog::{parse_currency, resolve_active_store};
 use crate::pickup::{PickupPointSnapshot, is_closed_for_next_7_days, today_in_paris};
 use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_for_locale};
+use crate::promotions::{
+    AppliedRuleSnapshot, AppliedRuleUsageTarget, CartCouponStatus, PromotionsLineMeta,
+    evaluate_cart_promotions_in_tx, validate_and_resolve_storefront_coupon,
+};
 use crate::swatches::{CartThumbnailSource, load_store_swatch_settings_tx};
 use crate::tax::{
     CalculationLineInput, CalculationShippingInput, CartCalculationInput, CartCalculationOutput,
-    ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry, calculate_cart_totals,
-    compute_oss_totals_tx, load_channel_tax_settings_tx, lookup_tax_rule_tx,
-    resolve_tax_rate_with_short_circuits, resolve_vat_territory,
+    ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry,
+    calculate_cart_totals_with_line_discounts, compute_oss_totals_tx, effective_unit_price,
+    load_channel_tax_settings_tx, lookup_tax_rule_tx, resolve_tax_rate_with_short_circuits,
+    resolve_vat_territory,
 };
 
 const DEFAULT_CART_TTL_DAYS: i64 = 14;
@@ -100,6 +106,12 @@ pub struct CartView {
     pub shipping_method_code: Option<String>,
     /// Selected pick-up point snapshot when a relay shipping method is chosen (`schema: 1`, no shopper PII).
     pub pickup_point_snapshot: Option<PickupPointSnapshot>,
+    /// Stored coupon code currently on the cart (kept when `not_applicable`, cleared only if invalid/expired/exhausted).
+    pub coupon_code: Option<String>,
+    /// Current coupon application state (`applied` or `not_applicable` with typed reason).
+    pub coupon_status: Option<CartCouponStatus>,
+    /// Ordered list of applied cart price rules with display strings (`applied_rules_snapshot`).
+    pub applied_rules: Vec<AppliedRuleSnapshot>,
     pub is_vat_exempt: bool,
     pub vat_exemption_mention: Option<String>,
     pub has_unavailable_items: bool,
@@ -216,8 +228,35 @@ pub async fn get_guest_cart_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    let out =
-        get_guest_cart_inner(pool, cart_token, store_code, shipping_carriers, cart_hooks).await?;
+    get_guest_cart_for_customer(
+        pool,
+        cart_token,
+        store_code,
+        None,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+/// Fetch an existing active storefront cart evaluated under an optional signed-in session customer.
+pub async fn get_guest_cart_for_customer(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    session_customer_id: Option<Uuid>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let out = get_guest_cart_inner(
+        pool,
+        cart_token,
+        store_code,
+        session_customer_id,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await?;
     finalize_cart_for_storefront(pool, out).await
 }
 
@@ -225,6 +264,7 @@ async fn get_guest_cart_inner(
     pool: &PgPool,
     cart_token: Option<&str>,
     store_code: Option<&str>,
+    session_customer_id: Option<Uuid>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
@@ -251,7 +291,7 @@ async fn get_guest_cart_inner(
         .map_err(db_err)?;
 
         if let Some(cart_id) = existing {
-            let (cart, _) = recalculate_cart_tx(
+            let (cart, _) = recalculate_cart_tx_for_customer(
                 &mut tx,
                 cart_id,
                 None,
@@ -261,6 +301,7 @@ async fn get_guest_cart_inner(
                 false,
                 &shipping_res,
                 cart_hooks,
+                session_customer_id,
             )
             .await?;
             tx.commit().await.map_err(db_err)?;
@@ -319,6 +360,9 @@ async fn ephemeral_empty_cart(
             shipping_carrier_code: None,
             shipping_method_code: None,
             pickup_point_snapshot: None,
+            coupon_code: None,
+            coupon_status: None,
+            applied_rules: Vec::new(),
             is_vat_exempt: meta.is_vat_exempt,
             vat_exemption_mention: meta.vat_exemption_mention,
             has_unavailable_items: false,
@@ -476,6 +520,7 @@ pub async fn update_cart_destination_with_hooks(
         store_code,
         country_code,
         postcode,
+        None,
         &[],
         cart_hooks,
     )
@@ -493,12 +538,37 @@ pub async fn update_cart_destination_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
+    update_cart_destination_for_customer(
+        pool,
+        cart_token,
+        store_code,
+        country_code,
+        postcode,
+        None,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_cart_destination_for_customer(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    country_code: &str,
+    postcode: Option<&str>,
+    session_customer_id: Option<Uuid>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
     let out = update_cart_destination_inner(
         pool,
         cart_token,
         store_code,
         country_code,
         postcode,
+        session_customer_id,
         shipping_carriers,
         cart_hooks,
     )
@@ -506,12 +576,14 @@ pub async fn update_cart_destination_with_services(
     finalize_cart_for_storefront(pool, out).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn update_cart_destination_inner(
     pool: &PgPool,
     cart_token: Option<&str>,
     store_code: Option<&str>,
     country_code: &str,
     postcode: Option<&str>,
+    session_customer_id: Option<Uuid>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
@@ -582,7 +654,7 @@ async fn update_cart_destination_inner(
     .await
     .map_err(db_err)?;
 
-    let (cart, _) = recalculate_cart_tx(
+    let (cart, _) = recalculate_cart_tx_for_customer(
         &mut tx,
         cart_id,
         Some(normalized_country.as_str()),
@@ -592,6 +664,7 @@ async fn update_cart_destination_inner(
         false,
         &shipping_res,
         cart_hooks,
+        session_customer_id,
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
@@ -677,6 +750,7 @@ pub async fn add_cart_item_with_hooks(
         product_id,
         qty,
         custom_options,
+        None,
         &[],
         cart_hooks,
     )
@@ -696,6 +770,32 @@ pub async fn add_cart_item_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
+    add_cart_item_for_customer(
+        pool,
+        cart_token,
+        store_code,
+        product_id,
+        qty,
+        custom_options,
+        None,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn add_cart_item_for_customer(
+    pool: &PgPool,
+    cart_token: Option<&str>,
+    store_code: Option<&str>,
+    product_id: Uuid,
+    qty: Decimal,
+    custom_options: serde_json::Value,
+    session_customer_id: Option<Uuid>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
     let out = add_cart_item_inner(
         pool,
         cart_token,
@@ -703,6 +803,7 @@ pub async fn add_cart_item_with_services(
         product_id,
         qty,
         custom_options,
+        session_customer_id,
         shipping_carriers,
         cart_hooks,
     )
@@ -718,6 +819,7 @@ async fn add_cart_item_inner(
     product_id: Uuid,
     qty: Decimal,
     custom_options: serde_json::Value,
+    session_customer_id: Option<Uuid>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
@@ -842,7 +944,7 @@ async fn add_cart_item_inner(
         return Err(cart_line_qty_cap_err());
     }
 
-    let (cart, _) = recalculate_cart_tx(
+    let (cart, _) = recalculate_cart_tx_for_customer(
         &mut tx,
         cart_id,
         None,
@@ -852,6 +954,7 @@ async fn add_cart_item_inner(
         false,
         &shipping_res,
         cart_hooks,
+        session_customer_id,
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
@@ -880,7 +983,7 @@ pub async fn update_cart_item_with_hooks(
     qty: Decimal,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    update_cart_item_inner(pool, cart_token, item_id, qty, &[], cart_hooks).await
+    update_cart_item_inner(pool, cart_token, item_id, qty, None, &[], cart_hooks).await
 }
 
 /// Update cart line quantity and refresh any selected shipping rate strictly outside SQL
@@ -893,11 +996,34 @@ pub async fn update_cart_item_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
+    update_cart_item_for_customer(
+        pool,
+        cart_token,
+        item_id,
+        qty,
+        None,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn update_cart_item_for_customer(
+    pool: &PgPool,
+    cart_token: &str,
+    item_id: Uuid,
+    qty: Decimal,
+    session_customer_id: Option<Uuid>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
     let out = update_cart_item_inner(
         pool,
         cart_token,
         item_id,
         qty,
+        session_customer_id,
         shipping_carriers,
         cart_hooks,
     )
@@ -905,11 +1031,13 @@ pub async fn update_cart_item_with_services(
     finalize_cart_for_storefront(pool, out).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn update_cart_item_inner(
     pool: &PgPool,
     cart_token: &str,
     item_id: Uuid,
     qty: Decimal,
+    session_customer_id: Option<Uuid>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
@@ -949,7 +1077,7 @@ async fn update_cart_item_inner(
         });
     }
 
-    let (cart, _) = recalculate_cart_tx(
+    let (cart, _) = recalculate_cart_tx_for_customer(
         &mut tx,
         cart_id,
         None,
@@ -959,6 +1087,7 @@ async fn update_cart_item_inner(
         false,
         &shipping_res,
         cart_hooks,
+        session_customer_id,
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
@@ -989,7 +1118,7 @@ pub async fn remove_cart_item_with_hooks(
     item_id: Uuid,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    remove_cart_item_inner(pool, cart_token, item_id, &[], cart_hooks).await
+    remove_cart_item_inner(pool, cart_token, item_id, None, &[], cart_hooks).await
 }
 
 /// Remove a cart item and refresh any selected shipping rate strictly outside SQL
@@ -1001,8 +1130,34 @@ pub async fn remove_cart_item_with_services(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    let out =
-        remove_cart_item_inner(pool, cart_token, item_id, shipping_carriers, cart_hooks).await?;
+    remove_cart_item_for_customer(
+        pool,
+        cart_token,
+        item_id,
+        None,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+pub async fn remove_cart_item_for_customer(
+    pool: &PgPool,
+    cart_token: &str,
+    item_id: Uuid,
+    session_customer_id: Option<Uuid>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let out = remove_cart_item_inner(
+        pool,
+        cart_token,
+        item_id,
+        session_customer_id,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await?;
     finalize_cart_for_storefront(pool, out).await
 }
 
@@ -1010,6 +1165,7 @@ async fn remove_cart_item_inner(
     pool: &PgPool,
     cart_token: &str,
     item_id: Uuid,
+    session_customer_id: Option<Uuid>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
@@ -1046,7 +1202,7 @@ async fn remove_cart_item_inner(
         });
     }
 
-    let (cart, _) = recalculate_cart_tx(
+    let (cart, _) = recalculate_cart_tx_for_customer(
         &mut tx,
         cart_id,
         None,
@@ -1056,6 +1212,7 @@ async fn remove_cart_item_inner(
         false,
         &shipping_res,
         cart_hooks,
+        session_customer_id,
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
@@ -1064,6 +1221,155 @@ async fn remove_cart_item_inner(
         cart_token: Some(cart_token.trim().to_owned()),
         cart,
     })
+}
+
+/// Apply or replace a coupon code on the active storefront cart (`POST /api/store/v1/cart/coupon`,
+/// `docs/specs/cart-price-rules-and-coupons.md §5 & §10`), enforcing hourly brute-force throttling
+/// (`10/cart/h`, `30/IP/h`).
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_cart_coupon_with_services(
+    pool: &PgPool,
+    throttle_key: &ThrottleKey,
+    cart_token: &str,
+    raw_code: &str,
+    client_ip: std::net::IpAddr,
+    session_customer_id: Option<Uuid>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let trimmed_token = cart_token.trim();
+    let token_hash = hash_opaque_token(trimmed_token);
+
+    // Read cart identity & scope outside any long transaction so failed attempts commit their throttle count.
+    let scope: Option<(Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(
+        r#"
+        SELECT id, channel_id, customer_id
+        FROM carts
+        WHERE guest_token_hash = $1
+          AND status = 'active'
+          AND expires_at > now()
+        "#,
+    )
+    .bind(&token_hash)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+
+    let Some((cart_id, channel_id, cart_customer_id)) = scope else {
+        return Err(GelyanError::NotFound {
+            resource: "cart".to_owned(),
+        });
+    };
+    let effective_customer_id = cart_customer_id.or(session_customer_id);
+
+    let stored_code = validate_and_resolve_storefront_coupon(
+        pool,
+        throttle_key,
+        cart_id,
+        channel_id,
+        effective_customer_id,
+        client_ip,
+        raw_code,
+        None,
+    )
+    .await?;
+
+    let shipping_res = resolve_selected_shipping_outside_tx(
+        pool,
+        trimmed_token,
+        None,
+        None,
+        None,
+        shipping_carriers,
+    )
+    .await?;
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let locked_cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
+    sqlx::query("UPDATE carts SET coupon_code = $2, updated_at = now() WHERE id = $1")
+        .bind(locked_cart_id)
+        .bind(&stored_code)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+    let (cart, _) = recalculate_cart_tx_for_customer(
+        &mut tx,
+        locked_cart_id,
+        None,
+        None,
+        None,
+        false,
+        false,
+        &shipping_res,
+        cart_hooks,
+        effective_customer_id,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
+
+    finalize_cart_for_storefront(
+        pool,
+        CartWithToken {
+            cart_token: Some(trimmed_token.to_owned()),
+            cart,
+        },
+    )
+    .await
+}
+
+/// Remove the active coupon code from the cart (`DELETE /api/store/v1/cart/coupon`) and return
+/// the freshly recalculated cart.
+pub async fn remove_cart_coupon_with_services(
+    pool: &PgPool,
+    cart_token: &str,
+    session_customer_id: Option<Uuid>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    let trimmed_token = cart_token.trim();
+    let shipping_res = resolve_selected_shipping_outside_tx(
+        pool,
+        trimmed_token,
+        None,
+        None,
+        None,
+        shipping_carriers,
+    )
+    .await?;
+
+    let token_hash = hash_opaque_token(trimmed_token);
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let locked_cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
+    sqlx::query("UPDATE carts SET coupon_code = NULL, updated_at = now() WHERE id = $1")
+        .bind(locked_cart_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+    let (cart, _) = recalculate_cart_tx_for_customer(
+        &mut tx,
+        locked_cart_id,
+        None,
+        None,
+        None,
+        false,
+        false,
+        &shipping_res,
+        cart_hooks,
+        session_customer_id,
+    )
+    .await?;
+    tx.commit().await.map_err(db_err)?;
+
+    finalize_cart_for_storefront(
+        pool,
+        CartWithToken {
+            cart_token: Some(trimmed_token.to_owned()),
+            cart,
+        },
+    )
+    .await
 }
 
 /// Quote all eligible shipping methods across registered [`ShippingCarrier`]s for an active cart.
@@ -1254,6 +1560,34 @@ pub async fn select_cart_shipping_method_with_pickup(
     pickup_point_id: Option<&str>,
     pickup_country_code: Option<&str>,
     clock_override: Option<OffsetDateTime>,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    cart_hooks: &[Arc<dyn CartHook>],
+) -> Result<CartWithToken, GelyanError> {
+    select_cart_shipping_method_with_pickup_for_customer(
+        pool,
+        cart_token,
+        carrier_code,
+        method_code,
+        pickup_point_id,
+        pickup_country_code,
+        clock_override,
+        None,
+        shipping_carriers,
+        cart_hooks,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn select_cart_shipping_method_with_pickup_for_customer(
+    pool: &PgPool,
+    cart_token: &str,
+    carrier_code: &str,
+    method_code: &str,
+    pickup_point_id: Option<&str>,
+    pickup_country_code: Option<&str>,
+    clock_override: Option<OffsetDateTime>,
+    session_customer_id: Option<Uuid>,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
@@ -1464,7 +1798,7 @@ pub async fn select_cart_shipping_method_with_pickup(
         .map_err(db_err)?;
     }
 
-    let (cart, _) = recalculate_cart_tx(
+    let (cart, _) = recalculate_cart_tx_for_customer(
         &mut tx,
         cart_id,
         relay_dest_patch.as_ref().map(|(c, _)| c.as_str()),
@@ -1474,6 +1808,7 @@ pub async fn select_cart_shipping_method_with_pickup(
         false,
         &shipping_res,
         cart_hooks,
+        session_customer_id,
     )
     .await?;
     tx.commit().await.map_err(db_err)?;
@@ -2081,6 +2416,16 @@ pub(crate) struct RecalculatedCartContext {
     /// `orders.vat_destination_country` so the OSS counter never re-derives territories in SQL
     /// (review Lot C, `S1`).
     pub vat_destination_country: Option<String>,
+    /// Final coupon code retained on the cart after recalculation (`None` if none or auto-removed).
+    pub coupon_code: Option<String>,
+    /// Whether a previously stored coupon code was automatically cleared during recalculation.
+    pub coupon_auto_removed: bool,
+    /// Whether the coupon was cleared specifically because its usage limit was reached.
+    pub coupon_exhausted: bool,
+    /// Frozen list of applied cart price rules for `orders.applied_rules_snapshot`.
+    pub applied_rules: Vec<AppliedRuleSnapshot>,
+    /// Usage targets for `PlaceOrder` Phase 1 counter/coupon locking.
+    pub usage_targets: Vec<AppliedRuleUsageTarget>,
 }
 
 /// Shipping weight of one unit (`m17`): `virtual` / `downloadable` products weigh 0 g; an active
@@ -2242,12 +2587,72 @@ pub(crate) async fn recalculate_cart_tx(
     shipping_resolution: &ShippingResolution,
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<(CartView, RecalculatedCartContext), GelyanError> {
+    recalculate_cart_tx_for_customer(
+        tx,
+        cart_id,
+        dest_country_override,
+        dest_region_override,
+        dest_postcode_override,
+        buyer_vat_validated,
+        strict_availability,
+        shipping_resolution,
+        cart_hooks,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn recalculate_cart_tx_for_customer(
+    tx: &mut Transaction<'_, Postgres>,
+    cart_id: Uuid,
+    dest_country_override: Option<&str>,
+    dest_region_override: Option<&str>,
+    dest_postcode_override: Option<&str>,
+    buyer_vat_validated: bool,
+    strict_availability: bool,
+    shipping_resolution: &ShippingResolution,
+    cart_hooks: &[Arc<dyn CartHook>],
+    customer_id_override: Option<Uuid>,
+) -> Result<(CartView, RecalculatedCartContext), GelyanError> {
+    recalculate_cart_tx_for_customer_with_clock(
+        tx,
+        cart_id,
+        dest_country_override,
+        dest_region_override,
+        dest_postcode_override,
+        buyer_vat_validated,
+        strict_availability,
+        shipping_resolution,
+        cart_hooks,
+        customer_id_override,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
+    tx: &mut Transaction<'_, Postgres>,
+    cart_id: Uuid,
+    dest_country_override: Option<&str>,
+    dest_region_override: Option<&str>,
+    dest_postcode_override: Option<&str>,
+    buyer_vat_validated: bool,
+    strict_availability: bool,
+    shipping_resolution: &ShippingResolution,
+    cart_hooks: &[Arc<dyn CartHook>],
+    customer_id_override: Option<Uuid>,
+    clock_override: Option<OffsetDateTime>,
+) -> Result<(CartView, RecalculatedCartContext), GelyanError> {
     let header = sqlx::query!(
         r#"
         SELECT
             ca.id,
             ca.channel_id,
             ca.store_id,
+            ca.customer_id,
+            ca.coupon_code,
             s.locale AS store_locale,
             s.base_url AS store_base_url,
             ca.status,
@@ -2305,6 +2710,7 @@ pub(crate) async fn recalculate_cart_tx(
         dest_postcode_override,
         header.shipping_address.as_ref(),
     );
+    let has_explicit_destination = picked.country.is_some();
     let raw_dest_country = picked.country.unwrap_or(origin_country.as_str());
     let (dest_country, dest_is_eu_vat) =
         validate_active_country_tx(tx, raw_dest_country, "shipping_address.country_code").await?;
@@ -2414,11 +2820,15 @@ pub(crate) async fn recalculate_cart_tx(
 
     struct PendingCalcLine {
         item_id: Uuid,
+        product_id: Uuid,
+        parent_product_id: Option<Uuid>,
+        sku: String,
         tax_class_id: Uuid,
         qty: Decimal,
         unit_price: Decimal,
         price_tax_included: bool,
         origin_tax_rate: Decimal,
+        is_on_sale: bool,
     }
 
     let mut pending_lines = Vec::with_capacity(item_rows.len());
@@ -2572,11 +2982,11 @@ pub(crate) async fn recalculate_cart_tx(
         .await
         .map_err(db_err)?;
 
-        let (unit_price, price_tax_included) = match promo_price {
+        let (unit_price, price_tax_included, is_on_sale) = match promo_price {
             Some(promo) if promo.comparison_price < base_price.comparison_price => {
-                (promo.promotional_price, promo.tax_included)
+                (promo.promotional_price, promo.tax_included, true)
             }
-            _ => (base_price.price, base_price.tax_included),
+            _ => (base_price.price, base_price.tax_included, false),
         };
 
         // Estimate this line's VAT-exclusive amount in EUR for the Art. 59c(4) OSS threshold check.
@@ -2592,11 +3002,15 @@ pub(crate) async fn recalculate_cart_tx(
 
         pending_lines.push(PendingCalcLine {
             item_id: row.id,
+            product_id: row.product_id,
+            parent_product_id: row.parent_id,
+            sku: row.sku.clone(),
             tax_class_id: row.tax_class_id,
             qty: row.qty,
             unit_price,
             price_tax_included,
             origin_tax_rate,
+            is_on_sale,
         });
 
         if product_requires_shipping(&row.product_type)
@@ -2786,6 +3200,7 @@ pub(crate) async fn recalculate_cart_tx(
     };
 
     let mut calc_lines = Vec::with_capacity(pending_lines.len());
+    let mut promo_line_metas = Vec::with_capacity(pending_lines.len());
     for line in pending_lines {
         let rule_candidate = if short_circuited {
             None
@@ -2808,6 +3223,18 @@ pub(crate) async fn recalculate_cart_tx(
             rule_candidate,
         )?;
 
+        promo_line_metas.push(PromotionsLineMeta {
+            item_id: line.item_id,
+            product_id: line.product_id,
+            parent_product_id: line.parent_product_id,
+            sku: line.sku,
+            qty: line.qty,
+            raw_unit_price: line.unit_price,
+            price_tax_included: line.price_tax_included,
+            origin_tax_rate: line.origin_tax_rate,
+            dest_tax: resolved_tax.clone(),
+            is_on_sale: line.is_on_sale,
+        });
         calc_lines.push(CalculationLineInput {
             item_id: line.item_id,
             qty: line.qty,
@@ -2818,7 +3245,7 @@ pub(crate) async fn recalculate_cart_tx(
         });
     }
 
-    let calc_shipping = match (active_shipping_quote, shipping_tax_class_id) {
+    let mut calc_shipping = match (active_shipping_quote, shipping_tax_class_id) {
         (Some(quote), Some(ship_tax_class_id)) => {
             let ship_candidate = if short_circuited {
                 None
@@ -2849,22 +3276,6 @@ pub(crate) async fn recalculate_cart_tx(
         }
         _ => None,
     };
-
-    let shipping_vat_group = calc_shipping.as_ref().map(|shipping| shipping.tax.clone());
-    let sale_tax_context = json!({
-        "tax_country": effective_tax_country,
-        "customer_tax_class_code": customer_tax_class_code,
-        "use_destination_address": effective_tax_country.eq_ignore_ascii_case(&dest_country),
-    });
-    let calc_output = calculate_cart_totals(&CartCalculationInput {
-        currency,
-        minor_units,
-        channel_tax_included: header.default_tax_included,
-        seller,
-        lines: calc_lines,
-        shipping: calc_shipping,
-        cart_discount_amount: Decimal::ZERO,
-    })?;
 
     let (persisted_carrier, persisted_method, shipping_description) = match shipping_resolution {
         ShippingResolution::Selected(quote) | ShippingResolution::SelectedWithPickup(quote, _)
@@ -2897,6 +3308,70 @@ pub(crate) async fn recalculate_cart_tx(
             None,
         ),
     };
+
+    // Evaluate cart price rules & coupons BEFORE VAT rate grouping (`vat-and-rounding.md §7.1`,
+    // `cart-price-rules-and-coupons.md §3`).
+    let raw_shipping_amount = calc_shipping.as_ref().map_or(Decimal::ZERO, |ship| {
+        round_currency(
+            effective_unit_price(
+                ship.price,
+                ship.price_tax_included,
+                header.default_tax_included,
+                ship.origin_tax_rate,
+                &ship.tax,
+                &seller,
+                minor_units,
+            ),
+            minor_units,
+        )
+    });
+    let selected_shipping_pair = persisted_carrier
+        .as_deref()
+        .zip(persisted_method.as_deref());
+    let promo_eval = evaluate_cart_promotions_in_tx(
+        tx,
+        header.channel_id,
+        &header.store_locale,
+        &header.timezone,
+        currency,
+        minor_units,
+        header.default_tax_included,
+        &seller,
+        header.customer_id.or(customer_id_override),
+        None,
+        clock_override.unwrap_or(header.eval_now),
+        header.coupon_code.as_deref(),
+        requires_shipping,
+        has_explicit_destination,
+        &dest_country,
+        selected_shipping_pair,
+        raw_shipping_amount,
+        &promo_line_metas,
+    )
+    .await?;
+
+    if let Some(ref mut ship) = calc_shipping {
+        ship.discount = promo_eval.calc.shipping_discount;
+    }
+
+    let shipping_vat_group = calc_shipping.as_ref().map(|shipping| shipping.tax.clone());
+    let sale_tax_context = json!({
+        "tax_country": effective_tax_country,
+        "customer_tax_class_code": customer_tax_class_code,
+        "use_destination_address": effective_tax_country.eq_ignore_ascii_case(&dest_country),
+    });
+    let calc_output = calculate_cart_totals_with_line_discounts(
+        &CartCalculationInput {
+            currency,
+            minor_units,
+            channel_tax_included: header.default_tax_included,
+            seller,
+            lines: calc_lines,
+            shipping: calc_shipping,
+            cart_discount_amount: Decimal::ZERO,
+        },
+        Some(&promo_eval.calc.line_discounts),
+    )?;
 
     // Keep or clear `carts.pickup_point_snapshot` so it always matches the active
     // `(shipping_carrier_code, shipping_method_code)`, destination country, and parcel weight.
@@ -3007,7 +3482,13 @@ pub(crate) async fn recalculate_cart_tx(
         extension_data = hook_ctx.extension_data;
     }
 
-    // Persist recalculated totals, shipping selection, pickup snapshot, and hook extension_data onto `carts`.
+    // Persist recalculated totals, shipping selection, pickup snapshot, coupon/applied rules, and hook extension_data onto `carts`.
+    let applied_rules_json =
+        serde_json::to_value(&promo_eval.calc.applied_rules).map_err(|err| {
+            GelyanError::Internal {
+                message: format!("failed to serialize applied_rules_snapshot: {err}"),
+            }
+        })?;
     sqlx::query!(
         r#"
         UPDATE carts
@@ -3022,8 +3503,10 @@ pub(crate) async fn recalculate_cart_tx(
             shipping_method_code = $9,
             pickup_point_snapshot = $10,
             extension_data = $11,
+            coupon_code = $12,
+            applied_rules_snapshot = $13,
             updated_at = now()
-        WHERE id = $12
+        WHERE id = $14
         "#,
         calc_output.subtotal_excl_tax,
         calc_output.subtotal_incl_tax,
@@ -3036,6 +3519,8 @@ pub(crate) async fn recalculate_cart_tx(
         persisted_method.as_deref(),
         persisted_pickup_snapshot_json,
         extension_data,
+        promo_eval.persisted_coupon_code.as_deref(),
+        applied_rules_json,
         cart_id,
     )
     .execute(&mut **tx)
@@ -3149,6 +3634,9 @@ pub(crate) async fn recalculate_cart_tx(
         shipping_carrier_code: persisted_carrier.clone(),
         shipping_method_code: persisted_method.clone(),
         pickup_point_snapshot: persisted_pickup_snapshot.clone(),
+        coupon_code: promo_eval.persisted_coupon_code.clone(),
+        coupon_status: promo_eval.calc.coupon_status,
+        applied_rules: promo_eval.calc.applied_rules.clone(),
         is_vat_exempt: header.is_vat_exempt,
         vat_exemption_mention: header.vat_exemption_mention.clone(),
         has_unavailable_items,
@@ -3199,6 +3687,11 @@ pub(crate) async fn recalculate_cart_tx(
         shipping_vat_group,
         sale_tax_context,
         vat_destination_country: dest_territory.effective_country().map(str::to_owned),
+        coupon_code: promo_eval.persisted_coupon_code,
+        coupon_auto_removed: promo_eval.coupon_auto_removed,
+        coupon_exhausted: promo_eval.coupon_exhausted,
+        applied_rules: promo_eval.calc.applied_rules,
+        usage_targets: promo_eval.calc.usage_targets,
     };
 
     Ok((view, ctx))

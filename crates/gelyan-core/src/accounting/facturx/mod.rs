@@ -93,6 +93,13 @@ struct VatBreakdown {
 }
 
 #[derive(Clone, Debug)]
+struct LineAllowance {
+    amount: Decimal,
+    reason_code: &'static str,
+    label: String,
+}
+
+#[derive(Clone, Debug)]
 struct Line {
     sku: String,
     name: String,
@@ -100,6 +107,15 @@ struct Line {
     unit_price: Decimal,
     net: Decimal,
     vat: Vat,
+    allowance: Option<LineAllowance>,
+}
+
+#[derive(Clone, Debug)]
+struct AppliedRuleNote {
+    label: String,
+    coupon_code: Option<String>,
+    discount_amount_display: Option<String>,
+    shipping_discount_display: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -151,6 +167,7 @@ struct Document {
     minor_units: u32,
     lines: Vec<Line>,
     allowances_charges: Vec<AllowanceCharge>,
+    applied_rules: Vec<AppliedRuleNote>,
     vat_breakdown: Vec<VatBreakdown>,
     line_total: Decimal,
     tax_total: Decimal,
@@ -197,12 +214,17 @@ impl Document {
 
 impl Line {
     fn net_unit_price(&self, minor_units: u32) -> Decimal {
-        // Preserve the frozen unit price when it reproduces the frozen line total. A discount
-        // or a residual cent allocated to this line can change the effective net unit price.
-        if round_currency(self.unit_price * self.quantity, minor_units) == self.net {
+        let allowance = self
+            .allowance
+            .as_ref()
+            .map_or(Decimal::ZERO, |entry| entry.amount);
+        let gross = self.net + allowance;
+        // Preserve the frozen pre-discount HT unit price when it reproduces `net + allowance`.
+        // A residual cent allocated across lines can change the effective net unit price.
+        if round_currency(self.unit_price * self.quantity, minor_units) == gross {
             self.unit_price
         } else {
-            self.net / self.quantity
+            gross / self.quantity
         }
     }
 }
@@ -245,6 +267,15 @@ fn validate_document(doc: &Document) -> Result<(), GelyanError> {
                 ));
             }
             _ => {}
+        }
+    }
+    for line in &doc.lines {
+        if let Some(allowance) = &line.allowance
+            && (allowance.amount <= Decimal::ZERO || allowance.label.trim().is_empty())
+        {
+            return Err(render_error(
+                "line allowance must have positive amount and non-empty reason",
+            ));
         }
     }
     if doc.lines.iter().map(|line| line.net).sum::<Decimal>() != doc.line_total

@@ -1566,6 +1566,7 @@ async fn e_signed_in_order_is_attached_and_guest_order_gets_a_link(pool: PgPool)
         &CheckoutAccount {
             customer_id: Some(id),
             tracking_key: None,
+            coupon_subject_key: None,
         },
     )
     .await;
@@ -1592,6 +1593,7 @@ async fn e_signed_in_order_is_attached_and_guest_order_gets_a_link(pool: PgPool)
         &CheckoutAccount {
             customer_id: None,
             tracking_key: Some(c.svc.keys().tokens.clone()),
+            coupon_subject_key: None,
         },
     )
     .await;
@@ -1778,6 +1780,7 @@ async fn a1_confirmation_offer_attaches_once_and_tracking_follows_the_order(pool
     let guest = CheckoutAccount {
         customer_id: None,
         tracking_key: Some(c.svc.keys().tokens.clone()),
+        coupon_subject_key: None,
     };
     let placed = place_full(
         &c.app,
@@ -1919,6 +1922,7 @@ async fn a1_reset_of_an_unverified_offer_account_keeps_the_order(pool: PgPool) {
     let guest = CheckoutAccount {
         customer_id: None,
         tracking_key: Some(c.svc.keys().tokens.clone()),
+        coupon_subject_key: None,
     };
     let placed = place_full(
         &c.app,
@@ -1965,6 +1969,7 @@ async fn guest_order_number(c: &Ctx, email: &str) -> (Uuid, String) {
         &CheckoutAccount {
             customer_id: None,
             tracking_key: Some(c.svc.keys().tokens.clone()),
+            coupon_subject_key: None,
         },
     )
     .await;
@@ -2321,6 +2326,7 @@ async fn a1_offer_survives_the_purge_of_the_first_link(pool: PgPool) {
         &CheckoutAccount {
             customer_id: None,
             tracking_key: Some(c.svc.keys().tokens.clone()),
+            coupon_subject_key: None,
         },
     )
     .await;
@@ -2847,6 +2853,7 @@ async fn f_admin_detail_pages_the_orders(pool: PgPool) {
             &CheckoutAccount {
                 customer_id: Some(id),
                 tracking_key: None,
+                coupon_subject_key: None,
             },
         )
         .await;

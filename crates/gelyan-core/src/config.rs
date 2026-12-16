@@ -541,6 +541,13 @@ impl ConfigService {
         }
     }
 
+    /// HMAC key for guest-email coupon usage counters (`docs/specs/cart-price-rules-and-coupons.md §6`).
+    pub fn coupon_subject_key(&self) -> crate::promotions::CouponSubjectKey {
+        crate::promotions::CouponSubjectKey::new(
+            self.master_key.derive_key("gelyan/coupon-guest-subject/v1"),
+        )
+    }
+
     /// All registered declarative configuration sections.
     #[must_use]
     pub fn schemas(&self) -> &[gelyan_types::ConfigSectionSchema] {
