@@ -181,6 +181,48 @@ This part covers the scenarios the deep review changed. Start from a fresh datab
    rm -f /tmp/p14d-photos.csv /tmp/p14d-weight.csv /tmp/p14d-quote.csv
    ```
 
+## Retest after fix — counter-review (P14D-012, P14D-010, P14D-064)
+
+Attaching variants must not publish a draft configurable the file does not ask to publish. Start from a fresh database. The failed `COMMIT` paths (P14D-010, P14D-064) need a lost connection and are covered by the integration test `review_failed_commit_keeps_staged_images_for_the_deferred_cleanup`, not by this list.
+
+1. **Start again (terminal 1).** Run step 1, then step 2.
+
+2. **Create the two files (terminal 2).** The first holds the bag `KP-CABAS` alone. The second holds its eight variants and the bag again, with `product_online` left empty.
+
+   ```bash
+   python3 -I -c "import csv; src='crates/gelyan-core/tests/fixtures/catalog-import/catalog_product_kopang.csv'; rows=list(csv.reader(open(src, encoding='utf-8-sig', newline=''))); head=rows[0]; par=next(r for r in rows[1:] if r[0]=='KP-CABAS' and r[1]==''); kids=[r for r in rows[1:] if r[0].startswith('KP-CABAS-') and r[1]=='']; w=csv.writer(open('/tmp/p14d-parent.csv', 'w', encoding='utf-8', newline='')); w.writerow(head); w.writerow(par); par[head.index('product_online')]=''; w=csv.writer(open('/tmp/p14d-variants.csv', 'w', encoding='utf-8', newline='')); w.writerow(head); w.writerows(kids); w.writerow(par)"
+   ```
+
+3. **Import the bag without its variants (browser).** Send `/tmp/p14d-parent.csv` with the fixture ZIP, click **Vérifier le fichier** (the mappings are prefilled), then **Importer 1 produit**.
+
+   ✅ The dry run says À créer **1** and lists eight errors « La variante « KP-CABAS-… » n'existe ni dans le fichier ni dans Gelyan. » and the warning « Le produit configurable est importé en brouillon : corrigez ses variantes en erreur puis activez-le. » The import ends « Terminé avec erreurs », Créés **1**. The bag is a draft enabled on « Default Channel ».
+
+4. **Import the variants (browser).** Click **Nouvel import**, send `/tmp/p14d-variants.csv` with the fixture ZIP, click **Vérifier le fichier**, then **Importer 9 produits**.
+
+   ✅ The dry run says À créer **8**, À mettre à jour **1**, En erreur **0**, Variantes à rattacher **8**. The import ends « Terminé », Créés **8**, Mis à jour **1**.
+
+5. **The bag is still a draft (terminal 2).**
+
+   ```bash
+   curl -sS -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:4200/p/cabas-kopang?retest=3'
+   ```
+
+   ✅ `404`: its eight variants are attached, but the file did not ask to publish it. Before the fix this printed `200`.
+
+6. **Publish it from the file (browser, then terminal 2).** Click **Nouvel import**, send `/tmp/p14d-parent.csv` (its `product_online` is `1`) with the fixture ZIP, click **Vérifier le fichier**, then **Importer 1 produit**.
+
+   ```bash
+   curl -sS -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:4200/p/cabas-kopang?retest=4'
+   ```
+
+   ✅ The dry run says À mettre à jour **1**, En erreur **0**; the import ends « Terminé », Mis à jour **1**. The command prints `200`.
+
+7. **Clean up.** Run step 12, then remove the extra files.
+
+   ```bash
+   rm -f /tmp/p14d-parent.csv /tmp/p14d-variants.csv
+   ```
+
 ## I7 — your own Magento export
 
 This check uses your real export and, if you have it, the ZIP of `pub/media/catalog/product` without its `cache` folder. Nothing is copied into the repository. Use a database of its own.

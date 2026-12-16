@@ -138,6 +138,9 @@ pub struct Desired {
     pub images: Vec<DesiredImage>,
     /// Try `draft → active` after the writes.
     pub activate: bool,
+    /// The file asks to publish the product: it is new, or `product_online` enables it on
+    /// at least one scope. Pass 2 publishes a draft configurable only with it (P14D-012).
+    pub publish_intent: bool,
     /// Why the product stays a draft (French, for `imported_as_draft`).
     pub blockers: Vec<String>,
     /// Price shown in the check preview (first channel).
@@ -972,6 +975,7 @@ pub fn resolve(
         inventory,
         images: desired_images,
         activate,
+        publish_intent,
         blockers,
         preview_price,
     }))

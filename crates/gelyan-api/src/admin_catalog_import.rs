@@ -652,13 +652,14 @@ pub async fn post_catalog_import(
     {
         Ok(v) => v,
         Err(err) => {
-            // Delete the files only when the import is certainly not registered: after a lost
-            // reply the row and its job may exist. Folders left behind without a row are
-            // removed by the orphan sweep after a day (P14D-064).
-            if matches!(service::import_registered(&state.db, id).await, Ok(false)) {
+            // Delete the files only when the import is certainly not registered: once the
+            // COMMIT was sent the row may exist, or still be committing, even if a new
+            // connection does not see it yet. Folders left behind without a row are removed
+            // by the orphan sweep after a day (P14D-064).
+            if err.certainly_unregistered {
                 let _ = rt.files.delete_import(id).await;
             }
-            return Err(ApiError::from(err).with_instance(BASE));
+            return Err(ApiError::from(err.error).with_instance(BASE));
         }
     };
     tracing::info!(

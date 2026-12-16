@@ -1060,9 +1060,12 @@ async fn database_enforces_one_open_import_and_legal_transitions(migrator_pool: 
     assert_eq!(first.status, ImportStatus::AwaitingMapping);
 
     // A second open import is refused by the partial unique index, also through the service.
-    let err = service::register_import(&app, Uuid::now_v7(), None, 10, None)
+    let failure = service::register_import(&app, Uuid::now_v7(), None, 10, None)
         .await
         .unwrap_err();
+    // Refused before the COMMIT: the upload route may delete the files (P14D-064).
+    assert!(failure.certainly_unregistered);
+    let err = failure.error;
     assert!(
         matches!(&err, gelyan_types::GelyanError::Conflict { code, .. } if code == "import_already_running"),
         "{err:?}"
@@ -1751,6 +1754,73 @@ async fn review_rejected_parent_is_not_linked_nor_published(migrator_pool: PgPoo
     assert_eq!(parent_id, None);
 }
 
+/// P14D-012 (pass 2): attaching variants never publishes a draft configurable the file does
+/// not ask to publish, in the check and the import alike.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_linking_variants_keeps_a_draft_parent_a_draft(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let parent = |online: &str, vars: &str| {
+        simple(
+            "KP-PAR",
+            &[
+                ("attribute_set_code", "Vêtements"),
+                ("product_type", "configurable"),
+                ("product_online", online),
+                ("configurable_variations", vars),
+            ],
+        )
+    };
+    // A draft parent enabled on its channel: its only variant is missing.
+    let (_, done, report) = run_file(
+        &h,
+        &shop,
+        &csv_of(&[parent("1", "sku=KP-ABSENT,color=Noir,size=S")]),
+        &options(),
+    )
+    .await;
+    assert_eq!(done.counts.created, 1, "{}", dump(&report));
+    assert_eq!(product_status(&migrator_pool, "KP-PAR").await, "draft");
+    assert!(channel_enabled(&migrator_pool, "KP-PAR", shop.channel_id).await);
+
+    // The variant comes, the parent row says nothing about its status: linked, still a draft.
+    let child = simple(
+        "KP-CH",
+        &[
+            ("attribute_set_code", "Vêtements"),
+            ("visibility", "Non visible individuellement"),
+            ("additional_attributes", "color=Noir,size=S"),
+        ],
+    );
+    let rows = [child.clone(), parent("", "sku=KP-CH,color=Noir,size=S")];
+    let (checked, done, report) = run_file(&h, &shop, &csv_of(&rows), &options()).await;
+    assert_eq!(checked.counts.variants_linked, 1, "{}", dump(&report));
+    assert_eq!(done.counts.variants_linked, 1, "{}", dump(&report));
+    assert_eq!(
+        product_status(&migrator_pool, "KP-PAR").await,
+        "draft",
+        "{}",
+        dump(&report)
+    );
+    let linked: Option<Uuid> =
+        sqlx::query_scalar("SELECT parent_id FROM products WHERE sku = 'KP-CH'")
+            .fetch_one(&migrator_pool)
+            .await
+            .unwrap();
+    assert!(linked.is_some());
+
+    // A file that enables it publishes it: the check counts the change, the import makes it.
+    let rows = [child, parent("1", "sku=KP-CH,color=Noir,size=S")];
+    let (checked, _, report) = run_file(&h, &shop, &csv_of(&rows), &options()).await;
+    assert_eq!(checked.counts.errors, 0, "{}", dump(&report));
+    assert_eq!(
+        product_status(&migrator_pool, "KP-PAR").await,
+        "active",
+        "{}",
+        dump(&report)
+    );
+}
+
 /// (price, start, end) of every promotion of a SKU, oldest start first.
 async fn promotions_of(
     pool: &PgPool,
@@ -2230,4 +2300,100 @@ async fn review_images_follow_the_file(migrator_pool: PgPool) {
     );
     let done = h.apply(checked.id).await;
     assert_eq!(done.counts.images_added, 0);
+}
+
+fn files_under(dir: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| {
+            let p = e.path();
+            if p.is_dir() { files_under(&p) } else { 1 }
+        })
+        .sum()
+}
+
+/// P14D-010: a batch whose COMMIT fails without proof that it was rolled back keeps its
+/// staged images and queues a delayed cleanup; the resumed import then completes.
+#[sqlx::test(migrations = "./migrations")]
+async fn review_failed_commit_keeps_staged_images_for_the_deferred_cleanup(migrator_pool: PgPool) {
+    let shop = setup_shop(&migrator_pool).await;
+    let h = Harness::new(connect_as_gelyan_app(&migrator_pool).await);
+    let csv = csv_of(&[simple("KP-IMG", &[("base_image", "/k/p/kp-bougie.jpg")])]);
+    let up = h.upload(&csv, Some(&fixture("images_kopang.zip"))).await;
+    let checked = h.check(up.id, &mappings(&shop), &options()).await;
+    assert!(checked.counts.can_apply);
+
+    // A deferred trigger makes the first batch's COMMIT fail after the checkpoint update: the
+    // worker cannot tell this apart from a COMMIT lost with its connection.
+    sqlx::raw_sql(
+        r"
+        CREATE FUNCTION test_fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'commit lost'; END $$;
+        CREATE CONSTRAINT TRIGGER test_fail_commit AFTER UPDATE ON catalog_imports
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+        WHEN ((NEW.checkpoint->>'batches_committed')::bigint >= 1)
+        EXECUTE FUNCTION test_fail_commit();
+        ",
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    service::apply_import(&h.pool, up.id).await.unwrap();
+    h.runtime.run_apply(up.id).await.unwrap();
+    let failed = service::get_import(&h.pool, up.id).await.unwrap();
+    assert_eq!(failed.status, ImportStatus::Failed);
+    assert_eq!(failed.failure_code.as_deref(), Some("import_interrupted"));
+
+    let products: i64 = sqlx::query_scalar("SELECT count(*) FROM products WHERE sku = 'KP-IMG'")
+        .fetch_one(&migrator_pool)
+        .await
+        .unwrap();
+    assert_eq!(products, 0);
+    // The staged files stay; one delayed cleanup per staged image is queued.
+    let media_dir = h.root.join("media").join("products");
+    let staged = files_under(&media_dir);
+    assert!(staged > 0);
+    let cleanups: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT payload FROM async_jobs WHERE job_type = 'media.cleanup' \
+         AND run_at > now() + interval '50 minutes'",
+    )
+    .fetch_all(&migrator_pool)
+    .await
+    .unwrap();
+    assert_eq!(cleanups.len(), 1, "{cleanups:?}");
+    let keys = cleanups[0]["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), staged);
+    for k in keys {
+        assert!(h.root.join("media").join(k.as_str().unwrap()).exists());
+    }
+
+    // No batch committed: the import cannot be resumed, the same file imports anew. The
+    // first run's files are left to the delayed cleanup (no row references them).
+    sqlx::raw_sql(
+        "DROP TRIGGER test_fail_commit ON catalog_imports; DROP FUNCTION test_fail_commit();",
+    )
+    .execute(&migrator_pool)
+    .await
+    .unwrap();
+    assert!(service::resume_import(&h.pool, up.id).await.is_err());
+    let again = h.upload(&csv, Some(&fixture("images_kopang.zip"))).await;
+    let checked = h.check(again.id, &mappings(&shop), &options()).await;
+    let done = h.apply(checked.id).await;
+    let report = h.report(done.id).await;
+    assert_eq!(done.status, ImportStatus::Completed, "{}", dump(&report));
+    assert_eq!(done.counts.created, 1, "{}", dump(&report));
+    assert_eq!(done.counts.images_added, 1, "{}", dump(&report));
+    let referenced: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM product_media WHERE storage_key = $1")
+            .bind(cleanups[0]["primary"].as_str().unwrap())
+            .fetch_one(&migrator_pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        referenced, 0,
+        "the first run's image is an orphan for the cleanup"
+    );
 }

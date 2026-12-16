@@ -46,7 +46,7 @@ use super::scan::{GroupScanner, ScanStop, SkuGroup, scan_stop_entry};
 use super::write::{BatchCreated, WriteOutcome, WriteStats, try_activate, write_product};
 use super::zip_images::ArchiveProblem;
 use crate::invoicing::db_err;
-use crate::media::{StagedProductMedia, delete_blobs};
+use crate::media::{MediaCleanup, StagedProductMedia, delete_blobs};
 use crate::variants::{VariantAxisInput, attach_product_variants_tx, set_product_variant_axes_tx};
 use crate::worker::{AsyncJobHandler, ClaimedAsyncJob, enqueue_async_job_on};
 
@@ -192,6 +192,8 @@ struct AcceptedParent {
     /// Still a draft after pass 1 (pass 2 may publish it once its variants are attached).
     draft: bool,
     enabled: bool,
+    /// The file asks to publish it (P14D-012).
+    publish: bool,
     /// Counted as unchanged by pass 1.
     unchanged: bool,
 }
@@ -558,6 +560,7 @@ impl CatalogImportRuntime {
                             attribute_set_id: d.attribute_set_id,
                             draft: d.existing_status.as_deref() != Some("active"),
                             enabled: d.channels.iter().any(|(_, en)| *en),
+                            publish: d.publish_intent,
                             unchanged: !d.is_new() && !d.has_changes(),
                         },
                     )
@@ -691,7 +694,11 @@ impl CatalogImportRuntime {
                     let has_children = !plan.attach.is_empty() || plan.already_attached > 0;
                     // Pass 2 changes a parent it links or publishes (P14D-059).
                     if let Some(st) = parent_state.get_mut(&info.sku) {
-                        let publishes = st.draft && st.enabled && has_children && plan.errors == 0;
+                        let publishes = st.draft
+                            && st.enabled
+                            && st.publish
+                            && has_children
+                            && plan.errors == 0;
                         if st.unchanged && (!plan.attach.is_empty() || publishes) {
                             st.unchanged = false;
                             counts.unchanged = counts.unchanged.saturating_sub(1);
@@ -1253,6 +1260,8 @@ impl CatalogImportRuntime {
         let mut product_ids: HashMap<String, Uuid> = HashMap::new();
         let mut staged: HashMap<String, HashMap<Sha256Digest, StagedProductMedia>> = HashMap::new();
         let mut blobs: HashMap<String, Vec<String>> = HashMap::new();
+        // Keys of each staged image, its primary first, for the deferred cleanup.
+        let mut staged_sets: Vec<Vec<String>> = Vec::new();
         for d in &mut batch.desired {
             let pid = d.existing_id.unwrap_or_else(Uuid::now_v7);
             product_ids.insert(d.sku.clone(), pid);
@@ -1265,6 +1274,7 @@ impl CatalogImportRuntime {
                 match stage_for_product(&work_dir, &img.sha, self.media.as_ref(), pid).await {
                     Ok((s, keys)) => {
                         staged.entry(d.sku.clone()).or_default().insert(img.sha, s);
+                        staged_sets.push(keys.clone());
                         blobs.entry(d.sku.clone()).or_default().extend(keys);
                         kept.push(img);
                     }
@@ -1356,6 +1366,9 @@ impl CatalogImportRuntime {
                     if d.kind == SourceProductType::Configurable {
                         cp.accepted_parents
                             .insert(d.sku.clone(), matches!(outcome, WriteOutcome::Unchanged(_)));
+                        if d.publish_intent {
+                            cp.publish_parents.insert(d.sku.clone());
+                        }
                     }
                     created.absorb(sku_created);
                     stats.options_created += sku_stats.options_created;
@@ -1443,12 +1456,33 @@ impl CatalogImportRuntime {
                 Ok(BatchEnd::Lost)
             }
             Err(err) => {
-                // Files are deleted only when the batch certainly did not commit: after an
-                // unknown outcome they may already be referenced by committed rows.
-                if !is_commit_outcome_unknown(&err) {
+                // Files are deleted only when the batch certainly did not commit. After an
+                // unknown outcome the server may still be committing it: the files stay, and
+                // the deferred media cleanup removes the ones no committed row references
+                // once the outcome is settled (P14D-010).
+                if is_commit_outcome_unknown(&err) {
+                    self.defer_cleanup(&staged_sets).await;
+                } else {
                     self.delete_all(&blobs).await;
                 }
                 Err(err)
+            }
+        }
+    }
+
+    /// Queue a delayed media cleanup for each staged image: it deletes the files only if no
+    /// row references them by then. Best effort: a failure is logged.
+    async fn defer_cleanup(&self, staged_sets: &[Vec<String>]) {
+        for keys in staged_sets {
+            let Some(primary) = keys.first() else {
+                continue;
+            };
+            let cleanup = MediaCleanup {
+                primary: primary.clone(),
+                keys: keys.clone(),
+            };
+            if let Err(err) = cleanup.enqueue(&self.pool, DEFERRED_CLEANUP_MINUTES).await {
+                tracing::warn!(error = %err, "catalog import media cleanup not queued");
             }
         }
     }
@@ -1553,21 +1587,19 @@ impl CatalogImportRuntime {
         }
         if let Err(e) = tx.commit().await {
             // The outcome of a failed COMMIT is unknown: ask the database on a new connection
-            // (P14D-010). Keep the appended lines either way: resume truncates the report to
-            // whichever offset the database actually holds.
-            return match self.batch_committed(row.id, cp.batches_committed).await {
-                Some(true) => Ok(true),
-                Some(false) => {
-                    *cp = previous;
-                    Err(db_err(e))
-                }
-                None => {
-                    *cp = previous;
-                    Err(GelyanError::Internal {
-                        message: COMMIT_OUTCOME_UNKNOWN.to_owned(),
-                    })
-                }
-            };
+            // (P14D-010). Only a checkpoint already visible proves the commit. Not seeing it
+            // proves nothing: after a lost connection the server may still be finishing the
+            // transaction, so the batch stays "unknown" and its files are kept. Keep the
+            // appended lines either way: resume truncates the report to whichever offset the
+            // database actually holds.
+            if self.batch_committed(row.id, cp.batches_committed).await == Some(true) {
+                return Ok(true);
+            }
+            tracing::warn!(import_id = %row.id, error = %e, "catalog import batch commit outcome unknown");
+            *cp = previous;
+            return Err(GelyanError::Internal {
+                message: COMMIT_OUTCOME_UNKNOWN.to_owned(),
+            });
         }
         Ok(true)
     }
@@ -1733,9 +1765,13 @@ impl CatalogImportRuntime {
                     let enabled = parent.channels.values().any(|e| *e);
                     let mut activation_error = None;
                     // A parent with a link error stays a draft (§3.9) even if other children
-                    // were attached: the merchant fixes it in the Admin.
-                    let activates =
-                        parent.status == "draft" && enabled && has_children && plan.errors == 0;
+                    // were attached: the merchant fixes it in the Admin. A draft the file does
+                    // not ask to publish stays one too (P14D-012).
+                    let activates = parent.status == "draft"
+                        && enabled
+                        && has_children
+                        && plan.errors == 0
+                        && cp.publish_parents.contains(&info.sku);
                     if activates && let Err(e) = try_activate(&mut sp, parent.id).await? {
                         activation_error = Some(e);
                     }
@@ -2078,6 +2114,10 @@ async fn load_attached_variants(
     }
     Ok(out)
 }
+
+/// Delay before the media cleanup of a batch whose COMMIT outcome is unknown: by then the
+/// server has long finished or aborted the transaction.
+const DEFERRED_CLEANUP_MINUTES: i32 = 60;
 
 /// Error message of a COMMIT whose outcome could not be established.
 const COMMIT_OUTCOME_UNKNOWN: &str = "catalog import batch commit outcome unknown";

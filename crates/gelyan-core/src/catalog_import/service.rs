@@ -62,6 +62,17 @@ pub async fn ensure_no_open_import(pool: &PgPool) -> Result<(), GelyanError> {
     if open { Err(already_running()) } else { Ok(()) }
 }
 
+/// A failed [`register_import`].
+#[derive(Debug)]
+pub struct RegisterImportError {
+    pub error: GelyanError,
+    /// The row certainly does not exist (the transaction never reached its COMMIT): the
+    /// caller may delete the uploaded files. When `false` the row may exist, or may still be
+    /// committing on the server after a lost connection: the files stay, and the orphan sweep
+    /// removes them after a day if no row ever appears (P14D-064).
+    pub certainly_unregistered: bool,
+}
+
 /// Record an uploaded import (files already streamed to its private folder) and start the
 /// analysis.
 pub async fn register_import(
@@ -70,8 +81,12 @@ pub async fn register_import(
     admin_id: Option<Uuid>,
     csv_bytes: u64,
     zip_bytes: Option<u64>,
-) -> Result<CatalogImportView, GelyanError> {
-    let mut tx = pool.begin().await.map_err(db_err)?;
+) -> Result<CatalogImportView, RegisterImportError> {
+    let before_commit = |error: GelyanError| RegisterImportError {
+        error,
+        certainly_unregistered: true,
+    };
+    let mut tx = pool.begin().await.map_err(db_err).map_err(before_commit)?;
     let inserted = sqlx::query!(
         r#"
         INSERT INTO catalog_imports (
@@ -89,11 +104,11 @@ pub async fn register_import(
     .execute(&mut *tx)
     .await;
     if let Err(err) = inserted {
-        return Err(if is_single_open_violation(&err) {
+        return Err(before_commit(if is_single_open_violation(&err) {
             already_running()
         } else {
             db_err(err)
-        });
+        }));
     }
     enqueue_async_job_on(
         &mut tx,
@@ -102,9 +117,16 @@ pub async fn register_import(
         &job_payload(id),
         3,
     )
-    .await?;
-    tx.commit().await.map_err(db_err)?;
-    get_import(pool, id).await
+    .await
+    .map_err(before_commit)?;
+    // From the COMMIT on, a failure no longer proves the row is absent: a new connection may
+    // not see it yet while the server finishes the transaction.
+    let after_commit = |error: GelyanError| RegisterImportError {
+        error,
+        certainly_unregistered: false,
+    };
+    tx.commit().await.map_err(db_err).map_err(after_commit)?;
+    get_import(pool, id).await.map_err(after_commit)
 }
 
 /// Imports, newest first.
@@ -627,17 +649,6 @@ pub async fn purge_expired_import_files(
         tracing::info!(cleaned, "catalog import files purged");
     }
     Ok(cleaned)
-}
-
-/// Whether an import row exists for `id` (the upload route asks before deleting files).
-pub async fn import_registered(pool: &PgPool, id: Uuid) -> Result<bool, GelyanError> {
-    sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM catalog_imports WHERE id = $1) AS "e!""#,
-        id
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(db_err)
 }
 
 /// Upload folders untouched for this long with no import row are abandoned uploads.

@@ -1,6 +1,6 @@
 //! Domain types of the product CSV import (`product-csv-import.md` §2, §4, §6, §8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gelyan_types::{GelyanError, WeightUnit};
 use serde::{Deserialize, Serialize};
@@ -450,6 +450,12 @@ pub struct ImportCheckpoint {
     /// keeps its current state) and counts a parent it changes as updated.
     #[serde(default)]
     pub accepted_parents: BTreeMap<String, bool>,
+    /// Accepted parents the file asks to publish (new, or `product_online` enabled). Pass 2
+    /// publishes a draft parent only when it is listed here: attaching variants never
+    /// publishes a configurable the merchant keeps in preparation (P14D-012). A checkpoint
+    /// written before this field publishes nothing.
+    #[serde(default)]
+    pub publish_parents: BTreeSet<String>,
 }
 
 /// Products listed in the final summary.
