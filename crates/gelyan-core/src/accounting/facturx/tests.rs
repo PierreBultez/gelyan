@@ -24,7 +24,7 @@ fn line(name: &str, quantity: &str, unit_price: &str, net: &str, vat: Vat) -> Li
         unit_price: dec(unit_price),
         net: dec(net),
         vat,
-        allowance: None,
+        allowances: Vec::new(),
     }
 }
 
@@ -44,11 +44,11 @@ fn discounted_line(
         unit_price: dec(unit_price),
         net: dec(net),
         vat,
-        allowance: Some(LineAllowance {
+        allowances: vec![LineAllowance {
             amount: dec(allowance_amount),
             reason_code: "95",
             label: allowance_label.to_owned(),
-        }),
+        }],
     }
 }
 

@@ -41,6 +41,8 @@ export function couponNotApplicableMessage(
       return `Code ${status.code} non applicable pour le pays de livraison sélectionné.`;
     case 'pending_destination':
       return `Code ${status.code} en attente : renseignez votre pays de livraison à l’étape suivante pour vérifier son application.`;
+    case 'not_combinable':
+      return `Code ${status.code} non applicable : il ne se cumule pas avec une offre déjà appliquée à votre panier.`;
     default:
       return `Code ${status.code} non applicable à ce panier.`;
   }

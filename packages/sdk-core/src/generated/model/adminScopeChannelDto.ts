@@ -17,4 +17,6 @@ export interface AdminScopeChannelDto {
   is_active: boolean;
   name: string;
   stores: AdminScopeStoreDto[];
+  /** IANA time zone of the channel's legal entity (Admin wall-clock dates are entered in it). */
+  timezone: string;
 }

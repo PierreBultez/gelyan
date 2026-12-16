@@ -1631,6 +1631,17 @@ async fn place_order_inner(
         });
     }
 
+    // 2a'. A 100 % discount can bring the total to zero, but no payment module can collect 0 € and
+    // the order would hold stock and a coupon use until expiry (review CR-07). Refuse it before
+    // any lock; the cart and its coupon stay untouched so the shopper can adjust them.
+    if recalculated_rounded <= Decimal::ZERO {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(GelyanError::Conflict {
+            code: "order_total_zero".to_owned(),
+            message: "an order with a zero grand total cannot be placed".to_owned(),
+        });
+    }
+
     // 2b. Execute registered `CheckoutHook`s before locking stock or allocating sequences.
     let mut order_extension_data = ctx.extension_data.clone();
     if !checkout_hooks.is_empty() {
@@ -1848,8 +1859,33 @@ async fn place_order_inner(
         .as_ref()
         .map(PickupPointSnapshot::to_json_value)
         .transpose()?;
+    // Order item ids are chosen here so the frozen rule snapshot can key each rule's line shares
+    // by order item (Factur-X emits one BG-27 allowance per rule share, review CR-05).
+    let order_item_ids: Vec<Uuid> = ctx.items_meta.iter().map(|_| Uuid::now_v7()).collect();
+    let order_item_by_cart_item: BTreeMap<Uuid, Uuid> = ctx
+        .items_meta
+        .iter()
+        .zip(&order_item_ids)
+        .map(|(meta, order_item_id)| (meta.cart_item_id, *order_item_id))
+        .collect();
+    let mut frozen_rules = ctx.applied_rules.clone();
+    for rule in &mut frozen_rules {
+        for share in &mut rule.line_shares {
+            share.item_id = *order_item_by_cart_item.get(&share.item_id).ok_or_else(|| {
+                GelyanError::Internal {
+                    message: "applied rule line share does not match a cart line".to_owned(),
+                }
+            })?;
+        }
+    }
+    // A valid code that did not apply (`not_applicable`) stays on the cart but is not frozen on the
+    // order: no discount and no usage row, so it must not appear in reports or exports (CR-09).
+    let frozen_coupon_code = ctx
+        .coupon_code
+        .clone()
+        .filter(|_| frozen_rules.iter().any(|rule| rule.coupon_code.is_some()));
     let applied_rules_json =
-        serde_json::to_value(&ctx.applied_rules).map_err(|err| GelyanError::Internal {
+        serde_json::to_value(&frozen_rules).map_err(|err| GelyanError::Internal {
             message: format!("failed to serialize applied_rules_snapshot: {err}"),
         })?;
     let contract_snapshot = json!({
@@ -1874,7 +1910,7 @@ async fn place_order_inner(
         "billing_address": billing_snapshot,
         "shipping_address": shipping_snapshot,
         "pickup_point": order_pickup_snapshot_json,
-        "coupon_code": ctx.coupon_code,
+        "coupon_code": frozen_coupon_code,
         "applied_rules": applied_rules_json,
         "items": items_contract_snapshot,
         "tax_breakdown": tax_breakdown_json,
@@ -1964,7 +2000,7 @@ async fn place_order_inner(
         ctx.shipping_carrier_code.as_deref(),
         ctx.shipping_method_code.as_deref(),
         ctx.shipping_description.as_deref(),
-        ctx.coupon_code.as_deref(),
+        frozen_coupon_code.as_deref(),
         applied_rules_json,
         tax_breakdown_json,
         ctx.calculation.subtotal_excl_tax,
@@ -2000,7 +2036,12 @@ async fn place_order_inner(
     crate::promotions::record_reserved_usages_tx(&mut tx, order_id, &reserved_usages).await?;
 
     // (b) INSERT INTO order_items
-    for (meta, line) in ctx.items_meta.iter().zip(ctx.calculation.lines.iter()) {
+    for ((meta, line), order_item_id) in ctx
+        .items_meta
+        .iter()
+        .zip(ctx.calculation.lines.iter())
+        .zip(&order_item_ids)
+    {
         let attributes_snapshot = if let Some(variant) = &meta.variant_snapshot {
             let mut snapshot = json!({
                 "parent_product_id": meta.parent_product_id,
@@ -2028,6 +2069,7 @@ async fn place_order_inner(
         sqlx::query!(
             r#"
             INSERT INTO order_items (
+                id,
                 order_id,
                 product_id,
                 product_type,
@@ -2043,8 +2085,9 @@ async fn place_order_inner(
                 row_total_excl_tax,
                 row_total_incl_tax, vat_group
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
             "#,
+            *order_item_id,
             order_id,
             meta.product_id,
             meta.product_type.as_str(),
@@ -2386,8 +2429,8 @@ async fn place_order_inner(
         bank_transfer_instructions: init_result.bank_transfer_instructions,
         shipping_description: ctx.shipping_description,
         pickup_point_snapshot: verified_pickup_snapshot,
-        coupon_code: ctx.coupon_code,
-        applied_rules: ctx.applied_rules,
+        coupon_code: frozen_coupon_code,
+        applied_rules: frozen_rules,
     })
 }
 

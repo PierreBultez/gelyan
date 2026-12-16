@@ -142,7 +142,7 @@
                   [formField]="ruleForm.validFromLocal"
                   data-testid="rule-valid-from"
                 />
-                <mat-hint>Fuseau : {{ ruleDetail()?.channel_timezone || 'Europe/Paris' }}.</mat-hint>
+                <mat-hint>Fuseau : {{ ruleDetail()?.channel_timezone || selectedChannel()?.timezone || 'Europe/Paris' }}.</mat-hint>
               </mat-form-field>
 
               <mat-form-field appearance="outline">
@@ -200,15 +200,18 @@
                 />
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
-                <mat-label>Utilisations max par e-mail invité (facultatif)</mat-label>
-                <input
-                  matInput
-                  type="number"
-                  [formField]="ruleForm.usesPerGuestEmail"
-                  data-testid="rule-uses-per-guest-email"
-                />
-              </mat-form-field>
+              <!-- The guest email is only known at checkout: this limit needs a code (review CR-02). -->
+              @if (model().couponMode !== 'automatic') {
+                <mat-form-field appearance="outline">
+                  <mat-label>Utilisations max par e-mail invité (facultatif)</mat-label>
+                  <input
+                    matInput
+                    type="number"
+                    [formField]="ruleForm.usesPerGuestEmail"
+                    data-testid="rule-uses-per-guest-email"
+                  />
+                </mat-form-field>
+              }
             </div>
 
             <div class="flex flex-wrap gap-6">

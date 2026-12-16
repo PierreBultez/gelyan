@@ -114,6 +114,21 @@ pub(super) async fn load_document(
             }
         }
     };
+    // Rule shares per order item (frozen by PlaceOrder), so each BG-27 allowance carries the label
+    // of the rule that actually discounted that line (review CR-05).
+    let mut rule_shares_by_item: std::collections::BTreeMap<Uuid, Vec<(String, Decimal)>> =
+        std::collections::BTreeMap::new();
+    for rule in &order_applied_rules {
+        let label = rule.label.trim();
+        for share in &rule.line_shares {
+            if share.amount.amount > Decimal::ZERO && !label.is_empty() {
+                rule_shares_by_item
+                    .entry(share.item_id)
+                    .or_default()
+                    .push((label.to_owned(), share.amount.amount));
+            }
+        }
+    }
     let applied_rules = if is_invoice(kind) {
         order_applied_rules
             .iter()
@@ -163,6 +178,9 @@ pub(super) async fn load_document(
                     line.unit_price_excl_tax,
                     line.row_total_excl_tax,
                     line.row_discount_amount,
+                    rule_shares_by_item
+                        .get(&line.order_item_id)
+                        .map_or(&[][..], Vec::as_slice),
                     &line_allowance_label,
                     minor_units,
                     &line.vat_category_code,
@@ -205,6 +223,9 @@ pub(super) async fn load_document(
                     line.unit_price_excl_tax,
                     line.row_total_excl_tax,
                     line.row_discount_amount,
+                    rule_shares_by_item
+                        .get(&line.order_item_id)
+                        .map_or(&[][..], Vec::as_slice),
                     &line_allowance_label,
                     minor_units,
                     &line.vat_category_code,
@@ -318,7 +339,7 @@ pub(super) async fn load_document(
             unit_price: Decimal::ZERO,
             net: Decimal::ZERO,
             vat,
-            allowance: None,
+            allowances: Vec::new(),
         });
     }
     for line in &lines {
@@ -558,6 +579,7 @@ fn make_line(
     unit_price: Decimal,
     net: Decimal,
     row_discount_amount: Decimal,
+    rule_shares: &[(String, Decimal)],
     allowance_label: &str,
     minor_units: u32,
     category: &str,
@@ -568,21 +590,15 @@ fn make_line(
             "a line has non-positive quantity or negative prices",
         ));
     }
-    let allowance = if row_discount_amount > Decimal::ZERO {
+    let mut allowances = Vec::new();
+    if row_discount_amount > Decimal::ZERO {
         let pre_discount_ht = round_currency(unit_price * quantity, minor_units);
         let ht_allowance = pre_discount_ht - net;
         if ht_allowance > Decimal::ZERO {
-            Some(LineAllowance {
-                amount: ht_allowance,
-                reason_code: "95",
-                label: allowance_label.to_owned(),
-            })
-        } else {
-            None
+            allowances =
+                split_line_allowance(ht_allowance, rule_shares, allowance_label, minor_units)?;
         }
-    } else {
-        None
-    };
+    }
     Ok(Line {
         sku,
         name,
@@ -590,6 +606,50 @@ fn make_line(
         unit_price,
         net,
         vat: vat(category, rate)?,
-        allowance,
+        allowances,
     })
+}
+
+/// Split a line's HT allowance into one BG-27 entry per rule share (BT-139 = that rule's label).
+/// Shares are proportional to the frozen per-rule amounts and allocated by the largest remainder,
+/// so the entries always add up to the line's allowance to the cent. Without frozen shares (orders
+/// placed before line shares existed) a single entry with the combined label is kept.
+fn split_line_allowance(
+    ht_allowance: Decimal,
+    rule_shares: &[(String, Decimal)],
+    fallback_label: &str,
+    minor_units: u32,
+) -> Result<Vec<LineAllowance>, GelyanError> {
+    let total_share: Decimal = rule_shares.iter().map(|(_, amount)| *amount).sum();
+    if rule_shares.len() < 2 || total_share <= Decimal::ZERO {
+        let label = rule_shares
+            .first()
+            .map_or(fallback_label, |(label, _)| label.as_str());
+        return Ok(vec![LineAllowance {
+            amount: ht_allowance,
+            reason_code: "95",
+            label: label.to_owned(),
+        }]);
+    }
+    let entries: Vec<crate::tax::AllocationEntry> = rule_shares
+        .iter()
+        .enumerate()
+        .map(|(index, (_, amount))| crate::tax::AllocationEntry {
+            entry_kind_rank: 0,
+            line_index: index,
+            item_id: Uuid::nil(),
+            exact_share: ht_allowance * *amount / total_share,
+        })
+        .collect();
+    let amounts = crate::tax::allocate_largest_remainder(ht_allowance, &entries, minor_units)?;
+    Ok(rule_shares
+        .iter()
+        .zip(amounts)
+        .filter(|(_, amount)| *amount > Decimal::ZERO)
+        .map(|((label, _), amount)| LineAllowance {
+            amount,
+            reason_code: "95",
+            label: label.clone(),
+        })
+        .collect())
 }

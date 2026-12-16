@@ -443,6 +443,18 @@ pub struct AppliedRuleSnapshot {
     /// Combined discount (`discount_amount + shipping_discount_amount`).
     pub total_discount_amount: Money,
     pub total_discount_amount_display: String,
+    /// Non-zero share of `discount_amount` per line, so Factur-X can emit one BG-27 allowance per
+    /// rule with that rule's own BT-139 label (review CR-05). `item_id` is the cart item id in a
+    /// cart snapshot and the order item id once frozen by PlaceOrder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_shares: Vec<RuleLineShare>,
+}
+
+/// One rule's discount on one line, in the channel's price mode (TTC or HT).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleLineShare {
+    pub item_id: Uuid,
+    pub amount: Money,
 }
 
 /// Reason a valid coupon currently on a cart is not applying (`§5` & `§10`).
@@ -460,6 +472,9 @@ pub enum CouponNotApplicableReason {
     NoEligibleItems,
     Destination,
     PendingDestination,
+    /// A higher-priority rule applied with *Stop further rules*, so this coupon cannot stack
+    /// with it (review CR-10).
+    NotCombinable,
 }
 
 /// Current coupon state returned on storefront cart responses (`§5` & `§10`).

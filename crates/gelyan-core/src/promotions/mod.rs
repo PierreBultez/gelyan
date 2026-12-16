@@ -85,7 +85,7 @@ pub use types::{
     CartCouponStatus, CouponBatchStatus, CouponBatchView, CouponFormat, CouponMode,
     CouponNotApplicableReason, CustomerGroupView, FreeShippingMethodRef, GenerateCouponsInput,
     PaginatedCoupons, PaginatedSalesRules, RuleAction, RuleActionType, RuleConditions,
-    SalesRuleCouponView, SalesRuleDetailView, SalesRuleListFilter, SalesRuleSort, SalesRuleStatus,
-    SalesRuleSummaryView, SimulationInput, SimulationLineInput, SimulationLineResult,
-    SimulationResult, UpsertSalesRuleInput, UsageStatus,
+    RuleLineShare, SalesRuleCouponView, SalesRuleDetailView, SalesRuleListFilter, SalesRuleSort,
+    SalesRuleStatus, SalesRuleSummaryView, SimulationInput, SimulationLineInput,
+    SimulationLineResult, SimulationResult, UpsertSalesRuleInput, UsageStatus,
 };

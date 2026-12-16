@@ -19,17 +19,6 @@ import type { OrderSnapshot } from '../core/cart-state.service';
           <span>{{ line.totalDisplay }}</span>
         </li>
       }
-      @for (rule of order().appliedRules ?? []; track $index) {
-        <li class="kp-sum kp-sm text-sale" data-testid="summary-discount-line">
-          <span>
-            {{ rule.label }}
-            @if (rule.couponCode) {
-              <span class="kp-xs kp-muted"> ({{ rule.couponCode }})</span>
-            }
-          </span>
-          <span>−{{ rule.totalDisplay }}</span>
-        </li>
-      }
       @if (order().shippingDisplay) {
         <li class="kp-sum kp-sm">
           <span>{{ order().shippingLabel ?? 'Livraison' }}</span><span>{{ order().shippingDisplay }}</span>
@@ -38,6 +27,20 @@ import type { OrderSnapshot } from '../core/cart-state.service';
         <li class="kp-sum kp-sm" data-testid="summary-virtual-shipping">
           <span>Livraison</span><span class="kp-muted">Sans livraison (article immatériel)</span>
         </li>
+      }
+      @if ((order().appliedRules ?? []).length > 0) {
+        <li class="kp-xs kp-muted">Remises déjà déduites des montants ci-dessus :</li>
+        @for (rule of order().appliedRules ?? []; track $index) {
+          <li class="kp-sum kp-sm text-sale" data-testid="summary-discount-line">
+            <span>
+              {{ rule.label }}
+              @if (rule.couponCode) {
+                <span class="kp-xs kp-muted"> ({{ rule.couponCode }})</span>
+              }
+            </span>
+            <span>−{{ rule.totalDisplay }}</span>
+          </li>
+        }
       }
     </ul>
     <hr class="kp-rule" />

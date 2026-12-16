@@ -112,6 +112,11 @@ CREATE TABLE sales_rules (
     ),
     CONSTRAINT chk_sales_rules_shipping_action CHECK (
         NOT applies_to_shipping OR action_type = 'percent'
+    ),
+    -- The guest email is only known at PlaceOrder, never while the cart is priced: an automatic
+    -- rule with a guest-email limit would show a discount the order then refuses (review CR-02).
+    CONSTRAINT chk_sales_rules_guest_limit_needs_code CHECK (
+        uses_per_guest_email IS NULL OR coupon_mode <> 'automatic'
     )
 );
 

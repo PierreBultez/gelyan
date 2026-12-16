@@ -1,9 +1,10 @@
-import { provideHttpClient } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import { AdminAuthService } from '../../core/admin-auth.service';
+import { adminFieldError } from '../../core/admin-error';
 import { AdminScopeService } from '../../core/admin-scope.service';
 import {
   COUPON_BATCH_STATUS_LABELS,
@@ -21,7 +22,10 @@ import {
 } from '../../core/admin-status-labels';
 import {
   SalesRuleEditPageComponent,
+  defaultStartLocal,
   evaluateAnnouncedNotice,
+  isAtMostHundred,
+  isPositiveDecimal,
   findInvalidAttributeOptionLine,
   findInvalidFreeShippingMethodToken,
 } from './sales-rule-edit-page.component';
@@ -43,7 +47,7 @@ function mockAdminAuth(role = 'admin') {
 function mockScope() {
   return {
     channels: () => [
-      { id: CHANNEL_ID, code: 'fr_channel', name: 'Canal France', base_currency: 'EUR', stores: [] },
+      { id: CHANNEL_ID, code: 'fr_channel', name: 'Canal France', base_currency: 'EUR', timezone: 'Europe/Paris', stores: [] },
     ],
     workingStore: () => ({ id: 'store-1', channel_id: CHANNEL_ID, code: 'fr', name: 'Boutique France', locale: 'fr-FR', is_active: true }),
     allStores: () => [],
@@ -135,6 +139,40 @@ describe('Marketing — sales rule labels and Omnibus qualification (P1.4e)', ()
     expect(findInvalidAttributeOptionLine('color_noir')).toBe('color_noir');
     expect(findInvalidAttributeOptionLine('color=')).toBe('color=');
     expect(findInvalidAttributeOptionLine('=noir')).toBe('=noir');
+  });
+});
+
+describe('Marketing — review fixes (P1.4e)', () => {
+  it('CR-08: surfaces the French field message of a refused batch', () => {
+    const err = new HttpErrorResponse({
+      status: 422,
+      error: {
+        type: 'urn:gelyan:error:validation_failed',
+        errors: { code_length: ['Codes trop courts pour cette quantité : ils seraient faciles à deviner.'] },
+      },
+    });
+    expect(adminFieldError(err, 'code_length')).toContain('Codes trop courts');
+    expect(adminFieldError(err, 'quantity')).toBeNull();
+    expect(adminFieldError(new Error('x'), 'code_length')).toBeNull();
+  });
+
+  it('CR-11: pre-fills the start time in the channel time zone, not a hard-coded one', () => {
+    const instant = new Date('2026-12-16T12:00:00Z');
+    expect(defaultStartLocal('Europe/Paris', instant)).toBe('2026-12-16T13:00');
+    expect(defaultStartLocal('America/Guadeloupe', instant)).toBe('2026-12-16T08:00');
+    expect(defaultStartLocal('Indian/Reunion', instant)).toBe('2026-12-16T16:00');
+  });
+
+  it('CR-11: compares decimal strings without floating-point arithmetic', () => {
+    expect(isPositiveDecimal('0')).toBe(false);
+    expect(isPositiveDecimal('0.0000')).toBe(false);
+    expect(isPositiveDecimal('0.0001')).toBe(true);
+    expect(isPositiveDecimal('12')).toBe(true);
+    expect(isAtMostHundred('99.9999')).toBe(true);
+    expect(isAtMostHundred('100')).toBe(true);
+    expect(isAtMostHundred('100.0000')).toBe(true);
+    expect(isAtMostHundred('100.0001')).toBe(false);
+    expect(isAtMostHundred('250')).toBe(false);
   });
 });
 
@@ -282,6 +320,15 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
 
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('[data-testid="guest-email-warning"]')).not.toBeNull();
+
+    // Review CR-02: an automatic rule cannot carry a guest-email limit (the e-mail is only known at
+    // checkout), so the field and its notice disappear in that mode.
+    comp.model.update((m) => ({ ...m, couponMode: 'automatic' }));
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="rule-uses-per-guest-email"]')).toBeNull();
+    expect(el.querySelector('[data-testid="guest-email-warning"]')).toBeNull();
+    comp.model.update((m) => ({ ...m, couponMode: 'single_code' }));
+    fixture.detectChanges();
     expect(el.querySelector('[data-testid="announced-qualification-callout"]')?.textContent).toContain(
       'Réduction annoncée',
     );

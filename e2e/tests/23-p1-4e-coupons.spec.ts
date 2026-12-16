@@ -202,6 +202,10 @@ test('P5 + P2: storefront coupon apply, replace (not_applicable reason), remove,
   await expect(page.getByTestId('cart-discount-line')).toContainText('Offre bienvenue -10 %');
   await expect(page.getByTestId('cart-discount-line')).toContainText(CODE_WELCOME);
   await expect(page.getByTestId('cart-discount-line')).toContainText('−');
+  // Review CR-01: line totals and the subtotal are already net, so discounts are listed as
+  // amounts already deducted (never subtracted a second time) and each line shows its own share.
+  await expect(page.getByTestId('cart-discounts')).toContainText('Remises déjà déduites');
+  await expect(page.getByTestId('line-discount')).toContainText('dont remise −');
   await expect(page.getByTestId('coupon-active-bar')).toContainText(CODE_WELCOME);
   await expect(page.getByTestId('coupon-live')).toContainText('appliqué');
   const discountedTotal = (await page.getByTestId('grand-total').textContent())!.trim();
@@ -233,6 +237,7 @@ test('P5 + P2: storefront coupon apply, replace (not_applicable reason), remove,
   await expect(page.getByRole('heading', { level: 1, name: 'Commande' })).toBeVisible();
   await expect(page.getByTestId('checkout-discount-line')).toContainText('Offre bienvenue -10 %');
   await expect(page.getByTestId('checkout-discount-line')).toContainText(CODE_WELCOME);
+  await expect(page.getByTestId('checkout-discounts')).toContainText('Remises déjà déduites');
 
   await fillCheckoutForm(page, 'coupon-e2e@example.test');
   await choose(page, 'checkbox', /conditions générales de vente/);

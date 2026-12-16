@@ -150,6 +150,9 @@ export function customOptionsLabel(options: unknown): string | null {
                         (valueChange)="changeQty(item.id, $event)"
                       />
                       <p class="kp-price" data-testid="line-total">{{ item.row_total_incl_tax_display }}</p>
+                      @if (hasRowDiscount(item.row_discount_amount.amount)) {
+                        <p class="kp-xs text-sale" data-testid="line-discount">dont remise −{{ item.row_discount_amount_display }}</p>
+                      }
                     }
                     <button
                       type="button"
@@ -177,17 +180,6 @@ export function customOptionsLabel(options: unknown): string | null {
             <div class="kp-sum">
               <span>Sous-total ({{ countLabel() }})</span><span>{{ cart.subtotal_incl_tax_display }}</span>
             </div>
-            @for (rule of cart.applied_rules ?? []; track rule.sales_rule_id) {
-              <div class="kp-sum text-sale" data-testid="cart-discount-line">
-                <span>
-                  {{ rule.label }}
-                  @if (rule.coupon_code) {
-                    <span class="kp-xs kp-muted">({{ rule.coupon_code }})</span>
-                  }
-                </span>
-                <span>−{{ rule.total_discount_amount_display }}</span>
-              </div>
-            }
             <div class="kp-sum" data-testid="shipping-line">
               <span>Livraison</span>
               @if (cart.shipping_method_code) {
@@ -198,6 +190,24 @@ export function customOptionsLabel(options: unknown): string | null {
                 <span class="kp-muted">Sans livraison (article immatériel)</span>
               }
             </div>
+            <!-- Line totals, the subtotal and shipping are already net of discounts (vat-and-rounding §2.8):
+                 the rules are listed as deducted amounts, never subtracted a second time (review CR-01). -->
+            @if ((cart.applied_rules ?? []).length > 0) {
+              <div class="kp-stack gap-1" data-testid="cart-discounts">
+                <p class="kp-xs kp-muted">Remises déjà déduites des montants ci-dessus :</p>
+                @for (rule of cart.applied_rules ?? []; track rule.sales_rule_id) {
+                  <div class="kp-sum kp-sm text-sale" data-testid="cart-discount-line">
+                    <span>
+                      {{ rule.label }}
+                      @if (rule.coupon_code) {
+                        <span class="kp-xs kp-muted">({{ rule.coupon_code }})</span>
+                      }
+                    </span>
+                    <span>−{{ rule.total_discount_amount_display }}</span>
+                  </div>
+                }
+              </div>
+            }
 
             <section class="border-t border-border pt-3 kp-stack gap-2" aria-labelledby="coupon-heading" data-testid="cart-coupon-section">
               <form (submit)="submitCoupon($event)" novalidate class="kp-stack gap-2">
@@ -297,6 +307,11 @@ export class CartPageComponent implements OnInit {
   protected readonly couponError = signal<string | null>(null);
   protected readonly couponLiveMessage = signal('');
   protected readonly maxQty = MAX_QTY_PER_ORDER;
+
+  /** `true` when the server-computed decimal string is not zero (no arithmetic in the browser). */
+  protected hasRowDiscount(amount: string): boolean {
+    return /[1-9]/.test(amount);
+  }
   private readonly couponInput = viewChild<ElementRef<HTMLInputElement>>('couponInput');
 
   protected readonly countLabel = computed(() => {

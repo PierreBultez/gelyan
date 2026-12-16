@@ -70,6 +70,32 @@ for fixture in "${fixtures[@]}"; do
     "-xsl:$tools/cii/xslt/EN16931-CII-validation.xslt" "-o:$dir/schematron.xml"
 done
 
+# Real discounted orders (P1.4e review CR-06): the P4 PostgreSQL tests place, pay, invoice and credit
+# a coupon order through the production code path (`load_document` from a TTC order, stacked rules)
+# and dump the sealed PDFs, which go through the same three validators as the fixtures.
+database_url="${DATABASE_URL:-${GELYAN_CORE_DATABASE_URL:-}}"
+if [[ -z "$database_url" ]]; then
+  echo "ERROR: set DATABASE_URL (gelyan_migrator) to validate the real discounted order PDFs." >&2
+  exit 1
+fi
+orders="$artifacts/orders"
+rm -rf "$orders"
+mkdir -p "$orders"
+SQLX_OFFLINE=true DATABASE_URL="$database_url" GELYAN_P4_FACTURX_DUMP_DIR="$orders" \
+  cargo test --locked -p gelyan-core --test p1_4e_coupons p4_ -- --test-threads=1
+for dir in "$orders"/*/; do
+  dir="${dir%/}"
+  pdfdetach -savefile factur-x.xml -o "$dir/extracted.xml" "$dir/document.pdf"
+  "$tools/verapdf/verapdf" --format xml --flavour 3b "$dir/document.pdf" > "$dir/verapdf.xml"
+  java -jar "$tools/saxon.jar" "-s:$dir/extracted.xml" \
+    "-xsl:$tools/cii/xslt/EN16931-CII-validation.xslt" "-o:$dir/schematron.xml"
+  fixtures+=("orders/$(basename "$dir")")
+done
+if [[ ${#fixtures[@]} -lt 11 ]]; then
+  echo "ERROR: expected 4 real order PDFs (invoice, partial and final credit memos, stacked rules)." >&2
+  exit 1
+fi
+
 "${PYTHON:-python3}" - "$tools" "$artifacts" "${fixtures[@]}" <<'PY'
 import sys
 from pathlib import Path

@@ -160,3 +160,68 @@ Only scenarios impacted by the independent review fixes need to be re-verified:
    ```
 
    ✅ All 14 steps of `./scripts/check-all.sh` pass, including all 7 Factur-X fixtures (`01-b2c-20` through `07-coupon-discount`) and all Playwright + axe E2E tests (including `e2e/tests/23-p1-4e-coupons.spec.ts`).
+
+## Retest after fix (independent review CR-01 to CR-13)
+
+Only the scenarios changed by the second independent review are listed. They use a fresh disposable database (`gelyan_p14e_retest`) and need nothing from the list above.
+
+1. **Start the disposable stack (terminal 1).** Keep it open until step 9.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14e_retest GELYAN_DEV_LOG_FILE=.gelyan-dev/p14e-retest.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The summary lists the storefront at `http://127.0.0.1:4200/` and the Admin at `http://127.0.0.1:8090/admin/`.
+
+2. **Create the test rules (browser).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026`, open **Marketing › Règles panier › Nouvelle règle** and save these active rules on `Default Channel` (all groups, scope **Personnelle**):
+   - `Bienvenue`, label `Bienvenue -10 %`, priority `10`, **Pourcentage** `10`, **Code unique** `BIENVENUE10`;
+   - `Tout offert`, label `Tout offert`, priority `20`, **Pourcentage** `100`, tick shipping, **Code unique** `TOUTOFFERT`;
+   - `Livre stop`, label `Offre livre -1 €`, priority `5`, **Montant fixe sur le panier** `1.00`, SKU included `KPG-BOOK-003`, tick *Arrêter les règles suivantes*, mode **Automatique**;
+   - `Lot`, label `Lot -5 €`, priority `50`, **Montant fixe sur le panier** `5.00`, mode **Codes générés**.
+
+   ✅ On a new rule, *Début* is pre-filled with the current time and the hint reads *Fuseau : Europe/Paris* (CR-11). With mode **Automatique**, the field *Utilisations max par e-mail invité* disappears; it is back with **Code unique** (CR-02).
+
+3. **Refused guessable batch (browser).** Open the `Lot` rule, tab **Codes**, set quantity `100000`, length `6`, keep the alphanumeric format and click **Générer un lot**.
+
+   ✅ The form shows *« Codes trop courts pour cette quantité : ils seraient faciles à deviner. Allongez les codes ou choisissez le format lettres et chiffres. »* and no batch appears (CR-08). With length `12`, the batch starts.
+
+4. **Discounts shown as already deducted (browser).** Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, click **Ajouter au panier**, then enter `bienvenue10` in *Code promo*.
+
+   ✅ The line total shows `80,91 €` with *dont remise −8,99 €*; the summary shows *Remises déjà déduites des montants ci-dessus : Bienvenue -10 % (BIENVENUE10) −8,99 €*, the subtotal `80,91 €` and the total `80,91 €` — the discount is not subtracted a second time (CR-01).
+
+5. **Not combinable after a stop rule (browser).** Open `http://127.0.0.1:4200/p/lookbook-printemps-ete-edition-imprimee`, click **Ajouter au panier**, and go back to the cart.
+
+   ✅ *Offre livre -1 € −1,00 €* is listed and the code shows *« Code BIENVENUE10 non applicable : il ne se cumule pas avec une offre déjà appliquée à votre panier. »* (CR-10).
+
+6. **Zero-total order refused (browser).** In the cart, click **Retirer** on the lookbook line, enter `TOUTOFFERT` and click **Appliquer** (total `0,00 €`). Click **Passer la commande**, fill e-mail `recette-p14e-zero@example.test`, `Erik`, `Lund`, `12 rue des Fjords`, `35000`, `Rennes`, choose *Colis suivi France* and *Virement bancaire*, tick the terms of sale and click **Commande avec obligation de paiement**.
+
+   ✅ The page stays on checkout with *« Une commande à 0 € ne peut pas être payée en ligne. Retirez le code promo ou ajoutez un article, puis validez à nouveau. »* (CR-07).
+
+7. **Nothing reserved by the refused order (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest" -Atc "SELECT count(*) FROM orders" -c "SELECT count(*) FROM sales_rule_usages" -c "SELECT code, times_used FROM sales_rule_coupons WHERE code='TOUTOFFERT'"
+   ```
+
+   ✅ Prints `0`, `0` and `TOUTOFFERT|0`.
+
+8. **Locks, caps, per-rule Factur-X allowances and batch overlap (terminal 2).**
+
+   ```bash
+   DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest" cargo test -p gelyan-core --test p1_4e_coupons -- --test-threads=1
+   cargo test -p gelyan-core --lib promotions::
+   ```
+
+   ✅ `12 passed` then `18 passed`, including `cr03_admin_rule_edit_and_delete_never_deadlock_with_checkout`, `cr02_guest_email_limit_requires_a_code`, `cr07_zero_total_refused_and_cr09_unapplied_code_not_frozen`, `cr13_overlapping_batch_runs_never_overshoot`, `p4_stacked_rules_emit_one_bg27_allowance_per_rule_share`, `fixed_per_item_unit_cap_never_discounts_more_than_the_capped_units` and `prop_single_rule_totals_match_spec_formula`.
+
+9. **Clean up (terminal 1, then terminal 2).** Press `Ctrl+C` in terminal 1, then:
+
+   ```bash
+   grep -E "BIENVENUE10|TOUTOFFERT|recette-p14e-zero@example\.test" .gelyan-dev/p14e-retest.log || echo "OK: zero leaked codes or emails"
+   rm -f .gelyan-dev/p14e-retest.log
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14e_retest WITH (FORCE);"
+   ```
+
+   ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.
+
+10. **Full checks.** `./scripts/check-all.sh` passes all 14 steps on a disposable database, and step 14 now validates the 7 Factur-X fixtures **plus** 4 PDFs sealed from real discounted orders (`orders/invoice`, `orders/partial-credit-memo`, `orders/final-credit-memo`, `orders/stacked-rules-invoice`) with veraPDF, the XSD and the EN 16931 Schematron (CR-06).

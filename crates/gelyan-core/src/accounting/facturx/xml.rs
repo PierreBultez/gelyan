@@ -101,7 +101,7 @@ fn line_item(w: &mut Xml, index: usize, line: &Line, minor_units: u32) -> io::Re
         })?;
         group(w, "ram:SpecifiedLineTradeSettlement", |w| {
             group(w, "ram:ApplicableTradeTax", |w| line_tax(w, line.vat))?;
-            if let Some(allowance) = &line.allowance {
+            for allowance in &line.allowances {
                 group(w, "ram:SpecifiedTradeAllowanceCharge", |w| {
                     group(w, "ram:ChargeIndicator", |w| {
                         text(w, "udt:Indicator", "false")

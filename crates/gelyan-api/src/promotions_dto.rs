@@ -144,6 +144,7 @@ pub enum CouponNotApplicableReasonDto {
     NoEligibleItems,
     Destination,
     PendingDestination,
+    NotCombinable,
 }
 
 impl From<CouponNotApplicableReason> for CouponNotApplicableReasonDto {
@@ -166,6 +167,7 @@ impl From<CouponNotApplicableReason> for CouponNotApplicableReasonDto {
             CouponNotApplicableReason::NoEligibleItems => Self::NoEligibleItems,
             CouponNotApplicableReason::Destination => Self::Destination,
             CouponNotApplicableReason::PendingDestination => Self::PendingDestination,
+            CouponNotApplicableReason::NotCombinable => Self::NotCombinable,
         }
     }
 }

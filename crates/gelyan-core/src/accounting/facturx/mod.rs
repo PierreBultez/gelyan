@@ -107,7 +107,8 @@ struct Line {
     unit_price: Decimal,
     net: Decimal,
     vat: Vat,
-    allowance: Option<LineAllowance>,
+    /// EN 16931 BG-27: one line allowance per cart price rule share (BT-139 = that rule's label).
+    allowances: Vec<LineAllowance>,
 }
 
 #[derive(Clone, Debug)]
@@ -215,10 +216,7 @@ impl Document {
 
 impl Line {
     fn net_unit_price(&self, minor_units: u32) -> Decimal {
-        let allowance = self
-            .allowance
-            .as_ref()
-            .map_or(Decimal::ZERO, |entry| entry.amount);
+        let allowance: Decimal = self.allowances.iter().map(|entry| entry.amount).sum();
         let gross = self.net + allowance;
         // Preserve the frozen pre-discount HT unit price when it reproduces `net + allowance`.
         // A residual cent allocated across lines can change the effective net unit price.
@@ -270,10 +268,8 @@ fn validate_document(doc: &Document) -> Result<(), GelyanError> {
             _ => {}
         }
     }
-    for line in &doc.lines {
-        if let Some(allowance) = &line.allowance
-            && (allowance.amount <= Decimal::ZERO || allowance.label.trim().is_empty())
-        {
+    for allowance in doc.lines.iter().flat_map(|line| &line.allowances) {
+        if allowance.amount <= Decimal::ZERO || allowance.label.trim().is_empty() {
             return Err(render_error(
                 "line allowance must have positive amount and non-empty reason",
             ));

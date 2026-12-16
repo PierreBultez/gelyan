@@ -1584,6 +1584,14 @@ async fn validate_upsert_input_tx(
             vec!["must be strictly positive".to_owned()],
         );
     }
+    if input.uses_per_guest_email.is_some() && input.coupon_mode == CouponMode::Automatic {
+        // The guest email is unknown while the cart is priced, so an automatic rule could only be
+        // refused at PlaceOrder after being shown (review CR-02): the limit requires a code.
+        fields.insert(
+            "uses_per_guest_email".to_owned(),
+            vec!["La limite par e-mail invité n’est possible qu’avec un code promo.".to_owned()],
+        );
+    }
 
     // Validate conditions.
     let mut conditions = input.conditions.clone();
@@ -1845,7 +1853,10 @@ pub async fn update_sales_rule(
     let mut tx = pool.begin().await.map_err(db_err)?;
 
     let existing: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
-        "SELECT channel_id, coupon_mode, updated_at FROM sales_rules WHERE id = $1 FOR UPDATE",
+        // `FOR NO KEY UPDATE` (not `FOR UPDATE`): a concurrent PlaceOrder holds the coupon row and then
+        // takes `FOR KEY SHARE` on this rule through the usage foreign keys. A full `FOR UPDATE` here
+        // followed by the coupon lock below would close a deadlock cycle (review CR-03).
+        "SELECT channel_id, coupon_mode, updated_at FROM sales_rules WHERE id = $1 FOR NO KEY UPDATE",
     )
     .bind(rule_id)
     .fetch_optional(&mut *tx)
@@ -2071,6 +2082,14 @@ pub async fn deactivate_sales_rule(
 /// Delete an unused cart price rule. Rules used by any order CANNOT be deleted (`409 sales_rule_in_use`).
 pub async fn delete_sales_rule(pool: &PgPool, rule_id: Uuid) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    // Global lock order (spec §6): coupon rows BEFORE the rule row. PlaceOrder locks a coupon and then
+    // takes `FOR KEY SHARE` on the rule through the usage foreign keys; deleting the rule needs a
+    // conflicting row lock, so taking the coupons first avoids the deadlock cycle (review CR-03).
+    sqlx::query("SELECT id FROM sales_rule_coupons WHERE rule_id = $1 ORDER BY id FOR UPDATE")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
     let exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM sales_rules WHERE id = $1 FOR UPDATE")
             .bind(rule_id)
@@ -2569,12 +2588,13 @@ pub async fn enqueue_coupon_batch(
         validate_generate_coupons_input(input)?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let rule_row: Option<(Uuid, String)> =
-        sqlx::query_as("SELECT channel_id, coupon_mode FROM sales_rules WHERE id = $1 FOR UPDATE")
-            .bind(rule_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_err)?;
+    let rule_row: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT channel_id, coupon_mode FROM sales_rules WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(rule_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
 
     let Some((channel_id, coupon_mode_raw)) = rule_row else {
         return Err(GelyanError::NotFound {

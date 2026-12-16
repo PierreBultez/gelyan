@@ -3448,3 +3448,659 @@ async fn p3_concurrent_per_subject_caps_rename_guard_and_simulation_order_indepe
         "expected validation_failed, got {neg_ship_err:?}"
     );
 }
+
+// ============================================================================
+// Review CR-05 / CR-06: stacked rules with different scopes on a real order
+// ============================================================================
+
+/// Two stacked rules with different scopes: each Factur-X BG-27 line allowance must carry the
+/// label of the rule that discounted that line (BT-139), never the combination of all rules.
+/// The sealed PDF is dumped for `scripts/check-facturx.sh` (veraPDF + XSD + Schematron).
+#[sqlx::test(migrations = "./migrations")]
+async fn p4_stacked_rules_emit_one_bg27_allowance_per_rule_share(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 8).await;
+    let admin_id = create_test_admin(&migrator).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![Arc::new(FlatTestCarrier {
+        amount: dec("6.90"),
+        price_tax_included: true,
+    })];
+    let lamp = create_priced_product(
+        &migrator,
+        channel_id,
+        "P4S-20",
+        "Lampe Granit",
+        dec("49.99"),
+        true,
+        "product_standard",
+        dec("50"),
+        None,
+    )
+    .await;
+    let book = create_priced_product(
+        &migrator,
+        channel_id,
+        "P4S-55",
+        "Carnet Papier",
+        dec("17.50"),
+        true,
+        "product_reduced_5_5",
+        dec("50"),
+        None,
+    )
+    .await;
+
+    // Rule A (automatic, lamps only): -2 € per lamp.
+    let mut lamps_rule = base_rule_input(
+        channel_id,
+        groups.clone(),
+        "Lamps -2 € each",
+        "Lampes -2 € l’unité",
+        5,
+        CouponMode::Automatic,
+        RuleActionType::FixedPerItem,
+        dec("2.00"),
+    );
+    lamps_rule.announcement = Some(Announcement::Personal);
+    lamps_rule.conditions = RuleConditions {
+        include_skus: vec!["P4S-20".to_owned()],
+        ..RuleConditions::default()
+    };
+    create_sales_rule(&app, &lamps_rule, &carriers)
+        .await
+        .expect("create lamps rule");
+    // Rule B (code, whole cart): -10 %.
+    let mut cart_rule = base_rule_input(
+        channel_id,
+        groups,
+        "Whole cart -10 %",
+        "Code AUTOMNE10",
+        10,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("10"),
+    );
+    cart_rule.announcement = Some(Announcement::Personal);
+    cart_rule.single_coupon_code = Some("AUTOMNE10".to_owned());
+    create_sales_rule(&app, &cart_rule, &carriers)
+        .await
+        .expect("create cart rule");
+
+    let c = add_cart_item_for_customer(
+        &app,
+        None,
+        None,
+        lamp,
+        dec("2"),
+        json!({}),
+        None,
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("add lamp");
+    let tok = c.cart_token.expect("tok");
+    add_cart_item_for_customer(
+        &app,
+        Some(&tok),
+        None,
+        book,
+        dec("1"),
+        json!({}),
+        None,
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("add book");
+    update_cart_destination(&app, Some(&tok), None, "FR", Some("75004"))
+        .await
+        .expect("dest");
+    select_cart_shipping_method_with_pickup_for_customer(
+        &app,
+        &tok,
+        "flat_test",
+        "standard",
+        None,
+        None,
+        None,
+        None,
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("ship");
+    let cart = apply_cart_coupon_with_services(
+        &app,
+        &throttle_key(),
+        &tok,
+        "AUTOMNE10",
+        test_ip(),
+        None,
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("apply");
+    assert_eq!(cart.cart.applied_rules.len(), 2);
+
+    let placed = place_order_for_storefront(
+        &app,
+        &PlaceOrderInput {
+            cart_token: tok,
+            customer_email: "p4-stacked@example.test".to_owned(),
+            customer_first_name: "Camille".to_owned(),
+            customer_last_name: "Dupont".to_owned(),
+            billing_address: fr_addr(),
+            shipping_address: Some(fr_addr()),
+            buyer_company_name: None,
+            buyer_siren: None,
+            buyer_vat_number: None,
+            payment_provider_code: "bank_transfer".to_owned(),
+            terms_accepted: true,
+            terms_version: "v1.0-fr".to_owned(),
+            expected_grand_total: cart.cart.grand_total,
+        },
+        &BankTransferProvider::demo(),
+        &carriers,
+        None,
+        &[],
+        &CheckoutAccount {
+            customer_id: None,
+            tracking_key: None,
+            coupon_subject_key: Some(subject_key()),
+        },
+    )
+    .await
+    .expect("place");
+
+    // The frozen snapshot keys every rule share by order item, and the shares add up per line.
+    let snapshot: Value =
+        sqlx::query_scalar("SELECT applied_rules_snapshot FROM orders WHERE id = $1")
+            .bind(placed.order_id)
+            .fetch_one(&migrator)
+            .await
+            .expect("snapshot");
+    let items: Vec<(Uuid, String, Decimal)> =
+        sqlx::query_as("SELECT id, sku, row_discount_amount FROM order_items WHERE order_id = $1")
+            .bind(placed.order_id)
+            .fetch_all(&migrator)
+            .await
+            .expect("items");
+    for (item_id, sku, row_discount) in &items {
+        let shares: Decimal = snapshot
+            .as_array()
+            .expect("array")
+            .iter()
+            .flat_map(|rule| rule["line_shares"].as_array().cloned().unwrap_or_default())
+            .filter(|share| share["item_id"] == json!(item_id))
+            .map(|share| dec(share["amount"]["amount"].as_str().expect("amount")))
+            .sum();
+        assert_eq!(&shares, row_discount, "rule shares must add up on {sku}");
+    }
+
+    confirm_bank_transfer(
+        &app,
+        placed.order_id,
+        &ConfirmBankTransferInput {
+            received_amount: placed.grand_total,
+            bank_reference: Some("VIR-P4S".to_owned()),
+            received_at: None,
+            comment: None,
+            admin_id: Some(admin_id),
+        },
+    )
+    .await
+    .expect("confirm");
+    let invoices = list_order_invoices(&app, placed.order_id)
+        .await
+        .expect("invoices");
+    assert_eq!(invoices.len(), 1);
+
+    let tmp_media_dir = std::env::temp_dir().join(format!("gelyan-p4s-facturx-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(&tmp_media_dir));
+    let reg = GelyanBuilder::new()
+        .with_media_storage(Arc::clone(&storage))
+        .build()
+        .expect("reg");
+    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &reg);
+    let mut rendered = false;
+    for _ in 0..8 {
+        match worker.process_one().await.expect("worker step") {
+            WorkerStepOutcome::Completed { job_type, .. }
+                if job_type == "accounting.render_facturx_pdf" =>
+            {
+                rendered = true;
+                break;
+            }
+            WorkerStepOutcome::Idle => break,
+            _ => {}
+        }
+    }
+    assert!(rendered, "Factur-X render job must complete");
+    let pdf = download_pdf(
+        &app,
+        storage.as_ref(),
+        AccountingDocumentKind::Invoice,
+        invoices[0].id,
+    )
+    .await
+    .expect("download");
+    if let Ok(dump_dir) = std::env::var("GELYAN_P4_FACTURX_DUMP_DIR") {
+        let dir = std::path::Path::new(&dump_dir).join("stacked-rules-invoice");
+        std::fs::create_dir_all(&dir).expect("create dump dir");
+        std::fs::write(dir.join("document.pdf"), &pdf.bytes).expect("write pdf");
+    }
+    let xml = lopdf::Document::load_mem(&pdf.bytes)
+        .expect("parse pdf")
+        .objects
+        .values()
+        .filter_map(|obj| obj.as_stream().ok())
+        .filter_map(|stream| stream.decompressed_content().ok())
+        .filter_map(|bytes| String::from_utf8(bytes).ok())
+        .find(|text| text.contains("CrossIndustryInvoice"))
+        .expect("embedded CII XML");
+    let _ = std::fs::remove_dir_all(&tmp_media_dir);
+
+    // Lamp line: one allowance per rule; book line: only the whole-cart rule.
+    assert_eq!(
+        xml.matches("<ram:ReasonCode>95</ram:ReasonCode>").count(),
+        3,
+        "{xml}"
+    );
+    assert_eq!(
+        xml.matches("<ram:Reason>Lampes -2 € l’unité</ram:Reason>")
+            .count(),
+        1
+    );
+    assert_eq!(
+        xml.matches("<ram:Reason>Code AUTOMNE10</ram:Reason>")
+            .count(),
+        2
+    );
+    assert!(!xml.contains(" + "), "no combined label may remain: {xml}");
+    let book_line = xml
+        .split("<ram:IncludedSupplyChainTradeLineItem>")
+        .find(|line| line.contains("Carnet Papier"))
+        .expect("book line");
+    assert!(
+        !book_line.contains("Lampes"),
+        "book line must not carry the lamps rule"
+    );
+}
+
+// ============================================================================
+// Review fixes: CR-02, CR-03, CR-07, CR-09, CR-13
+// ============================================================================
+
+async fn shipped_cart(
+    app: &PgPool,
+    product: Uuid,
+    carriers: &[Arc<dyn ShippingCarrier>],
+) -> String {
+    let c = add_cart_item_for_customer(
+        app,
+        None,
+        None,
+        product,
+        dec("1"),
+        json!({}),
+        None,
+        carriers,
+        &[],
+    )
+    .await
+    .expect("add item");
+    let tok = c.cart_token.expect("token");
+    update_cart_destination(app, Some(&tok), None, "FR", Some("75004"))
+        .await
+        .expect("dest");
+    select_cart_shipping_method_with_pickup_for_customer(
+        app,
+        &tok,
+        "flat_test",
+        "standard",
+        None,
+        None,
+        None,
+        None,
+        carriers,
+        &[],
+    )
+    .await
+    .expect("ship");
+    tok
+}
+
+fn guest_order_input(cart_token: String, expected: Money) -> PlaceOrderInput {
+    PlaceOrderInput {
+        cart_token,
+        customer_email: "review@example.test".to_owned(),
+        customer_first_name: "Camille".to_owned(),
+        customer_last_name: "Dupont".to_owned(),
+        billing_address: fr_addr(),
+        shipping_address: Some(fr_addr()),
+        buyer_company_name: None,
+        buyer_siren: None,
+        buyer_vat_number: None,
+        payment_provider_code: "bank_transfer".to_owned(),
+        terms_accepted: true,
+        terms_version: "v1.0-fr".to_owned(),
+        expected_grand_total: expected,
+    }
+}
+
+fn guest_account() -> CheckoutAccount {
+    CheckoutAccount {
+        customer_id: None,
+        tracking_key: None,
+        coupon_subject_key: Some(subject_key()),
+    }
+}
+
+/// CR-03: an Admin rule edit or deletion never deadlocks with a checkout that holds the coupon row
+/// and then needs `FOR KEY SHARE` on the rule (usage foreign keys).
+#[sqlx::test(migrations = "./migrations")]
+async fn cr03_admin_rule_edit_and_delete_never_deadlock_with_checkout(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 6).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![];
+    for (attempt, delete) in [(1, false), (2, true)] {
+        let mut input = base_rule_input(
+            channel_id,
+            groups.clone(),
+            &format!("Lock order {attempt}"),
+            "Verrou -10 %",
+            900 + attempt,
+            CouponMode::SingleCode,
+            RuleActionType::Percent,
+            dec("10"),
+        );
+        input.single_coupon_code = Some(format!("VERROU{attempt}"));
+        let rule = create_sales_rule(&app, &input, &carriers)
+            .await
+            .expect("rule");
+
+        // "Checkout" connection: holds the coupon row, as PlaceOrder phase 1 does.
+        let mut checkout = app.begin().await.expect("begin");
+        sqlx::query("SELECT id FROM sales_rule_coupons WHERE rule_id = $1 FOR UPDATE")
+            .bind(rule.id)
+            .execute(&mut *checkout)
+            .await
+            .expect("lock coupon");
+
+        let admin_pool = app.clone();
+        let carriers_c = carriers.clone();
+        let mut edited = input.clone();
+        edited.name = format!("Lock order {attempt} (edited)");
+        let admin = tokio::spawn(async move {
+            if delete {
+                delete_sales_rule(&admin_pool, rule.id).await
+            } else {
+                update_sales_rule(&admin_pool, rule.id, &edited, &carriers_c)
+                    .await
+                    .map(|_| ())
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+
+        // The checkout now needs the rule row in KEY SHARE mode (usage insert): it must not wait
+        // for the Admin transaction, which is itself waiting for the coupon row.
+        sqlx::query("SET LOCAL lock_timeout = '3s'")
+            .execute(&mut *checkout)
+            .await
+            .expect("lock timeout");
+        sqlx::query("SELECT 1 FROM sales_rules WHERE id = $1 FOR KEY SHARE")
+            .bind(rule.id)
+            .execute(&mut *checkout)
+            .await
+            .expect("checkout must get KEY SHARE on the rule without waiting for the Admin");
+        checkout.commit().await.expect("commit checkout");
+        admin
+            .await
+            .expect("join")
+            .expect("the Admin edit/delete completes once the checkout commits");
+    }
+}
+
+/// CR-02: a guest-email limit needs a code, so an automatic rule can never be shown in the cart
+/// and then refused at PlaceOrder.
+#[sqlx::test(migrations = "./migrations")]
+async fn cr02_guest_email_limit_requires_a_code(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let mut input = base_rule_input(
+        channel_id,
+        groups,
+        "Automatic guest cap",
+        "Offre invité",
+        950,
+        CouponMode::Automatic,
+        RuleActionType::Percent,
+        dec("10"),
+    );
+    input.uses_per_guest_email = Some(1);
+    match create_sales_rule(&app, &input, &[]).await {
+        Err(GelyanError::Validation { fields, .. }) => {
+            assert!(fields.contains_key("uses_per_guest_email"), "{fields:?}");
+        }
+        other => panic!("expected a validation error, got {other:?}"),
+    }
+    // The database refuses it too, whatever the writer.
+    let err = sqlx::query(
+        r#"
+        INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period, coupon_mode,
+                                 announcement, priority, action_type, action_value, uses_per_guest_email)
+        VALUES ($1, 'x', '{}'::jsonb, FALSE, tstzrange(now(), NULL, '[)'), 'automatic',
+                'personal', 951, 'percent', 10, 1)
+        "#,
+    )
+    .bind(channel_id)
+    .execute(&app)
+    .await
+    .expect_err("CHECK must refuse an automatic rule with a guest-email limit");
+    assert!(
+        err.to_string()
+            .contains("chk_sales_rules_guest_limit_needs_code"),
+        "{err}"
+    );
+}
+
+/// CR-07 and CR-09: a zero-total order is refused before any lock, and a valid code that did not
+/// apply is not frozen on the order.
+#[sqlx::test(migrations = "./migrations")]
+async fn cr07_zero_total_refused_and_cr09_unapplied_code_not_frozen(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![Arc::new(FlatTestCarrier {
+        amount: dec("5.00"),
+        price_tax_included: true,
+    })];
+    let product = create_priced_product(
+        &migrator,
+        channel_id,
+        "CR07-PROD",
+        "Article Revue",
+        dec("20.00"),
+        true,
+        "product_standard",
+        dec("10"),
+        None,
+    )
+    .await;
+
+    // CR-07: -100 % including shipping.
+    let mut full = base_rule_input(
+        channel_id,
+        groups.clone(),
+        "Everything free",
+        "Tout offert",
+        960,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("100"),
+    );
+    full.applies_to_shipping = true;
+    full.single_coupon_code = Some("TOUTOFFERT".to_owned());
+    create_sales_rule(&app, &full, &carriers)
+        .await
+        .expect("rule");
+    let tok = shipped_cart(&app, product, &carriers).await;
+    let cart = apply_cart_coupon_with_services(
+        &app,
+        &throttle_key(),
+        &tok,
+        "TOUTOFFERT",
+        test_ip(),
+        None,
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("apply");
+    assert!(cart.cart.grand_total.amount.is_zero());
+    let err = place_order_for_storefront(
+        &app,
+        &guest_order_input(tok.clone(), cart.cart.grand_total),
+        &BankTransferProvider::demo(),
+        &carriers,
+        None,
+        &[],
+        &guest_account(),
+    )
+    .await
+    .expect_err("zero total must be refused");
+    assert!(
+        matches!(&err, GelyanError::Conflict { code, .. } if code == "order_total_zero"),
+        "{err:?}"
+    );
+    let (orders, reserved, times_used): (i64, Decimal, i32) = sqlx::query_as(
+        r#"
+        SELECT (SELECT COUNT(*) FROM orders),
+               (SELECT reserved_qty FROM inventory_items WHERE product_id = $1),
+               (SELECT times_used FROM sales_rule_coupons WHERE code_normalized = 'TOUTOFFERT')
+        "#,
+    )
+    .bind(product)
+    .fetch_one(&migrator)
+    .await
+    .expect("state");
+    assert_eq!((orders, reserved, times_used), (0, Decimal::ZERO, 0));
+
+    // CR-09: a code whose minimum subtotal is not met stays on the cart but not on the order.
+    let mut threshold = base_rule_input(
+        channel_id,
+        groups,
+        "Big basket",
+        "Gros panier -10 %",
+        961,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("10"),
+    );
+    threshold.conditions = RuleConditions {
+        min_subtotal: Some(dec("500")),
+        ..RuleConditions::default()
+    };
+    threshold.single_coupon_code = Some("GROSPANIER".to_owned());
+    create_sales_rule(&app, &threshold, &carriers)
+        .await
+        .expect("rule");
+    let tok = shipped_cart(&app, product, &carriers).await;
+    let cart = apply_cart_coupon_with_services(
+        &app,
+        &throttle_key(),
+        &tok,
+        "GROSPANIER",
+        test_ip(),
+        None,
+        &carriers,
+        &[],
+    )
+    .await
+    .expect("apply");
+    assert_eq!(
+        cart.cart.coupon_status.as_ref().map(|s| s.status.as_str()),
+        Some("not_applicable")
+    );
+    let placed = place_order_for_storefront(
+        &app,
+        &guest_order_input(tok, cart.cart.grand_total),
+        &BankTransferProvider::demo(),
+        &carriers,
+        None,
+        &[],
+        &guest_account(),
+    )
+    .await
+    .expect("place");
+    let frozen: Option<String> = sqlx::query_scalar("SELECT coupon_code FROM orders WHERE id = $1")
+        .bind(placed.order_id)
+        .fetch_one(&migrator)
+        .await
+        .expect("coupon_code");
+    assert_eq!(
+        frozen, None,
+        "an unapplied code must not be frozen on the order"
+    );
+}
+
+/// CR-13: two workers running the same batch at once never generate more than requested.
+#[sqlx::test(migrations = "./migrations")]
+async fn cr13_overlapping_batch_runs_never_overshoot(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 6).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let rule = create_sales_rule(
+        &app,
+        &base_rule_input(
+            channel_id,
+            groups,
+            "Batch overlap",
+            "Lot -5 €",
+            970,
+            CouponMode::Generated,
+            RuleActionType::FixedCart,
+            dec("5.00"),
+        ),
+        &[],
+    )
+    .await
+    .expect("rule");
+    let batch = enqueue_coupon_batch(
+        &app,
+        rule.id,
+        &GenerateCouponsInput {
+            quantity: 2_500,
+            code_length: Some(12),
+            format: CouponFormat::Alphanumeric,
+            prefix: None,
+            suffix: None,
+            dash_every: None,
+            usage_limit: Some(1),
+        },
+    )
+    .await
+    .expect("enqueue");
+    let (a, b) = tokio::join!(
+        run_coupon_batch_generation(&app, batch.id),
+        run_coupon_batch_generation(&app, batch.id)
+    );
+    a.expect("first run");
+    b.expect("second run");
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sales_rule_coupons WHERE batch_id = $1")
+            .bind(batch.id)
+            .fetch_one(&migrator)
+            .await
+            .expect("count");
+    assert_eq!(count, 2_500);
+    let view = get_coupon_batch(&app, rule.id, batch.id)
+        .await
+        .expect("batch");
+    assert_eq!(view.status, CouponBatchStatus::Completed);
+}

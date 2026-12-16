@@ -2055,6 +2055,9 @@ pub struct AdminScopeChannelDto {
     pub is_active: bool,
     /// Whether the channel's catalogue prices include VAT.
     pub default_tax_included: bool,
+    /// IANA time zone of the channel's legal entity (Admin wall-clock dates are entered in it).
+    #[schema(example = "Europe/Paris")]
+    pub timezone: String,
     pub stores: Vec<AdminScopeStoreDto>,
 }
 
@@ -2068,6 +2071,7 @@ impl From<AdminScopeChannel> for AdminScopeChannelDto {
             default_country: v.default_country,
             is_active: v.is_active,
             default_tax_included: v.default_tax_included,
+            timezone: v.timezone,
             stores: v.stores.into_iter().map(Into::into).collect(),
         }
     }

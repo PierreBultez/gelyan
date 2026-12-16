@@ -30794,6 +30794,7 @@
           "default_country",
           "is_active",
           "default_tax_included",
+          "timezone",
           "stores"
         ],
         "properties": {
@@ -30825,6 +30826,11 @@
             "items": {
               "$ref": "#/components/schemas/AdminScopeStoreDto"
             }
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone of the channel's legal entity (Admin wall-clock dates are entered in it).",
+            "example": "Europe/Paris"
           }
         }
       },
@@ -33248,6 +33254,20 @@
                 "type": "string",
                 "enum": [
                   "pending_destination"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "not_combinable"
                 ]
               }
             }

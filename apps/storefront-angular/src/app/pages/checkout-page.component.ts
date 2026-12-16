@@ -595,17 +595,6 @@ const NOTHING_LEFT =
                 </ul>
                 <hr class="kp-hair" />
                 <div class="kp-sum"><span>Sous-total</span><span>{{ cart.subtotal_incl_tax_display }}</span></div>
-                @for (rule of cart.applied_rules ?? []; track rule.sales_rule_id) {
-                  <div class="kp-sum text-sale" data-testid="checkout-discount-line">
-                    <span>
-                      {{ rule.label }}
-                      @if (rule.coupon_code) {
-                        <span class="kp-xs kp-muted"> ({{ rule.coupon_code }})</span>
-                      }
-                    </span>
-                    <span>−{{ rule.total_discount_amount_display }}</span>
-                  </div>
-                }
                 @if (couponNotApplicable(); as couponNotice) {
                   <kp-alert tone="warning" data-testid="checkout-coupon-not-applicable">
                     {{ couponNotice }}
@@ -622,6 +611,22 @@ const NOTHING_LEFT =
                 } @else {
                   <div class="kp-sum" data-testid="summary-shipping">
                     <span>Livraison</span><span class="kp-muted">Sans livraison (article immatériel)</span>
+                  </div>
+                }
+                @if ((cart.applied_rules ?? []).length > 0) {
+                  <div class="kp-stack gap-1" data-testid="checkout-discounts">
+                    <p class="kp-xs kp-muted">Remises déjà déduites des montants ci-dessus :</p>
+                    @for (rule of cart.applied_rules ?? []; track rule.sales_rule_id) {
+                      <div class="kp-sum kp-sm text-sale" data-testid="checkout-discount-line">
+                        <span>
+                          {{ rule.label }}
+                          @if (rule.coupon_code) {
+                            <span class="kp-xs kp-muted"> ({{ rule.coupon_code }})</span>
+                          }
+                        </span>
+                        <span>−{{ rule.total_discount_amount_display }}</span>
+                      </div>
+                    }
                   </div>
                 }
                 <hr class="kp-rule" />
@@ -1588,9 +1593,17 @@ export class CheckoutPageComponent implements OnInit {
         break;
       }
       case 'coupon_usage_exhausted':
+        // The limit can be reached only at order time (e.g. per guest e-mail): take the code off the
+        // cart so the shopper sees the new total and the next attempt is not refused again (CR-02).
         this.showCartLink.set(true);
-        this.pageError.set(problemMessage(err, ''));
-        void this.cartState.loadCart().catch(() => undefined);
+        if (this.cartState.cart()?.coupon_code) {
+          await this.cartState.removeCoupon().catch(() => this.cartState.loadCart().catch(() => undefined));
+        } else {
+          await this.cartState.loadCart().catch(() => undefined);
+        }
+        this.pageError.set(
+          'Ce code promo a atteint sa limite d’utilisation et a été retiré de votre panier. Vérifiez le nouveau total avant de confirmer.',
+        );
         break;
       case 'out_of_stock':
       case 'product_unavailable':

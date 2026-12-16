@@ -15,7 +15,7 @@ use crate::tax::{AllocationEntry, allocate_largest_remainder};
 
 use super::types::{
     AnnouncedQualification, Announcement, AppliedRuleSnapshot, CartCouponStatus,
-    CouponNotApplicableReason, RuleAction, RuleActionType, RuleConditions,
+    CouponNotApplicableReason, RuleAction, RuleActionType, RuleConditions, RuleLineShare,
 };
 
 /// Determine whether a rule qualifies as an **announced price reduction** under
@@ -516,20 +516,22 @@ pub fn evaluate_cart_promotions(
                     for &(idx, q_disc) in &discounted_units {
                         let line = &input.lines[idx];
                         let m_i = remaining_lines[idx];
+                        // Value still due on the discounted units only: a unit cap must never let a
+                        // per-unit amount eat into units the rule does not discount (review CR-04).
+                        let m_disc = if q_disc == line.qty {
+                            m_i
+                        } else {
+                            m_i * q_disc / line.qty
+                        };
                         let share = if announced {
                             let b_unit = line
                                 .lowest_30d_unit_price
                                 .map_or(line.eff_unit_price, |low| line.eff_unit_price.min(low));
-                            let m_disc = if q_disc == line.qty {
-                                m_i
-                            } else {
-                                m_i * q_disc / line.qty
-                            };
                             let b_disc = b_unit * q_disc;
                             let after = (b_disc - *value * q_disc).max(Decimal::ZERO);
-                            (m_disc - after).max(Decimal::ZERO).min(m_i)
+                            (m_disc - after).max(Decimal::ZERO).min(m_disc)
                         } else {
-                            (*value * q_disc).min(m_i)
+                            (*value * q_disc).min(m_disc)
                         };
                         exact_sum += share;
                         exact_items.push((idx, line.item_id, share, m_i));
@@ -576,6 +578,9 @@ pub fn evaluate_cart_promotions(
                             continue;
                         }
                         rule_ship_disc = remaining_shipping;
+                        // An eligible method that already costs nothing still grants the coupon
+                        // (0 € discount) instead of reporting "no eligible items" (review CR-10).
+                        free_shipping_pending_selection = remaining_shipping.is_zero();
                     }
                     None => {
                         // Cart requires shipping and all rule conditions hold, but no shipping
@@ -599,6 +604,14 @@ pub fn evaluate_cart_promotions(
             continue;
         }
 
+        let line_shares: Vec<RuleLineShare> = rule_line_shares
+            .iter()
+            .filter(|(_, share)| *share > Decimal::ZERO)
+            .map(|&(idx, share)| RuleLineShare {
+                item_id: input.lines[idx].item_id,
+                amount: Money::new(share, input.currency),
+            })
+            .collect();
         for (idx, share) in rule_line_shares {
             remaining_lines[idx] -= share;
             total_line_discounts[idx] += share;
@@ -620,6 +633,7 @@ pub fn evaluate_cart_promotions(
             shipping_discount_amount_display: ship_display,
             total_discount_amount: tot_money,
             total_discount_amount_display: tot_display,
+            line_shares,
         });
 
         usage_targets.push(AppliedRuleUsageTarget {
@@ -634,6 +648,18 @@ pub fn evaluate_cart_promotions(
         }
 
         if rule.stop_further_rules {
+            // A later cart coupon is blocked by this rule, not by its own conditions (CR-10).
+            let coupon_blocked = input.cart_coupon_rule_id.is_some_and(|coupon_rule_id| {
+                !coupon_applied
+                    && sorted_rules
+                        .iter()
+                        .skip_while(|r| r.rule_id != rule.rule_id)
+                        .skip(1)
+                        .any(|r| r.rule_id == coupon_rule_id)
+            });
+            if coupon_blocked {
+                coupon_fail_reason = Some(CouponNotApplicableReason::NotCombinable);
+            }
             break;
         }
     }
@@ -1114,6 +1140,157 @@ mod tests {
         assert_eq!(out.line_discounts, vec![dec!(1.99), dec!(0.01)]);
     }
 
+    fn calc_input(
+        lines: Vec<PromotionLineInput>,
+        rules: Vec<PromotionRuleInput>,
+    ) -> PromotionCalcInput {
+        PromotionCalcInput {
+            currency: CurrencyCode::EUR,
+            minor_units: 2,
+            locale: "fr-FR".to_owned(),
+            requires_shipping: false,
+            has_explicit_destination: true,
+            destination_country: "FR".to_owned(),
+            selected_shipping: None,
+            raw_shipping_amount: Decimal::ZERO,
+            lines,
+            rules,
+            cart_coupon_rule_id: None,
+            cart_coupon_code: None,
+        }
+    }
+
+    #[test]
+    fn coupon_after_a_stop_rule_reports_not_combinable() {
+        // Review CR-10: a coupon blocked by an earlier "stop further rules" rule must say so
+        // instead of claiming that no cart item is eligible.
+        let mut stopper = mk_rule(10, RuleAction::FixedCart { value: dec!(5) });
+        stopper.stop_further_rules = true;
+        let coupon = mk_rule(20, RuleAction::FixedCart { value: dec!(5) });
+        let mut input = calc_input(
+            vec![mk_line(dec!(50.00), dec!(1), None)],
+            vec![stopper, coupon.clone()],
+        );
+        input.cart_coupon_rule_id = Some(coupon.rule_id);
+        input.cart_coupon_code = Some("CODE5".to_owned());
+        let out = evaluate_cart_promotions(&input).unwrap();
+        let status = out.coupon_status.unwrap();
+        assert_eq!(status.status, "not_applicable");
+        assert_eq!(
+            status.reason,
+            Some(CouponNotApplicableReason::NotCombinable)
+        );
+    }
+
+    #[test]
+    fn free_shipping_coupon_on_a_free_method_is_applied() {
+        // Review CR-10: an eligible method that already costs 0 € grants the coupon (0 € off).
+        let coupon = mk_rule(10, RuleAction::FreeShipping { methods: vec![] });
+        let mut input = calc_input(
+            vec![mk_line(dec!(50.00), dec!(1), None)],
+            vec![coupon.clone()],
+        );
+        input.requires_shipping = true;
+        input.selected_shipping = Some(("standard".to_owned(), "free".to_owned()));
+        input.cart_coupon_rule_id = Some(coupon.rule_id);
+        input.cart_coupon_code = Some("LIVRAISON".to_owned());
+        let out = evaluate_cart_promotions(&input).unwrap();
+        assert_eq!(out.coupon_status.unwrap().status, "applied");
+        assert_eq!(out.shipping_discount, dec!(0));
+    }
+
+    #[test]
+    fn fixed_per_item_unit_cap_never_discounts_more_than_the_capped_units() {
+        // Review CR-04: "-15 € per item, max 2 units" on 5 × 10 € must give 20 € (two units worth
+        // 10 € each), not 30 € — and the personal and announced branches must agree.
+        for announcement in [Announcement::Personal, Announcement::Public] {
+            let mut rule = mk_rule(
+                10,
+                RuleAction::FixedPerItem {
+                    value: dec!(15),
+                    max_discounted_units: Some(2),
+                },
+            );
+            rule.announcement = announcement;
+            let out = evaluate_cart_promotions(&calc_input(
+                vec![mk_line(dec!(10.00), dec!(5), None)],
+                vec![rule],
+            ))
+            .unwrap();
+            assert_eq!(out.line_discounts, vec![dec!(20.00)], "{announcement:?}");
+        }
+    }
+
+    proptest! {
+        /// Review CR-12: each single-rule action meets its own closed-form target (spec §3), so the
+        /// allocation cannot silently drift from the formula.
+        #[test]
+        fn prop_single_rule_totals_match_spec_formula(
+            prices in prop::collection::vec(1_i64..=50_000_i64, 1..=6),
+            qtys in prop::collection::vec(1_i64..=5_i64, 1..=6),
+            lows in prop::collection::vec(50_i64..=110_i64, 1..=6),
+            pct in 1_i64..=100_i64,
+            value_cents in 1_i64..=30_000_i64,
+            cap in prop::option::of(1_i32..=8_i32),
+            announced in any::<bool>(),
+        ) {
+            let len = prices.len().min(qtys.len()).min(lows.len());
+            let lines: Vec<PromotionLineInput> = (0..len)
+                .map(|i| {
+                    let unit = Decimal::new(prices[i], 2);
+                    // 30-day lowest price between 50 % and 110 % of the current price.
+                    let low = round_currency(unit * Decimal::new(lows[i], 2), 2);
+                    mk_line(unit, Decimal::from(qtys[i]), Some(low))
+                })
+                .collect();
+            let sum_raw: Decimal = lines.iter().map(|l| l.raw_line_total).sum();
+            let value = Decimal::new(value_cents, 2);
+            let p = Decimal::from(pct) / Decimal::from(100);
+            let announcement = if announced { Announcement::Public } else { Announcement::Personal };
+
+            // Percent: round(Σ M_i·p) (personal) or round(Σ max(0, M_i − B_i·(1−p))) (announced).
+            let mut rule = mk_rule(10, RuleAction::Percent { value: Decimal::from(pct), applies_to_shipping: false });
+            rule.announcement = announcement;
+            let out = evaluate_cart_promotions(&calc_input(lines.clone(), vec![rule])).unwrap();
+            let exact: Decimal = lines.iter().map(|l| {
+                if announced {
+                    let b = l.lowest_30d_unit_price.map_or(l.eff_unit_price, |low| l.eff_unit_price.min(low));
+                    (l.raw_line_total - b * l.qty * (Decimal::ONE - p)).max(Decimal::ZERO).min(l.raw_line_total)
+                } else {
+                    l.raw_line_total * p
+                }
+            }).sum();
+            let total: Decimal = out.line_discounts.iter().copied().sum();
+            prop_assert_eq!(total, round_currency(exact, 2).min(sum_raw));
+            for (l, d) in lines.iter().zip(&out.line_discounts) {
+                prop_assert!(*d >= Decimal::ZERO && *d <= l.raw_line_total);
+            }
+
+            // Fixed cart: round(min(value, Σ M_i)).
+            let out = evaluate_cart_promotions(&calc_input(lines.clone(), vec![mk_rule(10, RuleAction::FixedCart { value })])).unwrap();
+            let total: Decimal = out.line_discounts.iter().copied().sum();
+            prop_assert_eq!(total, round_currency(value.min(sum_raw), 2));
+
+            // Fixed per item (personal) with a unit cap: never more than the value of the capped units.
+            let out = evaluate_cart_promotions(&calc_input(
+                lines.clone(),
+                vec![mk_rule(10, RuleAction::FixedPerItem { value, max_discounted_units: cap })],
+            )).unwrap();
+            let mut left = cap.map(Decimal::from);
+            let mut exact = Decimal::ZERO;
+            for l in &lines {
+                let q = match left {
+                    Some(c) => { let t = l.qty.min(c); left = Some(c - t); t }
+                    None => l.qty,
+                };
+                let m_disc = if q == l.qty { l.raw_line_total } else { l.raw_line_total * q / l.qty };
+                exact += (value * q).min(m_disc);
+            }
+            let total: Decimal = out.line_discounts.iter().copied().sum();
+            prop_assert_eq!(total, round_currency(exact, 2).min(sum_raw));
+        }
+    }
+
     proptest! {
         /// Spec §3 & vat-and-rounding.md §3.3 proptest properties:
         /// - Σ row_discount_amount == Σ rule line discounts (exact to minor units)
@@ -1131,6 +1308,7 @@ mod tests {
             fixed_item_cents in 50_i64..=5_000_i64,
             applies_to_shipping in any::<bool>(),
             free_shipping in any::<bool>(),
+            announced in any::<bool>(),
         ) {
             let len = prices.len().min(qtys.len()).min(rates_idx.len());
             let rate_choices = [dec!(20), dec!(5.5), dec!(0)];
@@ -1179,9 +1357,10 @@ mod tests {
             }
 
             let raw_ship = Decimal::new(ship_cents, 2);
+            let announcement = if announced { Announcement::Public } else { Announcement::Personal };
             let mut rules = vec![
-                mk_rule(10, RuleAction::Percent { value: Decimal::from(pct), applies_to_shipping }),
-                mk_rule(20, RuleAction::FixedPerItem { value: Decimal::new(fixed_item_cents, 2), max_discounted_units: Some(3) }),
+                PromotionRuleInput { announcement, ..mk_rule(10, RuleAction::Percent { value: Decimal::from(pct), applies_to_shipping }) },
+                PromotionRuleInput { announcement, ..mk_rule(20, RuleAction::FixedPerItem { value: Decimal::new(fixed_item_cents, 2), max_discounted_units: Some(3) }) },
                 mk_rule(30, RuleAction::FixedCart { value: Decimal::new(fixed_cart_cents, 2) }),
             ];
             if free_shipping {

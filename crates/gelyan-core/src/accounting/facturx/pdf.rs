@@ -234,7 +234,7 @@ impl Layout<'_> {
             if !line.sku.is_empty() {
                 self.paragraph(&mut rows, &format!("Réf. {}", line.sku));
             }
-            if let Some(allowance) = &line.allowance {
+            for allowance in &line.allowances {
                 self.amount(
                     &mut rows,
                     &format!("Remise ({})", allowance.label),

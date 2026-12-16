@@ -186,14 +186,16 @@ pub fn validate_generate_coupons_input(
             );
         }
 
-        // Guard against an impossibly small keyspace (e.g. 4 digits = 8^4 = 4096 < 10000 requested).
+        // Guessing resistance (review CR-08): the keyspace must hold at least a million codes per
+        // code issued, so one random guess hits a valid code with probability <= 1/1,000,000
+        // (4 letters for 100,000 codes would let about one guess in three succeed).
         let base = alphabet_for_format(input.format).len() as u128;
         let capacity = base.saturating_pow(code_length as u32);
-        if (input.quantity as u128) * 2 > capacity {
+        if (input.quantity as u128).saturating_mul(MIN_KEYSPACE_PER_CODE) > capacity {
             fields.insert(
-                "quantity".to_owned(),
+                "code_length".to_owned(),
                 vec![
-                    "requested quantity is too large for the chosen code length and format"
+                    "Codes trop courts pour cette quantité : ils seraient faciles à deviner. Allongez les codes ou choisissez le format lettres et chiffres."
                         .to_owned(),
                 ],
             );
@@ -219,6 +221,9 @@ pub fn validate_generate_coupons_input(
         effective_usage_limit,
     ))
 }
+
+/// Minimum keyspace per generated code (one random guess succeeds with probability <= 1e-6).
+pub const MIN_KEYSPACE_PER_CODE: u128 = 1_000_000;
 
 /// Generate a single coupon code using OS-backed CSPRNG (`OsRng`) with unbiased rejection sampling.
 pub fn generate_single_code(
@@ -378,18 +383,31 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
     .await
     .map_err(db_err)?;
 
-    // Idempotency: count already-inserted codes for this batch (e.g. if a previous worker crashed mid-batch).
-    let existing_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM sales_rule_coupons WHERE batch_id = $1")
+    // Idempotency and overlap safety (review CR-13): every chunk runs in its own transaction that
+    // locks the batch row and re-counts the codes already inserted. A replayed job, or a second
+    // worker that re-claimed the job after its visibility timeout, therefore only tops up the
+    // remainder and can never exceed the requested quantity.
+    let mut inserted_total: i32;
+    let mut consecutive_empty_rounds = 0_u32;
+    loop {
+        let mut tx = pool.begin().await.map_err(db_err)?;
+        sqlx::query("SELECT id FROM sales_rule_coupon_batches WHERE id = $1 FOR UPDATE")
             .bind(batch_id)
-            .fetch_one(pool)
+            .execute(&mut *tx)
             .await
             .map_err(db_err)?;
+        let existing_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sales_rule_coupons WHERE batch_id = $1")
+                .bind(batch_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        inserted_total = i32::try_from(existing_count).unwrap_or(requested_qty);
+        if inserted_total >= requested_qty {
+            tx.commit().await.map_err(db_err)?;
+            break;
+        }
 
-    let mut inserted_total = i32::try_from(existing_count).unwrap_or(requested_qty);
-    let mut consecutive_empty_rounds = 0_u32;
-
-    while inserted_total < requested_qty {
         let remaining = (requested_qty - inserted_total) as usize;
         let chunk_target = remaining.min(INSERT_CHUNK_SIZE);
 
@@ -413,6 +431,7 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
         }
 
         if candidates.is_empty() {
+            drop(tx);
             mark_batch_failed(pool, batch_id, "exhausted code space during generation").await;
             return Err(GelyanError::Internal {
                 message: "coupon batch exhausted code space".to_owned(),
@@ -432,9 +451,17 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
         });
         qb.push(" ON CONFLICT (channel_id, code_normalized) DO NOTHING");
 
-        let res = qb.build().execute(pool).await.map_err(db_err)?;
+        let res = qb.build().execute(&mut *tx).await.map_err(db_err)?;
         let newly_inserted = i32::try_from(res.rows_affected()).unwrap_or(0);
         inserted_total = inserted_total.saturating_add(newly_inserted);
+
+        sqlx::query("UPDATE sales_rule_coupon_batches SET generated_qty = $2 WHERE id = $1")
+            .bind(batch_id)
+            .bind(inserted_total.min(requested_qty))
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
 
         if newly_inserted == 0 {
             consecutive_empty_rounds += 1;
@@ -452,13 +479,6 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
         } else {
             consecutive_empty_rounds = 0;
         }
-
-        sqlx::query("UPDATE sales_rule_coupon_batches SET generated_qty = $2 WHERE id = $1")
-            .bind(batch_id)
-            .bind(inserted_total.min(requested_qty))
-            .execute(pool)
-            .await
-            .map_err(db_err)?;
     }
 
     sqlx::query(
@@ -500,6 +520,35 @@ fn db_err(err: sqlx::Error) -> GelyanError {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn generation_rejects_a_guessable_keyspace() {
+        // Review CR-08: 100,000 codes of 4 letters (23^4 = 279,841) would let one random guess
+        // in three succeed; 4 digits for 2,000 codes about one in two.
+        let input = |quantity, code_length, format| GenerateCouponsInput {
+            quantity,
+            code_length: Some(code_length),
+            format,
+            prefix: None,
+            suffix: None,
+            dash_every: None,
+            usage_limit: None,
+        };
+        for (quantity, len, format) in [
+            (100_000, 4, CouponFormat::Letters),
+            (2_000, 4, CouponFormat::Digits),
+            (100_000, 12, CouponFormat::Digits),
+        ] {
+            let err = validate_generate_coupons_input(&input(quantity, len, format)).unwrap_err();
+            assert!(
+                matches!(&err, GelyanError::Validation { fields, .. } if fields.contains_key("code_length")),
+                "{quantity} × {len} {format:?}: {err:?}"
+            );
+        }
+        // Defaults stay valid: 100,000 alphanumeric codes of 12 characters.
+        validate_generate_coupons_input(&input(100_000, 12, CouponFormat::Alphanumeric)).unwrap();
+        validate_generate_coupons_input(&input(100_000, 13, CouponFormat::Digits)).unwrap();
+    }
 
     #[test]
     fn normalizes_and_validates_codes() {

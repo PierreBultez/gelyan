@@ -303,6 +303,39 @@ mod tests {
     }
 
     #[test]
+    fn order_confirmation_lists_rules_as_already_deducted() {
+        // Review CR-01: the subtotal and shipping are already net of discounts, so each rule is
+        // shown as an amount already deducted, never as a second subtraction.
+        let templates = MailTemplates::new();
+        let mut ctx = order_ctx();
+        ctx["order"]["applied_rules"] = json!([
+            { "label": "Bienvenue -10 %", "discount_display": "5,90 €" }
+        ]);
+        let text = templates
+            .render(
+                EmailTemplateId::OrderConfirmation,
+                MailTemplateVariant::Text,
+                &ctx,
+            )
+            .unwrap();
+        assert!(
+            text.contains("Remise déjà déduite (Bienvenue -10 %) : -5,90 €"),
+            "{text}"
+        );
+        let html = templates
+            .render(
+                EmailTemplateId::OrderConfirmation,
+                MailTemplateVariant::Html,
+                &ctx,
+            )
+            .unwrap();
+        assert!(
+            html.contains("Remise déjà déduite (Bienvenue -10 %)"),
+            "{html}"
+        );
+    }
+
+    #[test]
     fn html_escapes_user_data_and_text_does_not() {
         let templates = MailTemplates::new();
         let text = templates

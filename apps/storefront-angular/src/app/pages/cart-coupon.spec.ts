@@ -79,6 +79,8 @@ describe('CartPageComponent — coupon codes (P1.4e)', () => {
     expect(discountLine.textContent).toContain('Bienvenue -10 %');
     expect(discountLine.textContent).toContain('BIENVENUE10');
     expect(discountLine.textContent).toContain(`−8,99${N}€`);
+    // Review CR-01: the subtotal is already net, so the rules are listed as already deducted.
+    expect(el.querySelector('[data-testid="cart-discounts"]')?.textContent).toContain('Remises déjà déduites');
     expect(el.querySelector('[data-testid="coupon-live"]')?.textContent).toContain('appliqué');
     expect(el.querySelector('[data-testid="coupon-active-bar"]')?.textContent).toContain('BIENVENUE10');
 
@@ -235,5 +237,12 @@ describe('couponNotApplicableMessage (P1.4e)', () => {
         reason: { code: 'pending_destination' },
       }),
     ).toContain('en attente');
+    expect(
+      couponNotApplicableMessage({
+        status: 'not_applicable',
+        code: 'CUMUL',
+        reason: { code: 'not_combinable' },
+      }),
+    ).toContain('ne se cumule pas');
   });
 });

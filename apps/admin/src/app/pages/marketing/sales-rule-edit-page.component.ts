@@ -38,9 +38,9 @@ import {
 import { firstValueFrom } from 'rxjs';
 
 import { AdminAuthService } from '../../core/admin-auth.service';
-import { formatAdminDateTime } from '../../core/admin-dates';
+import { ADMIN_TIME_ZONE, formatAdminDateTime } from '../../core/admin-dates';
 import { normalizeAdminDecimal } from '../../core/admin-decimal';
-import { adminProblemCode, translateAdminApiError } from '../../core/admin-error';
+import { adminFieldError, adminProblemCode, translateAdminApiError } from '../../core/admin-error';
 import { AdminScopeService } from '../../core/admin-scope.service';
 import {
   COUPON_FORMAT_LABELS,
@@ -115,10 +115,13 @@ interface SimLineDraft {
   qty: string;
 }
 
-function defaultStartLocal(): string {
-  const now = new Date();
+/**
+ * "Now" as a `datetime-local` value in the channel's legal-entity time zone: the zone the server
+ * converts the period from (review CR-11), not a hard-coded one.
+ */
+export function defaultStartLocal(timeZone: string = ADMIN_TIME_ZONE, now: Date = new Date()): string {
   const fmt = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Europe/Paris',
+    timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -126,6 +129,19 @@ function defaultStartLocal(): string {
     minute: '2-digit',
   });
   return fmt.format(now).replace(' ', 'T');
+}
+
+/** `true` when a normalised decimal string (`12.50`) is above zero, without float arithmetic. */
+export function isPositiveDecimal(dec: string): boolean {
+  return !dec.startsWith('-') && /[1-9]/.test(dec);
+}
+
+/** `true` when a normalised non-negative decimal string is at most 100, without float arithmetic. */
+export function isAtMostHundred(dec: string): boolean {
+  const [whole, fraction = ''] = dec.split('.');
+  const integer = whole.replace(/^0+(?=\d)/, '');
+  if (integer.length < 3) return true;
+  return integer === '100' && !/[1-9]/.test(fraction);
 }
 
 function defaultFormModel(channelId = ''): SalesRuleFormModel {
@@ -433,10 +449,10 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         const actionType = this.model().actionType;
         if (actionType === 'free_shipping') return null;
         const dec = normalizeAdminDecimal(value(), { maxFractionDigits: 4 });
-        if (!dec || Number.parseFloat(dec) <= 0) {
+        if (!dec || !isPositiveDecimal(dec)) {
           return { kind: 'action_value', message: 'Saisissez une valeur strictement positive.' };
         }
-        if (actionType === 'percent' && Number.parseFloat(dec) > 100) {
+        if (actionType === 'percent' && !isAtMostHundred(dec)) {
           return { kind: 'action_value', message: 'Le pourcentage doit être compris entre 0 et 100.' };
         }
         return null;
@@ -495,6 +511,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     }),
   );
   protected readonly showGuestEmailWarning = computed(() => {
+    if (this.model().couponMode === 'automatic') return false;
     const val = parseOptionalInt(this.model().usesPerGuestEmail);
     return val !== undefined && val > 0;
   });
@@ -606,9 +623,11 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       this.initializedNewDefaults = true;
       const workingChannel = this.scope.workingStore()?.channel_id ?? channels[0].id;
       const allGroupIds = groups.map((g) => g.id);
+      const channelTimeZone = channels.find((c) => c.id === workingChannel)?.timezone;
       this.model.update((curr) => ({
         ...curr,
         channelId: curr.channelId || workingChannel,
+        validFromLocal: channelTimeZone ? defaultStartLocal(channelTimeZone) : curr.validFromLocal,
         customerGroupIds: curr.customerGroupIds.length > 0 ? curr.customerGroupIds : allGroupIds,
       }));
       this.savedSnapshot.set(JSON.stringify(this.model()));
@@ -850,8 +869,10 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       this.batchesResource.reload();
       this.couponsResource.reload();
     } catch (err) {
+      // A guessable keyspace is refused with a French explanation on `code_length` (review CR-08).
       this.batchError.set(
-        translateAdminApiError(err, 'Impossible de lancer la génération de codes.'),
+        adminFieldError(err, 'code_length') ??
+          translateAdminApiError(err, 'Impossible de lancer la génération de codes.'),
       );
     } finally {
       this.generatingBatch.set(false);
@@ -920,6 +941,8 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         return `Code ${status.code} non applicable pour cette destination.`;
       case 'pending_destination':
         return `Code ${status.code} en attente de destination.`;
+      case 'not_combinable':
+        return `Code ${status.code} non applicable : une règle prioritaire arrête les règles suivantes.`;
       default:
         return `Code ${status.code} non applicable.`;
     }
@@ -1013,7 +1036,8 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         exclude_on_sale: m.excludeOnSale,
       },
       uses_per_customer: parseOptionalInt(m.usesPerCustomer),
-      uses_per_guest_email: parseOptionalInt(m.usesPerGuestEmail),
+      uses_per_guest_email:
+        m.couponMode === 'automatic' ? undefined : parseOptionalInt(m.usesPerGuestEmail),
       single_coupon_code:
         m.couponMode === 'single_code' ? m.singleCouponCode.trim() || undefined : undefined,
       single_coupon_usage_limit:
