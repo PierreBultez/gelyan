@@ -153,6 +153,9 @@ export function customOptionsLabel(options: unknown): string | null {
                       @if (hasRowDiscount(item.row_discount_amount.amount)) {
                         <p class="kp-xs text-sale" data-testid="line-discount">dont remise −{{ item.row_discount_amount_display }}</p>
                       }
+                      @if (item.cart_reference_unit_price_display; as reference) {
+                        <p class="kp-xs kp-muted" data-testid="line-reference-price">Prix de référence (le plus bas des 30 jours avant la réduction) : {{ reference }} l’unité</p>
+                      }
                     }
                     <button
                       type="button"
@@ -240,7 +243,11 @@ export function customOptionsLabel(options: unknown): string | null {
 
               @if (cart.coupon_code; as activeCode) {
                 <div class="flex flex-wrap items-center justify-between gap-2 text-xs" data-testid="coupon-active-bar">
-                  <span>Code actif : <strong class="kp-strong">{{ activeCode }}</strong></span>
+                  <!-- « Code actif » only once the code really applies (review P14E-022). -->
+                  <span class="min-w-0 [overflow-wrap:anywhere]">
+                    {{ cart.coupon_status?.status === 'applied' ? 'Code actif' : 'Code enregistré, pas encore appliqué' }} :
+                    <strong class="kp-strong">{{ activeCode }}</strong>
+                  </span>
                   <button
                     type="button"
                     class="kp-link min-h-11 inline-flex items-center"
@@ -447,7 +454,11 @@ export class CartPageComponent implements OnInit {
       } else if (updated.coupon_code) {
         this.couponLiveMessage.set(`Code promo ${updated.coupon_code} appliqué. Panier mis à jour.`);
       } else {
-        this.couponLiveMessage.set('Code promo appliqué.');
+        // No code came back: never announce a success (review P14E-021).
+        const msg = 'Ce code promo n’a pas pu être appliqué. Vérifiez votre panier puis réessayez.';
+        this.couponError.set(msg);
+        this.couponLiveMessage.set(msg);
+        this.couponInput()?.nativeElement.focus();
       }
     } catch (err) {
       const msg = problemMessage(err, 'Ce code promo n’a pas pu être appliqué. Réessayez.');

@@ -277,9 +277,14 @@ fn group(
     Ok(())
 }
 
+/// Whether `ch` may appear in XML 1.0 character data (the `Char` production). Shared with the
+/// validation of the texts that end up in an invoice, so nothing accepted upstream can fail here.
+pub(crate) fn is_xml_char(ch: char) -> bool {
+    matches!(ch, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}')
+}
+
 fn text(w: &mut Xml, tag: &str, value: &str) -> io::Result<()> {
-    let valid_xml = |ch| matches!(ch, '\u{9}' | '\u{A}' | '\u{D}' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}');
-    if !value.chars().all(valid_xml) {
+    if !value.chars().all(is_xml_char) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid XML 1.0 character",

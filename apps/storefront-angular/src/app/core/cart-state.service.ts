@@ -544,7 +544,14 @@ export class CartStateService {
   ): OrderSnapshot {
     return {
       ...order,
-      couponCode: order.couponCode ?? cart?.coupon_code ?? null,
+      // An explicit `null` from the order stays; the cart's code is only a fallback when it was
+      // actually applied (review P14E-027).
+      couponCode:
+        order.couponCode !== undefined
+          ? order.couponCode
+          : (cart?.applied_rules ?? []).some((rule) => !!rule.coupon_code && rule.coupon_code === cart?.coupon_code)
+            ? (cart?.coupon_code ?? null)
+            : null,
       appliedRules:
         order.appliedRules ??
         (cart?.applied_rules ?? []).map((rule) => ({

@@ -5,6 +5,8 @@ mod pdf;
 mod storage;
 mod xml;
 
+pub(crate) use xml::is_xml_char;
+
 use std::fmt::Display;
 
 use gelyan_ext::AccountingDocumentKind;

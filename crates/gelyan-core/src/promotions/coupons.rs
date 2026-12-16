@@ -228,6 +228,13 @@ pub fn validate_generate_coupons_input(
 /// Minimum keyspace per generated code (one random guess succeeds with probability <= 1e-6).
 pub const MIN_KEYSPACE_PER_CODE: u128 = 1_000_000;
 
+/// Number of distinct random parts for a format and length (shared by every batch of that shape).
+#[must_use]
+pub(crate) fn generation_capacity(format: CouponFormat, code_length: i32) -> u128 {
+    let base = alphabet_for_format(format).len() as u128;
+    base.saturating_pow(u32::try_from(code_length).unwrap_or(u32::MAX))
+}
+
 /// Generate a single coupon code using OS-backed CSPRNG (`OsRng`) with unbiased rejection sampling.
 pub fn generate_single_code(
     body_len: usize,

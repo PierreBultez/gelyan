@@ -8802,6 +8802,24 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -26117,14 +26135,34 @@
       "AdminCouponBatchListResponseDto": {
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "total",
+          "page",
+          "per_page",
+          "has_pending"
         ],
         "properties": {
+          "has_pending": {
+            "type": "boolean",
+            "description": "Whether any batch of the rule, on any page, is still queued or running."
+          },
           "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AdminCouponBatchDto"
             }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -32099,6 +32137,24 @@
           "requires_shipping"
         ],
         "properties": {
+          "cart_reference_unit_price": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Money",
+                "description": "30-day reference unit price of the announced cart reduction applied to this line, in the\nsame price basis as the unit price (Art. L112-1-1). Absent when no announced reduction\napplies. Render `cart_reference_unit_price_display` verbatim."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cart_reference_unit_price_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "80,00 €"
+          },
           "custom_options": {
             "type": "object"
           },

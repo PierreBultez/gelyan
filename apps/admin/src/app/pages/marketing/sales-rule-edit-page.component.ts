@@ -1,4 +1,5 @@
 import { DOCUMENT } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
 import {
   Component,
   DestroyRef,
@@ -67,7 +68,7 @@ interface FlatCategoryOption {
   readonly label: string;
 }
 
-interface SalesRuleFormModel {
+export interface SalesRuleFormModel {
   channelId: string;
   name: string;
   labelFr: string;
@@ -112,6 +113,8 @@ interface BatchGenerateModel {
 
 interface SimLineDraft {
   productId: string;
+  /** Label kept for a product chosen from an earlier search page (review P14E-018). */
+  productLabel?: string;
   qty: string;
 }
 
@@ -201,11 +204,81 @@ function parseList(raw: string): string[] {
     .filter(Boolean);
 }
 
-function parseOptionalInt(raw: string): number | undefined {
-  const trimmed = raw.trim();
+/**
+ * Whole-string integer parsing (review P14E-023): `undefined` for an empty field, `null` for any
+ * value that is not entirely a whole number within `[min, max]` (« 2.5 », « 1e2 », « 3 x »).
+ */
+export function parseStrictInt(
+  raw: string | number | null | undefined,
+  min = 0,
+  max = 2_147_483_647,
+): number | null | undefined {
+  const trimmed = String(raw ?? '').trim();
   if (!trimmed) return undefined;
-  const n = Number.parseInt(trimmed, 10);
-  return Number.isFinite(n) ? n : undefined;
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= min && n <= max ? n : null;
+}
+
+function parseOptionalInt(raw: string | number | null | undefined): number | undefined {
+  return parseStrictInt(raw) ?? undefined;
+}
+
+/**
+ * Minimum subtotal check (review P14E-008): an empty field means "no minimum", anything else must
+ * be a valid non-negative amount, never silently dropped from the payload.
+ */
+export function minSubtotalError(raw: string): string | null {
+  if (!String(raw ?? '').trim()) return null;
+  const dec = normalizeAdminDecimal(raw, { maxFractionDigits: 4 });
+  if (dec === null || dec.startsWith('-')) {
+    return 'Saisissez un montant valide (ex. 150 ou 150,00), sans symbole €.';
+  }
+  return null;
+}
+
+/** Form field fed by each server `422` field key (review P14E-024). */
+export const SERVER_FIELD_TO_MODEL: Readonly<Record<string, keyof SalesRuleFormModel>> = {
+  name: 'name',
+  label_i18n: 'labelFr',
+  valid_from: 'validFromLocal',
+  valid_to: 'validToLocal',
+  priority: 'priority',
+  action_value: 'actionValue',
+  max_discounted_units: 'maxDiscountedUnits',
+  free_shipping_methods: 'freeShippingMethodsText',
+  'conditions.min_subtotal': 'minSubtotal',
+  'conditions.min_qty': 'minQty',
+  'conditions.destination_countries': 'destinationCountriesText',
+  'conditions.include_skus': 'includeSkusText',
+  'conditions.exclude_skus': 'excludeSkusText',
+  'conditions.include_attribute_options': 'includeAttrOptionsText',
+  'conditions.exclude_attribute_options': 'excludeAttrOptionsText',
+  uses_per_customer: 'usesPerCustomer',
+  uses_per_guest_email: 'usesPerGuestEmail',
+  single_coupon_code: 'singleCouponCode',
+  single_coupon_usage_limit: 'singleCouponUsageLimit',
+};
+
+/** A server field message shown as is when written in French, else a French fallback. */
+export function frenchServerFieldMessage(message: string): string {
+  return /[àâçéèêëîïôûùü’]/i.test(message)
+    ? message
+    : 'Valeur refusée par le serveur : vérifiez ce champ.';
+}
+
+/** Server field errors of a `422` response, keyed by form field. */
+export function mapServerFieldErrors(
+  errors: unknown,
+): Partial<Record<keyof SalesRuleFormModel, string>> {
+  const out: Partial<Record<keyof SalesRuleFormModel, string>> = {};
+  if (!errors || typeof errors !== 'object') return out;
+  for (const [key, messages] of Object.entries(errors as Record<string, unknown>)) {
+    const field = SERVER_FIELD_TO_MODEL[key];
+    if (!field || out[field] || !Array.isArray(messages) || typeof messages[0] !== 'string') continue;
+    out[field] = frenchServerFieldMessage(messages[0]);
+  }
+  return out;
 }
 
 /**
@@ -312,7 +385,13 @@ export function evaluateAnnouncedNotice(input: {
         'Cette action (remise globale panier ou livraison offerte) ne compte pas comme une réduction annoncée par article.',
     };
   }
-  if (input.minSubtotal.trim() !== '' || input.minQty.trim() !== '') {
+  // Same test as the server (review P14E-004): only a threshold that excludes some carts makes the
+  // offer conditional; a minimum of one item or a zero subtotal does not.
+  const minSub = normalizeAdminDecimal(input.minSubtotal, { maxFractionDigits: 4 });
+  const minQty = parseStrictInt(input.minQty);
+  const restrictiveSubtotal = minSub !== null && isPositiveDecimal(minSub);
+  const restrictiveQty = typeof minQty === 'number' && minQty > 1;
+  if (restrictiveSubtotal || restrictiveQty) {
     return {
       isAnnounced: false,
       explanation:
@@ -322,7 +401,7 @@ export function evaluateAnnouncedNotice(input: {
   return {
     isAnnounced: true,
     explanation:
-      'Réduction annoncée (art. L112-1-1 / directive Omnibus) : la remise est calculée automatiquement sur le plus bas entre le prix courant et le prix de référence des 30 derniers jours. Aucun prix barré dérivé du code n’est affiché sur les fiches produit.',
+      'Réduction annoncée (art. L112-1-1 / directive Omnibus) : la remise est calculée sur le plus bas entre le prix courant et le prix de référence, le plus bas des 30 jours précédant le début de la campagne. Le panier affiche ce prix de référence pour chaque article remisé. Aucun prix barré dérivé du code n’est affiché sur les fiches produit.',
   };
 }
 
@@ -376,8 +455,15 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       return storeId ? { store_id: storeId } : undefined;
     }),
   );
+  /** Remote product search for the simulation (review P14E-018). */
+  protected readonly simProductQuery = signal('');
   protected readonly productsResource = listAdminProductsResource(
-    computed(() => ({ per_page: 100 })),
+    computed(() => ({
+      q: this.simProductQuery().trim() || undefined,
+      status: 'active',
+      include_variants: true,
+      limit: 50,
+    })),
   );
 
   protected readonly customerGroups = computed(() =>
@@ -390,11 +476,9 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   );
   protected readonly catalogProducts = computed(() =>
     this.productsResource.hasValue()
-      ? this.productsResource
-          .value()
-          .items.filter(
-            (p) => p.status === 'active' && p.product_type !== 'configurable' && !!p.price_display,
-          )
+      ? (this.productsResource.value()?.items ?? []).filter(
+          (p) => p.status === 'active' && p.product_type !== 'configurable' && !!p.price_display,
+        )
       : [],
   );
 
@@ -427,6 +511,10 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   protected readonly saveSuccess = signal<string | null>(null);
   protected readonly priorityConflictError = signal<string | null>(null);
   protected readonly editConflict = signal(false);
+  /** Server `422` field messages, each shown until its field is edited (review P14E-024). */
+  private readonly serverFieldErrors = signal<
+    Partial<Record<keyof SalesRuleFormModel, { message: string; value: string }>>
+  >({});
 
   protected readonly ruleForm = form(
     this.model,
@@ -440,11 +528,44 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         if (conflict) {
           return { kind: 'priority_conflict', message: conflict };
         }
-        const parsed = Number.parseInt(value().trim(), 10);
-        return Number.isFinite(parsed) && parsed >= 0
+        const server = this.serverErrorFor('priority', value());
+        if (server) return server;
+        const parsed = parseStrictInt(value());
+        return typeof parsed === 'number'
           ? null
           : { kind: 'priority', message: 'Saisissez un entier positif ou nul.' };
       });
+      validate(path.minSubtotal, ({ value }) => {
+        const msg = minSubtotalError(value());
+        return msg ? { kind: 'min_subtotal', message: msg } : this.serverErrorFor('minSubtotal', value());
+      });
+      const wholeNumber = (
+        field: 'minQty' | 'maxDiscountedUnits' | 'usesPerCustomer' | 'usesPerGuestEmail' | 'singleCouponUsageLimit',
+        applies: () => boolean,
+      ) =>
+        validate(path[field], ({ value }) => {
+          if (!applies()) return null;
+          if (parseStrictInt(value(), 1) === null) {
+            return { kind: field, message: 'Saisissez un nombre entier supérieur ou égal à 1, ou laissez vide.' };
+          }
+          return this.serverErrorFor(field, value());
+        });
+      wholeNumber('minQty', () => true);
+      wholeNumber('maxDiscountedUnits', () => this.model().actionType === 'fixed_per_item');
+      wholeNumber('usesPerCustomer', () => true);
+      wholeNumber('usesPerGuestEmail', () => this.model().couponMode !== 'automatic');
+      wholeNumber('singleCouponUsageLimit', () => this.model().couponMode === 'single_code');
+      for (const field of [
+        'name',
+        'labelFr',
+        'validFromLocal',
+        'validToLocal',
+        'destinationCountriesText',
+        'includeSkusText',
+        'excludeSkusText',
+      ] as const) {
+        validate(path[field], ({ value }) => this.serverErrorFor(field, value()));
+      }
       validate(path.actionValue, ({ value }) => {
         const actionType = this.model().actionType;
         if (actionType === 'free_shipping') return null;
@@ -455,13 +576,13 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         if (actionType === 'percent' && !isAtMostHundred(dec)) {
           return { kind: 'action_value', message: 'Le pourcentage doit être compris entre 0 et 100.' };
         }
-        return null;
+        return this.serverErrorFor('actionValue', value());
       });
       validate(path.singleCouponCode, ({ value }) => {
         if (this.model().couponMode !== 'single_code') return null;
         const normalized = value().trim().toUpperCase();
         return /^[A-Z0-9-]{4,32}$/.test(normalized)
-          ? null
+          ? this.serverErrorFor('singleCouponCode', value())
           : {
               kind: 'coupon_code',
               message: 'Le code doit contenir entre 4 et 32 caractères (A–Z, 0–9 et tiret -).',
@@ -498,6 +619,20 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     },
     { submission: { action: () => this.save() } },
   );
+
+  private serverErrorFor(
+    field: keyof SalesRuleFormModel,
+    value: unknown,
+  ): { kind: string; message: string } | null {
+    const entry = this.serverFieldErrors()[field];
+    return entry && entry.value === String(value ?? '') ? { kind: 'server', message: entry.message } : null;
+  }
+
+  /** VAT basis hint of the selected channel; neutral while it is unknown (review P14E-026). */
+  protected readonly taxBasisLabel = computed(() => {
+    const included = this.ruleDetail()?.channel_tax_included ?? this.selectedChannel()?.default_tax_included;
+    return included === undefined ? 'HT ou TTC selon le canal' : included ? 'TTC' : 'HT';
+  });
 
   protected readonly selectedChannel = computed(() =>
     this.scope.channels().find((c) => c.id === this.model().channelId) ?? null,
@@ -539,18 +674,26 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   protected readonly batchForm = form(
     this.batchModel,
     (path) => {
-      validate(path.quantity, ({ value }) => {
-        const n = Number.parseInt(value().trim(), 10);
-        return Number.isFinite(n) && n >= 1 && n <= 100_000
+      validate(path.quantity, ({ value }) =>
+        typeof parseStrictInt(value(), 1, 100_000) === 'number'
           ? null
-          : { kind: 'quantity', message: 'Indiquez un nombre entre 1 et 100 000.' };
-      });
-      validate(path.codeLength, ({ value }) => {
-        const n = Number.parseInt(value().trim(), 10);
-        return Number.isFinite(n) && n >= 4 && n <= 32
+          : { kind: 'quantity', message: 'Indiquez un nombre entier entre 1 et 100 000.' },
+      );
+      validate(path.codeLength, ({ value }) =>
+        typeof parseStrictInt(value(), 4, 32) === 'number'
           ? null
-          : { kind: 'codeLength', message: 'Longueur comprise entre 4 et 32 caractères.' };
-      });
+          : { kind: 'codeLength', message: 'Longueur entière comprise entre 4 et 32 caractères.' },
+      );
+      validate(path.dashEvery, ({ value }) =>
+        parseStrictInt(value(), 1, 16) === null
+          ? { kind: 'dashEvery', message: 'Indiquez un nombre entier entre 1 et 16, ou laissez vide.' }
+          : null,
+      );
+      validate(path.usageLimit, ({ value }) =>
+        parseStrictInt(value(), 1) === null
+          ? { kind: 'usageLimit', message: 'Indiquez un nombre entier supérieur ou égal à 1.' }
+          : null,
+      );
     },
     { submission: { action: () => this.generateBatch() } },
   );
@@ -571,18 +714,20 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       per_page: this.couponPerPage(),
     })),
   );
+  protected readonly batchPage = signal(1);
+  protected readonly batchPerPage = signal(20);
   protected readonly batchesResource = listAdminSalesRuleCouponBatchesResource(
     computed(() => {
       this.couponsRevision();
       const d = this.ruleDetail();
       return d && d.coupon_mode === 'generated' ? d.id : undefined;
     }),
+    computed(() => ({ page: this.batchPage(), per_page: this.batchPerPage() })),
   );
 
+  /** Any batch still queued or running, on any page (review P14E-020). */
   protected readonly hasRunningBatch = computed(() =>
-    this.batchesResource.hasValue()
-      ? this.batchesResource.value().items.some((b) => b.status === 'queued' || b.status === 'running')
-      : false,
+    this.batchesResource.hasValue() ? (this.batchesResource.value()?.has_pending ?? false) : false,
   );
 
   // Simulation panel state
@@ -657,7 +802,9 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       const products = this.catalogProducts();
       const lines = this.simLines();
       if (products.length > 0 && lines.length === 1 && !lines[0].productId) {
-        this.simLines.set([{ productId: products[0].id, qty: '1' }]);
+        this.simLines.set([
+          { productId: products[0].id, productLabel: `${products[0].name} (${products[0].sku})`, qty: '1' },
+        ]);
       }
     });
     effect(() => {
@@ -727,6 +874,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     this.saveSuccess.set(null);
     this.priorityConflictError.set(null);
     this.editConflict.set(false);
+    this.serverFieldErrors.set({});
 
     try {
       const payload = this.buildPayload(this.expectedUpdatedAt());
@@ -751,6 +899,9 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         this.savedSnapshot.set(JSON.stringify(hydrated));
         this.expectedUpdatedAt.set(updated.updated_at);
         this.hydratedDetailVersion = `${updated.id}:${updated.updated_at}:${this.detailRevision()}`;
+        // The detail, its mode, status and Codes tab follow the saved rule (review P14E-017).
+        this.ruleResource.set(updated);
+        this.couponsRevision.update((n) => n + 1);
         this.saveSuccess.set('Modifications enregistrées.');
       }
     } catch (err) {
@@ -768,9 +919,32 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         this.editConflict.set(true);
         this.saveError.set(translateAdminApiError(err, 'Conflit d’édition détecté.'));
       } else {
-        this.saveError.set(
-          translateAdminApiError(err, 'Impossible d’enregistrer la règle panier. Vérifiez les champs.'),
+        const byField = mapServerFieldErrors(
+          err instanceof HttpErrorResponse ? err.error?.errors : null,
         );
+        const fields = Object.keys(byField) as (keyof SalesRuleFormModel)[];
+        if (fields.length > 0) {
+          const current = this.model();
+          this.serverFieldErrors.set(
+            Object.fromEntries(
+              fields.map((f) => [f, { message: byField[f]!, value: String(current[f] ?? '') }]),
+            ),
+          );
+          for (const f of fields) {
+            const field = (this.ruleForm as unknown as Record<string, () => { markAsTouched(): void }>)[f];
+            field?.().markAsTouched();
+          }
+          this.saveError.set('Corrigez les champs signalés avant d’enregistrer.');
+          setTimeout(() =>
+            this.doc
+              .querySelector<HTMLElement>('.mat-form-field-invalid input, .mat-form-field-invalid textarea')
+              ?.focus(),
+          );
+        } else {
+          this.saveError.set(
+            translateAdminApiError(err, 'Impossible d’enregistrer la règle panier. Vérifiez les champs.'),
+          );
+        }
       }
     } finally {
       this.saving.set(false);
@@ -835,6 +1009,24 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     this.couponPage.set(1);
   }
 
+  protected onBatchPage(event: PageEvent): void {
+    this.batchPage.set(event.pageIndex + 1);
+    this.batchPerPage.set(event.pageSize);
+  }
+
+  protected onSimProductSearch(event: Event): void {
+    this.simProductQuery.set((event.target as HTMLInputElement).value);
+  }
+
+  /** Products offered for one simulation line: the search page plus the line's own choice. */
+  protected simProductOptions(line: SimLineDraft): { id: string; label: string }[] {
+    const options = this.catalogProducts().map((p) => ({ id: p.id, label: `${p.name} (${p.sku})` }));
+    if (line.productId && !options.some((o) => o.id === line.productId)) {
+      options.unshift({ id: line.productId, label: line.productLabel ?? 'Produit choisi précédemment' });
+    }
+    return options;
+  }
+
   protected onCouponPage(event: PageEvent): void {
     this.couponPage.set(event.pageIndex + 1);
     this.couponPerPage.set(event.pageSize);
@@ -855,7 +1047,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     try {
       await firstValueFrom(
         this.api.generateAdminSalesRuleCoupons(detail.id, {
-          quantity: Number.parseInt(m.quantity.trim(), 10),
+          quantity: parseStrictInt(m.quantity, 1, 100_000) ?? 1,
           code_length: parseOptionalInt(m.codeLength) ?? 12,
           format: m.format,
           prefix: m.prefix.trim() || undefined,
@@ -865,6 +1057,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         }),
       );
       this.batchFeedback.set('Génération du lot lancée en arrière-plan.');
+      this.batchPage.set(1);
       this.couponsRevision.update((n) => n + 1);
       this.batchesResource.reload();
       this.couponsResource.reload();
@@ -913,8 +1106,12 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   }
 
   protected updateSimLineProduct(index: number, productId: string): void {
+    const product = this.catalogProducts().find((p) => p.id === productId);
+    const productLabel = product ? `${product.name} (${product.sku})` : undefined;
     this.simLines.update((lines) =>
-      lines.map((line, i) => (i === index ? { ...line, productId } : line)),
+      lines.map((line, i) =>
+        i === index ? { ...line, productId, productLabel: productLabel ?? line.productLabel } : line,
+      ),
     );
   }
 
@@ -1012,7 +1209,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       customer_group_ids: m.customerGroupIds,
       coupon_mode: m.couponMode,
       announcement: m.announcement,
-      priority: Number.parseInt(m.priority.trim(), 10) || 0,
+      priority: parseStrictInt(m.priority) ?? 0,
       stop_further_rules: m.stopFurtherRules,
       action_type: m.actionType,
       action_value: actionVal,

@@ -28,6 +28,9 @@ import {
   isPositiveDecimal,
   findInvalidAttributeOptionLine,
   findInvalidFreeShippingMethodToken,
+  mapServerFieldErrors,
+  minSubtotalError,
+  parseStrictInt,
 } from './sales-rule-edit-page.component';
 import { SalesRulesListPageComponent } from './sales-rules-list-page.component';
 
@@ -173,6 +176,45 @@ describe('Marketing — review fixes (P1.4e)', () => {
     expect(isAtMostHundred('100.0000')).toBe(true);
     expect(isAtMostHundred('100.0001')).toBe(false);
     expect(isAtMostHundred('250')).toBe(false);
+  });
+});
+
+describe('Marketing — independent review fixes (P14E)', () => {
+  it('P14E-023: parses whole integers only', () => {
+    expect(parseStrictInt('')).toBeUndefined();
+    expect(parseStrictInt(' 12 ')).toBe(12);
+    expect(parseStrictInt('2.5')).toBeNull();
+    expect(parseStrictInt('1e2')).toBeNull();
+    expect(parseStrictInt('3 x')).toBeNull();
+    expect(parseStrictInt('-1')).toBeNull();
+    expect(parseStrictInt('0', 1)).toBeNull();
+    expect(parseStrictInt('2147483648')).toBeNull();
+  });
+
+  it('P14E-008: refuses a minimum subtotal it cannot read instead of dropping it', () => {
+    expect(minSubtotalError('')).toBeNull();
+    expect(minSubtotalError('150,00')).toBeNull();
+    expect(minSubtotalError('150 €')).toContain('montant valide');
+    expect(minSubtotalError('-5')).toContain('montant valide');
+  });
+
+  it('P14E-024: maps server 422 keys to form fields with French messages', () => {
+    const mapped = mapServerFieldErrors({
+      valid_to: ['must be strictly after valid_from'],
+      'conditions.min_subtotal': ['Le sous-total doit être positif.'],
+      unknown_key: ['x'],
+    });
+    expect(mapped.validToLocal).toBe('Valeur refusée par le serveur : vérifiez ce champ.');
+    expect(mapped.minSubtotal).toBe('Le sous-total doit être positif.');
+    expect(Object.keys(mapped)).toHaveLength(2);
+  });
+
+  it('P14E-004: a minimum of one item keeps a public reduction announced', () => {
+    const base = { announcement: 'public' as const, actionType: 'percent' as const, minSubtotal: '' };
+    expect(evaluateAnnouncedNotice({ ...base, minQty: '1' }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minQty: '0', minSubtotal: '0' }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minQty: '2' }).isAnnounced).toBe(false);
+    expect(evaluateAnnouncedNotice({ ...base, minQty: '', minSubtotal: '50' }).isAnnounced).toBe(false);
   });
 });
 

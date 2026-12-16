@@ -299,6 +299,7 @@ export * from './listAdminMailOutboxParams';
 export * from './listAdminOrdersParams';
 export * from './listAdminPaymentAlertsParams';
 export * from './listAdminProductsParams';
+export * from './listAdminSalesRuleCouponBatchesParams';
 export * from './listAdminSalesRuleCouponsParams';
 export * from './listAdminSalesRulesParams';
 export * from './listAdminTaxClassesParams';

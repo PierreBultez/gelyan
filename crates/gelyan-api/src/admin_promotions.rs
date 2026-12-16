@@ -73,6 +73,13 @@ pub struct SalesRuleListQuery {
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
+pub struct SalesRuleCouponBatchesQuery {
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SalesRuleCouponsQuery {
     pub batch_id: Option<Uuid>,
     pub q: Option<String>,
@@ -382,7 +389,7 @@ pub async fn list_sales_rule_coupons_handler(
     path = "/api/admin/v1/marketing/sales-rules/{id}/coupons/batches",
     operation_id = "listAdminSalesRuleCouponBatches",
     tag = "admin",
-    params(("id" = Uuid, Path, description = "Sales rule UUID")),
+    params(("id" = Uuid, Path, description = "Sales rule UUID"), SalesRuleCouponBatchesQuery),
     responses(
         (status = 200, description = "Coupon generation batches", body = AdminCouponBatchListResponseDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
@@ -394,14 +401,24 @@ pub async fn list_sales_rule_coupon_batches_handler(
     State(state): State<AppState>,
     auth: AuthenticatedAdmin,
     AdminPath(id): AdminPath<Uuid>,
+    AdminQuery(query): AdminQuery<SalesRuleCouponBatchesQuery>,
 ) -> Result<Json<AdminCouponBatchListResponseDto>, ApiError> {
     let instance = format!("/api/admin/v1/marketing/sales-rules/{id}/coupons/batches");
     require_marketing_role(&auth, &instance)?;
-    let items = list_rule_coupon_batches(&state.db, id)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    let page = list_rule_coupon_batches(
+        &state.db,
+        id,
+        query.page.unwrap_or(1),
+        query.per_page.unwrap_or(20),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(instance))?;
     Ok(Json(AdminCouponBatchListResponseDto {
-        items: items.into_iter().map(Into::into).collect(),
+        items: page.items.into_iter().map(Into::into).collect(),
+        total: page.total,
+        page: page.page,
+        per_page: page.per_page,
+        has_pending: page.has_pending,
     }))
 }
 

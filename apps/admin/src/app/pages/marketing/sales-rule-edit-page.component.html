@@ -143,6 +143,9 @@
                   data-testid="rule-valid-from"
                 />
                 <mat-hint>Fuseau : {{ ruleDetail()?.channel_timezone || selectedChannel()?.timezone || 'Europe/Paris' }}.</mat-hint>
+                @for (error of ruleForm.validFromLocal().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
 
               <mat-form-field appearance="outline">
@@ -154,6 +157,9 @@
                   data-testid="rule-valid-to"
                 />
                 <mat-hint>Laisser vide pour une validité sans date de fin.</mat-hint>
+                @for (error of ruleForm.validToLocal().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
 
               <mat-form-field appearance="outline">
@@ -198,6 +204,9 @@
                   [formField]="ruleForm.usesPerCustomer"
                   data-testid="rule-uses-per-customer"
                 />
+                @for (error of ruleForm.usesPerCustomer().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
 
               <!-- The guest email is only known at checkout: this limit needs a code (review CR-02). -->
@@ -210,6 +219,9 @@
                     [formField]="ruleForm.usesPerGuestEmail"
                     data-testid="rule-uses-per-guest-email"
                   />
+                  @for (error of ruleForm.usesPerGuestEmail().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
                 </mat-form-field>
               }
             </div>
@@ -249,7 +261,7 @@
             <h2 id="sec-conditions" class="text-base font-semibold">2. Conditions</h2>
             <p class="text-xs text-text-muted">
               Toutes les conditions renseignées doivent être satisfaites. Le sous-total minimum s’entend dans le
-              mode fiscal du canal ({{ ruleDetail()?.channel_tax_included === false ? 'HT' : 'TTC' }}), après
+              mode fiscal du canal ({{ taxBasisLabel() }}), après
               promotions produit et avant remises panier.
             </p>
 
@@ -257,17 +269,26 @@
               <mat-form-field appearance="outline">
                 <mat-label>Sous-total minimum éligible</mat-label>
                 <input matInput [formField]="ruleForm.minSubtotal" placeholder="Ex. 50.00" data-testid="cond-min-subtotal" />
+                @for (error of ruleForm.minSubtotal().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
 
               <mat-form-field appearance="outline">
                 <mat-label>Quantité minimum éligible</mat-label>
                 <input matInput type="number" [formField]="ruleForm.minQty" placeholder="Ex. 3" data-testid="cond-min-qty" />
+                @for (error of ruleForm.minQty().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
 
               <mat-form-field appearance="outline">
                 <mat-label>Pays de destination (codes ISO)</mat-label>
                 <input matInput [formField]="ruleForm.destinationCountriesText" placeholder="Ex. FR, BE" data-testid="cond-countries" />
                 <mat-hint>Séparés par virgule. Vide = tous pays.</mat-hint>
+                @for (error of ruleForm.destinationCountriesText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
 
               <mat-form-field appearance="outline">
@@ -309,11 +330,17 @@
               <mat-form-field appearance="outline">
                 <mat-label>SKU inclus</mat-label>
                 <input matInput [formField]="ruleForm.includeSkusText" placeholder="Ex. SKU-1, SKU-2" />
+                @for (error of ruleForm.includeSkusText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
 
               <mat-form-field appearance="outline">
                 <mat-label>SKU exclus</mat-label>
                 <input matInput [formField]="ruleForm.excludeSkusText" placeholder="Ex. CARTE-CADEAU" />
+                @for (error of ruleForm.excludeSkusText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
               </mat-form-field>
             </div>
 
@@ -370,6 +397,9 @@
                 <mat-form-field appearance="outline">
                   <mat-label>Plafond d’unités remisées (facultatif)</mat-label>
                   <input matInput type="number" [formField]="ruleForm.maxDiscountedUnits" data-testid="action-max-units" />
+                  @for (error of ruleForm.maxDiscountedUnits().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
                 </mat-form-field>
               }
 
@@ -444,6 +474,9 @@
                 <mat-form-field appearance="outline">
                   <mat-label>Nombre total d’utilisations du code (facultatif)</mat-label>
                   <input matInput type="number" [formField]="ruleForm.singleCouponUsageLimit" data-testid="single-coupon-limit-input" />
+                  @for (error of ruleForm.singleCouponUsageLimit().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
                 </mat-form-field>
               }
             </div>
@@ -521,6 +554,9 @@
                     <mat-form-field appearance="outline">
                       <mat-label>Utilisations par code</mat-label>
                       <input matInput type="number" [formField]="batchForm.usageLimit" />
+                      @for (error of batchForm.usageLimit().errors(); track error.kind) {
+                        <mat-error>{{ error.message }}</mat-error>
+                      }
                     </mat-form-field>
 
                     <mat-form-field appearance="outline">
@@ -536,6 +572,9 @@
                     <mat-form-field appearance="outline">
                       <mat-label>Tiret tous les N caractères</mat-label>
                       <input matInput type="number" [formField]="batchForm.dashEvery" />
+                      @for (error of batchForm.dashEvery().errors(); track error.kind) {
+                        <mat-error>{{ error.message }}</mat-error>
+                      }
                     </mat-form-field>
 
                     <div class="flex items-center">
@@ -550,7 +589,12 @@
                     </div>
                   </form>
 
-                  @if (batchesResource.hasValue() && batchesResource.value().items.length > 0) {
+                  @if (batchesResource.error()) {
+                    <gelyan-admin-alert family="danger" title="Lots indisponibles" data-testid="batches-load-error">
+                      La liste des lots n’a pas pu être chargée.
+                      <button matButton="outlined" type="button" (click)="batchesResource.reload()">Réessayer</button>
+                    </gelyan-admin-alert>
+                  } @else if (batchesResource.hasValue() && (batchesResource.value()?.items?.length ?? 0) > 0) {
                     <div class="overflow-x-auto pt-2">
                       <table class="w-full text-left text-sm" aria-label="Lots de codes générés" data-testid="coupon-batches-table">
                         <thead class="bg-surface-2">
@@ -563,7 +607,7 @@
                           </tr>
                         </thead>
                         <tbody class="divide-y divide-line">
-                          @for (batch of batchesResource.value().items; track batch.id) {
+                          @for (batch of batchesResource.value()?.items ?? []; track batch.id) {
                             <tr>
                               <td class="px-3 py-2">{{ formatDate(batch.created_at) }}</td>
                               <td class="px-3 py-2">
@@ -592,6 +636,15 @@
                         </tbody>
                       </table>
                     </div>
+                    <mat-paginator
+                      [length]="batchesResource.value()?.total ?? 0"
+                      [pageIndex]="batchPage() - 1"
+                      [pageSize]="batchPerPage()"
+                      [pageSizeOptions]="[20, 50, 100]"
+                      (page)="onBatchPage($event)"
+                      aria-label="Pagination des lots de codes"
+                      data-testid="coupon-batches-paginator"
+                    />
                   }
                 </section>
               }
@@ -605,11 +658,16 @@
                   </mat-form-field>
                 </div>
 
-                @if (couponsResource.isLoading() && !couponsResource.hasValue()) {
+                @if (couponsResource.error()) {
+                  <gelyan-admin-alert family="danger" title="Codes indisponibles" data-testid="coupons-load-error">
+                    La liste des codes n’a pas pu être chargée.
+                    <button matButton="outlined" type="button" (click)="couponsResource.reload()">Réessayer</button>
+                  </gelyan-admin-alert>
+                } @else if (couponsResource.isLoading() && !couponsResource.hasValue()) {
                   <p class="text-sm text-text-muted" role="status">Chargement des codes…</p>
-                } @else if (couponsResource.hasValue() && couponsResource.value().items.length === 0) {
+                } @else if (couponsResource.hasValue() && (couponsResource.value()?.items?.length ?? 0) === 0) {
                   <p class="text-sm text-text-muted">Aucun code pour le moment.</p>
-                } @else if (couponsResource.value(); as pageData) {
+                } @else if (couponsResource.hasValue() && couponsResource.value(); as pageData) {
                   <div class="overflow-x-auto">
                     <table class="w-full text-left text-sm" aria-label="Liste des codes promo" data-testid="rule-coupons-table">
                       <thead class="bg-surface-2">
@@ -660,6 +718,17 @@
 
             <div class="space-y-3">
               <p class="text-sm font-medium">Articles du panier d’exemple</p>
+              <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full md:w-96">
+                <mat-label>Rechercher un produit (nom ou SKU)</mat-label>
+                <input
+                  matInput
+                  type="search"
+                  [value]="simProductQuery()"
+                  (input)="onSimProductSearch($event)"
+                  data-testid="sim-product-search"
+                />
+                <mat-hint>Les 50 premiers résultats actifs et prix renseigné sont proposés.</mat-hint>
+              </mat-form-field>
               @for (line of simLines(); track $index) {
                 <div class="flex flex-wrap items-center gap-3">
                   <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-64 flex-1">
@@ -669,8 +738,8 @@
                       (selectionChange)="updateSimLineProduct($index, $event.value)"
                       data-testid="sim-product-select"
                     >
-                      @for (p of catalogProducts(); track p.id) {
-                        <mat-option [value]="p.id">{{ p.name }} ({{ p.sku }})</mat-option>
+                      @for (p of simProductOptions(line); track p.id) {
+                        <mat-option [value]="p.id">{{ p.label }}</mat-option>
                       }
                     </mat-select>
                   </mat-form-field>

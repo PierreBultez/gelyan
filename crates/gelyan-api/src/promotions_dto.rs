@@ -797,6 +797,11 @@ impl From<CouponBatchView> for AdminCouponBatchDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminCouponBatchListResponseDto {
     pub items: Vec<AdminCouponBatchDto>,
+    pub total: i64,
+    pub page: i64,
+    pub per_page: i64,
+    /// Whether any batch of the rule, on any page, is still queued or running.
+    pub has_pending: bool,
 }
 
 // ============================================================================

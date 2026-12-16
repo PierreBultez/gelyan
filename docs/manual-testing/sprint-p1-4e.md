@@ -95,7 +95,7 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    ```
 
    ✅
-   - `/tmp/p14e-invoice.xml` contains `<ram:ReasonCode>95</ram:ReasonCode>` and `<ram:Reason>Bon unique -10 €</ram:Reason>` on discounted lines, and `.gelyan-dev/mail/` shows `Remise (Bon unique -10 €) : -10,00 €`.
+   - `/tmp/p14e-invoice.xml` contains `<ram:ReasonCode>95</ram:ReasonCode>` and `<ram:Reason>Bon unique -10 €</ram:Reason>` on discounted lines, and `.gelyan-dev/mail/` shows `Remise déjà déduite (Bon unique -10 €) : -10,00 €`.
    - The two credit memos sum to `81,57 € + 23,23 € = 104,80 €` (exact match to the invoice, zero cent drift).
    - The SQL check prints `consumed|1` (refunds do **not** release coupon usage).
    - Opening the `UNIQUE10` rule in Admin offers only **Désactiver la règle** (never **Supprimer**).
@@ -107,14 +107,14 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
 11. **Run the automated Factur-X validation gate including fixture `07-coupon-discount` (terminal 2).**
 
     ```bash
-    ./scripts/check-facturx.sh
+    DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e" ./scripts/check-facturx.sh
     ```
 
     ✅ All seven fixtures (`01-b2c-20` through `07-coupon-discount`) print `PASS (PDF/A-3b, XSD and EN 16931 Schematron)`.
 
 12. **Verify brute-force throttling — destructive last step (browser).** In a fresh incognito window on `http://127.0.0.1:4200/`, add the Hoodie to the cart and open `/cart`. Submit 10 distinct nonexistent codes (`FAUX-CODE-01` through `FAUX-CODE-10`). On the 11th submission, enter a valid code (`BIENVENUE10`).
 
-    ✅ Attempts 1–10 each show the same generic French invalid-code error (no enumeration). Attempt 11 is blocked with HTTP `429 too_many_attempts` (`Retry-After: 3600`) and displays the French « Trop de tentatives » message.
+    ✅ Attempts 1–10 each show the same generic French invalid-code error (no enumeration). Attempt 11 is blocked with HTTP `429 too_many_attempts` (`Retry-After` gives the seconds left in the hour that began with the first attempt, so at most `3600`) and displays the French « Trop de tentatives » message.
 
 13. **Verify zero leaked secrets or personal data in logs (terminal 2).**
 
@@ -227,3 +227,61 @@ Only the scenarios changed by the second independent review are listed. They use
    ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.
 
 10. **Full checks.** `./scripts/check-all.sh` passes all 14 steps on a disposable database, and step 14 now validates the 7 Factur-X fixtures **plus** 4 PDFs sealed from real discounted orders (`orders/invoice`, `orders/partial-credit-memo`, `orders/final-credit-memo`, `orders/stacked-rules-invoice`) with veraPDF, the XSD and the EN 16931 Schematron (CR-06).
+
+## Retest after fix (second independent review P14E-001 to P14E-040)
+
+> Migration `33` changed again (new `sales_rule_revisions` table and trigger, privacy export projection): recreate any database that applied an earlier version of this branch (`npm run dev -- --fresh` does it).
+
+Only the scenarios changed by this review are listed. They use a fresh disposable database (`gelyan_p14e_retest2`) and need nothing from the lists above.
+
+1. **Start the disposable stack (terminal 1).** Keep it open until step 9.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14e_retest2 GELYAN_DEV_LOG_FILE=.gelyan-dev/p14e-retest2.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The storefront answers on `http://127.0.0.1:4200/` and the Admin on `http://127.0.0.1:8090/admin/`.
+
+2. **A free automatic rule is refused on its field (browser).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026`, open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`, type `Tout gratuit` as name and label, set **Mode de déclenchement** to **Automatique**, **Pourcentage** to `100`, tick *Appliquer aussi ce pourcentage aux frais de livraison* and click **Créer la règle**.
+
+   ✅ The conditions hint reads *… dans le mode fiscal du canal (TTC) …* before any save (P14E-026). The save is refused: under *Pourcentage* the form shows *« Une règle automatique à 100 % livraison comprise, sans condition, rendrait chaque panier gratuit … »* and the cursor is placed in that field (P14E-033, P14E-024).
+
+3. **Invalid numbers are blocked, not dropped (browser, same form).** Type `150 €` in *Sous-total minimum éligible* and `2.5` in *Quantité minimum éligible*, then press `Tab`.
+
+   ✅ *« Saisissez un montant valide (ex. 150 ou 150,00), sans symbole €. »* and *« Saisissez un nombre entier supérieur ou égal à 1, ou laissez vide. »* (P14E-008, P14E-023).
+
+4. **Create the two test rules (browser).** In the same form, empty both fields, set *Pourcentage* to `10`, untick shipping, rename name to `Soldes -10` and label to `Soldes -10 %`, and click **Créer la règle** (automatic, public, announced). Then open `http://127.0.0.1:8090/admin/marketing/sales-rules/new` again: name `Seuil 150`, label `Bienvenue`, priority `20`, *Sous-total minimum éligible* `150`, **Code unique** `WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW` (32 × `W`), **Créer la règle**.
+
+   ✅ Both show *Règle panier créée.*; `Seuil 150` shows *Calcul sur le prix courant* (conditional offer).
+
+5. **30-day reference per line and a kept but unapplied code (browser).** Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, click **Ajouter au panier**, open `http://127.0.0.1:4200/cart`, type `wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww` in *Code promo* and press `Entrée`.
+
+   ✅ The line shows `80,91 €`, *dont remise −8,99 €* and *Prix de référence (le plus bas des 30 jours avant la réduction) : 89,90 € l’unité* (P14E-007). The code bar reads *Code enregistré, pas encore appliqué : WWWW…* with *il manque 60,10 € d’articles éligibles* — never *Code actif* (P14E-022).
+
+6. **Long code never pushes amounts off screen (browser).** Add a second hoodie from the product page, go back to `/cart` and view it at 375, 1024 and 1280 px (browser responsive mode).
+
+   ✅ The bar now reads *Code actif*, the summary lists *Soldes -10 % −17,98 €* and *Bienvenue (WWWW…) −16,18 €*, total `145,64 €`. The 32-character code wraps; the page never scrolls sideways at any width (P14E-034).
+
+7. **Codes tab follows a mode change (browser).** Open the `Soldes -10` rule in **Marketing › Règles panier**, set **Mode de déclenchement** to **Codes générés**, click **Enregistrer les modifications**.
+
+   ✅ *Modifications enregistrées.*; the **Codes** tab appears at once without reloading and offers **Générer le lot** with *Aucun code pour le moment.* (P14E-017).
+
+8. **Automated counter-examples (terminal 2).**
+
+   ```bash
+   DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest2" cargo test -p gelyan-core --test p1_4e_coupons
+   cargo test -p gelyan-core --lib promotions::
+   npx ng test admin --watch=false --include='apps/admin/src/app/pages/marketing/sales-rules.spec.ts'
+   ```
+
+   ✅ `25 passed`, `25 passed` and `12 passed`, including `p14e001_delete_waits_for_a_generation_chunk`, `p14e002_control_characters_are_refused_in_labels`, `p14e005_reference_is_anchored_and_includes_public_campaigns`, `p14e009_renamed_code_is_never_debited_for_the_old_one`, `p14e011_guessing_bound_counts_earlier_batches_of_the_channel`, `p14e013_generated_draft_only_takes_its_own_codes`, `p14e016_release_only_touches_its_own_window`, `p14e030_oss_threshold_is_decided_after_discounts`, `p14e033_universal_free_automatic_rule_is_refused`, `p14e035_unedited_bounds_keep_their_instant`, `free_shipping_waits_for_the_method_before_stopping_later_rules` and `page_offset_refuses_overflow`. Factur-X (P14E-002/003/036) is covered by the `document` unit tests and by step 14 of `./scripts/check-all.sh`.
+
+9. **Clean up (terminal 1, then terminal 2).** Press `Ctrl+C` in terminal 1, then:
+
+   ```bash
+   grep -E "WWWWWWWWWWWWWWWW" .gelyan-dev/p14e-retest2.log || echo "OK: zero leaked codes or emails"
+   rm -f .gelyan-dev/p14e-retest2.log
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14e_retest2 WITH (FORCE);"
+   ```
+
+   ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.

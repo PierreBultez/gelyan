@@ -144,6 +144,7 @@ import type {
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
+  ListAdminSalesRuleCouponBatchesParams,
   ListAdminSalesRuleCouponsParams,
   ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
@@ -5325,20 +5326,29 @@ export type listAdminSalesRuleCouponBatchesResponseError = (listAdminSalesRuleCo
 
 export type listAdminSalesRuleCouponBatchesResponse = (listAdminSalesRuleCouponBatchesResponseSuccess | listAdminSalesRuleCouponBatchesResponseError)
 
-export const getListAdminSalesRuleCouponBatchesUrl = (id: string,) => {
+export const getListAdminSalesRuleCouponBatchesUrl = (id: string,
+    params?: ListAdminSalesRuleCouponBatchesParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`
+  return stringifiedParams.length > 0 ? `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches?${stringifiedParams}` : `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`
 }
 
 /**
  * @summary List coupon generation batches for a `generated`-mode sales rule.
  */
-export const listAdminSalesRuleCouponBatches = async (id: string, options?: RequestInit): Promise<listAdminSalesRuleCouponBatchesResponse> => {
+export const listAdminSalesRuleCouponBatches = async (id: string,
+    params?: ListAdminSalesRuleCouponBatchesParams, options?: RequestInit): Promise<listAdminSalesRuleCouponBatchesResponse> => {
 
-  const res = await fetch(getListAdminSalesRuleCouponBatchesUrl(id),
+  const res = await fetch(getListAdminSalesRuleCouponBatchesUrl(id,params),
   {
     ...options,
     method: 'GET'

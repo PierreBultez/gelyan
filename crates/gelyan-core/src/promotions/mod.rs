@@ -10,6 +10,7 @@
 
 pub mod calc;
 pub mod coupons;
+mod reference;
 pub mod service;
 pub mod types;
 
@@ -84,8 +85,8 @@ pub use types::{
     AnnouncedQualification, Announcement, AppliedRuleSnapshot, AttributeOptionCondition,
     CartCouponStatus, CouponBatchStatus, CouponBatchView, CouponFormat, CouponMode,
     CouponNotApplicableReason, CustomerGroupView, FreeShippingMethodRef, GenerateCouponsInput,
-    PaginatedCoupons, PaginatedSalesRules, RuleAction, RuleActionType, RuleConditions,
-    RuleLineShare, SalesRuleCouponView, SalesRuleDetailView, SalesRuleListFilter, SalesRuleSort,
-    SalesRuleStatus, SalesRuleSummaryView, SimulationInput, SimulationLineInput,
+    PaginatedCouponBatches, PaginatedCoupons, PaginatedSalesRules, RuleAction, RuleActionType,
+    RuleConditions, RuleLineShare, SalesRuleCouponView, SalesRuleDetailView, SalesRuleListFilter,
+    SalesRuleSort, SalesRuleStatus, SalesRuleSummaryView, SimulationInput, SimulationLineInput,
     SimulationLineResult, SimulationResult, UpsertSalesRuleInput, UsageStatus,
 };

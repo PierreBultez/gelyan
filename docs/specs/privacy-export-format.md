@@ -1,4 +1,4 @@
-# Privacy export format — `gelyan.privacy-export` 2.2
+# Privacy export format — `gelyan.privacy-export` 2.3
 
 Implementation reference for the P1.3c export (GDPR Art. 15 access and Art. 20 portability) defined
 in [withdrawal-privacy-and-transactional-emails.md §3](withdrawal-privacy-and-transactional-emails.md).
@@ -23,7 +23,7 @@ The builder is `gelyan_core::privacy::export::build_document`.
 | Key | Presence | Content |
 | --- | --- | --- |
 | `format` | always | `"gelyan.privacy-export"` |
-| `format_version` | always | `"2.2"`. Additive changes bump the minor version. Renames or removals bump the major version. |
+| `format_version` | always | `"2.3"`. Additive changes bump the minor version. Renames or removals bump the major version. |
 | `generated_at` | always | RFC 3339 UTC timestamp. |
 | `scope` | always | `access`, `portability` or `access_and_portability`, from the rights in the request. |
 | `controller` | always | Merchant name, legal entity contact address and store name. |
@@ -44,6 +44,10 @@ included without a handler's decision.
   point, shipping method, totals, statuses, accepted terms version, `items`, `payments` (method,
   status and amounts only), `shipments` (number, status, dates, address, tracking), `invoices` and
   `credit_memos` (number, date, buyer, total, `retained_until`).
+- `orders[].coupon_code` and `orders[].applied_rules` (2.3, P1.4e): the code the person typed and,
+  for each cart price rule applied, `sales_rule_id`, `label`, `coupon_code`, `discount_amount`,
+  `shipping_discount_amount`, `total_discount_amount` and `amounts_tax_included`. Per-line shares
+  keyed by internal line ids are left out. `carts[].coupon_code` (2.3) is the code on the basket.
 - `withdrawals`: the original statement and the case status.
 - `carts`: matched active and abandoned baskets with the subject's contact, addresses and lines.
 - `documents`: individually approved invoices and credit memos with their own retention deadlines.
@@ -71,7 +75,7 @@ included without a handler's decision.
 ## `portability`
 
 A subset of `access` that keeps only data provided by the person: account identity fields and
-addresses, order contact, addresses, pickup point and item `sku`/`name`/`qty_ordered`/`selected_options`.
+addresses, order contact, addresses, pickup point, the typed `coupon_code` (2.3) and item `sku`/`name`/`qty_ordered`/`selected_options`.
 Withdrawal statements kept as legal evidence are included in the access scope.
 
 ## Never exported

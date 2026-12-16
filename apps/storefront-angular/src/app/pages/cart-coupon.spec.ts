@@ -6,6 +6,7 @@ import { provideRouter } from '@angular/router';
 import { couponNotApplicableMessage } from '../core/cart-state.service';
 import {
   cartFixture,
+  cartItemFixture,
   flushBootstrap,
   guestAccountProvider,
   problem,
@@ -154,6 +155,43 @@ describe('CartPageComponent — coupon codes (P1.4e)', () => {
     const banner = el.querySelector('[data-testid="coupon-not-applicable"]')!;
     expect(banner.textContent).toContain('SEUIL100');
     expect(banner.textContent).toContain(`10,10${N}€`);
+     // P14E-022: a kept but unapplied code is never shown as active.
+    const bar = el.querySelector('[data-testid="coupon-active-bar"]')!;
+    expect(bar.textContent).toContain('Code enregistré, pas encore appliqué');
+    expect(bar.textContent).not.toContain('Code actif');
+  });
+
+  it('P14E-007: shows the 30-day reference price of an announced reduction per line', async () => {
+    const { el } = await openCart(
+      cartFixture({
+        items: [
+          cartItemFixture({
+            row_discount_amount: { amount: '8.99', currency: 'EUR' },
+            row_discount_amount_display: `8,99${N}€`,
+            cart_reference_unit_price: { amount: '79.90', currency: 'EUR' },
+            cart_reference_unit_price_display: `79,90${N}€`,
+          }),
+        ],
+      }),
+    );
+    const reference = el.querySelector('[data-testid="line-reference-price"]')!;
+    expect(reference.textContent).toContain('Prix de référence');
+    expect(reference.textContent).toContain(`79,90${N}€`);
+  });
+
+  it('P14E-021: never announces a success when the answer carries no code', async () => {
+    const { http, fixture, el } = await openCart();
+    const input = el.querySelector<HTMLInputElement>('[data-testid="coupon-input"]')!;
+    input.value = 'DERNIER';
+    input.dispatchEvent(new Event('input'));
+    input.closest('form')!.dispatchEvent(new Event('submit'));
+    fixture.detectChanges();
+    http
+      .expectOne({ method: 'POST', url: '/api/store/v1/cart/coupon' })
+      .flush({ cart_token: 'tok-1', cart: cartFixture({ coupon_code: undefined, applied_rules: [] }) });
+    await settle(fixture);
+    expect(el.querySelector('[data-testid="coupon-live"]')?.textContent).not.toMatch(/^Code promo .*appliqué/);
+    expect(el.querySelector('[data-testid="coupon-error"]')?.textContent).toContain('n’a pas pu être appliqué');
   });
 
   it('displays French messages for coupon_invalid, coupon_expired, and 429 too_many_attempts', async () => {

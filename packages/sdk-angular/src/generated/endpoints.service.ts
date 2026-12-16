@@ -162,6 +162,7 @@ import type {
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
+  ListAdminSalesRuleCouponBatchesParams,
   ListAdminSalesRuleCouponsParams,
   ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
@@ -3055,34 +3056,40 @@ in the body so that a customer address never appears in a URL.
 /**
  * @summary List coupon generation batches for a `generated`-mode sales rule.
  */
- listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
- listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
- listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+ listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string,
+    params?: ListAdminSalesRuleCouponBatchesParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string,
+    params?: ListAdminSalesRuleCouponBatchesParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string,
+    params?: ListAdminSalesRuleCouponBatchesParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
   listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(
-    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    id: string,
+    params?: ListAdminSalesRuleCouponBatchesParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
     if (options?.observe === 'events') {
       return this.http.get<TData>(
       `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'events',
-      }
+        params: filteredParams,}
     );
     }
 
     if (options?.observe === 'response') {
       return this.http.get<TData>(
       `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'response',
-      }
+        params: filteredParams,}
     );
     }
 
     return this.http.get<TData>(
       `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`,{
-        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
-      }
+        params: filteredParams,}
     );
   }
 

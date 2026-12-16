@@ -80,6 +80,7 @@ import type {
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
+  ListAdminSalesRuleCouponBatchesParams,
   ListAdminSalesRuleCouponsParams,
   ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
@@ -722,12 +723,23 @@ export function listAdminSalesRuleCouponsResource(id: Signal<string | undefined>
  * @remarks httpResource is available in Angular 19.2 and later.
  */
 export function listAdminSalesRuleCouponBatchesResource(id: Signal<string | undefined>,
+    params: Signal<ListAdminSalesRuleCouponBatchesParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminCouponBatchListResponseDto, unknown> & { defaultValue: NoInfer<AdminCouponBatchListResponseDto> }): HttpResourceRef<AdminCouponBatchListResponseDto>;
 export function listAdminSalesRuleCouponBatchesResource(id: Signal<string | undefined>,
+    params?: Signal<ListAdminSalesRuleCouponBatchesParams | undefined>,
   options?: OrvalHttpResourceOptions<AdminCouponBatchListResponseDto, unknown>): HttpResourceRef<AdminCouponBatchListResponseDto | undefined>;
 export function listAdminSalesRuleCouponBatchesResource(id: Signal<string | undefined>,
+    params?: Signal<ListAdminSalesRuleCouponBatchesParams | undefined>,
   options?: OrvalHttpResourceOptions<AdminCouponBatchListResponseDto, unknown>): HttpResourceRef<AdminCouponBatchListResponseDto | undefined> {
-  return httpResource<AdminCouponBatchListResponseDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/marketing/sales-rules/${id()}/coupons/batches`, options)), options);
+  return httpResource<AdminCouponBatchListResponseDto>(() => {
+    if (id() === undefined) return undefined;
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/marketing/sales-rules/${id()}/coupons/batches`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
 }
 
 /**

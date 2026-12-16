@@ -2814,13 +2814,12 @@ async fn cart_merge_gdpr_export_anonymisation_dst_and_batch_idempotence(migrator
     let exp_orders = exported["orders"].as_array().expect("orders array");
     assert_eq!(exp_orders.len(), 1);
     assert_eq!(exp_orders[0]["coupon_code"], "ALL10");
-    assert_eq!(
-        exp_orders[0]["applied_rules"]
-            .as_array()
-            .expect("rules")
-            .len(),
-        1
-    );
+    let exp_rules = exp_orders[0]["applied_rules"].as_array().expect("rules");
+    assert_eq!(exp_rules.len(), 1);
+    // P14E-038: the public name, never the internal `rule_id` or line shares.
+    assert!(exp_rules[0]["sales_rule_id"].is_string());
+    assert!(exp_rules[0].get("rule_id").is_none());
+    assert!(exp_rules[0].get("line_shares").is_none());
     let portable = gelyan_core::privacy::export::portable_subset(&exported);
     assert_eq!(portable["orders"][0]["coupon_code"], "ALL10");
 
@@ -3623,6 +3622,10 @@ async fn p4_stacked_rules_emit_one_bg27_allowance_per_rule_share(migrator: PgPoo
             .fetch_one(&migrator)
             .await
             .expect("snapshot");
+    // The VAT basis of the discounts is frozen with the order (review P14E-036).
+    for rule in snapshot.as_array().expect("array") {
+        assert_eq!(rule["amounts_tax_included"], json!(true));
+    }
     let items: Vec<(Uuid, String, Decimal)> =
         sqlx::query_as("SELECT id, sku, row_discount_amount FROM order_items WHERE order_id = $1")
             .bind(placed.order_id)
@@ -4258,6 +4261,8 @@ async fn cc04_automatic_rule_exhaustion_has_its_own_code(migrator: PgPool) {
         let targets = [AppliedRuleUsageTarget {
             rule_id: rule.id,
             coupon_id,
+            coupon_code: input.single_coupon_code.clone(),
+            rule_updated_at: rule.updated_at,
             uses_per_customer: Some(1),
             uses_per_guest_email: None,
         }];
@@ -4276,4 +4281,815 @@ async fn cc04_automatic_rule_exhaustion_has_its_own_code(migrator: PgPool) {
             "{err:?}"
         );
     }
+}
+
+/// P14E-001: deleting a generated rule while a generation chunk holds its batch waits for that
+/// chunk instead of deadlocking with it (batches, then coupons, then the rule).
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e001_delete_waits_for_a_generation_chunk(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 6).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let input = base_rule_input(
+        channel_id,
+        groups,
+        "Generated vs delete",
+        "Lot -5 %",
+        1300,
+        CouponMode::Generated,
+        RuleActionType::Percent,
+        dec("5"),
+    );
+    let rule = create_sales_rule(&app, &input, &[]).await.expect("rule");
+    let batch = enqueue_coupon_batch(
+        &app,
+        rule.id,
+        &GenerateCouponsInput {
+            quantity: 10,
+            code_length: Some(12),
+            format: CouponFormat::Alphanumeric,
+            prefix: None,
+            suffix: None,
+            dash_every: None,
+            usage_limit: Some(1),
+        },
+    )
+    .await
+    .expect("batch");
+
+    // The worker's chunk transaction: batch row first, as `run_coupon_batch_generation` does.
+    let mut chunk = app.begin().await.expect("begin");
+    sqlx::query("SELECT id FROM sales_rule_coupon_batches WHERE id = $1 FOR UPDATE")
+        .bind(batch.id)
+        .execute(&mut *chunk)
+        .await
+        .expect("batch lock");
+
+    let delete_pool = app.clone();
+    let delete = tokio::spawn(async move { delete_sales_rule(&delete_pool, rule.id).await });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    // The chunk inserts a code (`FOR KEY SHARE` on the rule) and commits.
+    sqlx::query(
+        "INSERT INTO sales_rule_coupons (rule_id, channel_id, code, code_normalized, usage_limit, batch_id) VALUES ($1, $2, 'LOTCOURSE01', 'LOTCOURSE01', 1, $3)",
+    )
+    .bind(rule.id)
+    .bind(channel_id)
+    .bind(batch.id)
+    .execute(&mut *chunk)
+    .await
+    .expect("the chunk never deadlocks with the delete");
+    chunk.commit().await.expect("chunk commit");
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), delete)
+        .await
+        .expect("delete finishes")
+        .expect("join")
+        .expect("the delete completes after the chunk");
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sales_rule_coupons WHERE rule_id = $1")
+            .bind(rule.id)
+            .fetch_one(&app)
+            .await
+            .expect("count");
+    assert_eq!(left, 0, "no orphan code survives the delete");
+}
+
+/// P14E-009: a code renamed after the cart was priced keeps its row id; PlaceOrder refuses with
+/// `cart_changed` instead of debiting the new code, and accepts once the cart is priced again.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e009_renamed_code_is_never_debited_for_the_old_one(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let mut input = base_rule_input(
+        channel_id,
+        groups,
+        "Renamed code",
+        "Ancien -5 %",
+        1310,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("5"),
+    );
+    input.single_coupon_code = Some("ANCIEN5".to_owned());
+    input.single_coupon_usage_limit = Some(3);
+    let rule = create_sales_rule(&app, &input, &[]).await.expect("rule");
+    let coupon_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM sales_rule_coupons WHERE rule_id = $1")
+            .bind(rule.id)
+            .fetch_one(&app)
+            .await
+            .expect("coupon");
+    let priced = AppliedRuleUsageTarget {
+        rule_id: rule.id,
+        coupon_id: Some(coupon_id),
+        coupon_code: Some("ANCIEN5".to_owned()),
+        rule_updated_at: rule.updated_at,
+        uses_per_customer: None,
+        uses_per_guest_email: None,
+    };
+
+    let mut renamed = input.clone();
+    renamed.single_coupon_code = Some("NOUVEAU5".to_owned());
+    renamed.expected_updated_at = Some(rule.updated_at);
+    let after = update_sales_rule(&app, rule.id, &renamed, &[])
+        .await
+        .expect("rename");
+
+    let mut tx = app.begin().await.expect("begin");
+    let err = lock_and_increment_usage_counters_tx(
+        &mut tx,
+        std::slice::from_ref(&priced),
+        None,
+        "",
+        None,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .expect_err("stale pricing is refused");
+    assert!(
+        matches!(err, GelyanError::Conflict { ref code, .. } if code == "cart_changed"),
+        "{err:?}"
+    );
+    tx.rollback().await.expect("rollback");
+
+    let repriced = AppliedRuleUsageTarget {
+        coupon_code: Some("NOUVEAU5".to_owned()),
+        rule_updated_at: after.updated_at,
+        ..priced
+    };
+    let mut tx = app.begin().await.expect("begin");
+    lock_and_increment_usage_counters_tx(
+        &mut tx,
+        &[repriced],
+        None,
+        "",
+        None,
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .expect("a cart priced with the new code goes through");
+    tx.commit().await.expect("commit");
+    let used: i32 = sqlx::query_scalar("SELECT times_used FROM sales_rule_coupons WHERE id = $1")
+        .bind(coupon_id)
+        .fetch_one(&app)
+        .await
+        .expect("times_used");
+    assert_eq!(used, 1, "only the repriced attempt counts");
+}
+
+/// P14E-002: a customer label or rule name with a control character is refused before it can be
+/// frozen on an order (it would become an unrenderable Factur-X BT-139 reason).
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e002_control_characters_are_refused_in_labels(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 2).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let input = base_rule_input(
+        channel_id,
+        groups,
+        "Label check",
+        "Offre\u{B}spéciale",
+        1320,
+        CouponMode::Automatic,
+        RuleActionType::Percent,
+        dec("5"),
+    );
+    let err = create_sales_rule(&app, &input, &[])
+        .await
+        .expect_err("label refused");
+    assert!(
+        matches!(&err, GelyanError::Validation { fields, .. } if fields.contains_key("label_i18n")),
+        "{err:?}"
+    );
+    let mut named = input.clone();
+    named.label_i18n = BTreeMap::from([("fr-FR".to_owned(), "Soldes <été> & co".to_owned())]);
+    named.name = "Nom\twith tab".to_owned();
+    let err = create_sales_rule(&app, &named, &[])
+        .await
+        .expect_err("name refused");
+    assert!(
+        matches!(&err, GelyanError::Validation { fields, .. } if fields.contains_key("name")),
+        "{err:?}"
+    );
+    named.name = "Label check".to_owned();
+    create_sales_rule(&app, &named, &[])
+        .await
+        .expect("accents, angle brackets and ampersands are fine");
+}
+
+async fn insert_history_point(
+    migrator: &PgPool,
+    product_id: Uuid,
+    channel_id: Uuid,
+    price: Decimal,
+    at: OffsetDateTime,
+) {
+    sqlx::query(
+        "INSERT INTO price_history (product_id, channel_id, currency_code, tax_included, effective_price, recorded_at) VALUES ($1, $2, 'EUR', TRUE, $3, $4)",
+    )
+    .bind(product_id)
+    .bind(channel_id)
+    .bind(price)
+    .bind(at)
+    .execute(migrator)
+    .await
+    .expect("history point");
+}
+
+async fn simulate_one(app: &PgPool, channel_id: Uuid, product_id: Uuid, code: &str) -> Decimal {
+    let sim = simulate_cart_rules(
+        app,
+        &SimulationInput {
+            channel_id,
+            customer_group_id: None,
+            destination_country: Some("FR".to_owned()),
+            shipping_carrier_code: None,
+            shipping_method_code: None,
+            shipping_amount: None,
+            coupon_code: Some(code.to_owned()),
+            items: vec![SimulationLineInput {
+                product_id,
+                qty: dec("1"),
+            }],
+            draft_rule_id: None,
+            draft_rule: None,
+        },
+        &[],
+    )
+    .await
+    .expect("simulation");
+    sim.lines[0].row_total_incl_tax.amount
+}
+
+/// P14E-004/005/006/032: the 30-day reference of an announced reduction is taken before the
+/// campaign started, includes earlier public campaigns, ignores group prices the cart never sells
+/// at, and a minimum quantity of one does not make the offer conditional.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e005_reference_is_anchored_and_includes_public_campaigns(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, guest_id, _) = default_channel_and_groups(&app).await;
+    let now = OffsetDateTime::now_utc();
+
+    // P14E-005: 80 € 36 days ago, 100 € since 35 days ago; the campaign started 8 days ago.
+    let anchored = create_priced_product(
+        &migrator,
+        channel_id,
+        "P14E-ANCHOR",
+        "Veste ancrée",
+        dec("100.00"),
+        true,
+        "product_standard",
+        dec("10"),
+        None,
+    )
+    .await;
+    insert_history_point(
+        &migrator,
+        anchored,
+        channel_id,
+        dec("80.00"),
+        now - Duration::days(36),
+    )
+    .await;
+    insert_history_point(
+        &migrator,
+        anchored,
+        channel_id,
+        dec("100.00"),
+        now - Duration::days(35),
+    )
+    .await;
+    let mut launch = base_rule_input(
+        channel_id,
+        groups.clone(),
+        "Anchored -20",
+        "Soldes -20 %",
+        1400,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("20"),
+    );
+    launch.announcement = Some(Announcement::Public);
+    launch.single_coupon_code = Some("ANCRE20".to_owned());
+    launch.conditions = RuleConditions {
+        include_skus: vec!["P14E-ANCHOR".to_owned()],
+        ..RuleConditions::default()
+    };
+    let rule = create_sales_rule(&app, &launch, &[]).await.expect("rule");
+    assert_eq!(
+        simulate_one(&app, channel_id, anchored, "ANCRE20").await,
+        dec("80.00"),
+        "a campaign that starts now only sees 100 € in its window"
+    );
+    sqlx::query(
+        r#"
+        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
+            announcement, action_type, action_value, conditions, customer_group_ids)
+        SELECT rule_id, channel_id, $2, is_active, valid_period, announcement, action_type,
+               action_value, conditions, customer_group_ids
+        FROM sales_rule_revisions WHERE rule_id = $1
+        "#,
+    )
+    .bind(rule.id)
+    .bind(now - Duration::days(8))
+    .execute(&migrator)
+    .await
+    .expect("backdated launch");
+    assert_eq!(
+        simulate_one(&app, channel_id, anchored, "ANCRE20").await,
+        dec("64.00"),
+        "launched 8 days ago, the 80 € price of day -36 is still in its window"
+    );
+
+    // P14E-006: a public -20 % campaign (since deleted) ran from day -20 to day -13.
+    let campaigned = create_priced_product(
+        &migrator,
+        channel_id,
+        "P14E-PAST",
+        "Pull campagne",
+        dec("100.00"),
+        true,
+        "product_standard",
+        dec("10"),
+        None,
+    )
+    .await;
+    insert_history_point(
+        &migrator,
+        campaigned,
+        channel_id,
+        dec("100.00"),
+        now - Duration::days(40),
+    )
+    .await;
+    let gone = Uuid::now_v7();
+    sqlx::query(
+        r#"
+        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
+            announcement, action_type, action_value, conditions, customer_group_ids)
+        VALUES ($1, $2, $3, TRUE, tstzrange('2020-01-01', $4, '[)'), 'public', 'percent', 20, '{}', $5)
+        "#,
+    )
+    .bind(gone)
+    .bind(channel_id)
+    .bind(now - Duration::days(20))
+    .bind(now - Duration::days(13))
+    .bind(&groups)
+    .execute(&migrator)
+    .await
+    .expect("past campaign");
+    let mut second = base_rule_input(
+        channel_id,
+        groups.clone(),
+        "Second campaign",
+        "Promo -10 %",
+        1401,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("10"),
+    );
+    second.announcement = Some(Announcement::Public);
+    second.single_coupon_code = Some("ENCORE10".to_owned());
+    second.conditions = RuleConditions {
+        include_skus: vec!["P14E-PAST".to_owned()],
+        ..RuleConditions::default()
+    };
+    create_sales_rule(&app, &second, &[])
+        .await
+        .expect("second rule");
+    assert_eq!(
+        simulate_one(&app, channel_id, campaigned, "ENCORE10").await,
+        dec("72.00"),
+        "-10 % applies to the 80 € everyone could pay during the first campaign"
+    );
+
+    // P14E-032: a guest group price the cart never sells at stays out of the reference, and
+    // P14E-004: a minimum quantity of one keeps the offer announced.
+    let grouped = create_priced_product(
+        &migrator,
+        channel_id,
+        "P14E-GROUP",
+        "Bonnet groupe",
+        dec("100.00"),
+        true,
+        "product_standard",
+        dec("10"),
+        Some(dec("80.00")),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO product_prices (product_id, channel_id, currency_code, price, tax_included, customer_group_id) VALUES ($1, $2, 'EUR', 40, TRUE, $3)",
+    )
+    .bind(grouped)
+    .bind(channel_id)
+    .bind(guest_id)
+    .execute(&migrator)
+    .await
+    .expect("group price");
+    let mut group_rule = base_rule_input(
+        channel_id,
+        groups,
+        "Group check",
+        "Bonnets -20 %",
+        1402,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("20"),
+    );
+    group_rule.announcement = Some(Announcement::Public);
+    group_rule.single_coupon_code = Some("BONNET20".to_owned());
+    group_rule.conditions = RuleConditions {
+        include_skus: vec!["P14E-GROUP".to_owned()],
+        min_qty: Some(1),
+        ..RuleConditions::default()
+    };
+    let created = create_sales_rule(&app, &group_rule, &[])
+        .await
+        .expect("group rule");
+    assert!(
+        created.announced_qualification.is_announced,
+        "min_qty = 1 restricts nothing"
+    );
+    assert_eq!(
+        simulate_one(&app, channel_id, grouped, "BONNET20").await,
+        dec("64.00"),
+        "the 40 € guest price never offered by the cart is not a reference"
+    );
+}
+
+/// P14E-030/031: when only this cart could cross the EUR 10,000 Art. 59c threshold, the decision is
+/// taken on its net after discounts, in the cart and in the simulator alike.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e030_oss_threshold_is_decided_after_discounts(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    sqlx::query(
+        r#"
+        INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code,
+            region_code, postcode_pattern, rate, name, priority, valid_period)
+        SELECT ptc.id, ctc.id, 'BE', '', '', 21, 'BE TVA 21% (test)', 0,
+               tstzrange('2020-01-01T00:00:00Z'::timestamptz, NULL, '[)')
+        FROM tax_classes ptc, tax_classes ctc
+        WHERE ptc.class_type = 'product' AND ctc.code = 'customer_retail'
+        "#,
+    )
+    .execute(&migrator)
+    .await
+    .expect("BE rule");
+    let product = create_priced_product(
+        &migrator,
+        channel_id,
+        "P14E-OSS",
+        "Parka export",
+        dec("89.90"),
+        true,
+        "product_standard",
+        dec("500"),
+        None,
+    )
+    .await;
+    let mut lot = base_rule_input(
+        channel_id,
+        groups,
+        "Lot -20",
+        "Lot -20 %",
+        1500,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("20"),
+    );
+    lot.announcement = Some(Announcement::Personal);
+    lot.single_coupon_code = Some("LOT20".to_owned());
+    create_sales_rule(&app, &lot, &[]).await.expect("rule");
+
+    let cart_tax = |code: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let c = add_cart_item_for_customer(
+                &app,
+                None,
+                None,
+                product,
+                dec("150"),
+                json!({}),
+                None,
+                &[],
+                &[],
+            )
+            .await
+            .expect("add");
+            let tok = c.cart_token.expect("tok");
+            let cart = update_cart_destination(&app, Some(&tok), None, "BE", Some("1000"))
+                .await
+                .expect("dest");
+            match code {
+                Some(code) => {
+                    apply_cart_coupon_with_services(
+                        &app,
+                        &throttle_key(),
+                        &tok,
+                        code,
+                        test_ip(),
+                        None,
+                        &[],
+                        &[],
+                    )
+                    .await
+                    .expect("apply")
+                    .cart
+                    .tax_amount
+                    .amount
+                }
+                None => cart.cart.tax_amount.amount,
+            }
+        }
+    };
+    let simulated_tax = |code: Option<&str>| {
+        let app = app.clone();
+        let code = code.map(str::to_owned);
+        async move {
+            simulate_cart_rules(
+                &app,
+                &SimulationInput {
+                    channel_id,
+                    customer_group_id: None,
+                    destination_country: Some("BE".to_owned()),
+                    shipping_carrier_code: None,
+                    shipping_method_code: None,
+                    shipping_amount: None,
+                    coupon_code: code,
+                    items: vec![SimulationLineInput {
+                        product_id: product,
+                        qty: dec("150"),
+                    }],
+                    draft_rule_id: None,
+                    draft_rule: None,
+                },
+                &[],
+            )
+            .await
+            .expect("simulation")
+            .tax_amount
+            .amount
+        }
+    };
+
+    // 13 485 € TTC, 11 237,50 € HT at origin: this cart alone crosses, Belgian VAT.
+    assert_eq!(cart_tax(None).await, dec("2340.37"));
+    assert_eq!(simulated_tax(None).await, dec("2340.37"));
+    // After -20 %: 10 788 € TTC, 8 990 € HT at origin: under the threshold, French VAT.
+    assert_eq!(cart_tax(Some("LOT20")).await, dec("1798.00"));
+    assert_eq!(simulated_tax(Some("LOT20")).await, dec("1798.00"));
+}
+
+/// P14E-011: guessing resistance is bounded over every batch of the channel with the same shape.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e011_guessing_bound_counts_earlier_batches_of_the_channel(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let mk_rule = |name: &'static str, priority: i32| {
+        base_rule_input(
+            channel_id,
+            groups.clone(),
+            name,
+            name,
+            priority,
+            CouponMode::Generated,
+            RuleActionType::Percent,
+            dec("5"),
+        )
+    };
+    let first = create_sales_rule(&app, &mk_rule("Lot A", 100), &[])
+        .await
+        .expect("A");
+    let second = create_sales_rule(&app, &mk_rule("Lot B", 101), &[])
+        .await
+        .expect("B");
+    // 8 digits per position, 7 positions: 2 097 152 values, room for 2 codes at 1e-6 per guess.
+    let input = |prefix: Option<&str>| GenerateCouponsInput {
+        quantity: 2,
+        code_length: Some(7),
+        format: CouponFormat::Digits,
+        prefix: prefix.map(str::to_owned),
+        suffix: None,
+        dash_every: None,
+        usage_limit: Some(1),
+    };
+    enqueue_coupon_batch(&app, first.id, &input(None))
+        .await
+        .expect("first batch");
+    let err = enqueue_coupon_batch(&app, second.id, &input(None))
+        .await
+        .expect_err("the channel keyspace is full");
+    assert!(
+        matches!(&err, GelyanError::Validation { fields, .. } if fields.contains_key("code_length")),
+        "{err:?}"
+    );
+    // A distinct prefix is a separate keyspace.
+    enqueue_coupon_batch(&app, second.id, &input(Some("B")))
+        .await
+        .expect("separate prefix");
+}
+
+/// P14E-012/013: simulation quantities share the cart's bounds, and a generated-mode draft only
+/// stands for one of its own unused codes (or the marked placeholder when no code is typed).
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e013_generated_draft_only_takes_its_own_codes(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let product = create_priced_product(
+        &migrator,
+        channel_id,
+        "P14E-SIM",
+        "Pull simulé",
+        dec("50.00"),
+        true,
+        "product_standard",
+        dec("500"),
+        None,
+    )
+    .await;
+    let draft = base_rule_input(
+        channel_id,
+        groups,
+        "Lot vide",
+        "Lot -10 %",
+        1600,
+        CouponMode::Generated,
+        RuleActionType::Percent,
+        dec("10"),
+    );
+    let rule = create_sales_rule(&app, &draft, &[]).await.expect("rule");
+    let simulate = |code: Option<&str>, qty: &str| {
+        let app = app.clone();
+        let draft = draft.clone();
+        let input = SimulationInput {
+            channel_id,
+            customer_group_id: None,
+            destination_country: Some("FR".to_owned()),
+            shipping_carrier_code: None,
+            shipping_method_code: None,
+            shipping_amount: None,
+            coupon_code: code.map(str::to_owned),
+            items: vec![SimulationLineInput {
+                product_id: product,
+                qty: dec(qty),
+            }],
+            draft_rule_id: Some(rule.id),
+            draft_rule: Some(draft),
+        };
+        async move { simulate_cart_rules(&app, &input, &[]).await }
+    };
+
+    // No code: the marked placeholder stands for a valid code of the draft.
+    let sim = simulate(None, "1").await.expect("no code");
+    let status = sim.coupon_status.expect("status");
+    assert_eq!(status.code, "SIMU-CODE");
+    assert_eq!(status.status, "applied");
+    // A code that belongs to no batch of the rule is not the draft's code.
+    let sim = simulate(Some("INCONNU99"), "1")
+        .await
+        .expect("unknown code");
+    assert_ne!(
+        sim.coupon_status.map(|s| s.status),
+        Some("applied".to_owned())
+    );
+    assert_eq!(sim.discount_amount.amount, Decimal::ZERO);
+
+    // P14E-012: quantities above the cart's bound are refused before any computation.
+    let err = simulate(None, "10000000000000000000000000000")
+        .await
+        .expect_err("qty bound");
+    assert!(
+        matches!(&err, GelyanError::Validation { fields, .. } if fields.contains_key("items")),
+        "{err:?}"
+    );
+    simulate(None, "10000")
+        .await
+        .expect("largest cart quantity");
+}
+
+/// P14E-016: a slow success only gives its slot back to the window it was taken from.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e016_release_only_touches_its_own_window(migrator: PgPool) {
+    use gelyan_core::accounts::throttle::{release_fixed_window_pair, reserve_fixed_window_pair};
+    let app = connect_as_gelyan_app(&migrator, 2).await;
+    let key = throttle_key();
+    let channel = Uuid::now_v7();
+    let cart = key.subject("coupon_cart", channel, "cart");
+    let ip = key.subject("coupon_ip", channel, "ip");
+    let hour = time::Duration::hours(1);
+    let t0 = time::macros::datetime!(2026-06-01 10:00 UTC);
+
+    // A valid attempt reserved at the very end of the first window…
+    let slow = reserve_fixed_window_pair(&app, (&cart, 1), (&ip, 5), hour, t0)
+        .await
+        .expect("reserve")
+        .expect("allowed");
+    // …a failure opens the next window…
+    let t1 = t0 + hour + time::Duration::seconds(1);
+    reserve_fixed_window_pair(&app, (&cart, 1), (&ip, 5), hour, t1)
+        .await
+        .expect("reserve")
+        .expect("new window");
+    // …and the slow success is released afterwards: the new failure must stay counted.
+    release_fixed_window_pair(&app, &slow, t0 + time::Duration::seconds(30))
+        .await
+        .expect("release");
+    let blocked = reserve_fixed_window_pair(&app, (&cart, 1), (&ip, 5), hour, t1)
+        .await
+        .expect("reserve");
+    assert!(
+        blocked.is_err(),
+        "the failure of the new window was given back"
+    );
+}
+
+/// P14E-033: an active, unrestricted automatic 100 % rule with shipping would make every cart
+/// free and unorderable; it is refused, while a code or a threshold keeps it acceptable.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e033_universal_free_automatic_rule_is_refused(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let mut all_free = base_rule_input(
+        channel_id,
+        groups,
+        "Tout gratuit",
+        "Tout gratuit",
+        1700,
+        CouponMode::Automatic,
+        RuleActionType::Percent,
+        dec("100"),
+    );
+    all_free.applies_to_shipping = true;
+    let err = create_sales_rule(&app, &all_free, &[])
+        .await
+        .expect_err("refused");
+    assert!(
+        matches!(&err, GelyanError::Validation { fields, .. } if fields.contains_key("action_value")),
+        "{err:?}"
+    );
+    let mut inactive = all_free.clone();
+    inactive.is_active = false;
+    create_sales_rule(&app, &inactive, &[])
+        .await
+        .expect("inactive draft is fine");
+    let mut with_threshold = all_free.clone();
+    with_threshold.priority = 1701;
+    with_threshold.conditions.min_subtotal = Some(dec("500"));
+    create_sales_rule(&app, &with_threshold, &[])
+        .await
+        .expect("threshold");
+}
+
+/// P14E-035: saving a rule without touching its period keeps the stored instants, seconds and
+/// second occurrence of the repeated autumn hour included.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e035_unedited_bounds_keep_their_instant(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let mut input = base_rule_input(
+        channel_id,
+        groups,
+        "Heure doublée",
+        "Heure doublée",
+        1800,
+        CouponMode::Automatic,
+        RuleActionType::Percent,
+        dec("5"),
+    );
+    input.valid_from = "2026-10-25T02:30:45+01:00".to_owned();
+    let rule = create_sales_rule(&app, &input, &[]).await.expect("rule");
+    let stored = rule.valid_from;
+    let shown = get_sales_rule(&app, rule.id).await.expect("get");
+    assert_eq!(shown.valid_from_local, "2026-10-25T02:30");
+
+    let mut resave = input.clone();
+    resave.valid_from = shown.valid_from_local.clone();
+    resave.name = "Heure doublée (renommée)".to_owned();
+    resave.expected_updated_at = Some(shown.updated_at);
+    let saved = update_sales_rule(&app, rule.id, &resave, &[])
+        .await
+        .expect("resave");
+    assert_eq!(saved.valid_from, stored);
+
+    // An edited bound is still rebuilt from the local minute.
+    let mut edited = resave.clone();
+    edited.valid_from = "2026-10-25T03:15".to_owned();
+    edited.expected_updated_at = Some(saved.updated_at);
+    let moved = update_sales_rule(&app, rule.id, &edited, &[])
+        .await
+        .expect("edit");
+    assert_eq!(
+        moved.valid_from,
+        time::macros::datetime!(2026-10-25 02:15 UTC)
+    );
 }

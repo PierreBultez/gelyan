@@ -448,6 +448,11 @@ pub struct AppliedRuleSnapshot {
     /// cart snapshot and the order item id once frozen by PlaceOrder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub line_shares: Vec<RuleLineShare>,
+    /// Whether the amounts above include VAT (the channel's price mode when the cart was priced).
+    /// Frozen with the order so the invoice labels the discount from the sale, not from today's
+    /// channel settings (review P14E-036). `None` on snapshots written before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amounts_tax_included: Option<bool>,
 }
 
 /// One rule's discount on one line, in the channel's price mode (TTC or HT).
@@ -724,6 +729,17 @@ pub struct PaginatedCoupons {
     pub total: i64,
     pub page: i64,
     pub per_page: i64,
+}
+
+/// One page of a rule's generation batches, newest first (review P14E-020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaginatedCouponBatches {
+    pub items: Vec<CouponBatchView>,
+    pub total: i64,
+    pub page: i64,
+    pub per_page: i64,
+    /// Whether any batch of the rule, on any page, is still queued or running.
+    pub has_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -8,5 +8,10 @@
 import type { AdminCouponBatchDto } from './adminCouponBatchDto';
 
 export interface AdminCouponBatchListResponseDto {
+  /** Whether any batch of the rule, on any page, is still queued or running. */
+  has_pending: boolean;
   items: AdminCouponBatchDto[];
+  page: number;
+  per_page: number;
+  total: number;
 }

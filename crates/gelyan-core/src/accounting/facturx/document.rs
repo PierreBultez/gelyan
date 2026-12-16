@@ -90,8 +90,19 @@ pub(super) async fn load_document(
     id: Uuid,
 ) -> Result<(Document, Uuid), GelyanError> {
     let ctx = document_context(conn, kind, id).await?;
-    let order_applied_rules: Vec<AppliedRuleSnapshot> =
+    let mut order_applied_rules: Vec<AppliedRuleSnapshot> =
         serde_json::from_value(ctx.applied_rules_snapshot.clone()).unwrap_or_default();
+    // Labels frozen before the label validation existed may still hold control characters that
+    // XML 1.0 refuses; render them as spaces instead of failing the invoice (review P14E-002).
+    for rule in &mut order_applied_rules {
+        rule.label = printable_label(&rule.label);
+    }
+    // The discount amounts' VAT basis as frozen with the order; the channel's current setting is
+    // only the fallback for orders placed before the snapshot recorded it (review P14E-036).
+    let discounts_tax_included = order_applied_rules
+        .iter()
+        .find_map(|rule| rule.amounts_tax_included)
+        .unwrap_or(ctx.channel_tax_included);
     let line_allowance_label = {
         let line_labels: Vec<&str> = order_applied_rules
             .iter()
@@ -183,6 +194,7 @@ pub(super) async fn load_document(
                     line.unit_price_excl_tax,
                     line.row_total_excl_tax,
                     line.row_discount_amount,
+                    Decimal::ZERO,
                     rule_shares_by_item
                         .get(&line.order_item_id)
                         .map_or(&[][..], Vec::as_slice),
@@ -217,6 +229,7 @@ pub(super) async fn load_document(
     } else {
         let row = get_credit_memo_conn(conn, id).await?;
         let minor_units = row.currency_minor_units;
+        let credited_before = earlier_credited_allowances(conn, id, minor_units).await?;
         let lines = row
             .items
             .into_iter()
@@ -228,6 +241,10 @@ pub(super) async fn load_document(
                     line.unit_price_excl_tax,
                     line.row_total_excl_tax,
                     line.row_discount_amount,
+                    credited_before
+                        .get(&line.order_item_id)
+                        .copied()
+                        .unwrap_or(Decimal::ZERO),
                     rule_shares_by_item
                         .get(&line.order_item_id)
                         .map_or(&[][..], Vec::as_slice),
@@ -457,7 +474,7 @@ pub(super) async fn load_document(
             .transpose()?,
         currency,
         minor_units,
-        channel_tax_included: ctx.channel_tax_included,
+        channel_tax_included: discounts_tax_included,
         lines,
         allowances_charges: charges,
         applied_rules,
@@ -576,6 +593,52 @@ fn vat(category: &str, rate: Decimal) -> Result<Vat, GelyanError> {
     Ok(Vat { category, rate })
 }
 
+/// HT line allowance already credited per order item by the credit memos of the same invoice
+/// issued before `credit_memo_id` (same formula as [`make_line`]), for the cumulative split.
+async fn earlier_credited_allowances(
+    conn: &mut PgConnection,
+    credit_memo_id: Uuid,
+    minor_units: u32,
+) -> Result<BTreeMap<Uuid, Decimal>, GelyanError> {
+    let rows: Vec<(Uuid, Decimal, Decimal, Decimal, Decimal)> = sqlx::query_as(
+        r#"
+        SELECT item.order_item_id, item.qty, item.unit_price_excl_tax, item.row_total_excl_tax,
+               item.row_discount_amount
+        FROM credit_memos current
+        JOIN credit_memos earlier
+          ON earlier.invoice_id = current.invoice_id
+         AND (earlier.issued_at, earlier.id) < (current.issued_at, current.id)
+        JOIN credit_memo_items item ON item.credit_memo_id = earlier.id
+        WHERE current.id = $1
+        "#,
+    )
+    .bind(credit_memo_id)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+    let mut credited = BTreeMap::new();
+    for (order_item_id, qty, unit_price, net, row_discount) in rows {
+        if row_discount <= Decimal::ZERO {
+            continue;
+        }
+        let allowance = round_currency(unit_price * qty, minor_units) - net;
+        if allowance > Decimal::ZERO {
+            *credited.entry(order_item_id).or_insert(Decimal::ZERO) += allowance;
+        }
+    }
+    Ok(credited)
+}
+
+/// Replace every control character by a space and collapse the runs, so a frozen rule label is
+/// always valid XML character data and still readable.
+fn printable_label(label: &str) -> String {
+    label
+        .split(|ch: char| ch.is_control() || !super::is_xml_char(ch))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn make_line(
     sku: String,
@@ -584,6 +647,7 @@ fn make_line(
     unit_price: Decimal,
     net: Decimal,
     row_discount_amount: Decimal,
+    credited_before: Decimal,
     rule_shares: &[(String, Decimal)],
     allowance_label: &str,
     minor_units: u32,
@@ -600,8 +664,13 @@ fn make_line(
         let pre_discount_ht = round_currency(unit_price * quantity, minor_units);
         let ht_allowance = pre_discount_ht - net;
         if ht_allowance > Decimal::ZERO {
-            allowances =
-                split_line_allowance(ht_allowance, rule_shares, allowance_label, minor_units)?;
+            allowances = split_line_allowance(
+                ht_allowance,
+                credited_before,
+                rule_shares,
+                allowance_label,
+                minor_units,
+            )?;
         }
     }
     Ok(Line {
@@ -619,8 +688,14 @@ fn make_line(
 /// Shares are proportional to the frozen per-rule amounts and allocated by the largest remainder,
 /// so the entries always add up to the line's allowance to the cent. Without frozen shares (orders
 /// placed before line shares existed) a single entry with the combined label is kept.
+///
+/// `credited_before` is the HT allowance of the same order item already carried by earlier credit
+/// memos of the invoice (zero for the invoice itself). The split is then taken on the cumulative
+/// amount and the earlier split is subtracted, so successive credit memos add up per rule to what
+/// the invoice carried instead of re-crediting the rule that wins every tie (review P14E-003).
 fn split_line_allowance(
     ht_allowance: Decimal,
+    credited_before: Decimal,
     rule_shares: &[(String, Decimal)],
     fallback_label: &str,
     minor_units: u32,
@@ -636,17 +711,34 @@ fn split_line_allowance(
             label: label.to_owned(),
         }]);
     }
-    let entries: Vec<crate::tax::AllocationEntry> = rule_shares
+    let split = |amount: Decimal| -> Result<Vec<Decimal>, GelyanError> {
+        if amount <= Decimal::ZERO {
+            return Ok(vec![Decimal::ZERO; rule_shares.len()]);
+        }
+        let entries: Vec<crate::tax::AllocationEntry> = rule_shares
+            .iter()
+            .enumerate()
+            .map(|(index, (_, share))| crate::tax::AllocationEntry {
+                entry_kind_rank: 0,
+                line_index: index,
+                item_id: Uuid::nil(),
+                exact_share: amount * *share / total_share,
+            })
+            .collect();
+        crate::tax::allocate_largest_remainder(amount, &entries, minor_units)
+    };
+    let cumulative = split(credited_before + ht_allowance)?;
+    let before = split(credited_before)?;
+    let mut amounts: Vec<Decimal> = cumulative
         .iter()
-        .enumerate()
-        .map(|(index, (_, amount))| crate::tax::AllocationEntry {
-            entry_kind_rank: 0,
-            line_index: index,
-            item_id: Uuid::nil(),
-            exact_share: ht_allowance * *amount / total_share,
-        })
+        .zip(&before)
+        .map(|(total, earlier)| *total - *earlier)
         .collect();
-    let amounts = crate::tax::allocate_largest_remainder(ht_allowance, &entries, minor_units)?;
+    if amounts.iter().any(|amount| *amount < Decimal::ZERO) {
+        // A largest-remainder step can move one cent back between rules; never print a negative
+        // allowance, split this document's amount on its own instead.
+        amounts = split(ht_allowance)?;
+    }
     Ok(rule_shares
         .iter()
         .zip(amounts)
@@ -657,4 +749,68 @@ fn split_line_allowance(
             label: label.clone(),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(value: &str) -> Decimal {
+        value.parse().expect("decimal")
+    }
+
+    fn shares() -> Vec<(String, Decimal)> {
+        vec![("A".to_owned(), d("0.01")), ("B".to_owned(), d("0.01"))]
+    }
+
+    fn by_label(allowances: &[LineAllowance]) -> Vec<(String, Decimal)> {
+        allowances
+            .iter()
+            .map(|a| (a.label.clone(), a.amount))
+            .collect()
+    }
+
+    /// P14E-003: two credit memos of one cent each on a line the invoice split A + B must credit A
+    /// then B, never A twice.
+    #[test]
+    fn successive_credit_memos_add_up_per_rule() {
+        let invoice = split_line_allowance(d("0.02"), Decimal::ZERO, &shares(), "Remise", 2)
+            .expect("invoice");
+        assert_eq!(
+            by_label(&invoice),
+            vec![("A".to_owned(), d("0.01")), ("B".to_owned(), d("0.01"))]
+        );
+        let first = split_line_allowance(d("0.01"), Decimal::ZERO, &shares(), "Remise", 2)
+            .expect("first memo");
+        let second = split_line_allowance(d("0.01"), d("0.01"), &shares(), "Remise", 2)
+            .expect("second memo");
+        assert_eq!(by_label(&first), vec![("A".to_owned(), d("0.01"))]);
+        assert_eq!(by_label(&second), vec![("B".to_owned(), d("0.01"))]);
+    }
+
+    #[test]
+    fn cumulative_split_matches_the_invoice_for_uneven_parts() {
+        let weights = vec![("A".to_owned(), d("3")), ("B".to_owned(), d("7"))];
+        let invoice =
+            split_line_allowance(d("9.99"), Decimal::ZERO, &weights, "Remise", 2).expect("invoice");
+        let mut credited: BTreeMap<String, Decimal> = BTreeMap::new();
+        let mut before = Decimal::ZERO;
+        for part in ["3.33", "3.33", "3.33"] {
+            for a in split_line_allowance(d(part), before, &weights, "Remise", 2).expect("memo") {
+                *credited.entry(a.label).or_default() += a.amount;
+            }
+            before += d(part);
+        }
+        for a in invoice {
+            assert_eq!(credited.get(&a.label), Some(&a.amount), "rule {}", a.label);
+        }
+    }
+
+    /// P14E-002: a frozen label with control characters still renders as readable XML text.
+    #[test]
+    fn frozen_labels_lose_their_control_characters() {
+        assert_eq!(printable_label("Offre\u{B}de\tNoël  "), "Offre de Noël");
+        assert_eq!(printable_label("Soldes <été> & co"), "Soldes <été> & co");
+        assert!(printable_label("\u{0}\u{1}").is_empty());
+    }
 }

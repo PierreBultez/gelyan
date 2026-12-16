@@ -249,16 +249,17 @@ pub async fn consume_quota(
 /// (e.g. cart limit `10/h` and IP limit `30/h` for storefront coupon validation), locking both
 /// rows in deterministic ascending byte order so concurrent probes cannot race or deadlock.
 ///
-/// Returns `Ok(None)` when allowed (both counters incremented by 1), or `Ok(Some(retry_after_secs))`
-/// when either subject already reached its limit (zero counters incremented). Call
-/// [`release_fixed_window_pair`] when the attempt succeeds so only failed codes remain counted.
+/// Returns `Ok(Ok(reservation))` when allowed (both counters incremented by 1), or
+/// `Ok(Err(retry_after_secs))` when either subject already reached its limit (zero counters
+/// incremented). Pass the reservation to [`release_fixed_window_pair`] when the attempt succeeds so
+/// only failed codes remain counted.
 pub async fn reserve_fixed_window_pair(
     pool: &PgPool,
     first: (&ThrottleSubject, i32),
     second: (&ThrottleSubject, i32),
     window: Duration,
     now: OffsetDateTime,
-) -> Result<Option<u64>, AccountError> {
+) -> Result<Result<PairReservation, u64>, AccountError> {
     let mut pair = [first, second];
     pair.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
 
@@ -291,9 +292,15 @@ pub async fn reserve_fixed_window_pair(
 
     if let Some(wait) = max_wait {
         tx.rollback().await?;
-        return Ok(Some(wait));
+        return Ok(Err(wait));
     }
 
+    let reservation = PairReservation {
+        windows: states
+            .iter()
+            .map(|(subject, _, started)| (subject.as_bytes().to_vec(), *started))
+            .collect(),
+    };
     for (subject, count, started) in states {
         sqlx::query(
             "UPDATE customer_login_throttles
@@ -308,28 +315,33 @@ pub async fn reserve_fixed_window_pair(
         .await?;
     }
     tx.commit().await?;
-    Ok(None)
+    Ok(Ok(reservation))
+}
+
+/// The windows a [`reserve_fixed_window_pair`] call counted its attempt in, in lock order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairReservation {
+    windows: Vec<(Vec<u8>, OffsetDateTime)>,
 }
 
 /// Release one reserved slot from a pair of fixed-window throttle subjects after an attempt
-/// succeeds (e.g. a valid coupon code), locking in ascending byte order.
+/// succeeds (e.g. a valid coupon code), locking in ascending byte order. Each slot is only given
+/// back to the window it was taken from: once a subject's window has moved on, its new count is
+/// left alone (review P14E-016), and `updated_at` never goes backwards.
 pub async fn release_fixed_window_pair(
     pool: &PgPool,
-    first: &ThrottleSubject,
-    second: &ThrottleSubject,
+    reservation: &PairReservation,
     now: OffsetDateTime,
 ) -> Result<(), AccountError> {
-    let mut pair = [first, second];
-    pair.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-
     let mut tx = pool.begin().await?;
-    for subject in pair {
+    for (subject_key, window_started_at) in &reservation.windows {
         sqlx::query(
             "UPDATE customer_login_throttles
-                SET failures = GREATEST(failures - 1, 0), updated_at = $2
-              WHERE subject_key = $1",
+                SET failures = GREATEST(failures - 1, 0), updated_at = GREATEST(updated_at, $3)
+              WHERE subject_key = $1 AND window_started_at = $2",
         )
-        .bind(subject.as_bytes())
+        .bind(subject_key.as_slice())
+        .bind(window_started_at)
         .bind(now)
         .execute(&mut *tx)
         .await?;

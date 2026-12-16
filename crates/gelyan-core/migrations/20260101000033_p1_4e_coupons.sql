@@ -145,6 +145,67 @@ CREATE INDEX idx_sales_rule_customer_groups_group
 
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON sales_rule_customer_groups FROM gelyan_app;
 
+-- `sales_rule_revisions`: append-only log of every committed state of a rule (review P14E-005/006).
+-- The 30-day prior price of an announced reduction is taken over the 30 days before the campaign
+-- started, and must include the prices other public campaigns offered to everyone in that window.
+-- Both need the rule's past states, which `sales_rules` overwrites. No foreign key to the rule, so
+-- the history of a deleted (never used) public campaign survives it. A deferred trigger records the
+-- state at commit, after the customer groups of the same transaction are written.
+CREATE TABLE sales_rule_revisions (
+    id                 UUID PRIMARY KEY DEFAULT uuidv7(),
+    rule_id            UUID NOT NULL,
+    channel_id         UUID NOT NULL REFERENCES channels(id) ON DELETE RESTRICT,
+    recorded_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    is_active          BOOLEAN NOT NULL,
+    valid_period       TSTZRANGE NOT NULL,
+    announcement       TEXT NOT NULL CHECK (announcement IN ('public', 'personal')),
+    action_type        TEXT NOT NULL CHECK (action_type IN ('percent', 'fixed_per_item', 'fixed_cart', 'free_shipping')),
+    action_value       NUMERIC(19, 4) NOT NULL,
+    conditions         JSONB NOT NULL,
+    customer_group_ids UUID[] NOT NULL
+);
+
+CREATE INDEX idx_sales_rule_revisions_lookup
+    ON sales_rule_revisions (channel_id, rule_id, recorded_at);
+
+REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON sales_rule_revisions FROM gelyan_app;
+
+CREATE FUNCTION record_sales_rule_revision() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    current_rule sales_rules%ROWTYPE;
+BEGIN
+    SELECT * INTO current_rule FROM sales_rules WHERE id = NEW.id;
+    IF NOT FOUND THEN
+        RETURN NULL; -- created and deleted in the same transaction: nothing was ever offered.
+    END IF;
+    INSERT INTO sales_rule_revisions (
+        rule_id, channel_id, recorded_at, is_active, valid_period, announcement,
+        action_type, action_value, conditions, customer_group_ids
+    )
+    VALUES (
+        current_rule.id, current_rule.channel_id, now(), current_rule.is_active,
+        current_rule.valid_period, current_rule.announcement, current_rule.action_type,
+        current_rule.action_value, current_rule.conditions,
+        COALESCE(
+            (SELECT array_agg(g.customer_group_id ORDER BY g.customer_group_id)
+             FROM sales_rule_customer_groups g WHERE g.rule_id = current_rule.id),
+            '{}'::uuid[]
+        )
+    );
+    RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION record_sales_rule_revision() FROM PUBLIC;
+
+CREATE CONSTRAINT TRIGGER trg_sales_rules_record_revision
+    AFTER INSERT OR UPDATE ON sales_rules
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION record_sales_rule_revision();
+
 -- ============================================================================
 -- 3. `sales_rule_coupon_batches` & `sales_rule_coupons`
 -- ============================================================================
@@ -430,7 +491,19 @@ BEGIN
                 'pickup_point', o.pickup_point_snapshot,
                 'shipping_method', o.shipping_description,
                 'coupon_code', o.coupon_code,
-                'applied_rules', o.applied_rules_snapshot,
+                -- Projected explicitly with the public `sales_rule_id` name; line shares keyed
+                -- by internal line ids stay out (review P14E-038).
+                'applied_rules', COALESCE((
+                    SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+                        'sales_rule_id', ar->'rule_id', 'label', ar->'label',
+                        'coupon_code', ar->'coupon_code',
+                        'discount_amount', ar->'discount_amount',
+                        'shipping_discount_amount', ar->'shipping_discount_amount',
+                        'total_discount_amount', ar->'total_discount_amount',
+                        'amounts_tax_included', ar->'amounts_tax_included'
+                    )) ORDER BY ord)
+                    FROM jsonb_array_elements(COALESCE(o.applied_rules_snapshot, '[]'::jsonb))
+                         WITH ORDINALITY AS t(ar, ord)), '[]'::jsonb),
                 'currency', o.currency_code,
                 'grand_total', o.grand_total::text,
                 'order_status', o.order_status, 'payment_status', o.payment_status,

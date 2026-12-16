@@ -89,6 +89,11 @@ pub struct CartItemView {
     /// EU Omnibus 30-day reference of the product (same evaluation as the product page), filled for
     /// available lines by the `*_with_services` entry points; `None` otherwise.
     pub omnibus: Option<OmnibusReferenceView>,
+    /// 30-day reference unit price of the announced cart reduction that discounts this line (same
+    /// price basis as the unit price shown), so the shopper can check the reduction (review
+    /// P14E-007). `None` when no announced reduction applies to the line.
+    pub cart_reference_unit_price: Option<Money>,
+    pub cart_reference_unit_price_display: Option<String>,
 }
 
 /// Complete recalculated cart returned on every cart read and mutation.
@@ -1293,7 +1298,7 @@ pub async fn apply_cart_coupon_with_services(
         .await
         .map_err(db_err)?;
 
-    let (cart, _) = recalculate_cart_tx_for_customer(
+    let (cart, ctx) = recalculate_cart_tx_for_customer(
         &mut tx,
         locked_cart_id,
         None,
@@ -1306,6 +1311,17 @@ pub async fn apply_cart_coupon_with_services(
         effective_customer_id,
     )
     .await?;
+    // The code may have been used up or disabled between its validation and this recalculation:
+    // the replacement is then undone (the previous code stays) and the real reason is returned,
+    // never a success without a code (review P14E-021).
+    if ctx.coupon_auto_removed || ctx.coupon_code.is_none() {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(if ctx.coupon_exhausted {
+            crate::promotions::service::coupon_exhausted_apply_err()
+        } else {
+            crate::promotions::service::coupon_invalid_err()
+        });
+    }
     tx.commit().await.map_err(db_err)?;
 
     finalize_cart_for_storefront(
@@ -3144,115 +3160,95 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 .effective_country()
                 .is_some_and(|dest| !dest.eq_ignore_ascii_case(&origin_country)));
 
-    let effective_tax_country: String = if short_circuited {
-        origin_country.clone()
-    } else {
-        match &dest_territory {
-            crate::tax::VatTerritory::EuVatDomesticEquivalent { effective_country } => {
-                effective_country.clone()
-            }
-            crate::tax::VatTerritory::EuVatTerritory { effective_country }
-                if effective_country.eq_ignore_ascii_case(&origin_country) =>
-            {
-                origin_country.clone()
-            }
-            crate::tax::VatTerritory::EuVatTerritory { effective_country } => {
-                if tax_settings.oss_opted_in {
+    // Art. 59c threshold: when only this cart could take the year's distance sales over
+    // EUR 10,000, the cart is first priced at origin and the decision is taken on its net after
+    // discounts and shipping; it is priced again at destination only if that net still crosses
+    // the threshold (review P14E-030). Nothing is written before the final pass.
+    let mut force_destination = false;
+    let (
+        promo_line_metas,
+        promo_eval,
+        calc_output,
+        persisted_carrier,
+        persisted_method,
+        shipping_description,
+        shipping_vat_group,
+        sale_tax_context,
+    ) = loop {
+        let mut pending_threshold: Option<Decimal> = None;
+        let effective_tax_country: String = if short_circuited {
+            origin_country.clone()
+        } else {
+            match &dest_territory {
+                crate::tax::VatTerritory::EuVatDomesticEquivalent { effective_country } => {
                     effective_country.clone()
-                } else {
-                    // P0 OSS guard (`M9`): do not sum non-EUR cart amounts 1:1 against the EUR 10,000
-                    // EU VAT Directive Art. 59c threshold until multi-currency ECB FX rates land in P1.
-                    if currency != CurrencyCode::EUR {
-                        return Err(GelyanError::Internal {
-                            message: format!(
-                                "cannot evaluate EU OSS EUR 10,000 threshold for non-EUR cart currency '{currency}' without voluntary OSS opt-in (FX conversion arrives in P1)"
-                            ),
-                        });
-                    }
-                    let oss_totals = compute_oss_totals_tx(
-                        tx,
-                        header.legal_entity_id,
-                        &origin_country,
-                        &header.timezone,
-                        header.eval_now,
-                    )
-                    .await?;
-                    if oss_totals.should_apply_destination_vat(false, cart_net_eur) {
+                }
+                crate::tax::VatTerritory::EuVatTerritory { effective_country }
+                    if effective_country.eq_ignore_ascii_case(&origin_country) =>
+                {
+                    origin_country.clone()
+                }
+                crate::tax::VatTerritory::EuVatTerritory { effective_country } => {
+                    if tax_settings.oss_opted_in {
                         effective_country.clone()
                     } else {
-                        origin_country.clone()
+                        // P0 OSS guard (`M9`): do not sum non-EUR cart amounts 1:1 against the EUR 10,000
+                        // EU VAT Directive Art. 59c threshold until multi-currency ECB FX rates land in P1.
+                        if currency != CurrencyCode::EUR {
+                            return Err(GelyanError::Internal {
+                                message: format!(
+                                    "cannot evaluate EU OSS EUR 10,000 threshold for non-EUR cart currency '{currency}' without voluntary OSS opt-in (FX conversion arrives in P1)"
+                                ),
+                            });
+                        }
+                        if force_destination {
+                            effective_country.clone()
+                        } else {
+                            let oss_totals = compute_oss_totals_tx(
+                                tx,
+                                header.legal_entity_id,
+                                &origin_country,
+                                &header.timezone,
+                                header.eval_now,
+                            )
+                            .await?;
+                            if oss_totals.should_apply_destination_vat(false, Decimal::ZERO) {
+                                effective_country.clone()
+                            } else {
+                                if oss_totals.should_apply_destination_vat(false, cart_net_eur) {
+                                    // Only this cart could cross the threshold: price it at origin,
+                                    // then decide on its net after discounts (review P14E-030).
+                                    pending_threshold = Some(oss_totals.current_year_total_eur);
+                                }
+                                origin_country.clone()
+                            }
+                        }
                     }
                 }
+                crate::tax::VatTerritory::OutsideEuVat => origin_country.clone(),
             }
-            crate::tax::VatTerritory::OutsideEuVat => origin_country.clone(),
-        }
-    };
-
-    let effective_region = if effective_tax_country.eq_ignore_ascii_case(&dest_country) {
-        dest_region
-    } else {
-        ""
-    };
-    let effective_postcode = if effective_tax_country.eq_ignore_ascii_case(&dest_country) {
-        dest_postcode
-    } else {
-        ""
-    };
-
-    let mut calc_lines = Vec::with_capacity(pending_lines.len());
-    let mut promo_line_metas = Vec::with_capacity(pending_lines.len());
-    for line in pending_lines {
-        let rule_candidate = if short_circuited {
-            None
-        } else {
-            lookup_tax_rule_tx(
-                tx,
-                line.tax_class_id,
-                customer_tax_class_code,
-                &effective_tax_country,
-                effective_region,
-                effective_postcode,
-            )
-            .await?
         };
 
-        let resolved_tax: ResolvedTaxRate = resolve_tax_rate_with_short_circuits(
-            &seller,
-            &dest_territory,
-            buyer_vat_validated,
-            rule_candidate,
-        )?;
+        let effective_region = if effective_tax_country.eq_ignore_ascii_case(&dest_country) {
+            dest_region
+        } else {
+            ""
+        };
+        let effective_postcode = if effective_tax_country.eq_ignore_ascii_case(&dest_country) {
+            dest_postcode
+        } else {
+            ""
+        };
 
-        promo_line_metas.push(PromotionsLineMeta {
-            item_id: line.item_id,
-            product_id: line.product_id,
-            parent_product_id: line.parent_product_id,
-            sku: line.sku,
-            qty: line.qty,
-            raw_unit_price: line.unit_price,
-            price_tax_included: line.price_tax_included,
-            origin_tax_rate: line.origin_tax_rate,
-            dest_tax: resolved_tax.clone(),
-            is_on_sale: line.is_on_sale,
-        });
-        calc_lines.push(CalculationLineInput {
-            item_id: line.item_id,
-            qty: line.qty,
-            unit_price: line.unit_price,
-            price_tax_included: line.price_tax_included,
-            origin_tax_rate: line.origin_tax_rate,
-            tax: resolved_tax,
-        });
-    }
-
-    let mut calc_shipping = match (active_shipping_quote, shipping_tax_class_id) {
-        (Some(quote), Some(ship_tax_class_id)) => {
-            let ship_candidate = if short_circuited {
+        let mut calc_lines = Vec::with_capacity(pending_lines.len());
+        let mut promo_line_metas = Vec::with_capacity(pending_lines.len());
+        for line in &pending_lines {
+            let rule_candidate = if short_circuited {
                 None
             } else {
                 lookup_tax_rule_tx(
                     tx,
-                    ship_tax_class_id,
+                    line.tax_class_id,
                     customer_tax_class_code,
                     &effective_tax_country,
                     effective_region,
@@ -3260,118 +3256,183 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 )
                 .await?
             };
-            let ship_tax = resolve_tax_rate_with_short_circuits(
+
+            let resolved_tax: ResolvedTaxRate = resolve_tax_rate_with_short_circuits(
                 &seller,
                 &dest_territory,
                 buyer_vat_validated,
-                ship_candidate,
+                rule_candidate,
             )?;
-            Some(CalculationShippingInput {
-                price: quote.amount.amount,
-                price_tax_included: quote.price_tax_included,
-                discount: Decimal::ZERO,
-                origin_tax_rate: shipping_origin_tax_rate,
-                tax: ship_tax,
-            })
-        }
-        _ => None,
-    };
 
-    let (persisted_carrier, persisted_method, shipping_description) = match shipping_resolution {
-        ShippingResolution::Selected(quote) | ShippingResolution::SelectedWithPickup(quote, _)
-            if active_shipping_quote.is_some() =>
+            promo_line_metas.push(PromotionsLineMeta {
+                item_id: line.item_id,
+                product_id: line.product_id,
+                parent_product_id: line.parent_product_id,
+                sku: line.sku.clone(),
+                qty: line.qty,
+                raw_unit_price: line.unit_price,
+                price_tax_included: line.price_tax_included,
+                origin_tax_rate: line.origin_tax_rate,
+                dest_tax: resolved_tax.clone(),
+                is_on_sale: line.is_on_sale,
+            });
+            calc_lines.push(CalculationLineInput {
+                item_id: line.item_id,
+                qty: line.qty,
+                unit_price: line.unit_price,
+                price_tax_included: line.price_tax_included,
+                origin_tax_rate: line.origin_tax_rate,
+                tax: resolved_tax,
+            });
+        }
+
+        let mut calc_shipping = match (active_shipping_quote, shipping_tax_class_id) {
+            (Some(quote), Some(ship_tax_class_id)) => {
+                let ship_candidate = if short_circuited {
+                    None
+                } else {
+                    lookup_tax_rule_tx(
+                        tx,
+                        ship_tax_class_id,
+                        customer_tax_class_code,
+                        &effective_tax_country,
+                        effective_region,
+                        effective_postcode,
+                    )
+                    .await?
+                };
+                let ship_tax = resolve_tax_rate_with_short_circuits(
+                    &seller,
+                    &dest_territory,
+                    buyer_vat_validated,
+                    ship_candidate,
+                )?;
+                Some(CalculationShippingInput {
+                    price: quote.amount.amount,
+                    price_tax_included: quote.price_tax_included,
+                    discount: Decimal::ZERO,
+                    origin_tax_rate: shipping_origin_tax_rate,
+                    tax: ship_tax,
+                })
+            }
+            _ => None,
+        };
+
+        let (persisted_carrier, persisted_method, shipping_description) = match shipping_resolution
         {
-            let desc = if quote
-                .method_title
-                .to_lowercase()
-                .contains(&quote.carrier_title.to_lowercase())
+            ShippingResolution::Selected(quote)
+            | ShippingResolution::SelectedWithPickup(quote, _)
+                if active_shipping_quote.is_some() =>
             {
-                quote.method_title.clone()
-            } else {
-                format!("{} — {}", quote.carrier_title, quote.method_title)
-            };
-            (
-                Some(quote.carrier_code.clone()),
-                Some(quote.method_code.clone()),
-                Some(desc),
-            )
-        }
-        ShippingResolution::Selected(_)
-        | ShippingResolution::SelectedWithPickup(_, _)
-        | ShippingResolution::Cleared => (None, None, None),
-        ShippingResolution::Unchanged if !requires_shipping || stale_pickup_selection => {
-            (None, None, None)
-        }
-        ShippingResolution::Unchanged => (
-            header.shipping_carrier_code.clone(),
-            header.shipping_method_code.clone(),
-            None,
-        ),
-    };
-
-    // Evaluate cart price rules & coupons BEFORE VAT rate grouping (`vat-and-rounding.md §7.1`,
-    // `cart-price-rules-and-coupons.md §3`).
-    let raw_shipping_amount = calc_shipping.as_ref().map_or(Decimal::ZERO, |ship| {
-        round_currency(
-            effective_unit_price(
-                ship.price,
-                ship.price_tax_included,
-                header.default_tax_included,
-                ship.origin_tax_rate,
-                &ship.tax,
-                &seller,
-                minor_units,
+                let desc = if quote
+                    .method_title
+                    .to_lowercase()
+                    .contains(&quote.carrier_title.to_lowercase())
+                {
+                    quote.method_title.clone()
+                } else {
+                    format!("{} — {}", quote.carrier_title, quote.method_title)
+                };
+                (
+                    Some(quote.carrier_code.clone()),
+                    Some(quote.method_code.clone()),
+                    Some(desc),
+                )
+            }
+            ShippingResolution::Selected(_)
+            | ShippingResolution::SelectedWithPickup(_, _)
+            | ShippingResolution::Cleared => (None, None, None),
+            ShippingResolution::Unchanged if !requires_shipping || stale_pickup_selection => {
+                (None, None, None)
+            }
+            ShippingResolution::Unchanged => (
+                header.shipping_carrier_code.clone(),
+                header.shipping_method_code.clone(),
+                None,
             ),
-            minor_units,
-        )
-    });
-    let selected_shipping_pair = persisted_carrier
-        .as_deref()
-        .zip(persisted_method.as_deref());
-    let promo_eval = evaluate_cart_promotions_in_tx(
-        tx,
-        header.channel_id,
-        &header.store_locale,
-        &header.timezone,
-        currency,
-        minor_units,
-        header.default_tax_included,
-        &seller,
-        header.customer_id.or(customer_id_override),
-        None,
-        clock_override.unwrap_or(header.eval_now),
-        header.coupon_code.as_deref(),
-        requires_shipping,
-        has_explicit_destination,
-        &dest_country,
-        selected_shipping_pair,
-        raw_shipping_amount,
-        &promo_line_metas,
-    )
-    .await?;
+        };
 
-    if let Some(ref mut ship) = calc_shipping {
-        ship.discount = promo_eval.calc.shipping_discount;
-    }
-
-    let shipping_vat_group = calc_shipping.as_ref().map(|shipping| shipping.tax.clone());
-    let sale_tax_context = json!({
-        "tax_country": effective_tax_country,
-        "customer_tax_class_code": customer_tax_class_code,
-        "use_destination_address": effective_tax_country.eq_ignore_ascii_case(&dest_country),
-    });
-    let calc_output = calculate_cart_totals_with_line_discounts(
-        &CartCalculationInput {
+        // Evaluate cart price rules & coupons BEFORE VAT rate grouping (`vat-and-rounding.md §7.1`,
+        // `cart-price-rules-and-coupons.md §3`).
+        let raw_shipping_amount = calc_shipping.as_ref().map_or(Decimal::ZERO, |ship| {
+            round_currency(
+                effective_unit_price(
+                    ship.price,
+                    ship.price_tax_included,
+                    header.default_tax_included,
+                    ship.origin_tax_rate,
+                    &ship.tax,
+                    &seller,
+                    minor_units,
+                ),
+                minor_units,
+            )
+        });
+        let selected_shipping_pair = persisted_carrier
+            .as_deref()
+            .zip(persisted_method.as_deref());
+        let promo_eval = evaluate_cart_promotions_in_tx(
+            tx,
+            header.channel_id,
+            &header.store_locale,
+            &header.timezone,
             currency,
             minor_units,
-            channel_tax_included: header.default_tax_included,
-            seller,
-            lines: calc_lines,
-            shipping: calc_shipping,
-            cart_discount_amount: Decimal::ZERO,
-        },
-        Some(&promo_eval.calc.line_discounts),
-    )?;
+            header.default_tax_included,
+            &seller,
+            header.customer_id.or(customer_id_override),
+            None,
+            clock_override.unwrap_or(header.eval_now),
+            header.coupon_code.as_deref(),
+            requires_shipping,
+            has_explicit_destination,
+            &dest_country,
+            selected_shipping_pair,
+            raw_shipping_amount,
+            &promo_line_metas,
+        )
+        .await?;
+
+        if let Some(ref mut ship) = calc_shipping {
+            ship.discount = promo_eval.calc.shipping_discount;
+        }
+
+        let shipping_vat_group = calc_shipping.as_ref().map(|shipping| shipping.tax.clone());
+        let sale_tax_context = json!({
+            "tax_country": effective_tax_country,
+            "customer_tax_class_code": customer_tax_class_code,
+            "use_destination_address": effective_tax_country.eq_ignore_ascii_case(&dest_country),
+        });
+        let calc_output = calculate_cart_totals_with_line_discounts(
+            &CartCalculationInput {
+                currency,
+                minor_units,
+                channel_tax_included: header.default_tax_included,
+                seller: seller.clone(),
+                lines: calc_lines,
+                shipping: calc_shipping,
+                cart_discount_amount: Decimal::ZERO,
+            },
+            Some(&promo_eval.calc.line_discounts),
+        )?;
+        if let Some(current_year_total) = pending_threshold
+            && current_year_total + (calc_output.grand_total - calc_output.tax_amount)
+                > crate::tax::EU_OSS_THRESHOLD_EUR
+        {
+            force_destination = true;
+            continue;
+        }
+        break (
+            promo_line_metas,
+            promo_eval,
+            calc_output,
+            persisted_carrier,
+            persisted_method,
+            shipping_description,
+            shipping_vat_group,
+            sale_tax_context,
+        );
+    };
 
     // Keep or clear `carts.pickup_point_snapshot` so it always matches the active
     // `(shipping_carrier_code, shipping_method_code)`, destination country, and parcel weight.
@@ -3527,6 +3588,11 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
     .await
     .map_err(db_err)?;
 
+    let reference_by_item_id: HashMap<Uuid, Decimal> = promo_line_metas
+        .iter()
+        .zip(&promo_eval.calc.line_reference_prices)
+        .filter_map(|(meta, reference)| reference.map(|r| (meta.item_id, r)))
+        .collect();
     let calc_by_item_id: HashMap<Uuid, &crate::tax::CalculatedLine> = calc_output
         .lines
         .iter()
@@ -3547,6 +3613,10 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 let row_tax = Money::rounded(line.row_tax_amount, currency, minor_units);
                 let row_excl = Money::rounded(line.row_total_excl_tax, currency, minor_units);
                 let row_incl = Money::rounded(line.row_total_incl_tax, currency, minor_units);
+                let reference = reference_by_item_id.get(&meta.cart_item_id).map(|amount| {
+                    let money = Money::rounded(*amount, currency, minor_units);
+                    (money, fmt(money))
+                });
                 CartItemView {
                     id: meta.cart_item_id,
                     product_id: meta.product_id,
@@ -3578,6 +3648,8 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                     requires_shipping: product_requires_shipping(&meta.product_type),
                     image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                     omnibus: None,
+                    cart_reference_unit_price: reference.as_ref().map(|r| r.0),
+                    cart_reference_unit_price_display: reference.map(|r| r.1),
                 }
             }
             None => CartItemView {
@@ -3611,6 +3683,8 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 requires_shipping: product_requires_shipping(&meta.product_type),
                 image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                 omnibus: None,
+                cart_reference_unit_price: None,
+                cart_reference_unit_price_display: None,
             },
         })
         .collect();

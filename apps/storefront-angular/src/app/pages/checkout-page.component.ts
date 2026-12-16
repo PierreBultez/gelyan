@@ -588,6 +588,9 @@ const NOTHING_LEFT =
                             }
                           </span>
                         }
+                        @if (item.cart_reference_unit_price_display; as reference) {
+                          <span class="block kp-xs kp-muted" data-testid="checkout-line-reference-price">Prix de référence (30 jours) : {{ reference }} l’unité</span>
+                        }
                       </span>
                       <span>{{ item.row_total_incl_tax_display }}</span>
                     </li>
@@ -1617,6 +1620,15 @@ export class CheckoutPageComponent implements OnInit {
         this.showCartLink.set(true);
         await this.cartState.loadCart().catch(() => undefined);
         this.pageError.set(problemMessage(err, ''));
+        break;
+      case 'order_total_zero':
+        // Without a code, the advice to remove one would lead nowhere (review P14E-033).
+        this.showCartLink.set(true);
+        this.pageError.set(
+          this.cartState.cart()?.coupon_code
+            ? problemMessage(err, '')
+            : 'Une commande à 0 € ne peut pas être payée en ligne. Ajoutez un article payant à votre panier, puis validez à nouveau.',
+        );
         break;
       case 'out_of_stock':
       case 'product_unavailable':
