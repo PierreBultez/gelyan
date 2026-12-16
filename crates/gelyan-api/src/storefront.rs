@@ -5,6 +5,7 @@
 //! and MUST NEVER emit `Cache-Control: no-store`, `Cache-Control: private`, or `Set-Cookie`.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
 
 use axum::Json;
@@ -13,13 +14,14 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::{
     CreatePaymentAttemptInput, PickupRecipientInput, PickupSearchCacheKey, PlaceOrderInput,
-    PlaceOrderPickupOptions, add_cart_item_with_services, create_order_payment_attempt,
-    format_closures_fr, format_distance_fr, format_opening_hours_fr, format_point_kind_fr,
-    get_guest_cart_with_services, get_storefront_bootstrap, place_order_for_storefront_with_pickup,
-    quote_cart_shipping_rates, read_cart_pickup_search_context, remove_cart_item_with_services,
-    resolve_storefront_path_page, search_storefront_products,
-    select_cart_shipping_method_with_pickup, update_cart_destination_with_services,
-    update_cart_item_with_services, validate_search_postcode,
+    PlaceOrderPickupOptions, add_cart_item_for_customer, apply_cart_coupon_with_services,
+    create_order_payment_attempt, format_closures_fr, format_distance_fr, format_opening_hours_fr,
+    format_point_kind_fr, get_guest_cart_for_customer, get_storefront_bootstrap,
+    place_order_for_storefront_with_pickup, quote_cart_shipping_rates,
+    read_cart_pickup_search_context, remove_cart_coupon_with_services,
+    remove_cart_item_for_customer, resolve_storefront_path_page, search_storefront_products,
+    select_cart_shipping_method_with_pickup_for_customer, update_cart_destination_for_customer,
+    update_cart_item_for_customer, validate_search_postcode,
 };
 use gelyan_ext::{
     CarrierErrorCategory, NoopSearchEngine, PickupPointKind, PickupPointSearch, SearchEngine,
@@ -40,6 +42,7 @@ use crate::dto::{
     SelectCartShippingRequestDto, StorefrontBootstrapDto, StorefrontPaymentMethodDto,
     UpdateCartDestinationRequestDto, UpdateCartItemRequestDto,
 };
+use crate::promotions_dto::ApplyCartCouponRequestDto;
 use crate::security::{OptionalPeerAddr, client_ip_from_request};
 use crate::{ApiError, AppState};
 
@@ -404,15 +407,17 @@ pub async fn search_products(
 )]
 pub async fn get_cart(
     State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
     headers: HeaderMap,
     Query(query): Query<StoreQuery>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = extract_cart_token(&headers);
     let carriers = state.registry.shipping_carriers_vec();
-    let cart = get_guest_cart_with_services(
+    let cart = get_guest_cart_for_customer(
         &state.db,
         token,
         query.store.as_deref(),
+        customer.as_ref().map(|c| c.customer_id),
         &carriers,
         state.registry.cart_hooks(),
     )
@@ -437,17 +442,19 @@ pub async fn get_cart(
 )]
 pub async fn patch_cart_destination(
     State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
     headers: HeaderMap,
     Json(body): Json<UpdateCartDestinationRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = extract_cart_token(&headers);
     let carriers = state.registry.shipping_carriers_vec();
-    let cart = update_cart_destination_with_services(
+    let cart = update_cart_destination_for_customer(
         &state.db,
         token,
         body.store_code.as_deref(),
         &body.country_code,
         body.postcode.as_deref(),
+        customer.as_ref().map(|c| c.customer_id),
         &carriers,
         state.registry.cart_hooks(),
     )
@@ -827,12 +834,13 @@ pub async fn get_pickup_points(
 )]
 pub async fn put_cart_shipping(
     State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
     headers: HeaderMap,
     Json(body): Json<SelectCartShippingRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
     let carriers = state.registry.shipping_carriers_vec();
-    let cart = select_cart_shipping_method_with_pickup(
+    let cart = select_cart_shipping_method_with_pickup_for_customer(
         &state.db,
         token,
         &body.carrier_code,
@@ -840,6 +848,7 @@ pub async fn put_cart_shipping(
         body.pickup_point_id.as_deref(),
         body.pickup_country_code.as_deref(),
         None,
+        customer.as_ref().map(|c| c.customer_id),
         &carriers,
         state.registry.cart_hooks(),
     )
@@ -863,6 +872,7 @@ pub async fn put_cart_shipping(
 )]
 pub async fn post_cart_item(
     State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
     headers: HeaderMap,
     Json(body): Json<AddCartItemRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
@@ -873,13 +883,14 @@ pub async fn post_cart_item(
     let token = extract_cart_token(&headers);
 
     let carriers = state.registry.shipping_carriers_vec();
-    let cart = add_cart_item_with_services(
+    let cart = add_cart_item_for_customer(
         &state.db,
         token,
         body.store_code.as_deref(),
         body.product_id,
         qty,
         custom_options,
+        customer.as_ref().map(|c| c.customer_id),
         &carriers,
         state.registry.cart_hooks(),
     )
@@ -907,6 +918,7 @@ pub async fn post_cart_item(
 )]
 pub async fn patch_cart_item(
     State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
     headers: HeaderMap,
     Path(item_id): Path<Uuid>,
     Json(body): Json<UpdateCartItemRequestDto>,
@@ -915,11 +927,12 @@ pub async fn patch_cart_item(
     let qty = parse_qty(&body.qty)?;
 
     let carriers = state.registry.shipping_carriers_vec();
-    let cart = update_cart_item_with_services(
+    let cart = update_cart_item_for_customer(
         &state.db,
         token,
         item_id,
         qty,
+        customer.as_ref().map(|c| c.customer_id),
         &carriers,
         state.registry.cart_hooks(),
     )
@@ -947,16 +960,18 @@ pub async fn patch_cart_item(
 )]
 pub async fn delete_cart_item(
     State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
     headers: HeaderMap,
     Path(item_id): Path<Uuid>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
 
     let carriers = state.registry.shipping_carriers_vec();
-    let cart = remove_cart_item_with_services(
+    let cart = remove_cart_item_for_customer(
         &state.db,
         token,
         item_id,
+        customer.as_ref().map(|c| c.customer_id),
         &carriers,
         state.registry.cart_hooks(),
     )
@@ -964,6 +979,79 @@ pub async fn delete_cart_item(
     .map_err(|err| {
         ApiError::from(err).with_instance(format!("/api/store/v1/cart/items/{item_id}"))
     })?;
+
+    Ok(Json(cart.into()))
+}
+
+/// Apply or replace a coupon code on the active storefront cart (`cart-price-rules-and-coupons.md §5 & §10`).
+#[utoipa::path(
+    post,
+    path = "/api/store/v1/cart/coupon",
+    operation_id = "applyCartCoupon",
+    tag = "storefront",
+    request_body = ApplyCartCouponRequestDto,
+    responses(
+        (status = 200, description = "Updated recalculated cart (coupon applied or kept with status `not_applicable`)", body = CartResponseDto),
+        (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "`coupon_invalid`, `coupon_expired`, or `coupon_usage_exhausted`", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 429, description = "`too_many_attempts` (10 failed codes/cart/hour or 30/IP/hour)", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_cart_coupon(
+    State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
+    OptionalPeerAddr(peer_addr): OptionalPeerAddr,
+    headers: HeaderMap,
+    Json(body): Json<ApplyCartCouponRequestDto>,
+) -> Result<Json<CartResponseDto>, ApiError> {
+    let token = require_cart_token(&headers)?;
+    let client_ip = client_ip_from_request(peer_addr, &headers, &state.trusted_proxies)
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let throttle_key = state.config_service.account_keys().throttle;
+    let carriers = state.registry.shipping_carriers_vec();
+    let cart = apply_cart_coupon_with_services(
+        &state.db,
+        &throttle_key,
+        token,
+        &body.code,
+        client_ip,
+        customer.as_ref().map(|c| c.customer_id),
+        &carriers,
+        state.registry.cart_hooks(),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/cart/coupon"))?;
+
+    Ok(Json(cart.into()))
+}
+
+/// Remove the active coupon code from the storefront cart and return the freshly recalculated cart.
+#[utoipa::path(
+    delete,
+    path = "/api/store/v1/cart/coupon",
+    operation_id = "removeCartCoupon",
+    tag = "storefront",
+    responses(
+        (status = 200, description = "Updated recalculated cart without coupon", body = CartResponseDto),
+        (status = 404, description = "Cart not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn delete_cart_coupon(
+    State(state): State<AppState>,
+    crate::customer::OptionalCustomer(customer): crate::customer::OptionalCustomer,
+    headers: HeaderMap,
+) -> Result<Json<CartResponseDto>, ApiError> {
+    let token = require_cart_token(&headers)?;
+    let carriers = state.registry.shipping_carriers_vec();
+    let cart = remove_cart_coupon_with_services(
+        &state.db,
+        token,
+        customer.as_ref().map(|c| c.customer_id),
+        &carriers,
+        state.registry.cart_hooks(),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/cart/coupon"))?;
 
     Ok(Json(cart.into()))
 }
@@ -977,7 +1065,7 @@ pub async fn delete_cart_item(
     request_body = PlaceOrderRequestDto,
     responses(
         (status = 201, description = "Order placed (pending payment)", body = PlaceOrderResponseDto),
-        (status = 409, description = "Checkout closed (checkout_closed, no order created), price changed, out of stock, product unavailable, or cart already converted", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Checkout closed (checkout_closed, no order created), coupon_usage_exhausted, price changed, out of stock, product unavailable, or cart already converted", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "Order created but payment initiation failed (retryable; includes order_id, order_number, tracking_token)", body = ProblemDetails, content_type = "application/problem+json"),
     )
@@ -1105,6 +1193,7 @@ pub async fn post_place_order(
         tracking_key: customer
             .is_none()
             .then(|| state.config_service.account_token_key()),
+        coupon_subject_key: Some(state.config_service.coupon_subject_key()),
     };
     let pickup_options = PlaceOrderPickupOptions {
         recipient: body.pickup_recipient.map(|r| PickupRecipientInput {

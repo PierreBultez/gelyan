@@ -11,6 +11,7 @@ use crate::admin_catalog;
 use crate::admin_invoicing;
 use crate::admin_kulamail;
 use crate::admin_mail;
+use crate::admin_promotions;
 use crate::catalog_dto::{
     AdminAttributeDefinitionDto, AdminAttributeListResponseDto, AdminAttributeOptionDto,
     AdminAttributeSetDto, AdminAttributeSetItemDto, AdminAttributeSetItemInputDto,
@@ -88,6 +89,16 @@ use crate::mail_dto::{
     AdminMailContextDto, AdminMailHealthDto, AdminMailOutboxDetailDto, AdminMailOutboxItemDto,
     AdminMailOutboxListResponseDto, AdminMailOutboxSearchRequest, AdminMailRetryRequest,
 };
+use crate::promotions_dto::{
+    AdminAnnouncedQualificationDto, AdminAttributeOptionConditionDto, AdminCouponBatchDto,
+    AdminCouponBatchListResponseDto, AdminCustomerGroupDto, AdminCustomerGroupListResponseDto,
+    AdminFreeShippingMethodDto, AdminRuleConditionsDto, AdminSalesRuleCouponDto,
+    AdminSalesRuleCouponListResponseDto, AdminSalesRuleDetailDto, AdminSalesRuleListResponseDto,
+    AdminSalesRuleSummaryDto, AdminSimulationItemInputDto, AdminSimulationLineDto,
+    AdminSimulationResultDto, AppliedRuleDto, ApplyCartCouponRequestDto, CartCouponStatusDto,
+    CouponNotApplicableReasonDto, GenerateAdminCouponsRequestDto, SimulateAdminCartRulesRequestDto,
+    UpsertAdminSalesRuleRequestDto,
+};
 use crate::storefront;
 
 struct AdminHttpContract;
@@ -143,6 +154,8 @@ impl utoipa::Modify for AdminHttpContract {
                     "/cancel-items",
                     "/mail/",
                     "/shipping/pickup-carriers/",
+                    "/marketing/",
+                    "/customer-groups",
                 ]
                 .iter()
                 .any(|segment| path.contains(segment));
@@ -219,6 +232,22 @@ impl utoipa::Modify for AdminHttpContract {
                         responses.entry("503".to_owned()).or_insert_with(|| {
                             problem("Media storage is unavailable").build().into()
                         });
+                    }
+                    if path.ends_with("export.csv")
+                        && let Some(RefOr::T(response)) = responses.get_mut("200")
+                    {
+                        if let Some(RefOr::T(content)) = response.content.get_mut("text/csv") {
+                            content.schema = Some(
+                                ObjectBuilder::new()
+                                    .schema_type(Type::String)
+                                    .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+                                    .into(),
+                            );
+                        }
+                        response.headers.insert(
+                            "Content-Disposition".to_owned(),
+                            header("Attachment filename", Type::String).into(),
+                        );
                     }
                     for response in responses.values_mut() {
                         if let RefOr::T(response) = response {
@@ -379,6 +408,8 @@ impl utoipa::Modify for AdminHttpContract {
         storefront::post_cart_item,
         storefront::patch_cart_item,
         storefront::delete_cart_item,
+        storefront::post_cart_coupon,
+        storefront::delete_cart_coupon,
         storefront::post_place_order,
         storefront::post_order_payment_attempt,
         crate::customer::post_registration,
@@ -519,6 +550,19 @@ impl utoipa::Modify for AdminHttpContract {
         admin_kulamail::post_test,
         admin_kulamail::post_activate,
         admin_kulamail::post_retire,
+        admin_promotions::list_admin_customer_groups,
+        admin_promotions::list_sales_rules_handler,
+        admin_promotions::post_sales_rule,
+        admin_promotions::get_sales_rule_handler,
+        admin_promotions::put_sales_rule,
+        admin_promotions::delete_sales_rule_handler,
+        admin_promotions::post_deactivate_sales_rule,
+        admin_promotions::list_sales_rule_coupons_handler,
+        admin_promotions::list_sales_rule_coupon_batches_handler,
+        admin_promotions::post_generate_sales_rule_coupons,
+        admin_promotions::get_sales_rule_coupon_batch_handler,
+        admin_promotions::export_sales_rule_coupon_batch_csv,
+        admin_promotions::post_simulate_sales_rules,
     ),
     components(
         schemas(
@@ -751,6 +795,29 @@ impl utoipa::Modify for AdminHttpContract {
             AdminPickupCarriersStatusResponseDto,
             AdminPickupCarrierTestResponseDto,
             crate::customer::CustomerPickupPointDto,
+            ApplyCartCouponRequestDto,
+            AppliedRuleDto,
+            CouponNotApplicableReasonDto,
+            CartCouponStatusDto,
+            AdminCustomerGroupDto,
+            AdminCustomerGroupListResponseDto,
+            AdminAttributeOptionConditionDto,
+            AdminRuleConditionsDto,
+            AdminFreeShippingMethodDto,
+            AdminAnnouncedQualificationDto,
+            AdminSalesRuleSummaryDto,
+            AdminSalesRuleListResponseDto,
+            AdminSalesRuleDetailDto,
+            UpsertAdminSalesRuleRequestDto,
+            AdminSalesRuleCouponDto,
+            AdminSalesRuleCouponListResponseDto,
+            GenerateAdminCouponsRequestDto,
+            AdminCouponBatchDto,
+            AdminCouponBatchListResponseDto,
+            AdminSimulationItemInputDto,
+            SimulateAdminCartRulesRequestDto,
+            AdminSimulationLineDto,
+            AdminSimulationResultDto,
         )
     ),
     tags(

@@ -40,12 +40,15 @@ import type {
   AdminCategoryTreeResponseDto,
   AdminConfigSchemaResponseDto,
   AdminConfigValuesResponseDto,
+  AdminCouponBatchDto,
+  AdminCouponBatchListResponseDto,
   AdminCreditMemoDetailDto,
   AdminCreditMemoListResponseDto,
   AdminCreditMemoRefundDto,
   AdminCustomerActionDto,
   AdminCustomerActionResultDto,
   AdminCustomerDetailDto,
+  AdminCustomerGroupListResponseDto,
   AdminCustomerPageDto,
   AdminDashboardDto,
   AdminInvoiceDetailDto,
@@ -76,13 +79,18 @@ import type {
   AdminProductPromotionDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminSalesRuleCouponListResponseDto,
+  AdminSalesRuleDetailDto,
+  AdminSalesRuleListResponseDto,
   AdminScopesResponseDto,
   AdminShipmentDetailDto,
   AdminShipmentTrackDto,
+  AdminSimulationResultDto,
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
   AdminVariantAxesResponseDto,
+  ApplyCartCouponRequestDto,
   ArchiveDocumentRequestDto,
   ArchiveExceptionRequestDto,
   ArchiveLookupDto,
@@ -116,6 +124,7 @@ import type {
   EmailChangeDto,
   ExportAdminOrdersCsvParams,
   FileAssistedPrivacyRequestParams,
+  GenerateAdminCouponsRequestDto,
   GenerateVariantsRequestDto,
   GenerateVariantsResponseDto,
   GetAdminCategoryTreeParams,
@@ -148,6 +157,8 @@ import type {
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
+  ListAdminSalesRuleCouponsParams,
+  ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   ListAdminWithdrawalsParams,
@@ -214,6 +225,7 @@ import type {
   ShipmentTrackInputDto,
   SignedInDto,
   SignedOutDto,
+  SimulateAdminCartRulesRequestDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
@@ -236,6 +248,7 @@ import type {
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
   UploadSwatchImageFormDto,
+  UpsertAdminSalesRuleRequestDto,
   VerifyCustomerEmailParams,
   WithdrawalCompleteRequest,
   WithdrawalDecisionRequest,
@@ -1453,6 +1466,40 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
+ * @summary List available customer groups (including `guest`) for rule targeting & pricing screens.
+ */
+ listAdminCustomerGroups<TData = AdminCustomerGroupListResponseDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminCustomerGroups<TData = AdminCustomerGroupListResponseDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminCustomerGroups<TData = AdminCustomerGroupListResponseDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminCustomerGroups<TData = AdminCustomerGroupListResponseDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/customer-groups`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/customer-groups`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/customer-groups`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary List customers.
  */
  listAdminCustomers<TData = AdminCustomerPageDto>(params?: ListAdminCustomersParams, options?: HttpClientBodyOptions): Observable<TData>;
@@ -2395,6 +2442,453 @@ in the body so that a customer address never appears in a URL.
     return this.http.post<TData>(
       `/api/admin/v1/mail/outbox/${id}/retry`,
       adminMailRetryRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary List cart price rules with server-computed status, filters, and sort.
+ */
+ listAdminSalesRules<TData = AdminSalesRuleListResponseDto>(params?: ListAdminSalesRulesParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminSalesRules<TData = AdminSalesRuleListResponseDto>(params?: ListAdminSalesRulesParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminSalesRules<TData = AdminSalesRuleListResponseDto>(params?: ListAdminSalesRulesParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminSalesRules<TData = AdminSalesRuleListResponseDto>(
+    params?: ListAdminSalesRulesParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Create a cart price rule.
+ */
+ createAdminSalesRule<TData = AdminSalesRuleDetailDto>(upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminSalesRule<TData = AdminSalesRuleDetailDto>(upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminSalesRule<TData = AdminSalesRuleDetailDto>(upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminSalesRule<TData = AdminSalesRuleDetailDto>(
+    upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules`,
+      upsertAdminSalesRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules`,
+      upsertAdminSalesRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules`,
+      upsertAdminSalesRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Simulate cart price rules on a sample basket using the real server calculation engine (strictly read-only).
+ */
+ simulateAdminSalesRules<TData = AdminSimulationResultDto>(simulateAdminCartRulesRequestDto: SimulateAdminCartRulesRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ simulateAdminSalesRules<TData = AdminSimulationResultDto>(simulateAdminCartRulesRequestDto: SimulateAdminCartRulesRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ simulateAdminSalesRules<TData = AdminSimulationResultDto>(simulateAdminCartRulesRequestDto: SimulateAdminCartRulesRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  simulateAdminSalesRules<TData = AdminSimulationResultDto>(
+    simulateAdminCartRulesRequestDto: SimulateAdminCartRulesRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/simulate`,
+      simulateAdminCartRulesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/simulate`,
+      simulateAdminCartRulesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/simulate`,
+      simulateAdminCartRulesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Fetch a single cart price rule with full conditions, local validity strings, and Omnibus qualification.
+ */
+ getAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminSalesRule<TData = AdminSalesRuleDetailDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Update an existing cart price rule.
+ */
+ updateAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string,
+    upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string,
+    upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string,
+    upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateAdminSalesRule<TData = AdminSalesRuleDetailDto>(
+    id: string,
+    upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,
+      upsertAdminSalesRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,
+      upsertAdminSalesRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,
+      upsertAdminSalesRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Delete a cart price rule that has never been used by any order.
+ */
+ deleteAdminSalesRule<TData = void>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ deleteAdminSalesRule<TData = void>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ deleteAdminSalesRule<TData = void>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  deleteAdminSalesRule<TData = void>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary List paginated coupon codes belonging to a sales rule.
+ */
+ listAdminSalesRuleCoupons<TData = AdminSalesRuleCouponListResponseDto>(id: string,
+    params?: ListAdminSalesRuleCouponsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminSalesRuleCoupons<TData = AdminSalesRuleCouponListResponseDto>(id: string,
+    params?: ListAdminSalesRuleCouponsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminSalesRuleCoupons<TData = AdminSalesRuleCouponListResponseDto>(id: string,
+    params?: ListAdminSalesRuleCouponsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminSalesRuleCoupons<TData = AdminSalesRuleCouponListResponseDto>(
+    id: string,
+    params?: ListAdminSalesRuleCouponsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary List coupon generation batches for a `generated`-mode sales rule.
+ */
+ listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminSalesRuleCouponBatches<TData = AdminCouponBatchListResponseDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Fetch status and progress of a single coupon generation batch.
+ */
+ getAdminSalesRuleCouponBatch<TData = AdminCouponBatchDto>(id: string,
+    batchId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminSalesRuleCouponBatch<TData = AdminCouponBatchDto>(id: string,
+    batchId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminSalesRuleCouponBatch<TData = AdminCouponBatchDto>(id: string,
+    batchId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminSalesRuleCouponBatch<TData = AdminCouponBatchDto>(
+    id: string,
+    batchId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches/${batchId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches/${batchId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches/${batchId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Export generated coupon codes for a batch as a formula-safe UTF-8 CSV attachment.
+ */
+ exportAdminSalesRuleCouponBatchCsv(id: string,
+    batchId: string, options?: HttpClientBodyOptions): Observable<Blob>;
+ exportAdminSalesRuleCouponBatchCsv(id: string,
+    batchId: string, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ exportAdminSalesRuleCouponBatchCsv(id: string,
+    batchId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  exportAdminSalesRuleCouponBatchCsv(
+    id: string,
+    batchId: string, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches/${batchId}/export.csv`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches/${batchId}/export.csv`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.get(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches/${batchId}/export.csv`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
+  }
+
+/**
+ * @summary Enqueue an asynchronous coupon batch generation job (`async_jobs`, up to 100,000 codes).
+ */
+ generateAdminSalesRuleCoupons<TData = AdminCouponBatchDto>(id: string,
+    generateAdminCouponsRequestDto: GenerateAdminCouponsRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ generateAdminSalesRuleCoupons<TData = AdminCouponBatchDto>(id: string,
+    generateAdminCouponsRequestDto: GenerateAdminCouponsRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ generateAdminSalesRuleCoupons<TData = AdminCouponBatchDto>(id: string,
+    generateAdminCouponsRequestDto: GenerateAdminCouponsRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  generateAdminSalesRuleCoupons<TData = AdminCouponBatchDto>(
+    id: string,
+    generateAdminCouponsRequestDto: GenerateAdminCouponsRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/generate`,
+      generateAdminCouponsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/generate`,
+      generateAdminCouponsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/generate`,
+      generateAdminCouponsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Deactivate a cart price rule (`is_active = false`). Safe for rules already referenced by orders.
+ */
+ deactivateAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ deactivateAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ deactivateAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  deactivateAdminSalesRule<TData = AdminSalesRuleDetailDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/deactivate`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/deactivate`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/deactivate`,
+      undefined,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -6060,6 +6554,77 @@ one PostgreSQL transaction (`WITHOUT OVERLAPS` enforced).
   }
 
 /**
+ * @summary Apply or replace a coupon code on the active storefront cart (`cart-price-rules-and-coupons.md §5 & §10`).
+ */
+ applyCartCoupon<TData = CartResponseDto>(applyCartCouponRequestDto: ApplyCartCouponRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ applyCartCoupon<TData = CartResponseDto>(applyCartCouponRequestDto: ApplyCartCouponRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ applyCartCoupon<TData = CartResponseDto>(applyCartCouponRequestDto: ApplyCartCouponRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  applyCartCoupon<TData = CartResponseDto>(
+    applyCartCouponRequestDto: ApplyCartCouponRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/cart/coupon`,
+      applyCartCouponRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/cart/coupon`,
+      applyCartCouponRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/cart/coupon`,
+      applyCartCouponRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Remove the active coupon code from the storefront cart and return the freshly recalculated cart.
+ */
+ removeCartCoupon<TData = CartResponseDto>( options?: HttpClientBodyOptions): Observable<TData>;
+ removeCartCoupon<TData = CartResponseDto>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ removeCartCoupon<TData = CartResponseDto>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  removeCartCoupon<TData = CartResponseDto>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/store/v1/cart/coupon`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/store/v1/cart/coupon`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/store/v1/cart/coupon`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Update the guest cart shipping destination (`country_code`, optional `postcode`) and
 return immediately recalculated VAT / DOM / export totals.
  */
@@ -7645,6 +8210,7 @@ export type UpdateAdminConfigValuesClientResult = NonNullable<AdminConfigValuesR
 export type ListAdminCreditMemosClientResult = NonNullable<AdminCreditMemoListResponseDto>
 export type GetAdminCreditMemoClientResult = NonNullable<AdminCreditMemoDetailDto>
 export type DownloadAdminCreditMemoPdfClientResult = NonNullable<Blob>
+export type ListAdminCustomerGroupsClientResult = NonNullable<AdminCustomerGroupListResponseDto>
 export type ListAdminCustomersClientResult = NonNullable<AdminCustomerPageDto>
 export type GetAdminCustomerClientResult = NonNullable<AdminCustomerDetailDto>
 export type PostAdminCustomerActionClientResult = NonNullable<AdminCustomerActionResultDto>
@@ -7671,6 +8237,18 @@ export type GetAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDeta
 export type CheckAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
 export type CloseAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
 export type RetryAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
+export type ListAdminSalesRulesClientResult = NonNullable<AdminSalesRuleListResponseDto>
+export type CreateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
+export type SimulateAdminSalesRulesClientResult = NonNullable<AdminSimulationResultDto>
+export type GetAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
+export type UpdateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
+export type DeleteAdminSalesRuleClientResult = NonNullable<void>
+export type ListAdminSalesRuleCouponsClientResult = NonNullable<AdminSalesRuleCouponListResponseDto>
+export type ListAdminSalesRuleCouponBatchesClientResult = NonNullable<AdminCouponBatchListResponseDto>
+export type GetAdminSalesRuleCouponBatchClientResult = NonNullable<AdminCouponBatchDto>
+export type ExportAdminSalesRuleCouponBatchCsvClientResult = NonNullable<Blob>
+export type GenerateAdminSalesRuleCouponsClientResult = NonNullable<AdminCouponBatchDto>
+export type DeactivateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvClientResult = NonNullable<Blob>
 export type GetAdminOrderViewCountsClientResult = NonNullable<AdminOrderViewCountsDto>
@@ -7768,6 +8346,8 @@ export type MatchAdminWithdrawalClientResult = NonNullable<void>
 export type RecordAdminWithdrawalHandoffClientResult = NonNullable<void>
 export type GetStorefrontBootstrapClientResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartClientResult = NonNullable<CartResponseDto>
+export type ApplyCartCouponClientResult = NonNullable<CartResponseDto>
+export type RemoveCartCouponClientResult = NonNullable<CartResponseDto>
 export type UpdateCartDestinationClientResult = NonNullable<CartResponseDto>
 export type AddCartItemClientResult = NonNullable<CartResponseDto>
 export type RemoveCartItemClientResult = NonNullable<CartResponseDto>

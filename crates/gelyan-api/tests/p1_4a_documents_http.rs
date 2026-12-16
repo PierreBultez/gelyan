@@ -258,6 +258,7 @@ async fn customer_and_tracking_downloads_serve_the_sealed_bytes(owner: PgPool) {
         &CheckoutAccount {
             customer_id: Some(customer),
             tracking_key: None,
+            coupon_subject_key: None,
         },
     )
     .await;
@@ -267,6 +268,7 @@ async fn customer_and_tracking_downloads_serve_the_sealed_bytes(owner: PgPool) {
         &CheckoutAccount {
             customer_id: None,
             tracking_key: Some(accounts.keys().tokens.clone()),
+            coupon_subject_key: None,
         },
     )
     .await;

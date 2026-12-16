@@ -709,6 +709,9 @@ pub struct CustomerOrderDetailDto {
     pub pickup_point: Option<CustomerPickupPointDto>,
     pub billing_address_lines: Vec<String>,
     pub items: Vec<CustomerOrderLineDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coupon_code: Option<String>,
+    pub applied_rules: Vec<crate::promotions_dto::AppliedRuleDto>,
     pub subtotal_incl_tax_display: String,
     pub shipping_incl_tax_display: String,
     pub discount_amount_display: String,
@@ -756,6 +759,8 @@ fn detail_dto(d: CustomerOrderDetail) -> CustomerOrderDetailDto {
                 row_total_incl_tax_display: l.row_total_incl_tax_display,
             })
             .collect(),
+        coupon_code: d.coupon_code,
+        applied_rules: d.applied_rules.into_iter().map(Into::into).collect(),
         subtotal_incl_tax_display: d.subtotal_incl_tax_display,
         shipping_incl_tax_display: d.shipping_incl_tax_display,
         discount_amount_display: d.discount_amount_display,

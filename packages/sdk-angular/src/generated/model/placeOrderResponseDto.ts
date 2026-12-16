@@ -5,6 +5,7 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AppliedRuleDto } from './appliedRuleDto';
 import type { BankTransferInstructionsDto } from './bankTransferInstructionsDto';
 import type { FulfillmentStatus } from './fulfillmentStatus';
 import type { Money } from './money';
@@ -13,7 +14,10 @@ import type { PaymentStatus } from './paymentStatus';
 import type { PickupPointSnapshotDto } from './pickupPointSnapshotDto';
 
 export interface PlaceOrderResponseDto {
+  applied_rules: AppliedRuleDto[];
   bank_transfer_instructions?: BankTransferInstructionsDto | null;
+  /** @nullable */
+  coupon_code?: string | null;
   /** @nullable */
   expires_at?: string | null;
   fulfillment_status: FulfillmentStatus;

@@ -6,7 +6,7 @@ import type { Route } from '@angular/router';
  *
  * Entries omitting `group` default to `'extensions'` (`DEFAULT_ADMIN_NAV_GROUP`).
  */
-export type AdminNavGroup = 'sales' | 'catalog' | 'customers' | 'settings' | 'extensions';
+export type AdminNavGroup = 'sales' | 'catalog' | 'marketing' | 'customers' | 'settings' | 'extensions';
 
 /** Default navigation group applied when an [`AdminNavRouteExtension`] omits `group`. */
 export const DEFAULT_ADMIN_NAV_GROUP: AdminNavGroup = 'extensions';
@@ -22,7 +22,7 @@ export interface AdminNavRouteExtension {
   /** Relative router link path (e.g. `'/loyalty'` or `'loyalty'`). */
   readonly path: string;
   /**
-   * Optional sidebar navigation group (`'sales' | 'catalog' | 'customers' | 'settings' | 'extensions'`).
+   * Optional sidebar navigation group (`'sales' | 'catalog' | 'marketing' | 'customers' | 'settings' | 'extensions'`).
    * Defaults to `'extensions'` when omitted so existing extensions remain 100% compatible.
    */
   readonly group?: AdminNavGroup;

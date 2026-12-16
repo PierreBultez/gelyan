@@ -9,6 +9,7 @@ pub mod admin_customers;
 pub mod admin_invoicing;
 pub mod admin_kulamail;
 pub mod admin_mail;
+pub mod admin_promotions;
 pub mod catalog_dto;
 pub mod customer;
 pub mod dto;
@@ -19,6 +20,7 @@ pub mod mail_dto;
 pub mod media_static;
 pub mod openapi;
 mod privacy;
+pub mod promotions_dto;
 pub mod security;
 pub mod static_admin;
 pub mod storefront;
@@ -405,6 +407,10 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/cart/items/{item_id}",
             patch(storefront::patch_cart_item).delete(storefront::delete_cart_item),
+        )
+        .route(
+            "/cart/coupon",
+            post(storefront::post_cart_coupon).delete(storefront::delete_cart_coupon),
         )
         .route("/checkout/place-order", post(storefront::post_place_order))
         .route(
@@ -847,6 +853,49 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/payment-refunds/{id}/retry",
             post(admin_invoicing::post_retry_payment_refund),
+        )
+        // Sprint P1.4e — Marketing › Cart price rules & coupon codes
+        .route(
+            "/customer-groups",
+            get(admin_promotions::list_admin_customer_groups),
+        )
+        .route(
+            "/marketing/sales-rules",
+            get(admin_promotions::list_sales_rules_handler).post(admin_promotions::post_sales_rule),
+        )
+        .route(
+            "/marketing/sales-rules/simulate",
+            post(admin_promotions::post_simulate_sales_rules),
+        )
+        .route(
+            "/marketing/sales-rules/{id}",
+            get(admin_promotions::get_sales_rule_handler)
+                .put(admin_promotions::put_sales_rule)
+                .delete(admin_promotions::delete_sales_rule_handler),
+        )
+        .route(
+            "/marketing/sales-rules/{id}/deactivate",
+            post(admin_promotions::post_deactivate_sales_rule),
+        )
+        .route(
+            "/marketing/sales-rules/{id}/coupons",
+            get(admin_promotions::list_sales_rule_coupons_handler),
+        )
+        .route(
+            "/marketing/sales-rules/{id}/coupons/batches",
+            get(admin_promotions::list_sales_rule_coupon_batches_handler),
+        )
+        .route(
+            "/marketing/sales-rules/{id}/coupons/generate",
+            post(admin_promotions::post_generate_sales_rule_coupons),
+        )
+        .route(
+            "/marketing/sales-rules/{id}/coupons/batches/{batch_id}",
+            get(admin_promotions::get_sales_rule_coupon_batch_handler),
+        )
+        .route(
+            "/marketing/sales-rules/{id}/coupons/batches/{batch_id}/export.csv",
+            get(admin_promotions::export_sales_rule_coupon_batch_csv),
         )
         // Sprint 4 — EN 16931 Tax Rules, EU OSS Tracker & Art. 293 B
         .route(
