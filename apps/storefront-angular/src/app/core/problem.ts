@@ -79,6 +79,10 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   cart_already_converted: 'Ce panier a déjà donné lieu à une commande.',
   cart_expired: 'Votre panier a expiré. Ajoutez de nouveau vos articles.',
   empty_cart: 'Votre panier est vide.',
+  coupon_invalid: 'Ce code promo n’est pas valide.',
+  coupon_expired: 'Ce code promo a expiré.',
+  coupon_usage_exhausted: 'Ce code promo a atteint sa limite d’utilisation.',
+  too_many_attempts: 'Trop de tentatives. Patientez avant de saisir un nouveau code promo.',
   validation_failed: 'Certaines informations sont invalides. Vérifiez les champs signalés.',
   forbidden: 'Ce lien de paiement n’est pas valide pour cette commande.',
   not_found: 'Commande introuvable.',
@@ -122,6 +126,16 @@ export function problemMessage(err: unknown, fallback: string): string {
         : `Trop de recherches effectuées. Patientez ${minutes} minutes avant de réessayer.`;
     }
     return PROBLEM_MESSAGES['too_many_requests']!;
+  }
+  if (problem?.code === 'too_many_attempts') {
+    const rawRetry = problem.extensions['retry_after_seconds'];
+    if (typeof rawRetry === 'number' && Number.isFinite(rawRetry) && rawRetry > 0) {
+      const minutes = Math.ceil(rawRetry / 60);
+      return minutes <= 1
+        ? 'Trop de tentatives. Patientez une minute avant de saisir un nouveau code promo.'
+        : `Trop de tentatives. Patientez ${minutes} minutes avant de saisir un nouveau code promo.`;
+    }
+    return PROBLEM_MESSAGES['too_many_attempts']!;
   }
   if (problem && PROBLEM_MESSAGES[problem.code]) {
     return PROBLEM_MESSAGES[problem.code]!;

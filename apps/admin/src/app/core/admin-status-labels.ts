@@ -932,3 +932,94 @@ export const CUSTOMER_ACTION_COPY: Readonly<Record<AdminCustomerAction, {
     destructive: false,
   },
 };
+
+// ============================================================================
+// P1.4e — Marketing : règles panier & codes promo
+// ============================================================================
+
+export type AdminSalesRuleStatus = 'active' | 'scheduled' | 'expired' | 'inactive';
+export type AdminCouponMode = 'automatic' | 'single_code' | 'generated';
+export type AdminRuleActionType = 'percent' | 'fixed_per_item' | 'fixed_cart' | 'free_shipping';
+export type AdminRuleAnnouncement = 'public' | 'personal';
+export type AdminCouponBatchStatus = 'queued' | 'running' | 'completed' | 'failed';
+export type AdminCouponFormat = 'alphanumeric' | 'letters' | 'digits';
+
+export const SALES_RULE_STATUS_LABELS: Readonly<Record<AdminSalesRuleStatus, AdminStatusLabel>> = {
+  active: { label: 'Active', family: 'done' },
+  scheduled: { label: 'Programmée', family: 'info' },
+  expired: { label: 'Expirée', family: 'neutral' },
+  inactive: { label: 'Inactive', family: 'neutral' },
+};
+
+export function salesRuleStatusLabel(code: string): AdminStatusLabel {
+  return lookup(SALES_RULE_STATUS_LABELS, code);
+}
+
+export const COUPON_MODE_LABELS: Readonly<Record<AdminCouponMode, string>> = {
+  automatic: 'Automatique',
+  single_code: 'Code unique',
+  generated: 'Codes générés',
+};
+
+export function couponModeLabel(code: string): string {
+  return Object.prototype.hasOwnProperty.call(COUPON_MODE_LABELS, code)
+    ? COUPON_MODE_LABELS[code as AdminCouponMode]
+    : 'Mode inconnu';
+}
+
+export const RULE_ACTION_LABELS: Readonly<Record<AdminRuleActionType, string>> = {
+  percent: 'Pourcentage',
+  fixed_per_item: 'Montant fixe par article',
+  fixed_cart: 'Montant fixe sur le panier',
+  free_shipping: 'Livraison offerte',
+};
+
+export function ruleActionLabel(code: string): string {
+  return Object.prototype.hasOwnProperty.call(RULE_ACTION_LABELS, code)
+    ? RULE_ACTION_LABELS[code as AdminRuleActionType]
+    : 'Action inconnue';
+}
+
+export const RULE_ANNOUNCEMENT_LABELS: Readonly<Record<AdminRuleAnnouncement, string>> = {
+  public: 'Publique (offre générale)',
+  personal: 'Personnelle (geste individuel)',
+};
+
+export function ruleAnnouncementLabel(code: string): string {
+  return Object.prototype.hasOwnProperty.call(RULE_ANNOUNCEMENT_LABELS, code)
+    ? RULE_ANNOUNCEMENT_LABELS[code as AdminRuleAnnouncement]
+    : 'Portée inconnue';
+}
+
+export const COUPON_BATCH_STATUS_LABELS: Readonly<Record<AdminCouponBatchStatus, AdminStatusLabel>> = {
+  queued: { label: 'En file d’attente', family: 'todo' },
+  running: { label: 'Génération en cours', family: 'info' },
+  completed: { label: 'Terminé', family: 'done' },
+  failed: { label: 'Échec', family: 'danger' },
+};
+
+export function couponBatchStatusLabel(code: string): AdminStatusLabel {
+  return lookup(COUPON_BATCH_STATUS_LABELS, code);
+}
+
+export const COUPON_FORMAT_LABELS: Readonly<Record<AdminCouponFormat, string>> = {
+  alphanumeric: 'Lettres et chiffres',
+  letters: 'Lettres uniquement',
+  digits: 'Chiffres uniquement',
+};
+
+export function couponFormatLabel(code: string): string {
+  return Object.prototype.hasOwnProperty.call(COUPON_FORMAT_LABELS, code)
+    ? COUPON_FORMAT_LABELS[code as AdminCouponFormat]
+    : 'Alphanumérique';
+}
+
+export const CUSTOMER_GROUP_LABELS: Readonly<Record<string, string>> = {
+  guest: 'Invités (non connectés)',
+  general: 'Clients particuliers',
+  b2b: 'Clients professionnels',
+};
+
+export function customerGroupLabel(code: string, fallbackName: string): string {
+  return CUSTOMER_GROUP_LABELS[code] ?? fallbackName;
+}

@@ -19,6 +19,17 @@ import type { OrderSnapshot } from '../core/cart-state.service';
           <span>{{ line.totalDisplay }}</span>
         </li>
       }
+      @for (rule of order().appliedRules ?? []; track $index) {
+        <li class="kp-sum kp-sm text-sale" data-testid="summary-discount-line">
+          <span>
+            {{ rule.label }}
+            @if (rule.couponCode) {
+              <span class="kp-xs kp-muted"> ({{ rule.couponCode }})</span>
+            }
+          </span>
+          <span>−{{ rule.totalDisplay }}</span>
+        </li>
+      }
       @if (order().shippingDisplay) {
         <li class="kp-sum kp-sm">
           <span>{{ order().shippingLabel ?? 'Livraison' }}</span><span>{{ order().shippingDisplay }}</span>

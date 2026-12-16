@@ -43,6 +43,12 @@ export class AdminAuthService {
     return role === 'super_admin' || role === 'admin';
   });
 
+  /** Roles authorized for Marketing › Cart price rules (`MARKETING_RULES_ROLES`). */
+  readonly canManageMarketingRules = computed(() => {
+    const role = this._admin()?.role_code;
+    return role === 'super_admin' || role === 'admin';
+  });
+
   /**
    * Verify whether the browser already holds a valid `HttpOnly` Admin session cookie.
    * Deduplicates concurrent route-guard invocations.

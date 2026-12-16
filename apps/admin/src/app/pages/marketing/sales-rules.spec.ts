@@ -1,0 +1,291 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+
+import { AdminAuthService } from '../../core/admin-auth.service';
+import { AdminScopeService } from '../../core/admin-scope.service';
+import {
+  COUPON_BATCH_STATUS_LABELS,
+  COUPON_FORMAT_LABELS,
+  COUPON_MODE_LABELS,
+  RULE_ACTION_LABELS,
+  RULE_ANNOUNCEMENT_LABELS,
+  SALES_RULE_STATUS_LABELS,
+  couponBatchStatusLabel,
+  couponFormatLabel,
+  couponModeLabel,
+  ruleActionLabel,
+  ruleAnnouncementLabel,
+  salesRuleStatusLabel,
+} from '../../core/admin-status-labels';
+import {
+  SalesRuleEditPageComponent,
+  evaluateAnnouncedNotice,
+} from './sales-rule-edit-page.component';
+import { SalesRulesListPageComponent } from './sales-rules-list-page.component';
+
+const CHANNEL_ID = '01950000-0000-7000-8000-000000000001';
+const GROUP_GUEST_ID = '01950000-0000-7000-8000-000000000010';
+const PROD_ID = '01950000-0000-7000-8000-000000000020';
+
+function mockAdminAuth(role = 'admin') {
+  return {
+    admin: () => ({ id: 'admin-1', email: 'admin@gelyan.test', first_name: 'Admin', last_name: 'Gelyan', role_code: role }),
+    isAuthenticated: () => true,
+    canManageMarketingRules: () => ['super_admin', 'admin'].includes(role),
+    canManageMailQueue: () => ['super_admin', 'admin'].includes(role),
+  };
+}
+
+function mockScope() {
+  return {
+    channels: () => [
+      { id: CHANNEL_ID, code: 'fr_channel', name: 'Canal France', base_currency: 'EUR', stores: [] },
+    ],
+    workingStore: () => ({ id: 'store-1', channel_id: CHANNEL_ID, code: 'fr', name: 'Boutique France', locale: 'fr-FR', is_active: true }),
+    allStores: () => [],
+  };
+}
+
+describe('Marketing — sales rule labels and Omnibus qualification (P1.4e)', () => {
+  it('maps every rule status, coupon mode, action, announcement, batch status, and format to French labels', () => {
+    for (const k of Object.keys(SALES_RULE_STATUS_LABELS)) {
+      expect(salesRuleStatusLabel(k).label).not.toBe('Statut inconnu');
+    }
+    for (const k of Object.keys(COUPON_MODE_LABELS)) {
+      expect(couponModeLabel(k)).not.toBe('Mode inconnu');
+    }
+    for (const k of Object.keys(RULE_ACTION_LABELS)) {
+      expect(ruleActionLabel(k)).not.toBe('Action inconnue');
+    }
+    for (const k of Object.keys(RULE_ANNOUNCEMENT_LABELS)) {
+      expect(ruleAnnouncementLabel(k)).not.toBe('Portée inconnue');
+    }
+    for (const k of Object.keys(COUPON_BATCH_STATUS_LABELS)) {
+      expect(couponBatchStatusLabel(k).label).not.toBe('Statut inconnu');
+    }
+    for (const k of Object.keys(COUPON_FORMAT_LABELS)) {
+      expect(couponFormatLabel(k)).toBeTruthy();
+    }
+  });
+
+  it('classifies announced reductions accurately per §4', () => {
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'public',
+        actionType: 'percent',
+        minSubtotal: '',
+        minQty: '',
+      }).isAnnounced,
+    ).toBe(true);
+
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'public',
+        actionType: 'fixed_per_item',
+        minSubtotal: '',
+        minQty: '',
+      }).isAnnounced,
+    ).toBe(true);
+
+    // Conditional (min_qty or min_subtotal) is NOT announced under §4.
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'public',
+        actionType: 'percent',
+        minSubtotal: '',
+        minQty: '3',
+      }).isAnnounced,
+    ).toBe(false);
+
+    // Personal code is NOT announced.
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'personal',
+        actionType: 'percent',
+        minSubtotal: '',
+        minQty: '',
+      }).isAnnounced,
+    ).toBe(false);
+
+    // fixed_cart / free_shipping are NOT announced per-item reductions.
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'public',
+        actionType: 'fixed_cart',
+        minSubtotal: '',
+        minQty: '',
+      }).isAnnounced,
+    ).toBe(false);
+  });
+});
+
+describe('SalesRulesListPageComponent (P1.4e)', () => {
+  afterEach(() => {
+    TestBed.inject(HttpTestingController).verify();
+  });
+
+  it('shows server status badges and hides delete on rules already used by orders', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SalesRulesListPageComponent);
+    fixture.detectChanges();
+
+    const req = http.expectOne((r) => r.url === '/api/admin/v1/marketing/sales-rules');
+    req.flush({
+      items: [
+        {
+          id: 'rule-used',
+          channel_id: CHANNEL_ID,
+          channel_code: 'fr_channel',
+          channel_name: 'Canal France',
+          currency_code: 'EUR',
+          name: 'Offre bienvenue',
+          label: 'Bienvenue -10 %',
+          is_active: true,
+          status: 'active',
+          valid_from: '2026-01-01T00:00:00Z',
+          coupon_mode: 'single_code',
+          announcement: 'public',
+          is_announced_reduction: true,
+          priority: 10,
+          stop_further_rules: false,
+          action_type: 'percent',
+          action_value: '10',
+          action_value_display: '10 %',
+          single_coupon_code: 'BIENVENUE10',
+          uses_count: 4,
+          has_orders: true,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'rule-unused',
+          channel_id: CHANNEL_ID,
+          channel_code: 'fr_channel',
+          channel_name: 'Canal France',
+          currency_code: 'EUR',
+          name: 'Brouillon été',
+          label: 'Été -5 €',
+          is_active: false,
+          status: 'inactive',
+          valid_from: '2026-06-01T00:00:00Z',
+          coupon_mode: 'automatic',
+          announcement: 'public',
+          is_announced_reduction: false,
+          priority: 20,
+          stop_further_rules: false,
+          action_type: 'fixed_cart',
+          action_value: '5',
+          action_value_display: '5,00\u202F€',
+          uses_count: 0,
+          has_orders: false,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      per_page: 20,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Active');
+    expect(el.textContent).toContain('Inactive');
+    expect(el.textContent).toContain('Réduction annoncée');
+    expect(el.textContent).toContain('5,00\u202F€');
+    expect(el.textContent).not.toContain('5 EUR');
+    // Only the unused rule offers deletion (rule-used has has_orders=true).
+    const deleteBtns = el.querySelectorAll('[data-testid="delete-rule-btn"]');
+    expect(deleteBtns.length).toBe(1);
+    const deactivateBtns = el.querySelectorAll('[data-testid="deactivate-rule-btn"]');
+    expect(deactivateBtns.length).toBe(1);
+  });
+});
+
+describe('SalesRuleEditPageComponent (P1.4e)', () => {
+  afterEach(() => {
+    TestBed.inject(HttpTestingController).verify();
+  });
+
+  it('displays priority conflict inline on the priority field and shows guest-email weak-check notice', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SalesRuleEditPageComponent);
+    fixture.detectChanges();
+
+    http.expectOne('/api/admin/v1/customer-groups').flush({
+      items: [{ id: GROUP_GUEST_ID, code: 'guest', name: 'Guest' }],
+    });
+    http.expectOne((r) => r.url === '/api/admin/v1/categories/tree').flush({ roots: [] });
+    http.expectOne((r) => r.url === '/api/admin/v1/products').flush({
+      items: [
+        { id: 'draft-1', sku: 'DRAFT-1', name: 'Brouillon', status: 'draft', product_type: 'simple' },
+        { id: 'cfg-1', sku: 'CFG-1', name: 'Parent', status: 'active', product_type: 'configurable', price_display: '79,90\u202F€' },
+        { id: PROD_ID, sku: 'SKU-1', name: 'Pull', status: 'active', product_type: 'simple', price_display: '89,90\u202F€' },
+      ],
+      total: 3,
+      page: 1,
+      per_page: 100,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance as unknown as {
+      model: { update: (fn: (m: Record<string, unknown>) => Record<string, unknown>) => void };
+      save: () => Promise<void>;
+    };
+    comp.model.update((m) => ({
+      ...m,
+      name: 'Conflit priorité',
+      labelFr: 'Remise -10 %',
+      singleCouponCode: 'CONFLIT10',
+      usesPerGuestEmail: '1',
+    }));
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="guest-email-warning"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="announced-qualification-callout"]')?.textContent).toContain(
+      'Réduction annoncée',
+    );
+
+    const savePromise = comp.save();
+    fixture.detectChanges();
+    const postReq = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    postReq.flush(
+      {
+        type: 'urn:gelyan:error:sales_rule_priority_conflict',
+        title: 'Conflict',
+        status: 409,
+        detail: 'priority conflict',
+      },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await savePromise;
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="rule-priority-input"]')?.getAttribute('aria-invalid')).toBe('true');
+    expect(el.querySelector('[data-testid="rule-priority-conflict-error"]')?.textContent).toContain('priorité');
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain('priorité');
+  });
+});

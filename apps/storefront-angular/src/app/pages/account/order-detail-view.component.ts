@@ -53,6 +53,12 @@ import { formatDateFr } from '../../core/format';
         </ul>
         <dl class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
           <dt>Sous-total</dt><dd class="text-right">{{ o.subtotal_incl_tax_display }}</dd>
+          @for (rule of o.applied_rules ?? []; track rule.sales_rule_id) {
+            <dt class="text-sale" data-testid="order-discount-line">
+              {{ rule.label }}@if (rule.coupon_code) { ({{ rule.coupon_code }})}
+            </dt>
+            <dd class="text-sale text-right">−{{ rule.total_discount_amount_display }}</dd>
+          }
           <dt>Livraison</dt><dd class="text-right">{{ o.shipping_incl_tax_display }}</dd>
           <dt class="kp-strong">Total</dt><dd class="kp-strong text-right" data-testid="order-total">{{ o.grand_total_display }}</dd>
           <dt class="kp-sm">dont TVA</dt><dd class="kp-sm text-right">{{ o.tax_amount_display }}</dd>

@@ -66,6 +66,8 @@ describe('unsavedChangesGuard (README §2.5)', () => {
     const guarded = routes.filter((route: Route) => route.canDeactivate?.includes(unsavedChangesGuard));
     expect(guarded.map((route) => route.path).sort()).toEqual([
       'categories',
+      'marketing/sales-rules/:id',
+      'marketing/sales-rules/new',
       'products/:id',
       'products/:id/variants/wizard',
       'products/new',

@@ -1,0 +1,995 @@
+import { DOCUMENT } from '@angular/common';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  computed,
+  effect,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { FormField, FormRoot, form, required, validate } from '@angular/forms/signals';
+import { MatButtonModule } from '@angular/material/button';
+import { MatCheckboxModule } from '@angular/material/checkbox';
+import { MatFormFieldModule } from '@angular/material/form-field';
+import { MatInputModule } from '@angular/material/input';
+import { MatPaginatorModule, type PageEvent } from '@angular/material/paginator';
+import { MatSelectModule } from '@angular/material/select';
+import { MatTabsModule } from '@angular/material/tabs';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import {
+  type AdminAttributeOptionConditionDto,
+  type AdminCategoryTreeNodeDto,
+  type AdminCouponBatchDto,
+  type AdminFreeShippingMethodDto,
+  type AdminSalesRuleDetailDto,
+  type AdminSimulationResultDto,
+  type CartCouponStatusDto,
+  GelyanAPIService,
+  type UpsertAdminSalesRuleRequestDto,
+  getAdminCategoryTreeResource,
+  getAdminSalesRuleResource,
+  listAdminCustomerGroupsResource,
+  listAdminProductsResource,
+  listAdminSalesRuleCouponBatchesResource,
+  listAdminSalesRuleCouponsResource,
+} from '@gelyan/sdk-angular';
+import { firstValueFrom } from 'rxjs';
+
+import { AdminAuthService } from '../../core/admin-auth.service';
+import { formatAdminDateTime } from '../../core/admin-dates';
+import { normalizeAdminDecimal } from '../../core/admin-decimal';
+import { adminProblemCode, translateAdminApiError } from '../../core/admin-error';
+import { AdminScopeService } from '../../core/admin-scope.service';
+import {
+  COUPON_FORMAT_LABELS,
+  COUPON_MODE_LABELS,
+  RULE_ACTION_LABELS,
+  RULE_ANNOUNCEMENT_LABELS,
+  type AdminCouponFormat,
+  type AdminCouponMode,
+  type AdminRuleActionType,
+  type AdminRuleAnnouncement,
+  couponBatchStatusLabel,
+  couponFormatLabel,
+  customerGroupLabel,
+  salesRuleStatusLabel,
+} from '../../core/admin-status-labels';
+import { ConfirmActionService } from '../../core/confirm-action.service';
+import type { HasUnsavedChanges } from '../../core/unsaved-changes.guard';
+import { AdminAlertComponent } from '../../ui/admin-alert.component';
+import { AdminIconComponent } from '../../ui/admin-icon.component';
+import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component';
+
+interface FlatCategoryOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+interface SalesRuleFormModel {
+  channelId: string;
+  name: string;
+  labelFr: string;
+  isActive: boolean;
+  validFromLocal: string;
+  validToLocal: string;
+  customerGroupIds: string[];
+  couponMode: AdminCouponMode;
+  announcement: AdminRuleAnnouncement;
+  priority: string;
+  stopFurtherRules: boolean;
+  actionType: AdminRuleActionType;
+  actionValue: string;
+  maxDiscountedUnits: string;
+  appliesToShipping: boolean;
+  freeShippingMethodsText: string;
+  minSubtotal: string;
+  minQty: string;
+  destinationCountriesText: string;
+  includeCategoryIds: string[];
+  excludeCategoryIds: string[];
+  includeSkusText: string;
+  excludeSkusText: string;
+  includeAttrOptionsText: string;
+  excludeAttrOptionsText: string;
+  excludeOnSale: boolean;
+  usesPerCustomer: string;
+  usesPerGuestEmail: string;
+  singleCouponCode: string;
+  singleCouponUsageLimit: string;
+}
+
+interface BatchGenerateModel {
+  quantity: string;
+  codeLength: string;
+  format: AdminCouponFormat;
+  prefix: string;
+  suffix: string;
+  dashEvery: string;
+  usageLimit: string;
+}
+
+interface SimLineDraft {
+  productId: string;
+  qty: string;
+}
+
+function defaultStartLocal(): string {
+  const now = new Date();
+  const fmt = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Europe/Paris',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return fmt.format(now).replace(' ', 'T');
+}
+
+function defaultFormModel(channelId = ''): SalesRuleFormModel {
+  return {
+    channelId,
+    name: '',
+    labelFr: '',
+    isActive: true,
+    validFromLocal: defaultStartLocal(),
+    validToLocal: '',
+    customerGroupIds: [],
+    couponMode: 'single_code',
+    announcement: 'public',
+    priority: '10',
+    stopFurtherRules: false,
+    actionType: 'percent',
+    actionValue: '10',
+    maxDiscountedUnits: '',
+    appliesToShipping: false,
+    freeShippingMethodsText: '',
+    minSubtotal: '',
+    minQty: '',
+    destinationCountriesText: '',
+    includeCategoryIds: [],
+    excludeCategoryIds: [],
+    includeSkusText: '',
+    excludeSkusText: '',
+    includeAttrOptionsText: '',
+    excludeAttrOptionsText: '',
+    excludeOnSale: false,
+    usesPerCustomer: '',
+    usesPerGuestEmail: '',
+    singleCouponCode: '',
+    singleCouponUsageLimit: '',
+  };
+}
+
+function flattenCategories(
+  nodes: readonly AdminCategoryTreeNodeDto[],
+  depth = 0,
+): FlatCategoryOption[] {
+  const out: FlatCategoryOption[] = [];
+  for (const node of nodes) {
+    const prefix = depth > 0 ? `${'— '.repeat(depth)}` : '';
+    out.push({ id: node.id, label: `${prefix}${node.name || node.slug || node.id}` });
+    if (node.children?.length) {
+      out.push(...flattenCategories(node.children, depth + 1));
+    }
+  }
+  return out;
+}
+
+function parseList(raw: string): string[] {
+  return raw
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function parseOptionalInt(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number.parseInt(trimmed, 10);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function parseAttributeOptionLines(raw: string): AdminAttributeOptionConditionDto[] {
+  const out: AdminAttributeOptionConditionDto[] = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf('=');
+    if (sep <= 0) continue;
+    const attribute_code = trimmed.slice(0, sep).trim();
+    const option_codes = trimmed
+      .slice(sep + 1)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (attribute_code && option_codes.length > 0) {
+      out.push({ attribute_code, option_codes });
+    }
+  }
+  return out;
+}
+
+function formatAttributeOptionLines(list: readonly AdminAttributeOptionConditionDto[]): string {
+  return list.map((item) => `${item.attribute_code}=${item.option_codes.join(',')}`).join('\n');
+}
+
+function parseFreeShippingMethods(raw: string): AdminFreeShippingMethodDto[] {
+  const out: AdminFreeShippingMethodDto[] = [];
+  for (const token of parseList(raw)) {
+    const idx = token.indexOf(':');
+    if (idx <= 0) continue;
+    const carrier_code = token.slice(0, idx).trim();
+    const method_code = token.slice(idx + 1).trim();
+    if (carrier_code && method_code) {
+      out.push({ carrier_code, method_code });
+    }
+  }
+  return out;
+}
+
+function formatFreeShippingMethods(list: readonly AdminFreeShippingMethodDto[]): string {
+  return list.map((m) => `${m.carrier_code}:${m.method_code}`).join('\n');
+}
+
+/**
+ * Pure French Omnibus announced-reduction qualification preview matching the server's exact rule
+ * (`docs/specs/cart-price-rules-and-coupons.md §4`).
+ */
+export function evaluateAnnouncedNotice(input: {
+  announcement: AdminRuleAnnouncement;
+  actionType: AdminRuleActionType;
+  minSubtotal: string;
+  minQty: string;
+}): { isAnnounced: boolean; explanation: string } {
+  if (input.announcement !== 'public') {
+    return {
+      isAnnounced: false,
+      explanation:
+        'Règle personnelle : elle ne compte pas comme une réduction annoncée au public et est calculée sur le prix affiché.',
+    };
+  }
+  if (input.actionType !== 'percent' && input.actionType !== 'fixed_per_item') {
+    return {
+      isAnnounced: false,
+      explanation:
+        'Cette action (remise globale panier ou livraison offerte) ne compte pas comme une réduction annoncée par article.',
+    };
+  }
+  if (input.minSubtotal.trim() !== '' || input.minQty.trim() !== '') {
+    return {
+      isAnnounced: false,
+      explanation:
+        'Offre conditionnelle (sous-total ou quantité minimum) : elle ne relève pas du prix de référence sur 30 jours et s’applique sur le prix courant.',
+    };
+  }
+  return {
+    isAnnounced: true,
+    explanation:
+      'Réduction annoncée (art. L112-1-1 / directive Omnibus) : la remise est calculée automatiquement sur le plus bas entre le prix courant et le prix de référence des 30 derniers jours. Aucun prix barré dérivé du code n’est affiché sur les fiches produit.',
+  };
+}
+
+@Component({
+  selector: 'gelyan-sales-rule-edit-page',
+  imports: [
+    RouterLink,
+    FormField,
+    FormRoot,
+    MatButtonModule,
+    MatCheckboxModule,
+    MatFormFieldModule,
+    MatInputModule,
+    MatPaginatorModule,
+    MatSelectModule,
+    MatTabsModule,
+    AdminAlertComponent,
+    AdminIconComponent,
+    AdminStatusBadgeComponent,
+  ],
+  templateUrl: './sales-rule-edit-page.component.html',
+})
+export class SalesRuleEditPageComponent implements HasUnsavedChanges {
+  protected readonly auth = inject(AdminAuthService);
+  protected readonly scope = inject(AdminScopeService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
+  private readonly api = inject(GelyanAPIService);
+  private readonly confirm = inject(ConfirmActionService);
+  private readonly doc = inject(DOCUMENT);
+  private readonly destroyRef = inject(DestroyRef);
+
+  private readonly priorityInput = viewChild<ElementRef<HTMLInputElement>>('priorityInput');
+
+  protected readonly ruleId = signal<string | null>(
+    this.route.snapshot.paramMap.get('id'),
+  );
+  protected readonly isNew = computed(() => !this.ruleId());
+  private readonly detailRevision = signal(0);
+
+  protected readonly ruleResource = getAdminSalesRuleResource(
+    computed(() => {
+      this.detailRevision();
+      return this.ruleId() ?? undefined;
+    }),
+  );
+  protected readonly groupsResource = listAdminCustomerGroupsResource();
+  protected readonly categoriesResource = getAdminCategoryTreeResource(
+    computed(() => {
+      const storeId = this.scope.workingStore()?.id;
+      return storeId ? { store_id: storeId } : undefined;
+    }),
+  );
+  protected readonly productsResource = listAdminProductsResource(
+    computed(() => ({ per_page: 100 })),
+  );
+
+  protected readonly customerGroups = computed(() =>
+    this.groupsResource.hasValue() ? this.groupsResource.value().items : [],
+  );
+  protected readonly categories = computed(() =>
+    this.categoriesResource.hasValue()
+      ? flattenCategories(this.categoriesResource.value().roots)
+      : [],
+  );
+  protected readonly catalogProducts = computed(() =>
+    this.productsResource.hasValue()
+      ? this.productsResource
+          .value()
+          .items.filter(
+            (p) => p.status === 'active' && p.product_type !== 'configurable' && !!p.price_display,
+          )
+      : [],
+  );
+
+  protected readonly couponModeOptions: readonly { value: AdminCouponMode; label: string }[] = [
+    { value: 'automatic', label: COUPON_MODE_LABELS.automatic },
+    { value: 'single_code', label: COUPON_MODE_LABELS.single_code },
+    { value: 'generated', label: COUPON_MODE_LABELS.generated },
+  ];
+  protected readonly announcementOptions: readonly { value: AdminRuleAnnouncement; label: string }[] = [
+    { value: 'public', label: RULE_ANNOUNCEMENT_LABELS.public },
+    { value: 'personal', label: RULE_ANNOUNCEMENT_LABELS.personal },
+  ];
+  protected readonly actionOptions: readonly { value: AdminRuleActionType; label: string }[] = [
+    { value: 'percent', label: RULE_ACTION_LABELS.percent },
+    { value: 'fixed_per_item', label: RULE_ACTION_LABELS.fixed_per_item },
+    { value: 'fixed_cart', label: RULE_ACTION_LABELS.fixed_cart },
+    { value: 'free_shipping', label: RULE_ACTION_LABELS.free_shipping },
+  ];
+  protected readonly formatOptions: readonly { value: AdminCouponFormat; label: string }[] = [
+    { value: 'alphanumeric', label: COUPON_FORMAT_LABELS.alphanumeric },
+    { value: 'letters', label: COUPON_FORMAT_LABELS.letters },
+    { value: 'digits', label: COUPON_FORMAT_LABELS.digits },
+  ];
+
+  protected readonly model = signal<SalesRuleFormModel>(defaultFormModel());
+  private readonly savedSnapshot = signal<string>(JSON.stringify(defaultFormModel()));
+  private readonly expectedUpdatedAt = signal<string | null>(null);
+  protected readonly saving = signal(false);
+  protected readonly saveError = signal<string | null>(null);
+  protected readonly saveSuccess = signal<string | null>(null);
+  protected readonly priorityConflictError = signal<string | null>(null);
+  protected readonly editConflict = signal(false);
+
+  protected readonly ruleForm = form(
+    this.model,
+    (path) => {
+      required(path.channelId, { message: 'Choisissez un canal.' });
+      required(path.name, { message: 'Saisissez un nom interne.' });
+      required(path.labelFr, { message: 'Saisissez le libellé affiché aux clients.' });
+      required(path.validFromLocal, { message: 'Indiquez la date et l’heure de début.' });
+      validate(path.priority, ({ value }) => {
+        const conflict = this.priorityConflictError();
+        if (conflict) {
+          return { kind: 'priority_conflict', message: conflict };
+        }
+        const parsed = Number.parseInt(value().trim(), 10);
+        return Number.isFinite(parsed) && parsed >= 0
+          ? null
+          : { kind: 'priority', message: 'Saisissez un entier positif ou nul.' };
+      });
+      validate(path.actionValue, ({ value }) => {
+        const actionType = this.model().actionType;
+        if (actionType === 'free_shipping') return null;
+        const dec = normalizeAdminDecimal(value(), { maxFractionDigits: 4 });
+        if (!dec || Number.parseFloat(dec) <= 0) {
+          return { kind: 'action_value', message: 'Saisissez une valeur strictement positive.' };
+        }
+        if (actionType === 'percent' && Number.parseFloat(dec) > 100) {
+          return { kind: 'action_value', message: 'Le pourcentage doit être compris entre 0 et 100.' };
+        }
+        return null;
+      });
+      validate(path.singleCouponCode, ({ value }) => {
+        if (this.model().couponMode !== 'single_code') return null;
+        const normalized = value().trim().toUpperCase();
+        return /^[A-Z0-9-]{4,32}$/.test(normalized)
+          ? null
+          : {
+              kind: 'coupon_code',
+              message: 'Le code doit contenir entre 4 et 32 caractères (A–Z, 0–9 et tiret -).',
+            };
+      });
+    },
+    { submission: { action: () => this.save() } },
+  );
+
+  protected readonly selectedChannel = computed(() =>
+    this.scope.channels().find((c) => c.id === this.model().channelId) ?? null,
+  );
+  protected readonly announcedNotice = computed(() =>
+    evaluateAnnouncedNotice({
+      announcement: this.model().announcement,
+      actionType: this.model().actionType,
+      minSubtotal: this.model().minSubtotal,
+      minQty: this.model().minQty,
+    }),
+  );
+  protected readonly showGuestEmailWarning = computed(() => {
+    const val = parseOptionalInt(this.model().usesPerGuestEmail);
+    return val !== undefined && val > 0;
+  });
+  protected readonly ruleDetail = computed<AdminSalesRuleDetailDto | null>(() =>
+    this.ruleResource.hasValue() ? this.ruleResource.value() : null,
+  );
+  protected readonly isDirty = computed(
+    () => JSON.stringify(this.model()) !== this.savedSnapshot(),
+  );
+
+  // Codes tab state
+  protected readonly couponSearch = signal('');
+  protected readonly couponPage = signal(1);
+  protected readonly couponPerPage = signal(25);
+  private readonly couponsRevision = signal(0);
+  protected readonly batchModel = signal<BatchGenerateModel>({
+    quantity: '50',
+    codeLength: '12',
+    format: 'alphanumeric',
+    prefix: '',
+    suffix: '',
+    dashEvery: '4',
+    usageLimit: '1',
+  });
+  protected readonly batchForm = form(
+    this.batchModel,
+    (path) => {
+      validate(path.quantity, ({ value }) => {
+        const n = Number.parseInt(value().trim(), 10);
+        return Number.isFinite(n) && n >= 1 && n <= 100_000
+          ? null
+          : { kind: 'quantity', message: 'Indiquez un nombre entre 1 et 100 000.' };
+      });
+      validate(path.codeLength, ({ value }) => {
+        const n = Number.parseInt(value().trim(), 10);
+        return Number.isFinite(n) && n >= 4 && n <= 32
+          ? null
+          : { kind: 'codeLength', message: 'Longueur comprise entre 4 et 32 caractères.' };
+      });
+    },
+    { submission: { action: () => this.generateBatch() } },
+  );
+  protected readonly generatingBatch = signal(false);
+  protected readonly batchError = signal<string | null>(null);
+  protected readonly batchFeedback = signal<string | null>(null);
+  protected readonly exportingBatchId = signal<string | null>(null);
+
+  protected readonly couponsResource = listAdminSalesRuleCouponsResource(
+    computed(() => {
+      this.couponsRevision();
+      const d = this.ruleDetail();
+      return d && d.coupon_mode !== 'automatic' ? d.id : undefined;
+    }),
+    computed(() => ({
+      q: this.couponSearch().trim() || undefined,
+      page: this.couponPage(),
+      per_page: this.couponPerPage(),
+    })),
+  );
+  protected readonly batchesResource = listAdminSalesRuleCouponBatchesResource(
+    computed(() => {
+      this.couponsRevision();
+      const d = this.ruleDetail();
+      return d && d.coupon_mode === 'generated' ? d.id : undefined;
+    }),
+  );
+
+  protected readonly hasRunningBatch = computed(() =>
+    this.batchesResource.hasValue()
+      ? this.batchesResource.value().items.some((b) => b.status === 'queued' || b.status === 'running')
+      : false,
+  );
+
+  // Simulation panel state
+  protected readonly simLines = signal<SimLineDraft[]>([{ productId: '', qty: '1' }]);
+  protected readonly simCustomerGroupId = signal('');
+  protected readonly simDestinationCountry = signal('FR');
+  protected readonly simCouponCode = signal('');
+  protected readonly simShippingCarrier = signal('');
+  protected readonly simShippingMethod = signal('');
+  protected readonly simShippingAmount = signal('');
+  protected readonly simIncludeDraft = signal(true);
+  protected readonly simLoading = signal(false);
+  protected readonly simError = signal<string | null>(null);
+  protected readonly simResult = signal<AdminSimulationResultDto | null>(null);
+
+  protected readonly statusBadge = salesRuleStatusLabel;
+  protected readonly batchStatusBadge = couponBatchStatusLabel;
+  protected readonly formatDate = formatAdminDateTime;
+  protected readonly formatCouponFormat = couponFormatLabel;
+  protected readonly groupLabel = customerGroupLabel;
+
+  private initializedNewDefaults = false;
+  private hydratedDetailVersion = '';
+
+  constructor() {
+    const navState = (this.router.currentNavigation()?.extras?.state ??
+      (typeof history !== 'undefined' ? history.state : null)) as { saveSuccess?: string } | null;
+    if (typeof navState?.saveSuccess === 'string' && navState.saveSuccess.length > 0) {
+      this.saveSuccess.set(navState.saveSuccess);
+    }
+
+    // Hydrate defaults for new rule once channels & customer groups load without clobbering user input.
+    effect(() => {
+      if (!this.isNew() || this.initializedNewDefaults) return;
+      const channels = this.scope.channels();
+      const groups = this.customerGroups();
+      if (channels.length === 0 || groups.length === 0) return;
+      this.initializedNewDefaults = true;
+      const workingChannel = this.scope.workingStore()?.channel_id ?? channels[0].id;
+      const allGroupIds = groups.map((g) => g.id);
+      this.model.update((curr) => ({
+        ...curr,
+        channelId: curr.channelId || workingChannel,
+        customerGroupIds: curr.customerGroupIds.length > 0 ? curr.customerGroupIds : allGroupIds,
+      }));
+      this.savedSnapshot.set(JSON.stringify(this.model()));
+      const guestGroup = groups.find((g) => g.code === 'guest') ?? groups[0];
+      if (guestGroup && !this.simCustomerGroupId()) this.simCustomerGroupId.set(guestGroup.id);
+    });
+
+    // Hydrate edit form when rule detail loads or reloads.
+    effect(() => {
+      const detail = this.ruleDetail();
+      if (!detail) return;
+      const versionKey = `${detail.id}:${detail.updated_at}:${this.detailRevision()}`;
+      if (versionKey === this.hydratedDetailVersion) return;
+      this.hydratedDetailVersion = versionKey;
+      const next = this.detailToModel(detail);
+      this.model.set(next);
+      this.savedSnapshot.set(JSON.stringify(next));
+      this.expectedUpdatedAt.set(detail.updated_at);
+      this.editConflict.set(false);
+      if (detail.single_coupon_code && !this.simCouponCode()) {
+        this.simCouponCode.set(detail.single_coupon_code);
+      }
+    });
+
+    // Default first simulation product & group when available.
+    effect(() => {
+      const products = this.catalogProducts();
+      const lines = this.simLines();
+      if (products.length > 0 && lines.length === 1 && !lines[0].productId) {
+        this.simLines.set([{ productId: products[0].id, qty: '1' }]);
+      }
+    });
+    effect(() => {
+      const groups = this.customerGroups();
+      if (groups.length > 0 && !this.simCustomerGroupId()) {
+        const guest = groups.find((g) => g.code === 'guest') ?? groups[0];
+        this.simCustomerGroupId.set(guest.id);
+      }
+    });
+
+    // Poll batch progress every 2 seconds while a generation job is queued or running.
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    effect(() => {
+      const active = this.hasRunningBatch();
+      if (active && !pollTimer) {
+        pollTimer = setInterval(() => {
+          this.batchesResource.reload();
+          this.couponsResource.reload();
+        }, 2000);
+      } else if (!active && pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      if (pollTimer) clearInterval(pollTimer);
+    });
+  }
+
+  unsavedChangesCount(): number {
+    return this.isDirty() ? 1 : 0;
+  }
+
+  protected onCouponModeChange(mode: AdminCouponMode): void {
+    const defaultAnnouncement: AdminRuleAnnouncement =
+      mode === 'generated' ? 'personal' : 'public';
+    this.model.update((m) => ({ ...m, couponMode: mode, announcement: defaultAnnouncement }));
+  }
+
+  protected onPriorityInput(): void {
+    if (this.priorityConflictError()) {
+      this.priorityConflictError.set(null);
+    }
+  }
+
+  protected reloadAfterConflict(): void {
+    this.hydratedDetailVersion = '';
+    this.editConflict.set(false);
+    this.saveError.set(null);
+    this.detailRevision.update((n) => n + 1);
+    this.ruleResource.reload();
+  }
+
+  protected async save(): Promise<void> {
+    if (!this.auth.canManageMarketingRules() || this.saving()) return;
+    if (this.ruleForm().invalid()) {
+      this.saveError.set('Corrigez les champs signalés avant d’enregistrer.');
+      return;
+    }
+    if (this.model().customerGroupIds.length === 0) {
+      this.saveError.set('Sélectionnez au moins un groupe de clients.');
+      return;
+    }
+
+    this.saving.set(true);
+    this.saveError.set(null);
+    this.saveSuccess.set(null);
+    this.priorityConflictError.set(null);
+    this.editConflict.set(false);
+
+    try {
+      const payload = this.buildPayload(this.expectedUpdatedAt());
+      if (this.isNew()) {
+        const created = await firstValueFrom(this.api.createAdminSalesRule(payload));
+        this.ruleId.set(created.id);
+        const hydrated = this.detailToModel(created);
+        this.model.set(hydrated);
+        this.savedSnapshot.set(JSON.stringify(hydrated));
+        this.expectedUpdatedAt.set(created.updated_at);
+        this.hydratedDetailVersion = `${created.id}:${created.updated_at}:${this.detailRevision()}`;
+        this.saveSuccess.set('Règle panier créée.');
+        await this.router.navigate(['/marketing/sales-rules', created.id], {
+          replaceUrl: true,
+          state: { saveSuccess: 'Règle panier créée.' },
+        });
+      } else {
+        const id = this.ruleId()!;
+        const updated = await firstValueFrom(this.api.updateAdminSalesRule(id, payload));
+        const hydrated = this.detailToModel(updated);
+        this.model.set(hydrated);
+        this.savedSnapshot.set(JSON.stringify(hydrated));
+        this.expectedUpdatedAt.set(updated.updated_at);
+        this.hydratedDetailVersion = `${updated.id}:${updated.updated_at}:${this.detailRevision()}`;
+        this.saveSuccess.set('Modifications enregistrées.');
+      }
+    } catch (err) {
+      const code = adminProblemCode(err);
+      if (code === 'sales_rule_priority_conflict') {
+        const msg = translateAdminApiError(
+          err,
+          'Une autre règle active de ce canal utilise déjà cette priorité.',
+        );
+        this.priorityConflictError.set(msg);
+        this.ruleForm.priority().markAsTouched();
+        this.saveError.set(msg);
+        this.priorityInput()?.nativeElement.focus();
+      } else if (code === 'sales_rule_changed') {
+        this.editConflict.set(true);
+        this.saveError.set(translateAdminApiError(err, 'Conflit d’édition détecté.'));
+      } else {
+        this.saveError.set(
+          translateAdminApiError(err, 'Impossible d’enregistrer la règle panier. Vérifiez les champs.'),
+        );
+      }
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  protected async deactivateRule(): Promise<void> {
+    const detail = this.ruleDetail();
+    if (!detail) return;
+    const ok = await this.confirm.confirm({
+      title: `Désactiver « ${detail.name} » ?`,
+      message:
+        'La règle cessera immédiatement de s’appliquer aux nouveaux paniers. Les commandes déjà enregistrées ne changent pas.',
+      confirmLabel: 'Désactiver',
+      destructive: false,
+    });
+    if (!ok) return;
+
+    this.saving.set(true);
+    this.saveError.set(null);
+    this.saveSuccess.set(null);
+    try {
+      await firstValueFrom(this.api.deactivateAdminSalesRule(detail.id));
+      this.hydratedDetailVersion = '';
+      this.detailRevision.update((n) => n + 1);
+      this.ruleResource.reload();
+      this.saveSuccess.set('Règle désactivée.');
+    } catch (err) {
+      this.saveError.set(translateAdminApiError(err, 'Impossible de désactiver la règle.'));
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  protected async deleteRule(): Promise<void> {
+    const detail = this.ruleDetail();
+    if (!detail || detail.has_orders) return;
+    const ok = await this.confirm.confirm({
+      title: `Supprimer « ${detail.name} » ?`,
+      message:
+        'Cette règle n’a encore jamais été utilisée par une commande. Elle sera supprimée définitivement.',
+      confirmLabel: 'Supprimer définitivement',
+      destructive: true,
+    });
+    if (!ok) return;
+
+    this.saving.set(true);
+    this.saveError.set(null);
+    try {
+      await firstValueFrom(this.api.deleteAdminSalesRule(detail.id));
+      this.savedSnapshot.set(JSON.stringify(this.model()));
+      await this.router.navigate(['/marketing/sales-rules']);
+    } catch (err) {
+      this.saveError.set(translateAdminApiError(err, 'Impossible de supprimer la règle.'));
+    } finally {
+      this.saving.set(false);
+    }
+  }
+
+  protected onCouponSearch(event: Event): void {
+    this.couponSearch.set((event.target as HTMLInputElement).value);
+    this.couponPage.set(1);
+  }
+
+  protected onCouponPage(event: PageEvent): void {
+    this.couponPage.set(event.pageIndex + 1);
+    this.couponPerPage.set(event.pageSize);
+  }
+
+  protected async generateBatch(): Promise<void> {
+    const detail = this.ruleDetail();
+    if (!detail || detail.coupon_mode !== 'generated' || this.generatingBatch()) return;
+    if (this.batchForm().invalid()) {
+      this.batchError.set('Vérifiez les paramètres du lot à générer.');
+      return;
+    }
+
+    const m = this.batchModel();
+    this.generatingBatch.set(true);
+    this.batchError.set(null);
+    this.batchFeedback.set(null);
+    try {
+      await firstValueFrom(
+        this.api.generateAdminSalesRuleCoupons(detail.id, {
+          quantity: Number.parseInt(m.quantity.trim(), 10),
+          code_length: parseOptionalInt(m.codeLength) ?? 12,
+          format: m.format,
+          prefix: m.prefix.trim() || undefined,
+          suffix: m.suffix.trim() || undefined,
+          dash_every: parseOptionalInt(m.dashEvery),
+          usage_limit: parseOptionalInt(m.usageLimit) ?? 1,
+        }),
+      );
+      this.batchFeedback.set('Génération du lot lancée en arrière-plan.');
+      this.couponsRevision.update((n) => n + 1);
+      this.batchesResource.reload();
+      this.couponsResource.reload();
+    } catch (err) {
+      this.batchError.set(
+        translateAdminApiError(err, 'Impossible de lancer la génération de codes.'),
+      );
+    } finally {
+      this.generatingBatch.set(false);
+    }
+  }
+
+  protected async exportBatchCsv(batch: AdminCouponBatchDto): Promise<void> {
+    const detail = this.ruleDetail();
+    if (!detail || this.exportingBatchId()) return;
+    this.exportingBatchId.set(batch.id);
+    this.batchError.set(null);
+    try {
+      const blob = await firstValueFrom(
+        this.api.exportAdminSalesRuleCouponBatchCsv(detail.id, batch.id),
+      );
+      const url = URL.createObjectURL(blob);
+      const a = this.doc.createElement('a');
+      a.href = url;
+      a.download = `coupons-${batch.id}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      this.batchError.set(
+        translateAdminApiError(err, 'Impossible de télécharger le fichier CSV.'),
+      );
+    } finally {
+      this.exportingBatchId.set(null);
+    }
+  }
+
+  protected addSimLine(): void {
+    const defaultProd = this.catalogProducts()[0]?.id ?? '';
+    this.simLines.update((lines) => [...lines, { productId: defaultProd, qty: '1' }]);
+  }
+
+  protected removeSimLine(index: number): void {
+    this.simLines.update((lines) => lines.filter((_, i) => i !== index));
+  }
+
+  protected updateSimLineProduct(index: number, productId: string): void {
+    this.simLines.update((lines) =>
+      lines.map((line, i) => (i === index ? { ...line, productId } : line)),
+    );
+  }
+
+  protected updateSimLineQty(index: number, qty: string): void {
+    this.simLines.update((lines) =>
+      lines.map((line, i) => (i === index ? { ...line, qty } : line)),
+    );
+  }
+
+  protected simCouponStatusText(status: CartCouponStatusDto | null | undefined): string | null {
+    if (!status) return null;
+    if (status.status === 'applied') return `Code ${status.code} appliqué.`;
+    if (status.status === 'invalid') return `Code ${status.code} invalide ou inactif pour ce panier.`;
+    const reason = status.reason;
+    if (!reason) return `Code ${status.code} non applicable.`;
+    switch (reason.code) {
+      case 'minimum_subtotal':
+        return `Code ${status.code} non applicable : il manque ${reason.missing_amount_display}.`;
+      case 'minimum_quantity':
+        return `Code ${status.code} non applicable : minimum ${reason.min_qty} articles requis (${reason.current_qty} actuellement).`;
+      case 'no_eligible_items':
+        return `Code ${status.code} non applicable : aucun article éligible.`;
+      case 'destination':
+        return `Code ${status.code} non applicable pour cette destination.`;
+      case 'pending_destination':
+        return `Code ${status.code} en attente de destination.`;
+      default:
+        return `Code ${status.code} non applicable.`;
+    }
+  }
+
+  protected async runSimulation(): Promise<void> {
+    const channelId = this.model().channelId || this.scope.channels()[0]?.id;
+    const validItems = this.simLines()
+      .filter((l) => l.productId && l.qty.trim())
+      .map((l) => ({ product_id: l.productId, qty: l.qty.trim() }));
+
+    if (!channelId || validItems.length === 0) {
+      this.simError.set('Sélectionnez un canal et au moins un article avec une quantité.');
+      return;
+    }
+
+    if (this.simIncludeDraft() && this.ruleForm().invalid()) {
+      this.simError.set(
+        'Complétez les champs obligatoires du brouillon dans l’onglet Configuration (ou décochez « Inclure le brouillon courant ») avant de simuler.',
+      );
+      return;
+    }
+
+    this.simLoading.set(true);
+    this.simError.set(null);
+    try {
+      const draftRule = this.simIncludeDraft() ? this.buildPayload(null) : undefined;
+      const result = await firstValueFrom(
+        this.api.simulateAdminSalesRules({
+          channel_id: channelId,
+          customer_group_id: this.simCustomerGroupId() || undefined,
+          destination_country: this.simDestinationCountry().trim().toUpperCase() || undefined,
+          coupon_code: this.simCouponCode().trim() || undefined,
+          shipping_carrier_code: this.simShippingCarrier().trim() || undefined,
+          shipping_method_code: this.simShippingMethod().trim() || undefined,
+          shipping_amount: normalizeAdminDecimal(this.simShippingAmount(), { maxFractionDigits: 4 }) ?? undefined,
+          items: validItems,
+          draft_sales_rule_id: draftRule ? (this.ruleId() ?? undefined) : undefined,
+          draft_rule: draftRule,
+        }),
+      );
+      this.simResult.set(result);
+    } catch (err) {
+      this.simError.set(
+        translateAdminApiError(err, 'La simulation n’a pas pu aboutir. Vérifiez le panier d’exemple et le brouillon.'),
+      );
+    } finally {
+      this.simLoading.set(false);
+    }
+  }
+
+  private buildPayload(expectedUpdatedAt: string | null): UpsertAdminSalesRuleRequestDto {
+    const m = this.model();
+    const minSub = normalizeAdminDecimal(m.minSubtotal, { maxFractionDigits: 4 }) ?? undefined;
+    const actionVal =
+      m.actionType === 'free_shipping'
+        ? '0'
+        : (normalizeAdminDecimal(m.actionValue, { maxFractionDigits: 4 }) ?? m.actionValue.trim());
+
+    return {
+      channel_id: m.channelId,
+      name: m.name.trim(),
+      label_i18n: { 'fr-FR': m.labelFr.trim() },
+      is_active: m.isActive,
+      valid_from_local: m.validFromLocal.trim(),
+      valid_to_local: m.validToLocal.trim() || undefined,
+      customer_group_ids: m.customerGroupIds,
+      coupon_mode: m.couponMode,
+      announcement: m.announcement,
+      priority: Number.parseInt(m.priority.trim(), 10) || 0,
+      stop_further_rules: m.stopFurtherRules,
+      action_type: m.actionType,
+      action_value: actionVal,
+      max_discounted_units:
+        m.actionType === 'fixed_per_item' ? parseOptionalInt(m.maxDiscountedUnits) : undefined,
+      applies_to_shipping: m.actionType === 'percent' ? m.appliesToShipping : false,
+      free_shipping_methods:
+        m.actionType === 'free_shipping'
+          ? parseFreeShippingMethods(m.freeShippingMethodsText)
+          : [],
+      conditions: {
+        min_subtotal: minSub,
+        min_qty: parseOptionalInt(m.minQty),
+        destination_countries: parseList(m.destinationCountriesText).map((c) => c.toUpperCase()),
+        include_category_ids: m.includeCategoryIds,
+        exclude_category_ids: m.excludeCategoryIds,
+        include_skus: parseList(m.includeSkusText),
+        exclude_skus: parseList(m.excludeSkusText),
+        include_attribute_options: parseAttributeOptionLines(m.includeAttrOptionsText),
+        exclude_attribute_options: parseAttributeOptionLines(m.excludeAttrOptionsText),
+        exclude_on_sale: m.excludeOnSale,
+      },
+      uses_per_customer: parseOptionalInt(m.usesPerCustomer),
+      uses_per_guest_email: parseOptionalInt(m.usesPerGuestEmail),
+      single_coupon_code:
+        m.couponMode === 'single_code' ? m.singleCouponCode.trim() || undefined : undefined,
+      single_coupon_usage_limit:
+        m.couponMode === 'single_code' ? parseOptionalInt(m.singleCouponUsageLimit) : undefined,
+      expected_updated_at: expectedUpdatedAt ?? undefined,
+    };
+  }
+
+  private detailToModel(d: AdminSalesRuleDetailDto): SalesRuleFormModel {
+    const labelFr = d.label_i18n['fr-FR'] ?? d.label_i18n['fr'] ?? Object.values(d.label_i18n)[0] ?? d.name;
+    return {
+      channelId: d.channel_id,
+      name: d.name,
+      labelFr,
+      isActive: d.is_active,
+      validFromLocal: d.valid_from_local,
+      validToLocal: d.valid_to_local ?? '',
+      customerGroupIds: [...d.customer_group_ids],
+      couponMode: d.coupon_mode as AdminCouponMode,
+      announcement: d.announcement as AdminRuleAnnouncement,
+      priority: String(d.priority),
+      stopFurtherRules: d.stop_further_rules,
+      actionType: d.action_type as AdminRuleActionType,
+      actionValue: d.action_value,
+      maxDiscountedUnits: d.max_discounted_units != null ? String(d.max_discounted_units) : '',
+      appliesToShipping: d.applies_to_shipping,
+      freeShippingMethodsText: formatFreeShippingMethods(d.free_shipping_methods ?? []),
+      minSubtotal: d.conditions.min_subtotal ?? '',
+      minQty: d.conditions.min_qty != null ? String(d.conditions.min_qty) : '',
+      destinationCountriesText: (d.conditions.destination_countries ?? []).join(', '),
+      includeCategoryIds: [...(d.conditions.include_category_ids ?? [])],
+      excludeCategoryIds: [...(d.conditions.exclude_category_ids ?? [])],
+      includeSkusText: (d.conditions.include_skus ?? []).join(', '),
+      excludeSkusText: (d.conditions.exclude_skus ?? []).join(', '),
+      includeAttrOptionsText: formatAttributeOptionLines(d.conditions.include_attribute_options ?? []),
+      excludeAttrOptionsText: formatAttributeOptionLines(d.conditions.exclude_attribute_options ?? []),
+      excludeOnSale: d.conditions.exclude_on_sale ?? false,
+      usesPerCustomer: d.uses_per_customer != null ? String(d.uses_per_customer) : '',
+      usesPerGuestEmail: d.uses_per_guest_email != null ? String(d.uses_per_guest_email) : '',
+      singleCouponCode: d.single_coupon_code ?? '',
+      singleCouponUsageLimit:
+        d.single_coupon_usage_limit != null ? String(d.single_coupon_usage_limit) : '',
+    };
+  }
+}

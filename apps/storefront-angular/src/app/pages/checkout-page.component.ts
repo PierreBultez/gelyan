@@ -594,6 +594,17 @@ const NOTHING_LEFT =
                 </ul>
                 <hr class="kp-hair" />
                 <div class="kp-sum"><span>Sous-total</span><span>{{ cart.subtotal_incl_tax_display }}</span></div>
+                @for (rule of cart.applied_rules ?? []; track rule.sales_rule_id) {
+                  <div class="kp-sum text-sale" data-testid="checkout-discount-line">
+                    <span>
+                      {{ rule.label }}
+                      @if (rule.coupon_code) {
+                        <span class="kp-xs kp-muted"> ({{ rule.coupon_code }})</span>
+                      }
+                    </span>
+                    <span>−{{ rule.total_discount_amount_display }}</span>
+                  </div>
+                }
                 @if (cart.requires_shipping) {
                   <div class="kp-sum" data-testid="summary-shipping">
                     @if (selectedRate(); as rate) {
@@ -1567,6 +1578,11 @@ export class CheckoutPageComponent implements OnInit {
         this.pageError.set(problemMessage(err, ''));
         break;
       }
+      case 'coupon_usage_exhausted':
+        this.showCartLink.set(true);
+        this.pageError.set(problemMessage(err, ''));
+        void this.cartState.loadCart().catch(() => undefined);
+        break;
       case 'out_of_stock':
       case 'product_unavailable':
         this.showCartLink.set(true);

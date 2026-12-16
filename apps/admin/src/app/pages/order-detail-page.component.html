@@ -334,6 +334,17 @@
                 <dt>Sous-total articles</dt>
                 <dd class="whitespace-nowrap">{{ order.subtotal_incl_tax_display }}</dd>
               </div>
+              @for (rule of order.applied_rules ?? []; track rule.sales_rule_id) {
+                <div class="text-danger" data-testid="admin-order-discount-line">
+                  <dt>
+                    {{ rule.label }}
+                    @if (rule.coupon_code) {
+                      <span class="font-mono text-xs">({{ rule.coupon_code }})</span>
+                    }
+                  </dt>
+                  <dd class="whitespace-nowrap">−{{ rule.total_discount_amount_display }}</dd>
+                </div>
+              }
               <div>
                 <dt>
                   Livraison

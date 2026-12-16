@@ -84,9 +84,18 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   privacy_intake_store_required: 'Choisis une boutique pour cette demande.',
   validation_failed:
     'Certains champs sont incomplets ou invalides. Vérifiez les valeurs saisies (prix, poids, codes).',
+  sales_rule_priority_conflict:
+    'Une autre règle active de ce canal utilise déjà cette priorité.',
+  sales_rule_changed:
+    'Cette règle a été modifiée entre-temps. Rechargez la fiche avant d’enregistrer.',
+  sales_rule_in_use:
+    'Cette règle a déjà été utilisée sur une commande : elle ne peut pas être supprimée, seulement désactivée.',
+  coupon_code_exists: 'Ce code promo existe déjà sur ce canal.',
+  coupon_code_already_exists: 'Ce code promo existe déjà sur ce canal.',
+  export_busy: 'Un autre export CSV est en cours. Réessayez dans quelques secondes.',
   invalid_media: 'Image non prise en charge ou trop volumineuse (JPEG, PNG ou WebP, 10 Mo max).',
   media_too_large: 'Image trop volumineuse (10 Mo maximum).',
-  insufficient_role: 'Votre rôle ne permet pas cette action sur les comptes clients.',
+  insufficient_role: 'Votre rôle ne permet pas cette action.',
   unknown_action: 'Action inconnue.',
 };
 

@@ -54,6 +54,12 @@ export interface OrderSnapshot {
   }[];
   shippingLabel: string | null;
   shippingDisplay: string | null;
+  couponCode?: string | null;
+  appliedRules?: {
+    label: string;
+    couponCode: string | null;
+    totalDisplay: string;
+  }[];
   grandTotalDisplay: string;
   /** `null` under Art. 293 B (no « dont TVA » line). */
   taxDisplay: string | null;
@@ -308,6 +314,16 @@ export class CartStateService {
     return this.mutate(() => this.api.removeCartItem(itemId));
   }
 
+  /** `POST /cart/coupon`: apply or replace the cart's coupon code. */
+  async applyCoupon(code: string): Promise<CartDto> {
+    return this.mutate(() => this.api.applyCartCoupon({ code: code.trim() }));
+  }
+
+  /** `DELETE /cart/coupon`: remove the active coupon code from the cart. */
+  async removeCoupon(): Promise<CartDto> {
+    return this.mutate(() => this.api.removeCartCoupon());
+  }
+
   /**
    * `PATCH /cart/destination`. Returns `null` when a newer cart request was issued meanwhile
    * (its response, not this stale one, sets the cart).
@@ -384,6 +400,12 @@ export class CartStateService {
         redirectUrl: response.redirect_url ?? null,
         bankTransfer: response.bank_transfer_instructions ?? null,
         grandTotalDisplay: response.grand_total_display,
+        couponCode: response.coupon_code ?? null,
+        appliedRules: (response.applied_rules ?? []).map((rule) => ({
+          label: rule.label,
+          couponCode: rule.coupon_code ?? null,
+          totalDisplay: rule.total_discount_amount_display,
+        })),
         pickupPoint,
       });
       this.rememberOrder(snapshot);
@@ -486,11 +508,21 @@ export class CartStateService {
       | 'redirectUrl'
       | 'bankTransfer'
       | 'grandTotalDisplay'
+      | 'couponCode'
+      | 'appliedRules'
       | 'pickupPoint'
     >,
   ): OrderSnapshot {
     return {
       ...order,
+      couponCode: order.couponCode ?? cart?.coupon_code ?? null,
+      appliedRules:
+        order.appliedRules ??
+        (cart?.applied_rules ?? []).map((rule) => ({
+          label: rule.label,
+          couponCode: rule.coupon_code ?? null,
+          totalDisplay: rule.total_discount_amount_display,
+        })),
       paymentMethod: context.paymentMethod,
       placedAt: new Date().toISOString(),
       customerFirstName: context.customerFirstName,
