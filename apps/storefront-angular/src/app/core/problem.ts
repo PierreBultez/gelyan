@@ -82,6 +82,8 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   coupon_invalid: 'Ce code promo n’est pas valide.',
   coupon_expired: 'Ce code promo a expiré.',
   coupon_usage_exhausted: 'Ce code promo a atteint sa limite d’utilisation.',
+  promotion_usage_exhausted:
+    'Une offre de votre panier a atteint sa limite d’utilisation. Vérifiez le nouveau total avant de confirmer.',
   order_total_zero:
     'Une commande à 0 € ne peut pas être payée en ligne. Retirez le code promo ou ajoutez un article, puis validez à nouveau.',
   too_many_attempts: 'Trop de tentatives. Patientez avant de saisir un nouveau code promo.',

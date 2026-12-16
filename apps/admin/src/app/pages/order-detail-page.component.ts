@@ -130,6 +130,15 @@ const QUANTITY = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 4 });
       justify-content: space-between;
       gap: 0.75rem;
     }
+    .order-totals > div.order-discounts {
+      display: block;
+    }
+    .order-discount {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin: 0;
+    }
   `,
 })
 export class OrderDetailPageComponent {

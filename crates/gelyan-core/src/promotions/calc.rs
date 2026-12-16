@@ -438,6 +438,7 @@ pub fn evaluate_cart_promotions(
         let mut rule_line_shares: Vec<(usize, Decimal)> = Vec::new();
         let mut rule_ship_disc = zero;
         let mut free_shipping_pending_selection = false;
+        let mut zero_benefit_coupon = false;
 
         match &rule.action {
             RuleAction::Percent {
@@ -578,9 +579,15 @@ pub fn evaluate_cart_promotions(
                             continue;
                         }
                         rule_ship_disc = remaining_shipping;
-                        // An eligible method that already costs nothing still grants the coupon
-                        // (0 € discount) instead of reporting "no eligible items" (review CR-10).
-                        free_shipping_pending_selection = remaining_shipping.is_zero();
+                        // An eligible method that already costs nothing still grants the shopper's
+                        // own code (0 € discount) instead of reporting "no eligible items" (review
+                        // CR-10). It brings nothing, so it neither uses the code nor stops later
+                        // rules; automatic rules keep the plain "not applied" path (counter-review
+                        // CC-01).
+                        if remaining_shipping.is_zero() && is_cart_coupon_rule {
+                            free_shipping_pending_selection = true;
+                            zero_benefit_coupon = true;
+                        }
                     }
                     None => {
                         // Cart requires shipping and all rule conditions hold, but no shipping
@@ -593,6 +600,7 @@ pub fn evaluate_cart_promotions(
         }
 
         let rule_line_total: Decimal = rule_line_shares.iter().map(|(_, s)| *s).sum();
+        let zero_benefit_coupon = zero_benefit_coupon && rule_line_total.is_zero();
         let applied = rule_line_total > Decimal::ZERO
             || rule_ship_disc > Decimal::ZERO
             || free_shipping_pending_selection;
@@ -636,18 +644,20 @@ pub fn evaluate_cart_promotions(
             line_shares,
         });
 
-        usage_targets.push(AppliedRuleUsageTarget {
-            rule_id: rule.rule_id,
-            coupon_id: rule.coupon_id,
-            uses_per_customer: rule.uses_per_customer,
-            uses_per_guest_email: rule.uses_per_guest_email,
-        });
+        if !zero_benefit_coupon {
+            usage_targets.push(AppliedRuleUsageTarget {
+                rule_id: rule.rule_id,
+                coupon_id: rule.coupon_id,
+                uses_per_customer: rule.uses_per_customer,
+                uses_per_guest_email: rule.uses_per_guest_email,
+            });
+        }
 
         if is_cart_coupon_rule {
             coupon_applied = true;
         }
 
-        if rule.stop_further_rules {
+        if rule.stop_further_rules && !zero_benefit_coupon {
             // A later cart coupon is blocked by this rule, not by its own conditions (CR-10).
             let coupon_blocked = input.cart_coupon_rule_id.is_some_and(|coupon_rule_id| {
                 !coupon_applied
@@ -1197,6 +1207,37 @@ mod tests {
         let out = evaluate_cart_promotions(&input).unwrap();
         assert_eq!(out.coupon_status.unwrap().status, "applied");
         assert_eq!(out.shipping_discount, dec!(0));
+        // Counter-review CC-01: a 0 € benefit never uses the code.
+        assert!(out.usage_targets.is_empty());
+    }
+
+    #[test]
+    fn automatic_free_shipping_on_a_free_method_never_blocks_a_later_coupon() {
+        // Counter-review CC-01: an automatic "free shipping, stop further rules" rule that brings
+        // nothing on a 0 € method must neither be recorded nor block the shopper's -10 % code.
+        let mut automatic = mk_rule(5, RuleAction::FreeShipping { methods: vec![] });
+        automatic.stop_further_rules = true;
+        let coupon = mk_rule(
+            10,
+            RuleAction::Percent {
+                value: dec!(10),
+                applies_to_shipping: false,
+            },
+        );
+        let mut input = calc_input(
+            vec![mk_line(dec!(50.00), dec!(1), None)],
+            vec![automatic.clone(), coupon.clone()],
+        );
+        input.requires_shipping = true;
+        input.selected_shipping = Some(("pickup".to_owned(), "relay".to_owned()));
+        input.cart_coupon_rule_id = Some(coupon.rule_id);
+        input.cart_coupon_code = Some("DIX".to_owned());
+        let out = evaluate_cart_promotions(&input).unwrap();
+        assert_eq!(out.coupon_status.unwrap().status, "applied");
+        assert_eq!(out.line_discounts, vec![dec!(5.00)]);
+        assert_eq!(out.applied_rules.len(), 1);
+        assert_eq!(out.usage_targets.len(), 1);
+        assert_eq!(out.usage_targets[0].rule_id, coupon.rule_id);
     }
 
     #[test]

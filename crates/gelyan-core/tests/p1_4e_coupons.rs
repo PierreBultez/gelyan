@@ -28,12 +28,13 @@ use gelyan_core::accounts::{
 };
 use gelyan_core::orders::{CheckoutAccount, place_order_for_storefront};
 use gelyan_core::promotions::{
-    Announcement, CartCouponStatus, CouponBatchStatus, CouponFormat, CouponMode,
-    CouponNotApplicableReason, CouponSubjectKey, GenerateCouponsInput, RuleActionType,
+    Announcement, AppliedRuleUsageTarget, CartCouponStatus, CouponBatchStatus, CouponFormat,
+    CouponMode, CouponNotApplicableReason, CouponSubjectKey, GenerateCouponsInput, RuleActionType,
     RuleConditions, SalesRuleStatus, SimulationInput, SimulationLineInput, UpsertSalesRuleInput,
-    create_sales_rule, deactivate_sales_rule, delete_sales_rule, enqueue_coupon_batch,
-    export_coupon_batch_csv, format_coupon_batch_csv, get_coupon_batch, get_sales_rule,
-    list_rule_coupons, run_coupon_batch_generation, simulate_cart_rules, update_sales_rule,
+    create_sales_rule, customer_subject_key, deactivate_sales_rule, delete_sales_rule,
+    enqueue_coupon_batch, export_coupon_batch_csv, format_coupon_batch_csv, get_coupon_batch,
+    get_sales_rule, list_rule_coupons, lock_and_increment_usage_counters_tx,
+    run_coupon_batch_generation, simulate_cart_rules, update_sales_rule,
 };
 use gelyan_core::{
     AsyncWorker, ConfirmBankTransferInput, CreateAdminInput, CreateCreditMemoInput,
@@ -4103,4 +4104,176 @@ async fn cr13_overlapping_batch_runs_never_overshoot(migrator: PgPool) {
         .await
         .expect("batch");
     assert_eq!(view.status, CouponBatchStatus::Completed);
+}
+
+// ============================================================================
+// Counter-review fixes: CC-03, CC-04, CC-06
+// ============================================================================
+
+/// CC-06: an Admin edit and an Admin delete of the same rule take its coupons before the rule, so
+/// they serialise instead of deadlocking.
+#[sqlx::test(migrations = "./migrations")]
+async fn cc06_admin_edit_and_delete_of_one_rule_never_deadlock(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 8).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![];
+    for attempt in 0..8 {
+        let mut input = base_rule_input(
+            channel_id,
+            groups.clone(),
+            &format!("Edit vs delete {attempt}"),
+            "Course -5 %",
+            1000 + attempt,
+            CouponMode::SingleCode,
+            RuleActionType::Percent,
+            dec("5"),
+        );
+        input.single_coupon_code = Some(format!("COURSE{attempt}"));
+        let rule = create_sales_rule(&app, &input, &carriers)
+            .await
+            .expect("rule");
+        let mut edited = input.clone();
+        edited.name = format!("Edit vs delete {attempt} (edited)");
+        let (edit, delete) = tokio::join!(
+            update_sales_rule(&app, rule.id, &edited, &carriers),
+            delete_sales_rule(&app, rule.id)
+        );
+        delete.expect("the delete always completes");
+        match edit {
+            Ok(_) | Err(GelyanError::NotFound { .. }) => {}
+            Err(other) => panic!("edit must succeed or find the rule gone, got {other:?}"),
+        }
+    }
+}
+
+/// CC-03: switching `coupon_mode` waits for a checkout still holding the rule through a usage
+/// foreign key, so the "already used" guard sees that order; a plain edit does not wait.
+#[sqlx::test(migrations = "./migrations")]
+async fn cc03_mode_switch_waits_for_in_flight_checkouts(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 6).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![];
+    let input = base_rule_input(
+        channel_id,
+        groups,
+        "Automatic in flight",
+        "Offre -5 %",
+        1100,
+        CouponMode::Automatic,
+        RuleActionType::Percent,
+        dec("5"),
+    );
+    let rule = create_sales_rule(&app, &input, &carriers)
+        .await
+        .expect("rule");
+
+    let mut checkout = app.begin().await.expect("begin");
+    sqlx::query("SELECT 1 FROM sales_rules WHERE id = $1 FOR KEY SHARE")
+        .bind(rule.id)
+        .execute(&mut *checkout)
+        .await
+        .expect("key share");
+
+    // A plain edit goes through while the checkout is in flight.
+    let mut renamed = input.clone();
+    renamed.name = "Automatic in flight (renamed)".to_owned();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        update_sales_rule(&app, rule.id, &renamed, &carriers),
+    )
+    .await
+    .expect("a plain edit must not wait for checkouts")
+    .expect("edit");
+
+    // A mode switch waits until the checkout ends.
+    let mut switched = renamed.clone();
+    switched.coupon_mode = CouponMode::SingleCode;
+    switched.single_coupon_code = Some("ENVOL5".to_owned());
+    let admin_pool = app.clone();
+    let carriers_c = carriers.clone();
+    let switch = tokio::spawn(async move {
+        update_sales_rule(&admin_pool, rule.id, &switched, &carriers_c).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert!(
+        !switch.is_finished(),
+        "the mode switch must wait for the in-flight checkout"
+    );
+    checkout.commit().await.expect("commit");
+    switch
+        .await
+        .expect("join")
+        .expect("switch completes after the checkout");
+}
+
+/// CC-04: only the code's own rule reports `coupon_usage_exhausted`; an automatic rule at its
+/// per-customer limit reports `promotion_usage_exhausted`, so the storefront keeps the code.
+#[sqlx::test(migrations = "./migrations")]
+async fn cc04_automatic_rule_exhaustion_has_its_own_code(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let customer = Uuid::now_v7();
+    for (mode, expected) in [
+        (CouponMode::Automatic, "promotion_usage_exhausted"),
+        (CouponMode::SingleCode, "coupon_usage_exhausted"),
+    ] {
+        let mut input = base_rule_input(
+            channel_id,
+            groups.clone(),
+            &format!("Once per customer {expected}"),
+            "Une fois -5 %",
+            if mode == CouponMode::Automatic {
+                1200
+            } else {
+                1201
+            },
+            mode,
+            RuleActionType::Percent,
+            dec("5"),
+        );
+        input.uses_per_customer = Some(1);
+        if mode == CouponMode::SingleCode {
+            input.single_coupon_code = Some("UNEFOIS5".to_owned());
+        }
+        let rule = create_sales_rule(&app, &input, &[]).await.expect("rule");
+        let coupon_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM sales_rule_coupons WHERE rule_id = $1")
+                .bind(rule.id)
+                .fetch_optional(&app)
+                .await
+                .expect("coupon");
+        sqlx::query(
+            "INSERT INTO sales_rule_usage_counters (rule_id, subject_key, uses, updated_at) VALUES ($1, $2, 1, now())",
+        )
+        .bind(rule.id)
+        .bind(customer_subject_key(customer).as_slice())
+        .execute(&app)
+        .await
+        .expect("counter at its limit");
+
+        let mut tx = app.begin().await.expect("begin");
+        let targets = [AppliedRuleUsageTarget {
+            rule_id: rule.id,
+            coupon_id,
+            uses_per_customer: Some(1),
+            uses_per_guest_email: None,
+        }];
+        let err = lock_and_increment_usage_counters_tx(
+            &mut tx,
+            &targets,
+            Some(customer),
+            "",
+            None,
+            OffsetDateTime::now_utc(),
+        )
+        .await
+        .expect_err("limit reached");
+        assert!(
+            matches!(err, GelyanError::Conflict { ref code, .. } if code == expected),
+            "{err:?}"
+        );
+    }
 }

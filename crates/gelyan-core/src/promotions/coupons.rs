@@ -178,10 +178,11 @@ pub fn validate_generate_coupons_input(
             input.dash_every.map(|n| n as usize),
         );
         if !(MIN_COUPON_LEN..=MAX_COUPON_LEN).contains(&total_len) {
+            // French: the Admin shows `code_length` messages to the merchant as is (CC-07).
             fields.insert(
                 "code_length".to_owned(),
                 vec![format!(
-                    "formatted code length ({total_len}) must be between {MIN_COUPON_LEN} and {MAX_COUPON_LEN}"
+                    "Avec le préfixe, le suffixe et les tirets, un code ferait {total_len} caractères : il doit en compter entre {MIN_COUPON_LEN} et {MAX_COUPON_LEN}."
                 )],
             );
         }
@@ -191,7 +192,9 @@ pub fn validate_generate_coupons_input(
         // (4 letters for 100,000 codes would let about one guess in three succeed).
         let base = alphabet_for_format(input.format).len() as u128;
         let capacity = base.saturating_pow(code_length as u32);
-        if (input.quantity as u128).saturating_mul(MIN_KEYSPACE_PER_CODE) > capacity {
+        if fields.is_empty()
+            && (input.quantity as u128).saturating_mul(MIN_KEYSPACE_PER_CODE) > capacity
+        {
             fields.insert(
                 "code_length".to_owned(),
                 vec![
@@ -391,11 +394,16 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
     let mut consecutive_empty_rounds = 0_u32;
     loop {
         let mut tx = pool.begin().await.map_err(db_err)?;
-        sqlx::query("SELECT id FROM sales_rule_coupon_batches WHERE id = $1 FOR UPDATE")
-            .bind(batch_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db_err)?;
+        let batch_still_exists: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM sales_rule_coupon_batches WHERE id = $1 FOR UPDATE")
+                .bind(batch_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        if batch_still_exists.is_none() {
+            // The rule changed mode or was deleted meanwhile: nothing left to generate (CC-11).
+            return Ok(());
+        }
         let existing_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM sales_rule_coupons WHERE batch_id = $1")
                 .bind(batch_id)
@@ -487,7 +495,7 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
         SET status = 'completed',
             generated_qty = $2,
             error_message = NULL,
-            completed_at = now()
+            completed_at = COALESCE(completed_at, now())
         WHERE id = $1
         "#,
     )

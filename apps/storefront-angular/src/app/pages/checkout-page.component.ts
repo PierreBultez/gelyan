@@ -1597,13 +1597,26 @@ export class CheckoutPageComponent implements OnInit {
         // cart so the shopper sees the new total and the next attempt is not refused again (CR-02).
         this.showCartLink.set(true);
         if (this.cartState.cart()?.coupon_code) {
-          await this.cartState.removeCoupon().catch(() => this.cartState.loadCart().catch(() => undefined));
-        } else {
-          await this.cartState.loadCart().catch(() => undefined);
+          const removed = await this.cartState
+            .removeCoupon()
+            .then(() => true)
+            .catch(() => false);
+          if (removed) {
+            this.pageError.set(
+              'Ce code promo a atteint sa limite d’utilisation et a été retiré de votre panier. Vérifiez le nouveau total avant de confirmer.',
+            );
+            break;
+          }
         }
-        this.pageError.set(
-          'Ce code promo a atteint sa limite d’utilisation et a été retiré de votre panier. Vérifiez le nouveau total avant de confirmer.',
-        );
+        await this.cartState.loadCart().catch(() => undefined);
+        this.pageError.set(problemMessage(err, ''));
+        break;
+      case 'promotion_usage_exhausted':
+        // An automatic offer reached its limit for this shopper at order time (counter-review
+        // CC-04): the code, if any, stays; the refreshed cart no longer carries that offer.
+        this.showCartLink.set(true);
+        await this.cartState.loadCart().catch(() => undefined);
+        this.pageError.set(problemMessage(err, ''));
         break;
       case 'out_of_stock':
       case 'product_unavailable':

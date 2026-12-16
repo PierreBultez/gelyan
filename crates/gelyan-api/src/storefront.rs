@@ -1065,7 +1065,7 @@ pub async fn delete_cart_coupon(
     request_body = PlaceOrderRequestDto,
     responses(
         (status = 201, description = "Order placed (pending payment)", body = PlaceOrderResponseDto),
-        (status = 409, description = "Checkout closed (checkout_closed, no order created), coupon_usage_exhausted, price changed, out of stock, product unavailable, or cart already converted", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Checkout closed (checkout_closed, no order created), coupon_usage_exhausted, promotion_usage_exhausted, order_total_zero, price changed, out of stock, product unavailable, or cart already converted", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "Order created but payment initiation failed (retryable; includes order_id, order_number, tracking_token)", body = ProblemDetails, content_type = "application/problem+json"),
     )

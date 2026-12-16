@@ -119,9 +119,14 @@ pub(super) async fn load_document(
     let mut rule_shares_by_item: std::collections::BTreeMap<Uuid, Vec<(String, Decimal)>> =
         std::collections::BTreeMap::new();
     for rule in &order_applied_rules {
-        let label = rule.label.trim();
+        // A blank label keeps its share under a neutral "Remise" rather than handing the whole
+        // allowance to the other rule of the line (counter-review CC-09).
+        let label = match rule.label.trim() {
+            "" => "Remise",
+            label => label,
+        };
         for share in &rule.line_shares {
-            if share.amount.amount > Decimal::ZERO && !label.is_empty() {
+            if share.amount.amount > Decimal::ZERO {
                 rule_shares_by_item
                     .entry(share.item_id)
                     .or_default()

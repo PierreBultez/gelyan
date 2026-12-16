@@ -22984,7 +22984,7 @@
             }
           },
           "409": {
-            "description": "Checkout closed (checkout_closed, no order created), coupon_usage_exhausted, price changed, out of stock, product unavailable, or cart already converted",
+            "description": "Checkout closed (checkout_closed, no order created), coupon_usage_exhausted, promotion_usage_exhausted, order_total_zero, price changed, out of stock, product unavailable, or cart already converted",
             "content": {
               "application/problem+json": {
                 "schema": {

@@ -163,6 +163,8 @@ Only scenarios impacted by the independent review fixes need to be re-verified:
 
 ## Retest after fix (independent review CR-01 to CR-13)
 
+> Migration `33` changed during the review (new `CHECK`): recreate any local or E2E database that applied an earlier version of this branch (`npm run dev -- --fresh` does it), otherwise `sqlx migrate` reports that a previously applied migration was modified (CC-10).
+
 Only the scenarios changed by the second independent review are listed. They use a fresh disposable database (`gelyan_p14e_retest`) and need nothing from the list above.
 
 1. **Start the disposable stack (terminal 1).** Keep it open until step 9.
@@ -212,7 +214,7 @@ Only the scenarios changed by the second independent review are listed. They use
    cargo test -p gelyan-core --lib promotions::
    ```
 
-   ✅ `12 passed` then `18 passed`, including `cr03_admin_rule_edit_and_delete_never_deadlock_with_checkout`, `cr02_guest_email_limit_requires_a_code`, `cr07_zero_total_refused_and_cr09_unapplied_code_not_frozen`, `cr13_overlapping_batch_runs_never_overshoot`, `p4_stacked_rules_emit_one_bg27_allowance_per_rule_share`, `fixed_per_item_unit_cap_never_discounts_more_than_the_capped_units` and `prop_single_rule_totals_match_spec_formula`.
+   ✅ `15 passed` then `19 passed`, including `cc03_mode_switch_waits_for_in_flight_checkouts`, `cc04_automatic_rule_exhaustion_has_its_own_code`, `cc06_admin_edit_and_delete_of_one_rule_never_deadlock`, `automatic_free_shipping_on_a_free_method_never_blocks_a_later_coupon`, `cr03_admin_rule_edit_and_delete_never_deadlock_with_checkout`, `cr02_guest_email_limit_requires_a_code`, `cr07_zero_total_refused_and_cr09_unapplied_code_not_frozen`, `cr13_overlapping_batch_runs_never_overshoot`, `p4_stacked_rules_emit_one_bg27_allowance_per_rule_share`, `fixed_per_item_unit_cap_never_discounts_more_than_the_capped_units` and `prop_single_rule_totals_match_spec_formula`.
 
 9. **Clean up (terminal 1, then terminal 2).** Press `Ctrl+C` in terminal 1, then:
 

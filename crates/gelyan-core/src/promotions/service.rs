@@ -563,6 +563,7 @@ async fn evaluate_cart_promotions_with_draft_in_tx(
                     JOIN sales_rule_customer_groups g ON g.rule_id = r.id
                     WHERE c.channel_id = $1
                       AND c.code_normalized = $2
+                      AND r.coupon_mode <> 'automatic'
                       AND r.is_active = TRUE
                       AND r.valid_period @> $3
                       AND g.customer_group_id = $4
@@ -884,6 +885,7 @@ pub async fn validate_and_resolve_storefront_coupon(
         JOIN sales_rules r ON r.id = c.rule_id
         WHERE c.channel_id = $1
           AND c.code_normalized = $2
+          AND r.coupon_mode <> 'automatic'
         "#,
     )
     .bind(channel_id)
@@ -1033,6 +1035,8 @@ pub async fn lock_and_increment_usage_counters_tx(
         subject_key: [u8; 32],
         limit: i32,
         is_guest: bool,
+        /// `true` for the rule reached through the cart's code, `false` for an automatic rule.
+        has_code: bool,
     }
     let mut counter_work: Vec<SubjectCounterWork> = Vec::new();
     let mut subject_by_rule: HashMap<Uuid, ([u8; 32], bool)> = HashMap::new();
@@ -1048,6 +1052,7 @@ pub async fn lock_and_increment_usage_counters_tx(
                         subject_key: key,
                         limit,
                         is_guest: false,
+                        has_code: t.coupon_id.is_some(),
                     });
                 }
             }
@@ -1064,6 +1069,7 @@ pub async fn lock_and_increment_usage_counters_tx(
                         subject_key: key,
                         limit,
                         is_guest: true,
+                        has_code: t.coupon_id.is_some(),
                     });
                 }
             }
@@ -1100,8 +1106,15 @@ pub async fn lock_and_increment_usage_counters_tx(
         .map_err(db_err)?;
 
         if current_uses >= work.limit {
+            // Only the code's own rule says `coupon_usage_exhausted`: the storefront then drops the
+            // code from the cart. An automatic rule has no code to drop (counter-review CC-04).
+            let code = if work.has_code {
+                "coupon_usage_exhausted"
+            } else {
+                "promotion_usage_exhausted"
+            };
             return Err(GelyanError::Conflict {
-                code: "coupon_usage_exhausted".to_owned(),
+                code: code.to_owned(),
                 message: "the per-customer usage limit for this promotion has been reached"
                     .to_owned(),
             });
@@ -1852,10 +1865,28 @@ pub async fn update_sales_rule(
 ) -> Result<SalesRuleDetailView, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
 
+    // Lock order for every Admin write on a rule: its batches, then its coupons (`id ASC`), then the
+    // rule itself — the same coupons-before-rule order as PlaceOrder and `delete_sales_rule`.
+    // Batches first waits for a generation chunk in flight, so a mode switch below never misses
+    // codes that chunk is about to commit (counter-review CC-02); coupons before the rule keeps an
+    // edit and a delete of the same rule from deadlocking (counter-review CC-06).
+    sqlx::query(
+        "SELECT id FROM sales_rule_coupon_batches WHERE rule_id = $1 ORDER BY id FOR UPDATE",
+    )
+    .bind(rule_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query("SELECT id FROM sales_rule_coupons WHERE rule_id = $1 ORDER BY id FOR UPDATE")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
     let existing: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
         // `FOR NO KEY UPDATE` (not `FOR UPDATE`): a concurrent PlaceOrder holds the coupon row and then
         // takes `FOR KEY SHARE` on this rule through the usage foreign keys. A full `FOR UPDATE` here
-        // followed by the coupon lock below would close a deadlock cycle (review CR-03).
+        // would make an ordinary edit wait on every checkout of an automatic rule (review CR-03).
         "SELECT channel_id, coupon_mode, updated_at FROM sales_rules WHERE id = $1 FOR NO KEY UPDATE",
     )
     .bind(rule_id)
@@ -1879,6 +1910,18 @@ pub async fn update_sales_rule(
     let existing_mode = CouponMode::parse(&existing_mode_raw)?;
 
     let v = validate_upsert_input_tx(&mut tx, input, shipping_carriers).await?;
+
+    if v.coupon_mode != existing_mode {
+        // A mode switch is only allowed on a rule no order uses. `FOR UPDATE` conflicts with the
+        // `FOR KEY SHARE` an in-flight PlaceOrder takes through its usage row, so the check below
+        // sees every order that could still commit (counter-review CC-03). Coupons are already
+        // locked, so no checkout can be waiting on us here.
+        sqlx::query("SELECT id FROM sales_rules WHERE id = $1 FOR UPDATE")
+            .bind(rule_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    }
 
     let has_orders: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sales_rule_usages WHERE rule_id = $1)")

@@ -65,23 +65,7 @@ async function openCheckout() {
   return { http, fixture, el: fixture.nativeElement as HTMLElement };
 }
 
-describe('Checkout — coupon summary and exhaustion (P1.4e review)', () => {
-  beforeEach(() => writeStoredCartToken('tok'));
-  afterEach(() => {
-    clearStoredCartToken();
-    document.body.replaceChildren();
-  });
-
-  it('CR-01: lists rules as already deducted, never as a second subtraction', async () => {
-    const { http, el } = await openCheckout();
-    const discounts = el.querySelector('[data-testid="checkout-discounts"]');
-    expect(discounts?.textContent).toContain('Remises déjà déduites');
-    expect(discounts?.textContent).toContain(`−10,00${N}€`);
-    http.verify();
-  });
-
-  it('CR-02: removes a code exhausted at order time and explains the new total', async () => {
-    const { http, fixture, el } = await openCheckout();
+async function submitCheckout(el: HTMLElement, fixture: Parameters<typeof settle>[0]): Promise<void> {
     for (const [id, value] of Object.entries({
       email: 'a@example.test',
       firstName: 'Erik',
@@ -99,6 +83,27 @@ describe('Checkout — coupon summary and exhaustion (P1.4e review)', () => {
     el.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
     await settle(fixture);
 
+}
+
+describe('Checkout — coupon summary and exhaustion (P1.4e review)', () => {
+  beforeEach(() => writeStoredCartToken('tok'));
+  afterEach(() => {
+    clearStoredCartToken();
+    document.body.replaceChildren();
+  });
+
+  it('CR-01: lists rules as already deducted, never as a second subtraction', async () => {
+    const { http, el } = await openCheckout();
+    const discounts = el.querySelector('[data-testid="checkout-discounts"]');
+    expect(discounts?.textContent).toContain('Remises déjà déduites');
+    expect(discounts?.textContent).toContain(`−10,00${N}€`);
+    http.verify();
+  });
+
+  it('CR-02: removes a code exhausted at order time and explains the new total', async () => {
+    const { http, fixture, el } = await openCheckout();
+    await submitCheckout(el, fixture);
+
     http
       .expectOne(PLACE_ORDER)
       .flush(problem('coupon_usage_exhausted', 409), { status: 409, statusText: 'Conflict' });
@@ -113,5 +118,25 @@ describe('Checkout — coupon summary and exhaustion (P1.4e review)', () => {
 
     expect(el.textContent).toContain('a été retiré de votre panier');
     expect(el.querySelector('[data-testid="checkout-discounts"]')).toBeNull();
+  });
+
+  it('CC-04: an automatic offer at its limit keeps the code and reloads the cart', async () => {
+    const { http, fixture, el } = await openCheckout();
+    await submitCheckout(el, fixture);
+
+    http
+      .expectOne(PLACE_ORDER)
+      .flush(problem('promotion_usage_exhausted', 409), { status: 409, statusText: 'Conflict' });
+    await settle(fixture);
+    http.expectNone({ method: 'DELETE', url: '/api/store/v1/cart/coupon' });
+    for (const r of http.match((req) => req.method === 'GET' && req.url.startsWith('/api/store/v1/cart'))) {
+      r.flush({ cart_token: 'tok', cart: cartFixture(couponCart) });
+    }
+    await settle(fixture);
+    for (const r of http.match(RATES)) r.flush({ rates: [home] });
+    await settle(fixture);
+
+    expect(el.textContent).toContain('Une offre de votre panier a atteint sa limite');
+    expect(el.textContent).not.toContain('a été retiré');
   });
 });

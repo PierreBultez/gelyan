@@ -126,7 +126,9 @@ A rule that has been used by an order can no longer be deleted, only deactivated
 | --- | --- | --- |
 | `coupon_invalid` | 422 | Unknown code, other channel, inactive rule, not started yet, or not for this customer group. One code for all of these. |
 | `coupon_expired` | 422 | The rule's end date has passed. |
-| `coupon_usage_exhausted` | 422 / 409 | Total or per-customer limit reached (422 when applying, 409 at PlaceOrder). |
+| `coupon_usage_exhausted` | 422 / 409 | Total or per-customer limit of the cart's code reached (422 when applying, 409 at PlaceOrder). The storefront removes the code from the cart. |
+| `promotion_usage_exhausted` | 409 | An automatic rule reached its per-customer limit at PlaceOrder (concurrent orders). The code, if any, stays on the cart. |
+| `order_total_zero` | 409 | The discounted total is `0`; no order is created (§11 decision 17). |
 | `coupon_not_applicable` | 200 with status | The code is valid but its conditions are not met. The cart response carries `reason` (`minimum_subtotal` with the missing amount as a display string, `minimum_quantity`, `no_eligible_items`, `destination`, `pending_destination`). |
 | `too_many_attempts` | 429 | Brute-force limit. |
 | `sales_rule_priority_conflict` | 409 | Admin: another active rule has this priority. |
@@ -173,3 +175,10 @@ The independent review of PR #64 (IDs `CR-01` to `CR-20`) led to these clarifica
 21. **Admin time zone (`CR-11`)**: `/api/admin/v1/scopes` exposes each channel's legal-entity `timezone`; the Admin pre-fills *Début* in that zone and shows it as the field hint. Admin validators compare decimal strings without floating-point arithmetic.
 22. **Overlapping batch runs (`CR-13`)**: each generation chunk runs in its own transaction that locks the batch row and re-counts its codes, so a replayed job or a second worker that re-claimed it after the visibility timeout only tops up the remainder.
 23. **Points left to the owner (`CR-14` to `CR-19`)**: brute-force limits behind an unconfigured reverse proxy (all shoppers share the fallback IP bucket), the anchor of the 30-day window for announced reductions (evaluation instant today; rule start would be more protective), stacking an announced rule after another rule (§3/§4 applied literally), group prices in the Omnibus reference, generated codes kept on anonymised orders, and DST gaps in Admin wall-clock dates (`.compatible()` today). They are documented in the PR and not changed in this sprint.
+
+### Decisions taken after the counter-review (P1.4e)
+
+24. **A `0 €` benefit never counts (`CC-01`)**: the `0 €` *applied* case of decision 20 only concerns the shopper's own code. It records no usage and does not stop later rules. An automatic free-shipping rule on a method that already costs `0 €` is simply not applied, so it can neither use a limit nor block a later code.
+25. **Admin lock order (`CC-02`, `CC-03`, `CC-06`)**: every Admin write on a rule locks its batches, then its coupons (`id ASC`), then the rule. A `coupon_mode` switch upgrades the rule lock to `FOR UPDATE` before checking for orders, so it waits for checkouts still in flight. Code lookups ignore `automatic` rules.
+26. **Distinct exhaustion codes (`CC-04`)**: only the code's own rule returns `coupon_usage_exhausted`. An automatic rule at its per-customer limit returns `promotion_usage_exhausted`, and the storefront reloads the cart without removing the code.
+27. **Tax basis of displayed discounts (`CC-08`, owner decision)**: discounts are expressed in the channel's tax mode (§11 decision 10). The Kopang storefront targets TTC (B2C) channels. An HT channel would show HT discounts next to TTC totals until the cart API exposes its tax mode (P2).
