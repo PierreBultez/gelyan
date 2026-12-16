@@ -2035,6 +2035,8 @@ pub struct AdminScopeChannelDto {
     pub base_currency: String,
     pub default_country: String,
     pub is_active: bool,
+    /// Whether the channel's catalogue prices include VAT.
+    pub default_tax_included: bool,
     pub stores: Vec<AdminScopeStoreDto>,
 }
 
@@ -2047,6 +2049,7 @@ impl From<AdminScopeChannel> for AdminScopeChannelDto {
             base_currency: v.base_currency,
             default_country: v.default_country,
             is_active: v.is_active,
+            default_tax_included: v.default_tax_included,
             stores: v.stores.into_iter().map(Into::into).collect(),
         }
     }

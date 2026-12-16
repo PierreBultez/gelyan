@@ -12,6 +12,7 @@ pub mod attributes;
 pub mod auth;
 pub mod cart;
 pub mod catalog;
+pub mod catalog_import;
 pub mod categories;
 pub mod config;
 mod credit_refunds;
@@ -30,6 +31,7 @@ pub mod pickup;
 pub mod pricing;
 pub mod privacy;
 pub mod products;
+pub mod rich_text;
 pub mod routing;
 pub mod search;
 pub mod seed;
@@ -55,12 +57,12 @@ pub use attributes::{
 };
 pub use auth::{
     ALLOWED_ADMIN_ROLES, AdminLoginResult, AdminUserView, AuthenticatedAdminSession,
-    CATALOG_SCHEMA_WRITE_ROLES, CONFIG_WRITE_ROLES, CreateAdminInput,
+    CATALOG_IMPORT_ROLES, CATALOG_SCHEMA_WRITE_ROLES, CONFIG_WRITE_ROLES, CreateAdminInput,
     DEFAULT_ADMIN_SESSION_TTL_HOURS, LOCKOUT_DURATION_MINUTES, MAIL_QUEUE_ROLES,
     MAX_FAILED_LOGIN_ATTEMPTS, MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES, authenticate_admin,
-    can_manage_mail_queue, can_write_catalog_schema, can_write_config, can_write_payments,
-    create_admin_user, hash_password, normalize_lockout_ip_cidr, revoke_admin_session,
-    verify_admin_session, verify_password, verify_password_off_runtime,
+    can_import_catalog, can_manage_mail_queue, can_write_catalog_schema, can_write_config,
+    can_write_payments, create_admin_user, hash_password, normalize_lockout_ip_cidr,
+    revoke_admin_session, verify_admin_session, verify_password, verify_password_off_runtime,
 };
 pub use cart::{
     CartItemView, CartPickupSearchContext, CartView, CartWithToken, MAX_CART_ITEM_QTY,

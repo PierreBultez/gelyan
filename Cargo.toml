@@ -36,10 +36,13 @@ gelyan-shipping-mondial-relay = { path = "crates/gelyan-shipping-mondial-relay",
 gelyan-shipping-chronopost = { path = "crates/gelyan-shipping-chronopost", version = "0.1.0" }
 
 aes-gcm = "0.10"
+html5ever = "0.35"
+markup5ever_rcdom = "0.35"
 argon2 = { version = "0.5", features = ["std"] }
 async-trait = "0.1"
 axum = { version = "0.8", features = ["json", "macros", "multipart"] }
 base64 = "0.22"
+csv = "1.4"
 clap = { version = "4.5", features = ["derive", "env"] }
 dotenvy = "0.15"
 hex = "0.4"
@@ -77,6 +80,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"]
 utoipa = { version = "6.0", features = ["axum_extras", "uuid", "time", "decimal"] }
 uuid = { version = "1", features = ["v7", "v4", "serde"] }
 webp = "0.3"
+# P1.4d: read-only ZIP access to the image folder. Stored and deflate entries only: no
+# encryption support (encrypted entries are refused), no other codecs.
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 # AVIF lossy encoder (BSD-3-Clause, pure Rust rav1e): no `asm` (needs nasm) and no `threading`
 # (rayon would escape the `m20` image-decode semaphore bound).
 ravif = { version = "0.13", default-features = false }
@@ -87,4 +93,57 @@ ravif = { version = "0.13", default-features = false }
 opt-level = 3
 
 [profile.dev.package.ravif]
+opt-level = 3
+
+# Inflate/deflate (ZIP image archives, PNG): the P1.4d zip-bomb tests compress and inflate a
+# 1 GB zero-filled entry, which takes minutes unoptimized.
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+# Real product photos (the P1.4d fixture ZIP holds eight 1600x2000 JPEGs): decoding, resizing,
+# colour management and the WebP encoder are 10-30x slower unoptimized.
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package."zune-jpeg"]
+opt-level = 3
+
+[profile.dev.package."zune-core"]
+opt-level = 3
+
+[profile.dev.package.moxcms]
+opt-level = 3
+
+[profile.dev.package.pxfm]
+opt-level = 3
+
+[profile.dev.package."libwebp-sys"]
+opt-level = 3
+
+[profile.dev.package.webp]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.imgref]
+opt-level = 3
+
+[profile.dev.package.loop9]
+opt-level = 3
+
+[profile.dev.package.rgb]
+opt-level = 3
+
+[profile.dev.package.v_frame]
+opt-level = 3
+
+[profile.dev.package."av1-grain"]
+opt-level = 3
+
+[profile.dev.package."bitstream-io"]
 opt-level = 3

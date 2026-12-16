@@ -1,6 +1,6 @@
 import { type Routes } from '@angular/router';
 
-import { adminAuthGuard, adminGuestGuard } from './core/admin-auth.guard';
+import { adminAuthGuard, adminCatalogImportGuard, adminGuestGuard } from './core/admin-auth.guard';
 import { unsavedChangesGuard } from './core/unsaved-changes.guard';
 
 /** One `/settings/<category>` page per `ConfigSectionSchema.category` (README §4.1). */
@@ -148,6 +148,13 @@ export const routes: Routes = [
     canDeactivate: [unsavedChangesGuard],
     loadComponent: () =>
       import('./pages/categories-page.component').then((m) => m.CategoriesPageComponent),
+  },
+  {
+    path: 'catalog/import',
+    title: 'Import CSV · Gelyan Admin',
+    canActivate: [adminCatalogImportGuard],
+    loadComponent: () =>
+      import('./pages/catalog-import-page.component').then((m) => m.CatalogImportPageComponent),
   },
   {
     path: 'attributes',

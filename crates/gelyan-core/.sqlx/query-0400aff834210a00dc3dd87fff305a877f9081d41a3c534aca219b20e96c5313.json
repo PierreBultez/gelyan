@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO catalog_import_mappings (source_kind, source_value, target_id)\n                VALUES ($1, $2, $3)\n                ON CONFLICT (source_kind, source_value)\n                DO UPDATE SET target_id = EXCLUDED.target_id, updated_at = now()\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0400aff834210a00dc3dd87fff305a877f9081d41a3c534aca219b20e96c5313"
+}

@@ -1,0 +1,54 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT promotional_price, tax_included, lower(valid_period) AS \"start!\", upper(valid_period) AS \"end!\"\n           FROM product_promotions WHERE product_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "promotional_price",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "product_promotions",
+            "name": "promotional_price"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "tax_included",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "product_promotions",
+            "name": "tax_included"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "start!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "end!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "117f72cc7e68aeaa37ec4b13e959b346facb03282137ad9618b1b2bb50333159"
+}

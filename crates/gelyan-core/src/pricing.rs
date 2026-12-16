@@ -758,28 +758,45 @@ pub(crate) async fn resolve_channel_default_vat_rate_tx(
     product_id: Uuid,
     channel_id: Uuid,
 ) -> Result<Decimal, GelyanError> {
-    let row = sqlx::query!(
-        r#"
-        SELECT
-            p.tax_class_id,
-            ch.default_country,
-            le.is_vat_exempt,
-            le.vat_exemption_mention,
-            c.is_eu_vat_territory
-        FROM products p
-        CROSS JOIN channels ch
-        JOIN legal_entities le ON le.id = ch.legal_entity_id
-        JOIN countries c ON c.code = ch.default_country
-        WHERE p.id = $1 AND ch.id = $2
-        "#,
-        product_id,
-        channel_id,
+    let tax_class_id: Uuid = sqlx::query_scalar!(
+        "SELECT tax_class_id FROM products WHERE id = $1",
+        product_id
     )
     .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
         resource: format!("product {product_id} on channel {channel_id}"),
+    })?;
+    resolve_channel_default_vat_rate_for_class_tx(tx, tax_class_id, channel_id).await
+}
+
+/// [`resolve_channel_default_vat_rate_tx`] for a product tax class, before the product exists
+/// (P1.4d import preview of the price as it will be displayed).
+pub(crate) async fn resolve_channel_default_vat_rate_for_class_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tax_class_id: Uuid,
+    channel_id: Uuid,
+) -> Result<Decimal, GelyanError> {
+    let row = sqlx::query!(
+        r#"
+        SELECT
+            ch.default_country,
+            le.is_vat_exempt,
+            le.vat_exemption_mention,
+            c.is_eu_vat_territory
+        FROM channels ch
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        JOIN countries c ON c.code = ch.default_country
+        WHERE ch.id = $1
+        "#,
+        channel_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("channel {channel_id}"),
     })?;
 
     let country = row.default_country.trim().to_ascii_uppercase();
@@ -796,7 +813,7 @@ pub(crate) async fn resolve_channel_default_vat_rate_tx(
     } else {
         lookup_tax_rule_tx(
             tx,
-            row.tax_class_id,
+            tax_class_id,
             RETAIL_CUSTOMER_TAX_CLASS,
             &country,
             "",
@@ -1671,6 +1688,18 @@ pub async fn create_product_price(
     product_id: Uuid,
     input: &CreateProductPriceInput,
 ) -> Result<ProductPriceView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let out = create_product_price_tx(&mut tx, product_id, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(out)
+}
+
+/// [`create_product_price`] inside the caller's transaction (P1.4d import batches).
+pub(crate) async fn create_product_price_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    input: &CreateProductPriceInput,
+) -> Result<ProductPriceView, GelyanError> {
     let mut fields = BTreeMap::new();
     if input.price < Decimal::ZERO {
         fields.insert("price".to_owned(), vec!["must be >= 0".to_owned()]);
@@ -1694,12 +1723,11 @@ pub async fn create_product_price(
         });
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
     let product = sqlx::query!(
         "SELECT status, product_type FROM products WHERE id = $1 FOR NO KEY UPDATE",
         product_id
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -1716,14 +1744,14 @@ pub async fn create_product_price(
     let status = product.status;
     // Use the transaction's own `now()` so a clamped start is covered by `valid_period @> now()`
     // in the `price_history` snapshot below (the Rust clock is later than the tx start).
-    let tx_now = transaction_now_tx(&mut tx).await?;
+    let tx_now = transaction_now_tx(tx).await?;
     let valid_from = guard_new_period_start(&status, input.valid_from, input.valid_to, tx_now)?;
 
     let minor_units: i16 = sqlx::query_scalar!(
         "SELECT minor_units FROM currencies WHERE code = $1",
         input.currency_code.as_str(),
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| {
@@ -1761,7 +1789,7 @@ pub async fn create_product_price(
             input.min_qty,
             valid_from,
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_err)?;
     }
@@ -1793,7 +1821,7 @@ pub async fn create_product_price(
         valid_from,
         input.valid_to,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(map_price_range_err)?;
 
@@ -1806,16 +1834,16 @@ pub async fn create_product_price(
     {
         // Record the *effective* price now in force (a lower running promotion still wins).
         snapshot_effective_prices_to_history_tx(
-            &mut tx,
+            tx,
             product_id,
             Some((input.channel_id, input.currency_code.as_str())),
         )
         .await?;
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
     }
     if input.customer_group_id.is_none() && input.min_qty == Decimal::ONE {
         schedule_search_boundary_jobs_tx(
-            &mut tx,
+            tx,
             product_id,
             inserted.valid_from,
             inserted.valid_to,
@@ -1846,7 +1874,7 @@ pub async fn create_product_price(
             input.tax_included,
             tier_reference_at(tx_now, inserted.valid_from, inserted.valid_to),
         )
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?;
         base_price.and_then(|base| {
@@ -1859,8 +1887,6 @@ pub async fn create_product_price(
     } else {
         None
     };
-
-    tx.commit().await.map_err(db_err)?;
 
     let money = Money::new(rounded_price, input.currency_code);
     Ok(ProductPriceView {
@@ -2085,6 +2111,18 @@ pub async fn create_product_promotion(
     product_id: Uuid,
     input: &CreateProductPromotionInput,
 ) -> Result<ProductPromotionView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let out = create_product_promotion_tx(&mut tx, product_id, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(out)
+}
+
+/// [`create_product_promotion`] inside the caller's transaction (P1.4d import batches).
+pub(crate) async fn create_product_promotion_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    input: &CreateProductPromotionInput,
+) -> Result<ProductPromotionView, GelyanError> {
     let mut fields = BTreeMap::new();
     if input.promotional_price < Decimal::ZERO {
         fields.insert(
@@ -2108,12 +2146,11 @@ pub async fn create_product_promotion(
         });
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
     let product = sqlx::query!(
         "SELECT status, product_type FROM products WHERE id = $1 FOR NO KEY UPDATE",
         product_id
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -2130,14 +2167,14 @@ pub async fn create_product_promotion(
     let status = product.status;
     // Use the transaction's own `now()` so a clamped start is covered by `valid_period @> now()`
     // in the `price_history` snapshot below (the Rust clock is later than the tx start).
-    let tx_now = transaction_now_tx(&mut tx).await?;
+    let tx_now = transaction_now_tx(tx).await?;
     let valid_from = guard_new_period_start(&status, input.valid_from, input.valid_to, tx_now)?;
 
     let minor_units: i16 = sqlx::query_scalar!(
         "SELECT minor_units FROM currencies WHERE code = $1",
         input.currency_code.as_str(),
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| {
@@ -2179,7 +2216,7 @@ pub async fn create_product_promotion(
         valid_from,
         input.valid_to,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(map_promo_range_err)?;
 
@@ -2188,16 +2225,16 @@ pub async fn create_product_promotion(
     if status == "active" && covers_now && input.customer_group_id.is_none() {
         // Record the *effective* price now in force (a fake promo >= base records the base price).
         snapshot_effective_prices_to_history_tx(
-            &mut tx,
+            tx,
             product_id,
             Some((input.channel_id, input.currency_code.as_str())),
         )
         .await?;
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
     }
     if input.customer_group_id.is_none() {
         schedule_search_boundary_jobs_tx(
-            &mut tx,
+            tx,
             product_id,
             inserted.valid_from,
             inserted.valid_to,
@@ -2205,8 +2242,6 @@ pub async fn create_product_promotion(
         )
         .await?;
     }
-
-    tx.commit().await.map_err(db_err)?;
 
     let money = Money::new(rounded_promo, input.currency_code);
     Ok(ProductPromotionView {
@@ -2234,7 +2269,18 @@ pub async fn delete_product_promotion(
     promotion_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let status = lock_product_status_tx(&mut tx, product_id).await?;
+    delete_product_promotion_tx(&mut tx, product_id, promotion_id).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(())
+}
+
+/// [`delete_product_promotion`] inside the caller's transaction (P1.4d import batches).
+pub(crate) async fn delete_product_promotion_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    promotion_id: Uuid,
+) -> Result<(), GelyanError> {
+    let status = lock_product_status_tx(tx, product_id).await?;
 
     let row = sqlx::query!(
         r#"
@@ -2249,7 +2295,7 @@ pub async fn delete_product_promotion(
         promotion_id,
         product_id,
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?
     .ok_or_else(|| GelyanError::NotFound {
@@ -2268,7 +2314,7 @@ pub async fn delete_product_promotion(
                 promotion_id,
                 product_id,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(db_err)?;
         }
@@ -2282,7 +2328,7 @@ pub async fn delete_product_promotion(
                 promotion_id,
                 product_id,
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await
             .map_err(map_promo_range_err)?;
         }
@@ -2290,10 +2336,48 @@ pub async fn delete_product_promotion(
     }
 
     if status == "active" {
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
     }
 
-    tx.commit().await.map_err(db_err)?;
+    Ok(())
+}
+
+/// End a running or scheduled promotion at a future instant `until`, where the next offer
+/// starts (P1.4d import). The evidence already displayed is kept: only the future part of the
+/// period is shortened. When the period cannot be shortened that way (it starts at or after
+/// `until`, or `until` is not in the future) it is removed as [`delete_product_promotion_tx`]
+/// would.
+pub(crate) async fn cap_product_promotion_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    promotion_id: Uuid,
+    until: OffsetDateTime,
+) -> Result<(), GelyanError> {
+    let status = lock_product_status_tx(tx, product_id).await?;
+    let capped = sqlx::query!(
+        r#"
+        UPDATE product_promotions
+        SET valid_period = tstzrange(lower(valid_period), $3, '[)')
+        WHERE id = $1
+          AND product_id = $2
+          AND $3 > now()
+          AND lower(valid_period) < $3
+          AND (upper_inf(valid_period) OR upper(valid_period) > $3)
+        "#,
+        promotion_id,
+        product_id,
+        until,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(map_promo_range_err)?
+    .rows_affected();
+    if capped == 0 {
+        return delete_product_promotion_tx(tx, product_id, promotion_id).await;
+    }
+    if status == "active" {
+        enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+    }
     Ok(())
 }
 

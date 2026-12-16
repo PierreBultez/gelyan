@@ -42,6 +42,17 @@ pub const CONFIG_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 /// `attribute_options`, `attribute_sets`) and store root category assignment.
 pub const CATALOG_SCHEMA_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 
+/// Permission « Catalogue — import » (P1.4d): upload a Magento product export, map its values
+/// and write it into the catalogue. An import can create or change thousands of products,
+/// prices and categories at once, so `operator` has no access.
+pub const CATALOG_IMPORT_ROLES: &[&str] = &["super_admin", "admin"];
+
+/// Whether `role_code` holds the « Catalogue — import » permission.
+#[must_use]
+pub fn can_import_catalog(role_code: &str) -> bool {
+    CATALOG_IMPORT_ROLES.contains(&role_code)
+}
+
 /// Roles allowed to execute sensitive financial payment & refund operations (`M11`, `S2`:
 /// bank-transfer fund confirmation, late bank-transfer refund recovery, and manual refund
 /// settlement). A dedicated `finance` role will arrive with full multi-role RBAC in P2.

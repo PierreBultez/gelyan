@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE catalog_imports\n            SET status = 'checked', counts = $2, preview = $3, checkpoint = NULL\n            WHERE id = $1 AND status = 'checking'\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2286664ca6e91bd158d55b4402029c4816a671778617ce8c94ca23bef96dc4f9"
+}

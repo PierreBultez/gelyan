@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE catalog_imports\n        SET status = 'canceled', finished_at = now(), lease_owner = NULL, lease_expires_at = NULL\n        WHERE id = $1\n          AND status IN ('uploaded','analysing','awaiting_mapping','checking','checked','importing')\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cfce0c7657a2b5caaeeb12ebaaf3cb59422962b106890da37019e8a70dddfca4"
+}

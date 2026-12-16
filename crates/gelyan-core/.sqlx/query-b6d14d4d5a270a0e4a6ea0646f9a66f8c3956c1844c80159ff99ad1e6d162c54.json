@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE inventory_items SET quantity = 5, reserved_qty = 0 WHERE product_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b6d14d4d5a270a0e4a6ea0646f9a66f8c3956c1844c80159ff99ad1e6d162c54"
+}

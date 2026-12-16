@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE catalog_imports\n            SET status = 'awaiting_mapping', mapping_needs = $2, mappings = $3, options = $4,\n                counts = $5\n            WHERE id = $1 AND status = 'analysing'\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "365473752a087609a7fafb736dce48520314d85a41f5ea49f8412c3722bf0d8b"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE catalog_imports SET files_deleted_at = now()\n        WHERE id IN (\n            SELECT id FROM catalog_imports\n            WHERE files_deleted_at IS NULL AND finished_at IS NOT NULL\n              AND finished_at < now() - make_interval(days => $1)\n            ORDER BY finished_at\n            LIMIT 100\n            FOR UPDATE SKIP LOCKED\n        )\n          AND files_deleted_at IS NULL AND finished_at IS NOT NULL\n          AND finished_at < now() - make_interval(days => $1)\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "catalog_imports",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7c0728bc407cf2dc75d22108041726e324c84827c1b291ca13ef8c1ca1e843d5"
+}

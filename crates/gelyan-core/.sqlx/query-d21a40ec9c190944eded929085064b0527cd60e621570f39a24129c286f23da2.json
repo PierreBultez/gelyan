@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE catalog_imports\n        SET status = 'importing', finished_at = NULL, failure_code = NULL\n        WHERE id = $1 AND status = 'failed' AND checkpoint IS NOT NULL\n          AND files_deleted_at IS NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d21a40ec9c190944eded929085064b0527cd60e621570f39a24129c286f23da2"
+}

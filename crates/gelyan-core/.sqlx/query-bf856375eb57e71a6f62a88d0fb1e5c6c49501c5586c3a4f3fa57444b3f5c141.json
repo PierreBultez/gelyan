@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT quantity, manage_stock, allow_backorder FROM inventory_items WHERE product_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "manage_stock",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "manage_stock"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "allow_backorder",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "inventory_items",
+            "name": "allow_backorder"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "bf856375eb57e71a6f62a88d0fb1e5c6c49501c5586c3a4f3fa57444b3f5c141"
+}

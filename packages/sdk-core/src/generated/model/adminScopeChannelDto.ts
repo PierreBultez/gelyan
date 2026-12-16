@@ -11,6 +11,8 @@ export interface AdminScopeChannelDto {
   base_currency: string;
   code: string;
   default_country: string;
+  /** Whether the channel's catalogue prices include VAT. */
+  default_tax_included: boolean;
   id: string;
   is_active: boolean;
   name: string;

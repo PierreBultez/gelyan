@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE inventory_items SET reserved_qty = 4 WHERE product_id = (SELECT id FROM products WHERE sku = 'KP-RESA')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "96f0030b2cbb7927228d4bf0a4ff4a8e94e7d0d79b3591dabfb1e088753a0f83"
+}

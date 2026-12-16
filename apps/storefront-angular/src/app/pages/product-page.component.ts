@@ -85,6 +85,36 @@ export function gpsrParty(raw: unknown): GpsrParty | null {
   return { name, address, email: text('email'), url: url && /^https?:\/\//i.test(url) ? url : null };
 }
 
+/** True when a description carries HTML (P1.4d); older plain-text ones keep their line breaks. */
+export function hasMarkup(text: string | null | undefined): boolean {
+  return !!text && /<[a-z][^>]*>/i.test(text);
+}
+
+const NAMED_ENTITIES: Record<string, string> = { nbsp: ' ', lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' };
+
+/** Decodes each entity once (`&amp;lt;` stays `&lt;`), the way the browser shows it. */
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (whole, name: string) => {
+    if (name[0] === '#') {
+      const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
+  });
+}
+
+/**
+ * Visible text of a sanitised description, for JSON-LD (which must not carry HTML). The
+ * sanitiser escapes text even when it keeps no tag, so entities are always decoded (P14D-047).
+ */
+export function plainText(text: string | null | undefined): string {
+  if (!text) {
+    return '';
+  }
+  const withoutTags = hasMarkup(text) ? text.replace(/<[^>]*>/g, ' ') : text;
+  return decodeEntities(withoutTags).replace(/\s+/g, ' ').trim();
+}
+
 function localized(raw: unknown): string | null {
   if (!raw || typeof raw !== 'object') {
     return null;
@@ -522,7 +552,12 @@ function variantDisplaySuffix(
                   aria-labelledby="acc-desc-trigger"
                   [hidden]="!desc.expanded"
                 >
-                  <p class="whitespace-pre-line">{{ product.description }}</p>
+                  <!-- Sanitized server-side with the shared allow-list (P1.4d); Angular sanitizes again. -->
+                  <div
+                    class="kp-rich-text"
+                    [class.whitespace-pre-line]="!hasMarkup(product.description)"
+                    [innerHTML]="product.description"
+                  ></div>
                 </div>
               </cdk-accordion-item>
             }
@@ -598,6 +633,7 @@ export class ProductPageComponent {
   private readonly platformId = inject(PLATFORM_ID);
   private readonly isBrowser = isPlatformBrowser(this.platformId);
   private readonly seo = inject(SeoService);
+  protected readonly hasMarkup = hasMarkup;
   protected readonly store = inject(StoreContextService);
   private readonly variantSelector = viewChild(VariantSelectorComponent);
 
@@ -953,7 +989,7 @@ export class ProductPageComponent {
     const parentImages = (product.media ?? []).map((m) =>
       m.url.startsWith('http') ? m.url : `${origin}${m.url}`,
     );
-    const description = product.short_description || product.description;
+    const description = product.short_description || plainText(product.description);
 
     const variesBy = cfg.axes
       .map((a) => variesBySchemaUri(a.code))
@@ -1013,8 +1049,8 @@ export class ProductPageComponent {
       '@type': 'Product',
       name: product.name,
       sku: product.sku,
-      ...(product.short_description || product.description
-        ? { description: product.short_description || product.description }
+      ...(product.short_description || plainText(product.description)
+        ? { description: product.short_description || plainText(product.description) }
         : {}),
       ...(images.length > 0 ? { image: images } : {}),
       offers: {

@@ -64,6 +64,7 @@ describe('AdminShellComponent (README §4)', () => {
             admin: signal({ first_name: 'Ada', last_name: 'Lovelace', role_code: 'admin' }),
             isAuthenticated: signal(true),
             canManageMailQueue: signal(true),
+            canImportCatalog: signal(true),
             logout,
           },
         },
@@ -114,6 +115,7 @@ describe('AdminShellComponent (README §4)', () => {
       'Produits',
       'Catégories',
       'Attributs',
+      'Import CSV',
       'Boutiques & canaux',
       'Paiements',
       'Livraison',
@@ -123,7 +125,7 @@ describe('AdminShellComponent (README §4)', () => {
     ]) {
       expect(text).toContain(label);
     }
-    for (const p1 of ['Expéditions', 'Import CSV', 'Pages légales', 'Équipe']) {
+    for (const p1 of ['Expéditions', 'Pages légales', 'Équipe']) {
       expect(text).not.toContain(p1);
     }
     expect(nav.querySelector('a[href="/invoices"]')).not.toBeNull();
@@ -205,6 +207,16 @@ describe('AdminShellComponent (README §4)', () => {
     expect(sales({ canManageMailQueue: true })).toContain('/mail');
     expect(sales({ canManageMailQueue: false })).not.toContain('/mail');
     expect(sales({ canManageMailQueue: false })).toContain('/orders');
+  });
+
+  it('shows the CSV import only with the « Catalogue — import » permission (CATALOG_IMPORT_ROLES)', () => {
+    const catalog = (canImportCatalog: boolean) =>
+      buildShellNav([], { canManageMailQueue: true, canImportCatalog })
+        .find((g) => g.id === 'catalog')
+        ?.entries.map((e) => e.path);
+    expect(catalog(true)).toContain('/catalog/import');
+    expect(catalog(false)).not.toContain('/catalog/import');
+    expect(catalog(false)).toContain('/products');
   });
   it('keeps a persistent side navigation from 1024 px, without the mobile top bar', async () => {
     const fixture = await render([STORE('fr', 'Boutique France', true)], true);

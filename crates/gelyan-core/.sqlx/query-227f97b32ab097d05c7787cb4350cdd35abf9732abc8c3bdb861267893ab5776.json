@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)\n                SELECT $2, $3, $4, 3, ci.lease_expires_at + interval '5 seconds'\n                FROM catalog_imports ci\n                WHERE ci.id = $1 AND ci.status = 'importing' AND ci.lease_expires_at IS NOT NULL\n                  AND NOT EXISTS (\n                      SELECT 1 FROM async_jobs j\n                      WHERE j.queue = $2 AND j.job_type = $3 AND j.payload = $4\n                        AND j.status = 'pending'\n                  )\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "227f97b32ab097d05c7787cb4350cdd35abf9732abc8c3bdb861267893ab5776"
+}

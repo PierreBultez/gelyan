@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE catalog_imports\n            SET status = $3, counts = $4, checkpoint = $5, report_storage_key = $6,\n                finished_at = now(), lease_owner = NULL, lease_expires_at = NULL\n            WHERE id = $1 AND status = 'importing' AND lease_owner = $2\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b9ca71c57e0db77681532f1d1be6900e0d2bf957ebba1e155f0f289a5fd9e73d"
+}

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(DISTINCT payload->>'product_id') AS \"n!\" FROM async_jobs WHERE job_type = 'search.upsert_product'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "540c3c5b9bb2507b91e2e581bfadcab4f7c502786cbb3c1c1eedd5fba7a97ca3"
+}

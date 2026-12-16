@@ -75,6 +75,9 @@ import type {
   CancelOrderRequestDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
+  CatalogImportDto,
+  CatalogImportListDto,
+  CatalogImportReportPageDto,
   ChangeCustomerPasswordParams,
   ConfirmBankTransferRequestDto,
   ConfirmCustomerEmailChangeParams,
@@ -100,6 +103,7 @@ import type {
   FileAssistedPrivacyRequestParams,
   GenerateVariantsRequestDto,
   GenerateVariantsResponseDto,
+  GetAdminCatalogImportReportParams,
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
@@ -123,6 +127,7 @@ import type {
   KulamailWebhookRequest,
   KulamailWebhookSecretRequest,
   ListAdminAttachableVariantCandidatesParams,
+  ListAdminCatalogImportsParams,
   ListAdminCreditMemosParams,
   ListAdminCustomersParams,
   ListAdminInvoicesParams,
@@ -216,8 +221,10 @@ import type {
   UpdateAdminTaxRuleRequestDto,
   UpdateCartDestinationRequestDto,
   UpdateCartItemRequestDto,
+  UpdateCatalogImportMappingsDto,
   UpdateLegalEntityTaxRegimeRequestDto,
   UploadAdminProductMediaFormDto,
+  UploadCatalogImportFormDto,
   UploadSwatchImageFormDto,
   VerifyCustomerEmailParams,
   WithdrawalCompleteRequest,
@@ -1379,6 +1386,513 @@ export const getAdminMe = async ( options?: RequestInit): Promise<getAdminMeResp
 
   const data: getAdminMeResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getAdminMeResponse
+}
+
+
+
+export type listAdminCatalogImportsResponse200 = {
+  data: CatalogImportListDto
+  status: 200
+}
+
+export type listAdminCatalogImportsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type listAdminCatalogImportsResponseSuccess = (listAdminCatalogImportsResponse200) & {
+  headers: Headers;
+};
+export type listAdminCatalogImportsResponseError = (listAdminCatalogImportsResponse403) & {
+  headers: Headers;
+};
+
+export type listAdminCatalogImportsResponse = (listAdminCatalogImportsResponseSuccess | listAdminCatalogImportsResponseError)
+
+export const getListAdminCatalogImportsUrl = (params?: ListAdminCatalogImportsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/catalog-imports?${stringifiedParams}` : `/api/admin/v1/catalog-imports`
+}
+
+/**
+ * @summary List imports, newest first.
+ */
+export const listAdminCatalogImports = async (params?: ListAdminCatalogImportsParams, options?: RequestInit): Promise<listAdminCatalogImportsResponse> => {
+
+  const res = await fetch(getListAdminCatalogImportsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminCatalogImportsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminCatalogImportsResponse
+}
+
+
+
+export type createAdminCatalogImportResponse201 = {
+  data: CatalogImportDto
+  status: 201
+}
+
+export type createAdminCatalogImportResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminCatalogImportResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createAdminCatalogImportResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type createAdminCatalogImportResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminCatalogImportResponseSuccess = (createAdminCatalogImportResponse201) & {
+  headers: Headers;
+};
+export type createAdminCatalogImportResponseError = (createAdminCatalogImportResponse403 | createAdminCatalogImportResponse409 | createAdminCatalogImportResponse413 | createAdminCatalogImportResponse422) & {
+  headers: Headers;
+};
+
+export type createAdminCatalogImportResponse = (createAdminCatalogImportResponseSuccess | createAdminCatalogImportResponseError)
+
+export const getCreateAdminCatalogImportUrl = () => {
+
+
+
+
+  return `/api/admin/v1/catalog-imports`
+}
+
+/**
+ * @summary Upload a product export and, optionally, a ZIP of the image folder; the analysis starts.
+ */
+export const createAdminCatalogImport = async (uploadCatalogImportFormDto: UploadCatalogImportFormDto, options?: RequestInit): Promise<createAdminCatalogImportResponse> => {
+    const formData = new FormData();
+formData.append(`csv`, uploadCatalogImportFormDto.csv);
+if(uploadCatalogImportFormDto.images !== undefined && uploadCatalogImportFormDto.images !== null) {
+ formData.append(`images`, uploadCatalogImportFormDto.images);
+ }
+
+  const res = await fetch(getCreateAdminCatalogImportUrl(),
+  {
+    ...options,
+    method: 'POST'
+    ,
+    body: formData
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminCatalogImportResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminCatalogImportResponse
+}
+
+
+
+export type getAdminCatalogImportResponse200 = {
+  data: CatalogImportDto
+  status: 200
+}
+
+export type getAdminCatalogImportResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminCatalogImportResponseSuccess = (getAdminCatalogImportResponse200) & {
+  headers: Headers;
+};
+export type getAdminCatalogImportResponseError = (getAdminCatalogImportResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminCatalogImportResponse = (getAdminCatalogImportResponseSuccess | getAdminCatalogImportResponseError)
+
+export const getGetAdminCatalogImportUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/catalog-imports/${id}`
+}
+
+/**
+ * @summary One import (polled by the Admin while a job runs).
+ */
+export const getAdminCatalogImport = async (id: string, options?: RequestInit): Promise<getAdminCatalogImportResponse> => {
+
+  const res = await fetch(getGetAdminCatalogImportUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminCatalogImportResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminCatalogImportResponse
+}
+
+
+
+export type applyAdminCatalogImportResponse200 = {
+  data: CatalogImportDto
+  status: 200
+}
+
+export type applyAdminCatalogImportResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type applyAdminCatalogImportResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type applyAdminCatalogImportResponseSuccess = (applyAdminCatalogImportResponse200) & {
+  headers: Headers;
+};
+export type applyAdminCatalogImportResponseError = (applyAdminCatalogImportResponse404 | applyAdminCatalogImportResponse409) & {
+  headers: Headers;
+};
+
+export type applyAdminCatalogImportResponse = (applyAdminCatalogImportResponseSuccess | applyAdminCatalogImportResponseError)
+
+export const getApplyAdminCatalogImportUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/catalog-imports/${id}/apply`
+}
+
+/**
+ * @summary Start writing the checked import into the catalogue.
+ */
+export const applyAdminCatalogImport = async (id: string, options?: RequestInit): Promise<applyAdminCatalogImportResponse> => {
+
+  const res = await fetch(getApplyAdminCatalogImportUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: applyAdminCatalogImportResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as applyAdminCatalogImportResponse
+}
+
+
+
+export type cancelAdminCatalogImportResponse200 = {
+  data: CatalogImportDto
+  status: 200
+}
+
+export type cancelAdminCatalogImportResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type cancelAdminCatalogImportResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type cancelAdminCatalogImportResponseSuccess = (cancelAdminCatalogImportResponse200) & {
+  headers: Headers;
+};
+export type cancelAdminCatalogImportResponseError = (cancelAdminCatalogImportResponse404 | cancelAdminCatalogImportResponse409) & {
+  headers: Headers;
+};
+
+export type cancelAdminCatalogImportResponse = (cancelAdminCatalogImportResponseSuccess | cancelAdminCatalogImportResponseError)
+
+export const getCancelAdminCatalogImportUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/catalog-imports/${id}/cancel`
+}
+
+/**
+ * @summary Cancel an open import (batches already committed stay).
+ */
+export const cancelAdminCatalogImport = async (id: string, options?: RequestInit): Promise<cancelAdminCatalogImportResponse> => {
+
+  const res = await fetch(getCancelAdminCatalogImportUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: cancelAdminCatalogImportResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as cancelAdminCatalogImportResponse
+}
+
+
+
+export type updateAdminCatalogImportMappingsResponse200 = {
+  data: CatalogImportDto
+  status: 200
+}
+
+export type updateAdminCatalogImportMappingsResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type updateAdminCatalogImportMappingsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateAdminCatalogImportMappingsResponseSuccess = (updateAdminCatalogImportMappingsResponse200) & {
+  headers: Headers;
+};
+export type updateAdminCatalogImportMappingsResponseError = (updateAdminCatalogImportMappingsResponse409 | updateAdminCatalogImportMappingsResponse422) & {
+  headers: Headers;
+};
+
+export type updateAdminCatalogImportMappingsResponse = (updateAdminCatalogImportMappingsResponseSuccess | updateAdminCatalogImportMappingsResponseError)
+
+export const getUpdateAdminCatalogImportMappingsUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/catalog-imports/${id}/mappings`
+}
+
+/**
+ * @summary Save the mappings and options and run the check (step 2 → 3).
+ */
+export const updateAdminCatalogImportMappings = async (id: string,
+    updateCatalogImportMappingsDto: UpdateCatalogImportMappingsDto, options?: RequestInit): Promise<updateAdminCatalogImportMappingsResponse> => {
+
+  const res = await fetch(getUpdateAdminCatalogImportMappingsUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(updateCatalogImportMappingsDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateAdminCatalogImportMappingsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateAdminCatalogImportMappingsResponse
+}
+
+
+
+export type getAdminCatalogImportReportResponse200 = {
+  data: CatalogImportReportPageDto
+  status: 200
+}
+
+export type getAdminCatalogImportReportResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminCatalogImportReportResponseSuccess = (getAdminCatalogImportReportResponse200) & {
+  headers: Headers;
+};
+export type getAdminCatalogImportReportResponseError = (getAdminCatalogImportReportResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminCatalogImportReportResponse = (getAdminCatalogImportReportResponseSuccess | getAdminCatalogImportReportResponseError)
+
+export const getGetAdminCatalogImportReportUrl = (id: string,
+    params?: GetAdminCatalogImportReportParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/catalog-imports/${id}/report?${stringifiedParams}` : `/api/admin/v1/catalog-imports/${id}/report`
+}
+
+/**
+ * @summary A page of the report, filtered by severity (grouped entries first).
+ */
+export const getAdminCatalogImportReport = async (id: string,
+    params?: GetAdminCatalogImportReportParams, options?: RequestInit): Promise<getAdminCatalogImportReportResponse> => {
+
+  const res = await fetch(getGetAdminCatalogImportReportUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminCatalogImportReportResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminCatalogImportReportResponse
+}
+
+
+
+export type downloadAdminCatalogImportReportResponse200 = {
+  data: string
+  status: 200
+}
+
+export type downloadAdminCatalogImportReportResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type downloadAdminCatalogImportReportResponseSuccess = (downloadAdminCatalogImportReportResponse200) & {
+  headers: Headers;
+};
+export type downloadAdminCatalogImportReportResponseError = (downloadAdminCatalogImportReportResponse404) & {
+  headers: Headers;
+};
+
+export type downloadAdminCatalogImportReportResponse = (downloadAdminCatalogImportReportResponseSuccess | downloadAdminCatalogImportReportResponseError)
+
+export const getDownloadAdminCatalogImportReportUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/catalog-imports/${id}/report.csv`
+}
+
+/**
+ * @summary Download the report as CSV (UTF-8 BOM, `;`, formulas escaped).
+ */
+export const downloadAdminCatalogImportReport = async (id: string, options?: RequestInit): Promise<downloadAdminCatalogImportReportResponse> => {
+
+  const res = await fetch(getDownloadAdminCatalogImportReportUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: downloadAdminCatalogImportReportResponse['data'] = body ? (contentType.includes('json') ? JSON.parse(body) : body) : body !== null && contentType && !contentType.includes('json') ? body : {}
+  return { data, status: res.status, headers: res.headers } as downloadAdminCatalogImportReportResponse
+}
+
+
+
+export type resumeAdminCatalogImportResponse200 = {
+  data: CatalogImportDto
+  status: 200
+}
+
+export type resumeAdminCatalogImportResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type resumeAdminCatalogImportResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type resumeAdminCatalogImportResponseSuccess = (resumeAdminCatalogImportResponse200) & {
+  headers: Headers;
+};
+export type resumeAdminCatalogImportResponseError = (resumeAdminCatalogImportResponse404 | resumeAdminCatalogImportResponse409) & {
+  headers: Headers;
+};
+
+export type resumeAdminCatalogImportResponse = (resumeAdminCatalogImportResponseSuccess | resumeAdminCatalogImportResponseError)
+
+export const getResumeAdminCatalogImportUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/catalog-imports/${id}/resume`
+}
+
+/**
+ * @summary Resume an interrupted import from its last committed batch.
+ */
+export const resumeAdminCatalogImport = async (id: string, options?: RequestInit): Promise<resumeAdminCatalogImportResponse> => {
+
+  const res = await fetch(getResumeAdminCatalogImportUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: resumeAdminCatalogImportResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as resumeAdminCatalogImportResponse
 }
 
 

@@ -12,7 +12,7 @@ use gelyan_types::GelyanError;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageDecoder};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres};
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::pricing::{JOB_TYPE_SEARCH_UPSERT_PRODUCT, enqueue_search_product_job_tx};
@@ -351,6 +351,14 @@ pub fn media_image_variants(
 /// Decode an uploaded image, enforce the 10 MiB / `8192 × 8192` bounds, bake in the EXIF
 /// orientation, and resize to fit within `max_edge × max_edge` (aspect ratio preserved).
 fn decode_bounded_and_resize(raw_bytes: &[u8], max_edge: u32) -> Result<DynamicImage, GelyanError> {
+    decode_bounded_and_resize_with_limit(raw_bytes, max_edge, MAX_MEDIA_UPLOAD_BYTES)
+}
+
+fn decode_bounded_and_resize_with_limit(
+    raw_bytes: &[u8],
+    max_edge: u32,
+    max_bytes: usize,
+) -> Result<DynamicImage, GelyanError> {
     if raw_bytes.is_empty() {
         let mut fields = BTreeMap::new();
         fields.insert("file".to_owned(), vec!["image payload is empty".to_owned()]);
@@ -360,13 +368,11 @@ fn decode_bounded_and_resize(raw_bytes: &[u8], max_edge: u32) -> Result<DynamicI
             fields,
         });
     }
-    if raw_bytes.len() > MAX_MEDIA_UPLOAD_BYTES {
+    if raw_bytes.len() > max_bytes {
         let mut fields = BTreeMap::new();
         fields.insert(
             "file".to_owned(),
-            vec![format!(
-                "image exceeds maximum size of {MAX_MEDIA_UPLOAD_BYTES} bytes"
-            )],
+            vec![format!("image exceeds maximum size of {max_bytes} bytes")],
         );
         return Err(GelyanError::Validation {
             code: "media_too_large".to_owned(),
@@ -449,7 +455,14 @@ pub fn process_uploaded_image_set(
     opts: MediaEncodingOptions,
 ) -> Result<EncodedMediaSet, GelyanError> {
     let resized = decode_bounded_and_resize(raw_bytes, opts.max_edge)?;
-    let main = encode_primary_webp(&resized, opts.webp_quality)?;
+    encode_media_set(&resized, opts)
+}
+
+fn encode_media_set(
+    resized: &DynamicImage,
+    opts: MediaEncodingOptions,
+) -> Result<EncodedMediaSet, GelyanError> {
+    let main = encode_primary_webp(resized, opts.webp_quality)?;
     let mut variants = Vec::new();
     for width in responsive_widths(main.width) {
         let scaled = if width == main.width {
@@ -520,6 +533,41 @@ pub async fn process_uploaded_image_set_off_runtime(
 ) -> Result<EncodedMediaSet, GelyanError> {
     run_with_image_permit(image_decode_permits(), move || {
         process_uploaded_image_set(&raw_bytes, opts)
+    })
+    .await
+}
+
+/// [`process_uploaded_image_set`] for an image read from an import archive (P1.4d), whose
+/// unpacked size limit (`max_bytes`, 40 MB) is larger than a single Admin upload's.
+pub fn process_import_image_set(
+    raw_bytes: &[u8],
+    max_bytes: usize,
+) -> Result<EncodedMediaSet, GelyanError> {
+    let opts = MediaEncodingOptions::default();
+    let resized = decode_bounded_and_resize_with_limit(raw_bytes, opts.max_edge, max_bytes)?;
+    encode_media_set(&resized, opts)
+}
+
+/// One of the shared decode permits, held by the catalog import while it encodes a batch of
+/// pictures on the blocking pool (P14D-021): the import never takes more than one, so Admin
+/// uploads keep the others.
+pub(crate) async fn acquire_image_permit() -> Result<tokio::sync::OwnedSemaphorePermit, GelyanError>
+{
+    Arc::clone(image_decode_permits())
+        .acquire_owned()
+        .await
+        .map_err(|_| GelyanError::Internal {
+            message: "image permits closed".to_owned(),
+        })
+}
+
+/// Run [`process_import_image_set`] on the blocking pool under the shared decode permits.
+pub async fn process_import_image_set_off_runtime(
+    raw_bytes: Vec<u8>,
+    max_bytes: usize,
+) -> Result<EncodedMediaSet, GelyanError> {
+    run_with_image_permit(image_decode_permits(), move || {
+        process_import_image_set(&raw_bytes, max_bytes)
     })
     .await
 }
@@ -869,6 +917,135 @@ pub async fn upload_product_media(
         position: row.position,
         created_at: row.created_at,
     })
+}
+
+/// An imported image already encoded and written to storage under its final
+/// `products/{product_id}/{media_id}.webp` key, waiting for its `product_media` row (P1.4d).
+#[derive(Debug, Clone)]
+pub struct StagedProductMedia {
+    pub media_id: Uuid,
+    pub storage_key: String,
+    pub mime_type: String,
+    pub width: i32,
+    pub height: i32,
+    pub variants: Vec<StoredMediaVariant>,
+}
+
+/// Change the role and alt texts of an image the import already linked (same source file).
+/// A new `main` demotes the previous one, as on insert.
+pub(crate) async fn update_imported_product_media_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    media_id: Uuid,
+    role: &str,
+    alt_i18n: &serde_json::Value,
+) -> Result<(), GelyanError> {
+    if !ALLOWED_MEDIA_ROLES.contains(&role) || !alt_i18n.is_object() {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid imported media metadata".to_owned(),
+            fields: BTreeMap::new(),
+        });
+    }
+    if role == "main" {
+        sqlx::query!(
+            "UPDATE product_media SET role = 'gallery' WHERE product_id = $1 AND role = 'main' AND id <> $2",
+            product_id,
+            media_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    sqlx::query!(
+        "UPDATE product_media SET role = $3, alt_i18n = $4 WHERE id = $1 AND product_id = $2",
+        media_id,
+        product_id,
+        role,
+        alt_i18n,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Link a staged imported image to its product inside the caller's batch transaction.
+///
+/// Same ordering rules as [`upload_product_media`] (appended position, a new `main` demotes the
+/// previous one), plus the idempotent `source_sha256`: returns `false` and writes nothing when
+/// the product already holds an image made from the same source file.
+pub(crate) async fn insert_imported_product_media_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    staged: &StagedProductMedia,
+    role: &str,
+    alt_i18n: &serde_json::Value,
+    source_sha256: &[u8],
+) -> Result<bool, GelyanError> {
+    if !ALLOWED_MEDIA_ROLES.contains(&role) || !alt_i18n.is_object() || source_sha256.len() != 32 {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid imported media metadata".to_owned(),
+            fields: BTreeMap::new(),
+        });
+    }
+    let already: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+            SELECT 1 FROM product_media WHERE product_id = $1 AND source_sha256 = $2
+        ) AS "exists!""#,
+        product_id,
+        source_sha256,
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    if already {
+        return Ok(false);
+    }
+    let next_pos: i32 = sqlx::query_scalar!(
+        r#"SELECT COALESCE(MAX(position) + 1, 0) AS "next!" FROM product_media WHERE product_id = $1"#,
+        product_id,
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    if role == "main" {
+        sqlx::query!(
+            "UPDATE product_media SET role = 'gallery' WHERE product_id = $1 AND role = 'main'",
+            product_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    let variants_json =
+        serde_json::to_value(&staged.variants).map_err(|err| GelyanError::Internal {
+            message: format!("failed to serialize media variants: {err}"),
+        })?;
+    sqlx::query!(
+        r#"
+        INSERT INTO product_media
+            (id, product_id, storage_key, mime_type, alt_i18n, role, position, width, height,
+             variants, source_sha256)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        "#,
+        staged.media_id,
+        product_id,
+        staged.storage_key,
+        staged.mime_type,
+        alt_i18n,
+        role,
+        next_pos,
+        staged.width,
+        staged.height,
+        variants_json,
+        source_sha256,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(true)
 }
 
 /// Update `role` and/or `alt_i18n` on an existing `product_media` item.
