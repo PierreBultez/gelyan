@@ -206,3 +206,11 @@ Covers only the scenarios the review fixes touch. Start from step 1 and 2 above 
    ✅ In the list, the « Prix test » row has its **Filtre catégorie** switch off and disabled; its **Recherche** switch stays usable.
 
 7. **Cleanup.** Same as step 15 above.
+
+### Retest after fix — counter-review round 1 (C1–C6)
+
+Automated only: these fixes touch concurrency and focus edge cases that a manual session cannot reproduce reliably.
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. New or extended cases: `failed_reindex_retry_is_superseded_by_a_pending_twin` now also checks that the dashboard search status stays `Ok` (C1); `a_reclaimed_copy_of_the_running_reindex_does_not_requeue` (C3); Vitest « forgets the focus target once the untick is answered with the option still listed » (C6). C2 and C4 are covered by the per-store settings lock and the lock guard exercised by every reindex test.
+2. **Steps 4 and 5 of « Retest after fix » above** (focus after unticking « Sable », shared price bound) ✅ behave as described.
+
