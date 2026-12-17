@@ -26,8 +26,9 @@ use uuid::Uuid;
 
 use crate::cart::{
     SelectedVariantOption, ShippingResolution, generate_opaque_token, hash_opaque_token,
-    lock_active_cart_by_token, read_cart_pickup_search_context, recalculate_cart_tx,
-    resolve_selected_shipping_with_basis_outside_tx, validate_active_country_tx,
+    lock_active_cart_by_token, read_cart_pickup_search_context,
+    recalculate_cart_tx_for_customer_with_clock, resolve_selected_shipping_with_basis_outside_tx,
+    validate_active_country_tx,
 };
 use crate::catalog::parse_currency;
 use crate::payments::{
@@ -282,6 +283,12 @@ pub struct PlaceOrderOutput {
     /// Frozen pick-up point snapshot when the order uses a relay delivery method (`schema: 1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pickup_point_snapshot: Option<PickupPointSnapshot>,
+    /// Coupon code frozen on the order, if any (`P1.4e`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coupon_code: Option<String>,
+    /// Applied cart price rules frozen on the order (`P1.4e`).
+    #[serde(default)]
+    pub applied_rules: Vec<crate::promotions::AppliedRuleSnapshot>,
 }
 
 /// Admin payload for manual Bank Transfer receipt confirmation (`§5.2`).
@@ -474,6 +481,8 @@ pub struct AdminOrderDetail {
     pub shipping_method_code: Option<String>,
     pub shipping_description: Option<String>,
     pub pickup_point_snapshot: Option<PickupPointSnapshot>,
+    pub coupon_code: Option<String>,
+    pub applied_rules: Vec<crate::promotions::AppliedRuleSnapshot>,
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<AdminOrderTaxBreakdownEntry>,
     pub subtotal_excl_tax: Money,
@@ -812,6 +821,8 @@ pub struct CheckoutAccount {
     /// Key of the guest tracking links. When set, a guest order gets its tracking link and the
     /// `guest_tracking_link` message in the `PlaceOrder` transaction.
     pub tracking_key: Option<crate::accounts::AccountTokenKey>,
+    /// Key for guest-email coupon usage counters (`P1.4e`, derived from `GELYAN_MASTER_KEY`).
+    pub coupon_subject_key: Option<crate::promotions::CouponSubjectKey>,
 }
 
 /// Storefront checkout: [`place_order_with_services`] for a signed-in customer or a guest.
@@ -1463,7 +1474,7 @@ async fn place_order_inner(
     .await?;
 
     // 2. Full EN 16931 Recalculation & Anti-Price-Drift Check (409 PRICE_CHANGED)
-    let (cart_view, ctx) = recalculate_cart_tx(
+    let (cart_view, ctx) = recalculate_cart_tx_for_customer_with_clock(
         &mut tx,
         cart_id,
         Some(dest_country),
@@ -1473,6 +1484,8 @@ async fn place_order_inner(
         true,
         &shipping_resolution,
         &[],
+        account.customer_id,
+        clock_override,
     )
     .await?;
 
@@ -1575,6 +1588,16 @@ async fn place_order_inner(
         });
     }
 
+    // Surface coupon exhaustion explicitly (`409 coupon_usage_exhausted`) even when the limit was
+    // reached just before `recalculate_cart_tx` stripped the coupon, rolling back with zero stock reserved.
+    if ctx.coupon_exhausted {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(GelyanError::Conflict {
+            code: "coupon_usage_exhausted".to_owned(),
+            message: "coupon usage limit has been reached".to_owned(),
+        });
+    }
+
     let expected_rounded =
         round_currency(input.expected_grand_total.amount, ctx.currency_minor_units);
     let recalculated_rounded =
@@ -1605,6 +1628,17 @@ async fn place_order_inner(
                 "cart grand total changed from {expected_str} to {recalculated_str}; review updated cart before confirming"
             ),
             extensions,
+        });
+    }
+
+    // 2a'. A 100 % discount can bring the total to zero, but no payment module can collect 0 € and
+    // the order would hold stock and a coupon use until expiry (review CR-07). Refuse it before
+    // any lock; the cart and its coupon stay untouched so the shopper can adjust them.
+    if recalculated_rounded <= Decimal::ZERO {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(GelyanError::Conflict {
+            code: "order_total_zero".to_owned(),
+            message: "an order with a zero grand total cannot be placed".to_owned(),
         });
     }
 
@@ -1639,7 +1673,37 @@ async fn place_order_inner(
         order_extension_data = hook_ctx.extension_data;
     }
 
-    // 3. Deterministic Ascending Stock Reservation (product_id ASC, source_code ASC)
+    // Compute transaction-stable `eval_now` before locking coupon/counter/stock rows so
+    // rule window checks, sequence numbers, and `orders.created_at` share one clock.
+    let eval_now: OffsetDateTime = match clock_override {
+        Some(ts) => ts,
+        None => sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?,
+    };
+
+    // 3a. P1.4e Fixed Global Lock Order: lock coupon row(s) & per-subject usage counter(s)
+    // STRICTLY BEFORE locking `inventory_items` (`docs/specs/cart-price-rules-and-coupons.md §6`).
+    // Exhaustion returns `409 coupon_usage_exhausted` and rolls back with zero stock reserved.
+    let reserved_usages = match crate::promotions::lock_and_increment_usage_counters_tx(
+        &mut tx,
+        &ctx.usage_targets,
+        account.customer_id,
+        input.customer_email.trim(),
+        account.coupon_subject_key.as_ref(),
+        eval_now,
+    )
+    .await
+    {
+        Ok(records) => records,
+        Err(err) => {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(err);
+        }
+    };
+
+    // 3b. Deterministic Ascending Stock Reservation (product_id ASC, source_code ASC)
     // Using BTreeMap guarantees strict ascending lock ordering (0 deadlocks, 0 overselling).
     let mut stock_reqs: BTreeMap<(Uuid, String), (Decimal, String)> = BTreeMap::new();
     for item in &ctx.items_meta {
@@ -1672,7 +1736,7 @@ async fn place_order_inner(
         .map_err(db_err)?;
 
         let Some(availability_changed) = reserved else {
-            // ROLLBACK immediately (0 sequence numbers consumed).
+            // ROLLBACK immediately (0 sequence numbers consumed, 0 coupon uses incremented).
             tx.rollback().await.map_err(db_err)?;
             let mut extensions = BTreeMap::new();
             extensions.insert("product_id".to_owned(), json!(product_id.to_string()));
@@ -1688,15 +1752,6 @@ async fn place_order_inner(
     }
 
     // 4. Jan-1-Safe Atomic Annual Sequence UPSERT in legal_entities.timezone (jiff)
-    // Use PostgreSQL's transaction-stable `now()` so `order_number`, `orders.created_at`,
-    // and `orders.retention_until` all derive from the exact same clock.
-    let eval_now: OffsetDateTime = match clock_override {
-        Some(ts) => ts,
-        None => sqlx::query_scalar!(r#"SELECT now() AS "now!""#)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?,
-    };
 
     // Review Lot C `S4`: order numbers restart every CALENDAR year in the legal entity's timezone
     // (`sequences.calendar_year`), independently of its fiscal year-end (`legal_entities`).
@@ -1804,6 +1859,35 @@ async fn place_order_inner(
         .as_ref()
         .map(PickupPointSnapshot::to_json_value)
         .transpose()?;
+    // Order item ids are chosen here so the frozen rule snapshot can key each rule's line shares
+    // by order item (Factur-X emits one BG-27 allowance per rule share, review CR-05).
+    let order_item_ids: Vec<Uuid> = ctx.items_meta.iter().map(|_| Uuid::now_v7()).collect();
+    let order_item_by_cart_item: BTreeMap<Uuid, Uuid> = ctx
+        .items_meta
+        .iter()
+        .zip(&order_item_ids)
+        .map(|(meta, order_item_id)| (meta.cart_item_id, *order_item_id))
+        .collect();
+    let mut frozen_rules = ctx.applied_rules.clone();
+    for rule in &mut frozen_rules {
+        for share in &mut rule.line_shares {
+            share.item_id = *order_item_by_cart_item.get(&share.item_id).ok_or_else(|| {
+                GelyanError::Internal {
+                    message: "applied rule line share does not match a cart line".to_owned(),
+                }
+            })?;
+        }
+    }
+    // A valid code that did not apply (`not_applicable`) stays on the cart but is not frozen on the
+    // order: no discount and no usage row, so it must not appear in reports or exports (CR-09).
+    let frozen_coupon_code = ctx
+        .coupon_code
+        .clone()
+        .filter(|_| frozen_rules.iter().any(|rule| rule.coupon_code.is_some()));
+    let applied_rules_json =
+        serde_json::to_value(&frozen_rules).map_err(|err| GelyanError::Internal {
+            message: format!("failed to serialize applied_rules_snapshot: {err}"),
+        })?;
     let contract_snapshot = json!({
         "terms_version": input.terms_version.trim(),
         "contract_documents": contract_documents,
@@ -1826,6 +1910,8 @@ async fn place_order_inner(
         "billing_address": billing_snapshot,
         "shipping_address": shipping_snapshot,
         "pickup_point": order_pickup_snapshot_json,
+        "coupon_code": frozen_coupon_code,
+        "applied_rules": applied_rules_json,
         "items": items_contract_snapshot,
         "tax_breakdown": tax_breakdown_json,
         "currency_code": ctx.currency_code.as_str(),
@@ -1867,6 +1953,8 @@ async fn place_order_inner(
             shipping_carrier_code,
             shipping_method_code,
             shipping_description,
+            coupon_code,
+            applied_rules_snapshot,
             tax_breakdown_snapshot,
             subtotal_excl_tax,
             subtotal_incl_tax,
@@ -1884,8 +1972,8 @@ async fn place_order_inner(
             $10, $11, $12,
             'pending', 'pending', 'unfulfilled',
             $13, now(), $14, now(), $15,
-            $16, $17, $18, $19, $20, $21, $22, $23, $24,
-            $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35
+            $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+            $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37
         )
         RETURNING id
         "#,
@@ -1912,6 +2000,8 @@ async fn place_order_inner(
         ctx.shipping_carrier_code.as_deref(),
         ctx.shipping_method_code.as_deref(),
         ctx.shipping_description.as_deref(),
+        frozen_coupon_code.as_deref(),
+        applied_rules_json,
         tax_breakdown_json,
         ctx.calculation.subtotal_excl_tax,
         ctx.calculation.subtotal_incl_tax,
@@ -1942,8 +2032,16 @@ async fn place_order_inner(
         Err(err) => return Err(db_err(err)),
     };
 
+    // (a2) INSERT INTO sales_rule_usages (`reserved`, FK `order_id` is now valid).
+    crate::promotions::record_reserved_usages_tx(&mut tx, order_id, &reserved_usages).await?;
+
     // (b) INSERT INTO order_items
-    for (meta, line) in ctx.items_meta.iter().zip(ctx.calculation.lines.iter()) {
+    for ((meta, line), order_item_id) in ctx
+        .items_meta
+        .iter()
+        .zip(ctx.calculation.lines.iter())
+        .zip(&order_item_ids)
+    {
         let attributes_snapshot = if let Some(variant) = &meta.variant_snapshot {
             let mut snapshot = json!({
                 "parent_product_id": meta.parent_product_id,
@@ -1971,6 +2069,7 @@ async fn place_order_inner(
         sqlx::query!(
             r#"
             INSERT INTO order_items (
+                id,
                 order_id,
                 product_id,
                 product_type,
@@ -1986,8 +2085,9 @@ async fn place_order_inner(
                 row_total_excl_tax,
                 row_total_incl_tax, vat_group
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
             "#,
+            *order_item_id,
             order_id,
             meta.product_id,
             meta.product_type.as_str(),
@@ -2329,6 +2429,8 @@ async fn place_order_inner(
         bank_transfer_instructions: init_result.bank_transfer_instructions,
         shipping_description: ctx.shipping_description,
         pickup_point_snapshot: verified_pickup_snapshot,
+        coupon_code: frozen_coupon_code,
+        applied_rules: frozen_rules,
     })
 }
 
@@ -2551,6 +2653,9 @@ pub async fn confirm_bank_transfer(
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+
+    // P1.4e: transition any reserved cart-rule/coupon usages for this order to `consumed`.
+    crate::promotions::consume_order_usages_tx(&mut tx, order_id).await?;
 
     let history_comment = input
         .comment
@@ -3531,6 +3636,10 @@ async fn finalize_canceled_order_tx(
     .await
     .map_err(db_err)?;
 
+    // 1b. P1.4e: release reserved coupon/rule usages and decrement counters in strict global lock
+    // order (1. coupons ASC, 2. counters ASC) STRICTLY BEFORE step 2 stock release (`§6`, P3).
+    crate::promotions::release_order_usages_tx(tx, order_id).await?;
+
     // Match canceled units to the order journal before releasing stock in (product, source) order.
     let mut reserved = crate::order_stock::order_stock_reservations(tx, order_id).await?;
     let canceled = sqlx::query_as::<_, (Uuid, Decimal)>(
@@ -4336,6 +4445,8 @@ pub async fn get_admin_order_detail(
             o.shipping_carrier_code,
             o.shipping_method_code,
             o.shipping_description,
+            o.coupon_code,
+            o.applied_rules_snapshot,
             o.contract_snapshot,
             o.tax_breakdown_snapshot,
             o.subtotal_excl_tax,
@@ -4655,6 +4766,8 @@ pub async fn get_admin_order_detail(
             .pickup_point_snapshot
             .as_ref()
             .and_then(|v| PickupPointSnapshot::from_json_value(v).ok()),
+        coupon_code: row.coupon_code,
+        applied_rules: serde_json::from_value(row.applied_rules_snapshot).unwrap_or_default(),
         contract_snapshot: row.contract_snapshot,
         tax_breakdown_snapshot,
         subtotal_excl_tax,

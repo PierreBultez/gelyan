@@ -2878,6 +2878,100 @@
         ]
       }
     },
+    "/api/admin/v1/customer-groups": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List available customer groups (including `guest`) for rule targeting & pricing screens.",
+        "operationId": "listAdminCustomerGroups",
+        "responses": {
+          "200": {
+            "description": "Customer groups",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCustomerGroupListResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
     "/api/admin/v1/customers": {
       "get": {
         "tags": [
@@ -7330,6 +7424,2174 @@
           },
           "422": {
             "description": "Unknown body field",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List cart price rules with server-computed status, filters, and sort.",
+        "operationId": "listAdminSalesRules",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`\"active\"`, `\"scheduled\"`, `\"expired\"`, or `\"inactive\"`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "coupon_mode",
+            "in": "query",
+            "description": "`\"automatic\"`, `\"single_code\"`, or `\"generated\"`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search on rule name or coupon code.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`\"priority_asc\"`, `\"priority_desc\"`, `\"created_desc\"`, `\"name_asc\"`, or `\"uses_desc\"`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated cart price rules",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSalesRuleListResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter parameter",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create a cart price rule.",
+        "operationId": "createAdminSalesRule",
+        "parameters": [
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertAdminSalesRuleRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created cart price rule",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSalesRuleDetailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Active priority conflict (`sales_rule_priority_conflict`) or duplicate coupon code",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/simulate": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Simulate cart price rules on a sample basket using the real server calculation engine (strictly read-only).",
+        "operationId": "simulateAdminSalesRules",
+        "parameters": [
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimulateAdminCartRulesRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Simulated cart lines, applied rules, VAT breakdown, and totals",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSimulationResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Channel or product not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid simulation basket or draft rule",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Fetch a single cart price rule with full conditions, local validity strings, and Omnibus qualification.",
+        "operationId": "getAdminSalesRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cart price rule detail",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSalesRuleDetailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Update an existing cart price rule.",
+        "operationId": "updateAdminSalesRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertAdminSalesRuleRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated cart price rule",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSalesRuleDetailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, or immutable channel/code change",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation error",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete a cart price rule that has never been used by any order.",
+        "operationId": "deleteAdminSalesRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Cart price rule deleted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Rule has order usages and can only be deactivated",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/coupons": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List paginated coupon codes belonging to a sales rule.",
+        "operationId": "listAdminSalesRuleCoupons",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "batch_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated coupon codes",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSalesRuleCouponListResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/coupons/batches": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List coupon generation batches for a `generated`-mode sales rule.",
+        "operationId": "listAdminSalesRuleCouponBatches",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Coupon generation batches",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCouponBatchListResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/coupons/batches/{batch_id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Fetch status and progress of a single coupon generation batch.",
+        "operationId": "getAdminSalesRuleCouponBatch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "batch_id",
+            "in": "path",
+            "description": "Coupon batch UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Coupon batch status",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCouponBatchDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Batch not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/coupons/batches/{batch_id}/export.csv": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Export generated coupon codes for a batch as a formula-safe UTF-8 CSV attachment.",
+        "operationId": "exportAdminSalesRuleCouponBatchCsv",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "batch_id",
+            "in": "path",
+            "description": "Coupon batch UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CSV file of coupon codes for the batch",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Attachment filename"
+              }
+            },
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Batch not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/coupons/generate": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Enqueue an asynchronous coupon batch generation job (`async_jobs`, up to 100,000 codes).",
+        "operationId": "generateAdminSalesRuleCoupons",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateAdminCouponsRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Coupon generation batch queued",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminCouponBatchDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid generation parameters or rule is not in generated mode",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/deactivate": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Deactivate a cart price rule (`is_active = false`). Safe for rules already referenced by orders.",
+        "operationId": "deactivateAdminSalesRule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deactivated cart price rule",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSalesRuleDetailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -20313,6 +22575,96 @@
         }
       }
     },
+    "/api/store/v1/cart/coupon": {
+      "post": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Apply or replace a coupon code on the active storefront cart (`cart-price-rules-and-coupons.md §5 & §10`).",
+        "operationId": "applyCartCoupon",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyCartCouponRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated recalculated cart (coupon applied or kept with status `not_applicable`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Cart not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`coupon_invalid`, `coupon_expired`, or `coupon_usage_exhausted`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`too_many_attempts` (10 failed codes/cart/hour or 30/IP/hour)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Remove the active coupon code from the storefront cart and return the freshly recalculated cart.",
+        "operationId": "removeCartCoupon",
+        "responses": {
+          "200": {
+            "description": "Updated recalculated cart without coupon",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CartResponseDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Cart not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/cart/destination": {
       "patch": {
         "tags": [
@@ -20650,7 +23002,7 @@
             }
           },
           "409": {
-            "description": "Checkout closed (checkout_closed, no order created), price changed, out of stock, product unavailable, or cart already converted",
+            "description": "Checkout closed (checkout_closed, no order created), coupon_usage_exhausted, promotion_usage_exhausted, order_total_zero, price changed, out of stock, product unavailable, or cart already converted",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23155,6 +25507,25 @@
           }
         }
       },
+      "AdminAnnouncedQualificationDto": {
+        "type": "object",
+        "required": [
+          "is_announced",
+          "reason_code",
+          "explanation_fr"
+        ],
+        "properties": {
+          "explanation_fr": {
+            "type": "string"
+          },
+          "is_announced": {
+            "type": "boolean"
+          },
+          "reason_code": {
+            "type": "string"
+          }
+        }
+      },
       "AdminAttributeDefinitionDto": {
         "type": "object",
         "required": [
@@ -23249,6 +25620,24 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AdminAttributeDefinitionDto"
+            }
+          }
+        }
+      },
+      "AdminAttributeOptionConditionDto": {
+        "type": "object",
+        "required": [
+          "attribute_code",
+          "option_codes"
+        ],
+        "properties": {
+          "attribute_code": {
+            "type": "string"
+          },
+          "option_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         }
@@ -23659,6 +26048,121 @@
             "items": {
               "$ref": "#/components/schemas/ResolvedConfigEntryDto"
             }
+          }
+        }
+      },
+      "AdminCouponBatchDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "sales_rule_id",
+          "status",
+          "requested_qty",
+          "generated_qty",
+          "code_length",
+          "format",
+          "prefix",
+          "suffix",
+          "created_at"
+        ],
+        "properties": {
+          "code_length": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "completed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "dash_every": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "format": {
+            "type": "string"
+          },
+          "generated_qty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "prefix": {
+            "type": "string"
+          },
+          "requested_qty": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "sales_rule_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string",
+            "description": "`\"queued\"`, `\"running\"`, `\"completed\"`, or `\"failed\"`."
+          },
+          "suffix": {
+            "type": "string"
+          },
+          "usage_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "AdminCouponBatchListResponseDto": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page",
+          "has_pending"
+        ],
+        "properties": {
+          "has_pending": {
+            "type": "boolean",
+            "description": "Whether any batch of the rule, on any page, is still queued or running."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCouponBatchDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -24226,6 +26730,40 @@
           }
         }
       },
+      "AdminCustomerGroupDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "name"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminCustomerGroupListResponseDto": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminCustomerGroupDto"
+            }
+          }
+        }
+      },
       "AdminCustomerOrderDto": {
         "type": "object",
         "description": "One order of the customer.",
@@ -24659,6 +27197,21 @@
           },
           "status": {
             "$ref": "#/components/schemas/WorkerServiceStatusDto"
+          }
+        }
+      },
+      "AdminFreeShippingMethodDto": {
+        "type": "object",
+        "required": [
+          "carrier_code",
+          "method_code"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "method_code": {
+            "type": "string"
           }
         }
       },
@@ -25657,6 +28210,7 @@
           "retention_until",
           "currency_code",
           "billing_address_snapshot",
+          "applied_rules",
           "contract_snapshot",
           "tax_breakdown_snapshot",
           "subtotal_excl_tax",
@@ -25691,6 +28245,12 @@
             "type": "string",
             "example": "79,90 €"
           },
+          "applied_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppliedRuleDto"
+            }
+          },
           "billing_address_snapshot": {
             "type": "object"
           },
@@ -25714,6 +28274,12 @@
           },
           "contract_snapshot": {
             "type": "object"
+          },
+          "coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "created_at": {
             "type": "string",
@@ -27762,6 +30328,500 @@
           "needs_completion"
         ]
       },
+      "AdminRuleConditionsDto": {
+        "type": "object",
+        "properties": {
+          "destination_countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "exclude_attribute_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAttributeOptionConditionDto"
+            }
+          },
+          "exclude_category_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "exclude_on_sale": {
+            "type": "boolean"
+          },
+          "exclude_skus": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_attribute_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAttributeOptionConditionDto"
+            }
+          },
+          "include_category_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "include_skus": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "min_qty": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "min_subtotal": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AdminSalesRuleCouponDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "sales_rule_id",
+          "code",
+          "times_used",
+          "created_at"
+        ],
+        "properties": {
+          "batch_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "code": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sales_rule_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "times_used": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "usage_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "AdminSalesRuleCouponListResponseDto": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminSalesRuleCouponDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AdminSalesRuleDetailDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "channel_id",
+          "channel_code",
+          "channel_name",
+          "currency_code",
+          "currency_minor_units",
+          "channel_tax_included",
+          "channel_timezone",
+          "name",
+          "label_i18n",
+          "is_active",
+          "status",
+          "valid_from",
+          "valid_from_local",
+          "customer_group_ids",
+          "coupon_mode",
+          "announcement",
+          "priority",
+          "stop_further_rules",
+          "action_type",
+          "action_value",
+          "action_value_display",
+          "applies_to_shipping",
+          "free_shipping_methods",
+          "conditions",
+          "uses_count",
+          "has_orders",
+          "announced_qualification",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "action_type": {
+            "type": "string"
+          },
+          "action_value": {
+            "type": "string"
+          },
+          "action_value_display": {
+            "type": "string",
+            "example": "10,00 €"
+          },
+          "announced_qualification": {
+            "$ref": "#/components/schemas/AdminAnnouncedQualificationDto"
+          },
+          "announcement": {
+            "type": "string"
+          },
+          "applies_to_shipping": {
+            "type": "boolean"
+          },
+          "channel_code": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channel_name": {
+            "type": "string"
+          },
+          "channel_tax_included": {
+            "type": "boolean"
+          },
+          "channel_timezone": {
+            "type": "string"
+          },
+          "conditions": {
+            "$ref": "#/components/schemas/AdminRuleConditionsDto"
+          },
+          "coupon_mode": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "currency_code": {
+            "$ref": "#/components/schemas/CurrencyCode"
+          },
+          "currency_minor_units": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "customer_group_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "free_shipping_methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminFreeShippingMethodDto"
+            }
+          },
+          "has_orders": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "label_i18n": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "max_discounted_units": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "single_coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "single_coupon_times_used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "single_coupon_usage_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stop_further_rules": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "uses_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "uses_per_customer": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "uses_per_guest_email": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_from_local": {
+            "type": "string",
+            "description": "Local wall-clock datetime string in `channel_timezone` (`YYYY-MM-DDTHH:MM`)."
+          },
+          "valid_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "valid_to_local": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AdminSalesRuleListResponseDto": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminSalesRuleSummaryDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AdminSalesRuleSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "channel_id",
+          "channel_code",
+          "channel_name",
+          "currency_code",
+          "name",
+          "label",
+          "is_active",
+          "status",
+          "valid_from",
+          "coupon_mode",
+          "announcement",
+          "is_announced_reduction",
+          "priority",
+          "stop_further_rules",
+          "action_type",
+          "action_value",
+          "action_value_display",
+          "uses_count",
+          "has_orders",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "action_type": {
+            "type": "string",
+            "description": "`\"percent\"`, `\"fixed_per_item\"`, `\"fixed_cart\"`, or `\"free_shipping\"`."
+          },
+          "action_value": {
+            "type": "string"
+          },
+          "action_value_display": {
+            "type": "string",
+            "example": "10,00 €"
+          },
+          "announcement": {
+            "type": "string",
+            "description": "`\"public\"` or `\"personal\"`."
+          },
+          "channel_code": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "channel_name": {
+            "type": "string"
+          },
+          "coupon_mode": {
+            "type": "string",
+            "description": "`\"automatic\"`, `\"single_code\"`, or `\"generated\"`."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "currency_code": {
+            "$ref": "#/components/schemas/CurrencyCode"
+          },
+          "has_orders": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "is_announced_reduction": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "single_coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "Server-computed status: `\"active\"`, `\"scheduled\"`, `\"expired\"`, or `\"inactive\"`."
+          },
+          "stop_further_rules": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "uses_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "AdminScopeChannelDto": {
         "type": "object",
         "required": [
@@ -27772,6 +30832,7 @@
           "default_country",
           "is_active",
           "default_tax_included",
+          "timezone",
           "stores"
         ],
         "properties": {
@@ -27803,6 +30864,11 @@
             "items": {
               "$ref": "#/components/schemas/AdminScopeStoreDto"
             }
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone of the channel's legal entity (Admin wall-clock dates are entered in it).",
+            "example": "Europe/Paris"
           }
         }
       },
@@ -28029,6 +31095,207 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "AdminSimulationItemInputDto": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "qty"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "qty": {
+            "type": "string",
+            "description": "Decimal quantity string (e.g. `\"2\"`)."
+          }
+        }
+      },
+      "AdminSimulationLineDto": {
+        "type": "object",
+        "required": [
+          "product_id",
+          "sku",
+          "product_name",
+          "qty",
+          "unit_price_excl_tax",
+          "unit_price_excl_tax_display",
+          "unit_price_incl_tax",
+          "unit_price_incl_tax_display",
+          "row_discount_amount",
+          "row_discount_amount_display",
+          "row_tax_amount",
+          "row_tax_amount_display",
+          "row_total_excl_tax",
+          "row_total_excl_tax_display",
+          "row_total_incl_tax",
+          "row_total_incl_tax_display",
+          "tax_rate_percent"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "qty": {
+            "type": "string"
+          },
+          "row_discount_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "row_discount_amount_display": {
+            "type": "string"
+          },
+          "row_tax_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "row_tax_amount_display": {
+            "type": "string"
+          },
+          "row_total_excl_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "row_total_excl_tax_display": {
+            "type": "string"
+          },
+          "row_total_incl_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "row_total_incl_tax_display": {
+            "type": "string"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "tax_rate_percent": {
+            "type": "string"
+          },
+          "unit_price_excl_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "unit_price_excl_tax_display": {
+            "type": "string"
+          },
+          "unit_price_incl_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "unit_price_incl_tax_display": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminSimulationResultDto": {
+        "type": "object",
+        "required": [
+          "currency_code",
+          "currency_minor_units",
+          "channel_tax_included",
+          "lines",
+          "applied_rules",
+          "subtotal_excl_tax",
+          "subtotal_excl_tax_display",
+          "subtotal_incl_tax",
+          "subtotal_incl_tax_display",
+          "discount_amount",
+          "discount_amount_display",
+          "shipping_excl_tax",
+          "shipping_excl_tax_display",
+          "shipping_incl_tax",
+          "shipping_incl_tax_display",
+          "tax_amount",
+          "tax_amount_display",
+          "grand_total",
+          "grand_total_display",
+          "tax_breakdown"
+        ],
+        "properties": {
+          "applied_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppliedRuleDto"
+            }
+          },
+          "channel_tax_included": {
+            "type": "boolean"
+          },
+          "coupon_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CartCouponStatusDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "currency_code": {
+            "$ref": "#/components/schemas/CurrencyCode"
+          },
+          "currency_minor_units": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "discount_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "discount_amount_display": {
+            "type": "string"
+          },
+          "grand_total": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "grand_total_display": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminSimulationLineDto"
+            }
+          },
+          "shipping_excl_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "shipping_excl_tax_display": {
+            "type": "string"
+          },
+          "shipping_incl_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "shipping_incl_tax_display": {
+            "type": "string"
+          },
+          "subtotal_excl_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "subtotal_excl_tax_display": {
+            "type": "string"
+          },
+          "subtotal_incl_tax": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "subtotal_incl_tax_display": {
+            "type": "string"
+          },
+          "tax_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "tax_amount_display": {
+            "type": "string"
+          },
+          "tax_breakdown": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaxBreakdownEntryDto"
+            }
           }
         }
       },
@@ -28289,6 +31556,70 @@
           "position": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "AppliedRuleDto": {
+        "type": "object",
+        "description": "Frozen promotion rule entry returned on carts, orders, and simulation results.",
+        "required": [
+          "sales_rule_id",
+          "label",
+          "discount_amount",
+          "discount_amount_display",
+          "shipping_discount_amount",
+          "shipping_discount_amount_display",
+          "total_discount_amount",
+          "total_discount_amount_display"
+        ],
+        "properties": {
+          "coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "discount_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "discount_amount_display": {
+            "type": "string",
+            "example": "10,00 €"
+          },
+          "label": {
+            "type": "string"
+          },
+          "sales_rule_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shipping_discount_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "shipping_discount_amount_display": {
+            "type": "string",
+            "example": "0,00 €"
+          },
+          "total_discount_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "total_discount_amount_display": {
+            "type": "string",
+            "example": "10,00 €"
+          }
+        }
+      },
+      "ApplyCartCouponRequestDto": {
+        "type": "object",
+        "description": "Storefront request body for `POST /api/store/v1/cart/coupon`.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Coupon code entered by the shopper (4–32 characters in `[A-Z0-9-]`, matched case-insensitively).",
+            "example": "BIENVENUE10"
           }
         }
       },
@@ -28558,6 +31889,33 @@
           }
         }
       },
+      "CartCouponStatusDto": {
+        "type": "object",
+        "description": "Current coupon evaluation state attached to a cart or simulation response.",
+        "required": [
+          "status",
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CouponNotApplicableReasonDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "`\"applied\"`, `\"not_applicable\"`, or (in simulation) `\"invalid\"`."
+          }
+        }
+      },
       "CartDto": {
         "type": "object",
         "required": [
@@ -28568,6 +31926,7 @@
           "currency_code",
           "currency_minor_units",
           "destination_country",
+          "applied_rules",
           "is_vat_exempt",
           "has_unavailable_items",
           "requires_shipping",
@@ -28590,9 +31949,31 @@
           "expires_at"
         ],
         "properties": {
+          "applied_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppliedRuleDto"
+            }
+          },
           "channel_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "coupon_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CartCouponStatusDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "currency_code": {
             "$ref": "#/components/schemas/CurrencyCode"
@@ -29825,6 +33206,113 @@
           }
         }
       },
+      "CouponNotApplicableReasonDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "missing_amount",
+              "missing_amount_display",
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "minimum_subtotal"
+                ]
+              },
+              "missing_amount": {
+                "$ref": "#/components/schemas/Money"
+              },
+              "missing_amount_display": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "min_qty",
+              "current_qty",
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "minimum_quantity"
+                ]
+              },
+              "current_qty": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "min_qty": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "no_eligible_items"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "destination"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "pending_destination"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "not_combinable"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Structured reason why a valid coupon on the cart is currently not applying."
+      },
       "CreateAdminAttributeOptionRequestDto": {
         "type": "object",
         "required": [
@@ -30523,6 +34011,7 @@
           "fulfillment_status",
           "billing_address_lines",
           "items",
+          "applied_rules",
           "subtotal_incl_tax_display",
           "shipping_incl_tax_display",
           "discount_amount_display",
@@ -30532,11 +34021,23 @@
           "documents"
         ],
         "properties": {
+          "applied_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppliedRuleDto"
+            }
+          },
           "billing_address_lines": {
             "type": "array",
             "items": {
               "type": "string"
             }
+          },
+          "coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "created_at": {
             "type": "string",
@@ -30965,6 +34466,62 @@
           "replace",
           "prepend"
         ]
+      },
+      "GenerateAdminCouponsRequestDto": {
+        "type": "object",
+        "required": [
+          "quantity"
+        ],
+        "properties": {
+          "code_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Random segment length (defaults to 12)."
+          },
+          "dash_every": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Optional dash interval (`None` = no dashes)."
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`\"alphanumeric\"` (default), `\"letters\"`, or `\"digits\"`."
+          },
+          "prefix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quantity": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of unique codes to generate (`1..=100_000`)."
+          },
+          "suffix": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usage_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Max uses per generated code (defaults to `1`)."
+          }
+        }
       },
       "GenerateVariantAxisInputDto": {
         "type": "object",
@@ -32231,9 +35788,16 @@
           "fulfillment_status",
           "grand_total",
           "grand_total_display",
-          "tracking_token"
+          "tracking_token",
+          "applied_rules"
         ],
         "properties": {
+          "applied_rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppliedRuleDto"
+            }
+          },
           "bank_transfer_instructions": {
             "oneOf": [
               {
@@ -32242,6 +35806,12 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "coupon_code": {
+            "type": [
+              "string",
+              "null"
             ]
           },
           "expires_at": {
@@ -34415,6 +37985,81 @@
           }
         }
       },
+      "SimulateAdminCartRulesRequestDto": {
+        "type": "object",
+        "required": [
+          "channel_id",
+          "items"
+        ],
+        "properties": {
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "customer_group_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "destination_country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "draft_rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UpsertAdminSalesRuleRequestDto",
+                "description": "Optional unsaved draft rule evaluated live without writing to the database."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "draft_sales_rule_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional existing rule id replaced by `draft_rule` during the rolled-back simulation."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminSimulationItemInputDto"
+            }
+          },
+          "shipping_amount": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shipping_carrier_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shipping_method_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "StorefrontBootstrapDto": {
         "type": "object",
         "required": [
@@ -36298,6 +39943,140 @@
             "type": "string",
             "format": "binary",
             "description": "Swatch texture image binary (PNG, JPEG, WebP, or GIF; center-cropped 1:1 to 64w & 128w WebP + AVIF)."
+          }
+        }
+      },
+      "UpsertAdminSalesRuleRequestDto": {
+        "type": "object",
+        "required": [
+          "channel_id",
+          "name",
+          "label_i18n",
+          "is_active",
+          "valid_from_local",
+          "customer_group_ids",
+          "coupon_mode",
+          "priority",
+          "action_type"
+        ],
+        "properties": {
+          "action_type": {
+            "type": "string",
+            "description": "`\"percent\"`, `\"fixed_per_item\"`, `\"fixed_cart\"`, or `\"free_shipping\"`."
+          },
+          "action_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "announcement": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional `\"public\"` or `\"personal\"` (defaults to `public` for automatic/single_code, `personal` for generated)."
+          },
+          "applies_to_shipping": {
+            "type": "boolean"
+          },
+          "channel_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "conditions": {
+            "$ref": "#/components/schemas/AdminRuleConditionsDto"
+          },
+          "coupon_mode": {
+            "type": "string",
+            "description": "`\"automatic\"`, `\"single_code\"`, or `\"generated\"`."
+          },
+          "customer_group_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "expected_updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Optimistic concurrency token (RFC 3339 `updated_at`) checked on `PUT`."
+          },
+          "free_shipping_methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminFreeShippingMethodDto"
+            }
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "label_i18n": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "max_discounted_units": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "single_coupon_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "single_coupon_usage_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "stop_further_rules": {
+            "type": "boolean"
+          },
+          "uses_per_customer": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "uses_per_guest_email": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "valid_from_local": {
+            "type": "string",
+            "description": "Local wall-clock datetime (`YYYY-MM-DDTHH:MM` or RFC 3339 instant) in the store timezone."
+          },
+          "valid_to_local": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

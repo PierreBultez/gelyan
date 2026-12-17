@@ -350,3 +350,51 @@ Each line gives the line number in the file (as shown by a text editor), the SKU
 - **An abrupt stop** (process killed, power cut, restart during a batch): the page keeps showing **Import en cours** without progress. Nothing to do: the import job is claimed again once its claim expires — at most **2 hours** after the stop — and it continues after the last written batch. To avoid waiting, click *Arrêter l’import* and upload the same files again.
 - **A stop before the first batch was written**: there is nothing to resume; upload the same files again.
 - Files and reports are deleted 30 days after the import ends. They stay in `GELYAN_CATALOG_IMPORT_DIR`, a private folder that must not be inside `GELYAN_MEDIA_DIR`; include it in backups only if you want to keep reports longer.
+
+---
+
+## Cart price rules and coupon codes (P1.4e)
+
+Migration `33` (`20260101000033_p1_4e_coupons.sql`) adds cart price rules and coupon codes. Before upgrading, follow the same closed-entry routine as for migration `29` so no former server or worker runs against the new tables.
+
+### 1. Creating and testing a rule
+
+1. Sign in to Gelyan Admin with an `admin` or `super_admin` account (`operator` accounts have no access to Marketing rules) and open **Marketing › Règles panier** (`/admin/marketing/sales-rules`).
+2. Fill the four sections:
+   - **Général**: internal name, customer-facing French label (shown in the cart, checkout, confirmation e-mail, customer area, guest tracking and Factur-X `BG-27` / `BT-139`), channel (amounts follow the channel's currency and HT/TTC tax mode), customer groups (including `guest` for shoppers without an account), validity dates and times in the store's local timezone (DST-safe via `jiff`), priority (unique among active rules of the channel), and *Arrêter les règles suivantes*.
+   - **Conditions**: minimum eligible subtotal (in the channel's tax mode, after product promotions and before cart discounts), minimum eligible quantity, destination countries, category/SKU/attribute-option inclusion or exclusion, and optional exclusion of items already on product promotion.
+   - **Action**: `percent` (optionally on shipping), `fixed_per_item` (with optional unit cap), `fixed_cart`, or `free_shipping` (all methods or selected carriers/methods).
+   - **Codes**: `automatic` (no code), `single_code` (one merchant-chosen code, 4–32 characters from `A–Z`, `0–9`, `-`), or `generated` (asynchronous batches).
+3. Use the **Simulation** tab before activating a rule: select sample products, quantities, customer group, country, and optional code. Simulation runs in PostgreSQL `READ ONLY` mode through the exact same calculation engine as live carts and checkout without writing to the database.
+
+### 2. Announced public reductions are not available yet
+
+Under French Code de la consommation **Art. L112-1-1** (transposing Directive 98/6/EC Art. 6a, guided by Commission Notice 2021/C 526/02), a reduction announced to consumers in general (e.g., *« -20 % avec le code NOEL »*) must be calculated from the lowest price applied over the preceding 30 days. For cart rules, that reference is not handled yet (planned for Sprint P1.4i):
+
+- Gelyan classifies a rule as **réduction annoncée** when its announcement mode is `public`, its action is `percent` or `fixed_per_item`, and it has **no restrictive threshold** (no minimum subtotal above `0`, no minimum quantity above `1`). The rule editor shows *Réduction annoncée : pas encore disponible* and refuses to save such a rule; the API and the database refuse it too.
+- For a public price reduction on products, use a **catalogue promotion** on the product (Catalogue › Produits): it has its own 30-day reference price and crossed-out price.
+- Conditional rules (e.g., *« -20 % dès 3 articles »*), whole-cart amounts (*« -10 € sur le panier »*), free shipping and genuinely personal vouchers (`announcement = personal`, default for generated single-use codes) remain available and use the plain calculation from the current price. Only declare an offer `personal` when its codes really go to chosen customers.
+- Product pages and listings never display crossed-out prices or percentages derived from a coupon; only the cart and checkout show the applied discount.
+- An **active automatic 100 % rule with shipping** is refused unless it is limited to some products (or excludes some): every cart it reaches would cost `0 €`, adding items would never help, and zero-total orders are not supported yet (`order_total_zero`). A minimum subtotal does not help either. Use a code or a product filter instead.
+- An **automatic** rule is always public: it applies to every cart of its customer groups without a code. Keep *Personnelle* for codes you really hand to chosen customers.
+- A minimum subtotal of `0,01 €` is not a condition: every paid cart meets it.
+
+### 3. Generating unique codes and exporting CSV
+
+1. Create a rule in `generated` mode, save it, and open its **Codes** tab.
+2. Configure quantity (up to `100,000` codes per batch), code length (default `12`), format (alphanumeric, letters only, or digits only), optional prefix/suffix, dash grouping, and per-code usage limit (default `1`). Gelyan refuses codes too short to resist guessing: the format and length must allow at least a million possible codes per code issued (12 alphanumeric characters cover 100,000 codes; 100,000 digit-only codes need 13 digits).
+3. Click **Générer un lot**: the `async_jobs` worker generates cryptographically random codes (OS CSPRNG) using an unambiguous alphabet without `0`, `O`, `1`, `I`, or `L`, retrying collisions idempotently.
+4. Click **Exporter CSV** once the batch completes. Cells starting with `=`, `+`, `-`, `@`, a tab, or a carriage return are escaped with a leading `'` to prevent spreadsheet formula injection. Never commit exported code lists to Git or store them in public folders.
+
+### 4. Usage limits, reading usage counts, and release rules
+
+- **Global & per-customer limits**: `times_used` on each code and per-account counters are locked and incremented atomically in Phase 1 of `PlaceOrder` before stock (`sales_rule_coupons` → `sales_rule_usage_counters` → `inventory_items` by ascending `product_id`). Concurrent checkouts cannot exceed the limit or deadlock with stock.
+- **Guest e-mail limit (weak check)**: available only on rules with a code (`single_code` or `generated`), because the guest address is known only when the order is placed. If a code reaches this limit at that moment, the storefront removes it from the cart and shows the new total. If enabled (`uses_per_guest_email`), Gelyan computes a keyed HMAC-SHA256 of the normalised guest address using a key derived from `GELYAN_MASTER_KEY` (never the plain address). A guest can still bypass it with another address or alias. Rotating `GELYAN_MASTER_KEY` changes future guest-email HMACs, so previously recorded guest counters will no longer match new orders from the same guest address. Post-retention order anonymisation clears guest `subject_key` and deletes orphaned guest counters.
+- **Lifecycle & release**:
+  - `reserved` at `PlaceOrder` → `consumed` on payment confirmation.
+  - Cancelling or expiring an **unpaid** order transitions the usage to `released` and decrements counters **exactly once** in the same transaction as stock release.
+  - Issuing a **credit memo or refund** on a paid order does **not** release the coupon usage (so a buyer cannot repeatedly reuse a single-use code via refunds). Partial then final credit memos prorate and refund the exact discount share with zero cent drift.
+- **100 % discounts**: a rule may bring a cart to `0 €`, but no payment module can collect a zero amount, so Gelyan refuses such an order (*« Une commande à 0 € ne peut pas être payée en ligne »*) without reserving stock or the code. Prefer a fixed amount that leaves something to pay.
+- **Stacking**: a code placed after a rule with *Arrêter les règles suivantes* is shown as *« ne se cumule pas avec une offre déjà appliquée »*. Summaries always list discounts as already deducted from line totals, subtotal and shipping.
+- **Deactivating vs deleting**: once a rule has been referenced by any order (`sales_rule_usages`), it can no longer be deleted — only deactivated (`Désactiver`) to preserve accounting and audit history.
+- **Brute-force protection & privacy**: entering wrong codes is limited to **10 per cart per hour** and **30 per IP per hour** (`429 too_many_attempts`). Unknown, other-channel, inactive, future, and wrong-group codes return the exact same `422 coupon_invalid` response so callers cannot probe codes. Submitted codes, guest addresses, and HMACs are never written to logs. Customer GDPR exports (format `2.3`) include `coupon_code` and `applied_rules` (with `sales_rule_id`) on the person's orders, and `coupon_code` on their carts.

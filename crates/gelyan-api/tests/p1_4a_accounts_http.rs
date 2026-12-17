@@ -271,6 +271,7 @@ async fn guest_order(pool: &PgPool, keys: &AccountKeys) -> String {
         &CheckoutAccount {
             customer_id: None,
             tracking_key: Some(keys.tokens.clone()),
+            coupon_subject_key: None,
         },
     )
     .await

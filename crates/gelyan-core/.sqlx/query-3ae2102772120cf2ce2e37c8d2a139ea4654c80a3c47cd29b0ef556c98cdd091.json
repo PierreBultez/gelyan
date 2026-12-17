@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, code, name, base_currency, default_country, is_active, default_tax_included\n        FROM channels\n        ORDER BY code ASC\n        ",
+  "query": "\n        SELECT ch.id, ch.code, ch.name, ch.base_currency, ch.default_country, ch.is_active,\n               ch.default_tax_included, le.timezone\n        FROM channels ch\n        JOIN legal_entities le ON le.id = ch.legal_entity_id\n        ORDER BY ch.code ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,17 @@
             "name": "default_tax_included"
           }
         }
+      },
+      {
+        "ordinal": 7,
+        "name": "timezone",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "legal_entities",
+            "name": "timezone"
+          }
+        }
       }
     ],
     "parameters": {
@@ -91,8 +102,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "8013ce129e991b037ea6af2604315bd39aff5ebc436407774fa2eb7b0c7a0fae"
+  "hash": "3ae2102772120cf2ce2e37c8d2a139ea4654c80a3c47cd29b0ef556c98cdd091"
 }

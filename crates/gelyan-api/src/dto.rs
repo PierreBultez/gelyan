@@ -889,6 +889,11 @@ pub struct CartDto {
     pub shipping_method_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pickup_point_snapshot: Option<PickupPointSnapshotDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coupon_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coupon_status: Option<crate::promotions_dto::CartCouponStatusDto>,
+    pub applied_rules: Vec<crate::promotions_dto::AppliedRuleDto>,
     pub is_vat_exempt: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vat_exemption_mention: Option<String>,
@@ -941,6 +946,9 @@ impl From<CartView> for CartDto {
             shipping_carrier_code: v.shipping_carrier_code,
             shipping_method_code: v.shipping_method_code,
             pickup_point_snapshot: v.pickup_point_snapshot.map(Into::into),
+            coupon_code: v.coupon_code,
+            coupon_status: v.coupon_status.map(Into::into),
+            applied_rules: v.applied_rules.into_iter().map(Into::into).collect(),
             is_vat_exempt: v.is_vat_exempt,
             vat_exemption_mention: v.vat_exemption_mention,
             has_unavailable_items: v.has_unavailable_items,
@@ -1330,6 +1338,9 @@ pub struct PlaceOrderResponseDto {
     pub shipping_description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pickup_point_snapshot: Option<PickupPointSnapshotDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coupon_code: Option<String>,
+    pub applied_rules: Vec<crate::promotions_dto::AppliedRuleDto>,
 }
 
 impl From<PlaceOrderOutput> for PlaceOrderResponseDto {
@@ -1348,6 +1359,8 @@ impl From<PlaceOrderOutput> for PlaceOrderResponseDto {
             bank_transfer_instructions: v.bank_transfer_instructions.map(Into::into),
             shipping_description: v.shipping_description,
             pickup_point_snapshot: v.pickup_point_snapshot.map(Into::into),
+            coupon_code: v.coupon_code,
+            applied_rules: v.applied_rules.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1773,6 +1786,9 @@ pub struct AdminOrderDetailDto {
     pub shipping_description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pickup_point_snapshot: Option<PickupPointSnapshotDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coupon_code: Option<String>,
+    pub applied_rules: Vec<crate::promotions_dto::AppliedRuleDto>,
     #[schema(value_type = Object)]
     pub contract_snapshot: serde_json::Value,
     pub tax_breakdown_snapshot: Vec<AdminOrderTaxBreakdownEntryDto>,
@@ -1848,6 +1864,8 @@ impl From<AdminOrderDetail> for AdminOrderDetailDto {
             shipping_method_code: v.shipping_method_code,
             shipping_description: v.shipping_description,
             pickup_point_snapshot: v.pickup_point_snapshot.map(Into::into),
+            coupon_code: v.coupon_code,
+            applied_rules: v.applied_rules.into_iter().map(Into::into).collect(),
             contract_snapshot: v.contract_snapshot,
             tax_breakdown_snapshot: v
                 .tax_breakdown_snapshot
@@ -2037,6 +2055,9 @@ pub struct AdminScopeChannelDto {
     pub is_active: bool,
     /// Whether the channel's catalogue prices include VAT.
     pub default_tax_included: bool,
+    /// IANA time zone of the channel's legal entity (Admin wall-clock dates are entered in it).
+    #[schema(example = "Europe/Paris")]
+    pub timezone: String,
     pub stores: Vec<AdminScopeStoreDto>,
 }
 
@@ -2050,6 +2071,7 @@ impl From<AdminScopeChannel> for AdminScopeChannelDto {
             default_country: v.default_country,
             is_active: v.is_active,
             default_tax_included: v.default_tax_included,
+            timezone: v.timezone,
             stores: v.stores.into_iter().map(Into::into).collect(),
         }
     }

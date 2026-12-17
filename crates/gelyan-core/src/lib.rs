@@ -31,6 +31,7 @@ pub mod pickup;
 pub mod pricing;
 pub mod privacy;
 pub mod products;
+pub mod promotions;
 pub mod rich_text;
 pub mod routing;
 pub mod search;
@@ -59,21 +60,25 @@ pub use auth::{
     ALLOWED_ADMIN_ROLES, AdminLoginResult, AdminUserView, AuthenticatedAdminSession,
     CATALOG_IMPORT_ROLES, CATALOG_SCHEMA_WRITE_ROLES, CONFIG_WRITE_ROLES, CreateAdminInput,
     DEFAULT_ADMIN_SESSION_TTL_HOURS, LOCKOUT_DURATION_MINUTES, MAIL_QUEUE_ROLES,
-    MAX_FAILED_LOGIN_ATTEMPTS, MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES, authenticate_admin,
-    can_import_catalog, can_manage_mail_queue, can_write_catalog_schema, can_write_config,
-    can_write_payments, create_admin_user, hash_password, normalize_lockout_ip_cidr,
-    revoke_admin_session, verify_admin_session, verify_password, verify_password_off_runtime,
+    MARKETING_RULES_ROLES, MAX_FAILED_LOGIN_ATTEMPTS, MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES,
+    authenticate_admin, can_import_catalog, can_manage_mail_queue, can_manage_marketing_rules,
+    can_write_catalog_schema, can_write_config, can_write_payments, create_admin_user,
+    hash_password, normalize_lockout_ip_cidr, revoke_admin_session, verify_admin_session,
+    verify_password, verify_password_off_runtime,
 };
 pub use cart::{
     CartItemView, CartPickupSearchContext, CartView, CartWithToken, MAX_CART_ITEM_QTY,
-    SelectedVariantOption, ShippingRateOptionView, add_cart_item, add_cart_item_with_hooks,
-    add_cart_item_with_services, create_guest_cart, generate_opaque_token, get_guest_cart,
+    SelectedVariantOption, ShippingRateOptionView, add_cart_item, add_cart_item_for_customer,
+    add_cart_item_with_hooks, add_cart_item_with_services, apply_cart_coupon_with_services,
+    create_guest_cart, generate_opaque_token, get_guest_cart, get_guest_cart_for_customer,
     get_guest_cart_with_hooks, get_guest_cart_with_services, hash_opaque_token,
-    quote_cart_shipping_rates, read_cart_pickup_search_context, remove_cart_item,
-    remove_cart_item_with_hooks, remove_cart_item_with_services, select_cart_shipping_method,
-    select_cart_shipping_method_with_pickup, update_cart_destination,
+    quote_cart_shipping_rates, read_cart_pickup_search_context, remove_cart_coupon_with_services,
+    remove_cart_item, remove_cart_item_for_customer, remove_cart_item_with_hooks,
+    remove_cart_item_with_services, select_cart_shipping_method,
+    select_cart_shipping_method_with_pickup, select_cart_shipping_method_with_pickup_for_customer,
+    update_cart_destination, update_cart_destination_for_customer,
     update_cart_destination_with_hooks, update_cart_destination_with_services, update_cart_item,
-    update_cart_item_with_hooks, update_cart_item_with_services,
+    update_cart_item_for_customer, update_cart_item_with_hooks, update_cart_item_with_services,
 };
 pub use catalog::{
     CATEGORY_PAGE_SIZE, ResolvedStorefrontRoute, StorefrontBootstrap, StorefrontBreadcrumb,
@@ -202,6 +207,24 @@ pub use products::{
     create_admin_product, delete_draft_product, get_admin_product, get_admin_product_for_store,
     list_admin_products, list_product_media_rows, list_tax_classes, update_admin_product,
 };
+pub use promotions::{
+    AnnouncedQualification, Announcement, AppliedRuleSnapshot, AppliedRuleUsageTarget,
+    AttributeOptionCondition, COUPON_ATTEMPTS_PER_CART_HOUR, COUPON_ATTEMPTS_PER_IP_HOUR,
+    CartCouponStatus, CouponBatchGenerateHandler, CouponBatchStatus, CouponBatchView, CouponFormat,
+    CouponMode, CouponNotApplicableReason, CouponSubjectKey, CustomerGroupView,
+    DEFAULT_COUPON_CODE_LENGTH, FreeShippingMethodRef, GenerateCouponsInput,
+    JOB_TYPE_PROMOTIONS_GENERATE_COUPONS, MAX_COUPON_BATCH_QTY, PaginatedCoupons,
+    PaginatedSalesRules, RuleAction, RuleActionType, RuleConditions, SalesRuleCouponView,
+    SalesRuleDetailView, SalesRuleListFilter, SalesRuleSort, SalesRuleStatus, SalesRuleSummaryView,
+    SimulationInput, SimulationLineInput, SimulationLineResult, SimulationResult,
+    UpsertSalesRuleInput, UsageStatus, create_sales_rule, customer_subject_key,
+    deactivate_sales_rule, delete_sales_rule, enqueue_coupon_batch, evaluate_cart_promotions,
+    explain_announced_qualification, export_coupon_batch_csv, format_coupon_batch_csv,
+    generate_single_code, get_coupon_batch, get_sales_rule, is_announced_reduction,
+    list_customer_groups, list_rule_coupon_batches, list_rule_coupons, list_sales_rules,
+    normalize_coupon_code, run_coupon_batch_generation, simulate_cart_rules, update_sales_rule,
+    validate_generate_coupons_input,
+};
 pub use routing::is_valid_slug;
 pub use search::{
     ReindexReport, SearchAsyncJobHandler, StoreReindexSummary, build_search_document_for_store,
@@ -232,11 +255,11 @@ pub use tax::{
     OssAlertLevel, OssLegalEntityStatusView, OssTotals, ResolvedTaxRate,
     ScheduleTaxRateChangeInput, ScheduledTaxRateChangeView, SellerTaxProfile, TaxBreakdownEntry,
     TaxRuleListFilter, TaxRuleView, UpdateTaxRuleInput, VatTerritory, allocate_largest_remainder,
-    calculate_cart_totals, compute_oss_totals_tx, core_config_sections,
-    core_config_sections_with_metadata, core_oss_config_section, core_tax_config_section,
-    create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules, postcode_matches_pattern,
-    resolve_tax_rate_with_short_circuits, resolve_vat_territory, schedule_tax_rate_change,
-    update_legal_entity_tax_regime, update_tax_rule,
+    calculate_cart_totals, calculate_cart_totals_with_line_discounts, compute_oss_totals_tx,
+    core_config_sections, core_config_sections_with_metadata, core_oss_config_section,
+    core_tax_config_section, create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules,
+    postcode_matches_pattern, resolve_tax_rate_with_short_circuits, resolve_vat_territory,
+    schedule_tax_rate_change, update_legal_entity_tax_regime, update_tax_rule,
 };
 pub use variants::{
     ALLOWED_PRODUCT_TYPES, AdminInheritedGpsrView, AdminProductVariantSummaryView,

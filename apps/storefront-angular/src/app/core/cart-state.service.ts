@@ -2,6 +2,7 @@ import { isPlatformBrowser } from '@angular/common';
 import { PLATFORM_ID, Service, computed, inject, signal } from '@angular/core';
 import {
   type BankTransferInstructionsDto,
+  type CartCouponStatusDto,
   type CartDto,
   type CartResponseDto,
   GelyanAPIService,
@@ -18,6 +19,34 @@ import { formatPercentLabel, parseQty } from './format';
 import { problemOf, problemString } from './problem';
 
 const LAST_ORDER_STORAGE_KEY = 'gelyan_last_order_confirmation';
+
+/** French explanation for a valid cart coupon whose conditions are not currently met. */
+export function couponNotApplicableMessage(
+  status: CartCouponStatusDto | null | undefined,
+): string | null {
+  if (!status || status.status !== 'not_applicable' || !status.reason) {
+    return null;
+  }
+  const reason = status.reason;
+  switch (reason.code) {
+    case 'minimum_subtotal':
+      return `Code ${status.code} non applicable : il manque ${reason.missing_amount_display} d’articles éligibles.`;
+    case 'minimum_quantity': {
+      const unit = reason.min_qty === 1 ? 'article éligible' : 'articles éligibles';
+      return `Code ${status.code} non applicable : minimum ${reason.min_qty} ${unit} requis (${reason.current_qty} actuellement).`;
+    }
+    case 'no_eligible_items':
+      return `Code ${status.code} non applicable : aucun article de votre panier n’est éligible.`;
+    case 'destination':
+      return `Code ${status.code} non applicable pour le pays de livraison sélectionné.`;
+    case 'pending_destination':
+      return `Code ${status.code} en attente : renseignez votre pays de livraison à l’étape suivante pour vérifier son application.`;
+    case 'not_combinable':
+      return `Code ${status.code} non applicable : il ne se cumule pas avec une offre déjà appliquée à votre panier.`;
+    default:
+      return `Code ${status.code} non applicable à ce panier.`;
+  }
+}
 
 /** Payment module code (`bank_transfer`, `stripe`, …) as listed by `/bootstrap` `payment_methods`. */
 export type PaymentMethodCode = string;
@@ -54,6 +83,12 @@ export interface OrderSnapshot {
   }[];
   shippingLabel: string | null;
   shippingDisplay: string | null;
+  couponCode?: string | null;
+  appliedRules?: {
+    label: string;
+    couponCode: string | null;
+    totalDisplay: string;
+  }[];
   grandTotalDisplay: string;
   /** `null` under Art. 293 B (no « dont TVA » line). */
   taxDisplay: string | null;
@@ -308,6 +343,16 @@ export class CartStateService {
     return this.mutate(() => this.api.removeCartItem(itemId));
   }
 
+  /** `POST /cart/coupon`: apply or replace the cart's coupon code. */
+  async applyCoupon(code: string): Promise<CartDto> {
+    return this.mutate(() => this.api.applyCartCoupon({ code: code.trim() }));
+  }
+
+  /** `DELETE /cart/coupon`: remove the active coupon code from the cart. */
+  async removeCoupon(): Promise<CartDto> {
+    return this.mutate(() => this.api.removeCartCoupon());
+  }
+
   /**
    * `PATCH /cart/destination`. Returns `null` when a newer cart request was issued meanwhile
    * (its response, not this stale one, sets the cart).
@@ -384,6 +429,12 @@ export class CartStateService {
         redirectUrl: response.redirect_url ?? null,
         bankTransfer: response.bank_transfer_instructions ?? null,
         grandTotalDisplay: response.grand_total_display,
+        couponCode: response.coupon_code ?? null,
+        appliedRules: (response.applied_rules ?? []).map((rule) => ({
+          label: rule.label,
+          couponCode: rule.coupon_code ?? null,
+          totalDisplay: rule.total_discount_amount_display,
+        })),
         pickupPoint,
       });
       this.rememberOrder(snapshot);
@@ -486,11 +537,28 @@ export class CartStateService {
       | 'redirectUrl'
       | 'bankTransfer'
       | 'grandTotalDisplay'
+      | 'couponCode'
+      | 'appliedRules'
       | 'pickupPoint'
     >,
   ): OrderSnapshot {
     return {
       ...order,
+      // An explicit `null` from the order stays; the cart's code is only a fallback when it was
+      // actually applied (review P14E-027).
+      couponCode:
+        order.couponCode !== undefined
+          ? order.couponCode
+          : (cart?.applied_rules ?? []).some((rule) => !!rule.coupon_code && rule.coupon_code === cart?.coupon_code)
+            ? (cart?.coupon_code ?? null)
+            : null,
+      appliedRules:
+        order.appliedRules ??
+        (cart?.applied_rules ?? []).map((rule) => ({
+          label: rule.label,
+          couponCode: rule.coupon_code ?? null,
+          totalDisplay: rule.total_discount_amount_display,
+        })),
       paymentMethod: context.paymentMethod,
       placedAt: new Date().toISOString(),
       customerFirstName: context.customerFirstName,

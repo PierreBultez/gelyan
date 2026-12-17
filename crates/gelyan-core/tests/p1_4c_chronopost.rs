@@ -299,6 +299,7 @@ impl Shop {
             &CheckoutAccount {
                 customer_id: None,
                 tracking_key: Some(AccountTokenKey::new([7; 32])),
+                coupon_subject_key: None,
             },
             &PlaceOrderPickupOptions {
                 recipient: Some(PickupRecipientInput {

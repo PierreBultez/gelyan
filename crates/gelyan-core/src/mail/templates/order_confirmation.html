@@ -27,7 +27,11 @@
       <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Sous-total</td><td style="text-align: right; padding: 4px 0;">{{ order.subtotal_display }}</td></tr>
       <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Frais de livraison</td><td style="text-align: right; padding: 4px 0;">{{ order.shipping_display }}</td></tr>
       <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">TVA</td><td style="text-align: right; padding: 4px 0;">{{ order.tax_display }}</td></tr>
-      {% if order.has_discount %}
+      {% if order.applied_rules is defined and order.applied_rules %}
+      {% for rule in order.applied_rules %}
+      <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Remise déjà déduite ({{ rule.label }})</td><td style="text-align: right; padding: 4px 0;">-{{ rule.discount_display }}</td></tr>
+      {% endfor %}
+      {% elif order.has_discount %}
       <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;">Remise</td><td style="text-align: right; padding: 4px 0;">-{{ order.discount_display }}</td></tr>
       {% endif %}
       <tr><td colspan="4" style="text-align: right; padding: 4px 12px 4px 0;"><strong>Total</strong></td><td style="text-align: right; padding: 4px 0;"><strong>{{ order.grand_total_display }}</strong></td></tr>

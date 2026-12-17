@@ -245,6 +245,111 @@ pub async fn consume_quota(
     Ok(allowed)
 }
 
+/// Atomically check and reserve one failure slot across a pair of fixed-window throttle subjects
+/// (e.g. cart limit `10/h` and IP limit `30/h` for storefront coupon validation), locking both
+/// rows in deterministic ascending byte order so concurrent probes cannot race or deadlock.
+///
+/// Returns `Ok(Ok(reservation))` when allowed (both counters incremented by 1), or
+/// `Ok(Err(retry_after_secs))` when either subject already reached its limit (zero counters
+/// incremented). Pass the reservation to [`release_fixed_window_pair`] when the attempt succeeds so
+/// only failed codes remain counted.
+pub async fn reserve_fixed_window_pair(
+    pool: &PgPool,
+    first: (&ThrottleSubject, i32),
+    second: (&ThrottleSubject, i32),
+    window: Duration,
+    now: OffsetDateTime,
+) -> Result<Result<PairReservation, u64>, AccountError> {
+    let mut pair = [first, second];
+    pair.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+
+    let mut tx = pool.begin().await?;
+    for (subject, _) in pair {
+        sqlx::query(
+            "INSERT INTO customer_login_throttles (subject_key, failures, window_started_at, updated_at)
+             VALUES ($1, 0, $2, $2) ON CONFLICT (subject_key) DO NOTHING",
+        )
+        .bind(subject.as_bytes())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let mut states = Vec::with_capacity(2);
+    let mut max_wait: Option<u64> = None;
+    for (subject, limit) in pair {
+        let state = load(&mut *tx, subject, true).await?;
+        let (count, started) = match state {
+            Some(s) if now < s.window_started_at + window => (s.failures, s.window_started_at),
+            _ => (0, now),
+        };
+        if count >= limit {
+            let wait = whole_secs_until(started + window, now);
+            max_wait = Some(max_wait.map_or(wait, |prev| prev.max(wait)));
+        }
+        states.push((subject, count, started));
+    }
+
+    if let Some(wait) = max_wait {
+        tx.rollback().await?;
+        return Ok(Err(wait));
+    }
+
+    let reservation = PairReservation {
+        windows: states
+            .iter()
+            .map(|(subject, _, started)| (subject.as_bytes().to_vec(), *started))
+            .collect(),
+    };
+    for (subject, count, started) in states {
+        sqlx::query(
+            "UPDATE customer_login_throttles
+                SET failures = $2, window_started_at = $3, updated_at = $4
+              WHERE subject_key = $1",
+        )
+        .bind(subject.as_bytes())
+        .bind(count.saturating_add(1))
+        .bind(started)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Ok(reservation))
+}
+
+/// The windows a [`reserve_fixed_window_pair`] call counted its attempt in, in lock order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairReservation {
+    windows: Vec<(Vec<u8>, OffsetDateTime)>,
+}
+
+/// Release one reserved slot from a pair of fixed-window throttle subjects after an attempt
+/// succeeds (e.g. a valid coupon code), locking in ascending byte order. Each slot is only given
+/// back to the window it was taken from: once a subject's window has moved on, its new count is
+/// left alone (review P14E-016), and `updated_at` never goes backwards.
+pub async fn release_fixed_window_pair(
+    pool: &PgPool,
+    reservation: &PairReservation,
+    now: OffsetDateTime,
+) -> Result<(), AccountError> {
+    let mut tx = pool.begin().await?;
+    for (subject_key, window_started_at) in &reservation.windows {
+        sqlx::query(
+            "UPDATE customer_login_throttles
+                SET failures = GREATEST(failures - 1, 0), updated_at = GREATEST(updated_at, $3)
+              WHERE subject_key = $1 AND window_started_at = $2",
+        )
+        .bind(subject_key.as_slice())
+        .bind(window_started_at)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Every per-address subject scope (login delays and the silent request quotas).
 pub const ADDRESS_SCOPES: [&str; 4] = ["login", "reset", "account_exists", "tracking-link"];
 

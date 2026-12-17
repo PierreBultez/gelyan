@@ -1,0 +1,494 @@
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+
+import { AdminAuthService } from '../../core/admin-auth.service';
+import { adminFieldError } from '../../core/admin-error';
+import { AdminScopeService } from '../../core/admin-scope.service';
+import {
+  COUPON_BATCH_STATUS_LABELS,
+  COUPON_FORMAT_LABELS,
+  COUPON_MODE_LABELS,
+  RULE_ACTION_LABELS,
+  RULE_ANNOUNCEMENT_LABELS,
+  SALES_RULE_STATUS_LABELS,
+  couponBatchStatusLabel,
+  couponFormatLabel,
+  couponModeLabel,
+  ruleActionLabel,
+  ruleAnnouncementLabel,
+  salesRuleStatusLabel,
+} from '../../core/admin-status-labels';
+import {
+  SalesRuleEditPageComponent,
+  defaultStartLocal,
+  evaluateAnnouncedNotice,
+  exceedsOneMinorUnit,
+  isAtMostHundred,
+  isPositiveDecimal,
+  findInvalidAttributeOptionLine,
+  findInvalidFreeShippingMethodToken,
+  mapServerFieldErrors,
+  minSubtotalError,
+  parseStrictInt,
+} from './sales-rule-edit-page.component';
+import { SalesRulesListPageComponent } from './sales-rules-list-page.component';
+
+const CHANNEL_ID = '01950000-0000-7000-8000-000000000001';
+const GROUP_GUEST_ID = '01950000-0000-7000-8000-000000000010';
+const PROD_ID = '01950000-0000-7000-8000-000000000020';
+
+function mockAdminAuth(role = 'admin') {
+  return {
+    admin: () => ({ id: 'admin-1', email: 'admin@gelyan.test', first_name: 'Admin', last_name: 'Gelyan', role_code: role }),
+    isAuthenticated: () => true,
+    canManageMarketingRules: () => ['super_admin', 'admin'].includes(role),
+    canManageMailQueue: () => ['super_admin', 'admin'].includes(role),
+  };
+}
+
+function mockScope() {
+  return {
+    channels: () => [
+      { id: CHANNEL_ID, code: 'fr_channel', name: 'Canal France', base_currency: 'EUR', timezone: 'Europe/Paris', stores: [] },
+    ],
+    workingStore: () => ({ id: 'store-1', channel_id: CHANNEL_ID, code: 'fr', name: 'Boutique France', locale: 'fr-FR', is_active: true }),
+    allStores: () => [],
+  };
+}
+
+describe('Marketing — sales rule labels and Omnibus qualification (P1.4e)', () => {
+  it('maps every rule status, coupon mode, action, announcement, batch status, and format to French labels', () => {
+    for (const k of Object.keys(SALES_RULE_STATUS_LABELS)) {
+      expect(salesRuleStatusLabel(k).label).not.toBe('Statut inconnu');
+    }
+    for (const k of Object.keys(COUPON_MODE_LABELS)) {
+      expect(couponModeLabel(k)).not.toBe('Mode inconnu');
+    }
+    for (const k of Object.keys(RULE_ACTION_LABELS)) {
+      expect(ruleActionLabel(k)).not.toBe('Action inconnue');
+    }
+    for (const k of Object.keys(RULE_ANNOUNCEMENT_LABELS)) {
+      expect(ruleAnnouncementLabel(k)).not.toBe('Portée inconnue');
+    }
+    for (const k of Object.keys(COUPON_BATCH_STATUS_LABELS)) {
+      expect(couponBatchStatusLabel(k).label).not.toBe('Statut inconnu');
+    }
+    for (const k of Object.keys(COUPON_FORMAT_LABELS)) {
+      expect(couponFormatLabel(k)).toBeTruthy();
+    }
+  });
+
+  it('classifies announced reductions accurately per §4', () => {
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'public',
+        actionType: 'percent',
+        minSubtotal: '',
+        minQty: '',
+      }).isAnnounced,
+    ).toBe(true);
+
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'public',
+        actionType: 'fixed_per_item',
+        minSubtotal: '',
+        minQty: '',
+      }).isAnnounced,
+    ).toBe(true);
+
+    // Conditional (min_qty or min_subtotal) is NOT announced under §4.
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'public',
+        actionType: 'percent',
+        minSubtotal: '',
+        minQty: '3',
+      }).isAnnounced,
+    ).toBe(false);
+
+    // Personal code is NOT announced.
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'personal',
+        actionType: 'percent',
+        minSubtotal: '',
+        minQty: '',
+      }).isAnnounced,
+    ).toBe(false);
+
+    // fixed_cart / free_shipping are NOT announced per-item reductions.
+    expect(
+      evaluateAnnouncedNotice({
+        announcement: 'public',
+        actionType: 'fixed_cart',
+        minSubtotal: '',
+        minQty: '',
+      }).isAnnounced,
+    ).toBe(false);
+  });
+
+  it('rejects malformed free_shipping_methods and attribute_options entries instead of dropping them silently', () => {
+    expect(findInvalidFreeShippingMethodToken('')).toBeNull();
+    expect(findInvalidFreeShippingMethodToken('standard:flat_rate\ncolissimo:home')).toBeNull();
+    expect(findInvalidFreeShippingMethodToken('standard_flat_rate')).toBe('standard_flat_rate');
+    expect(findInvalidFreeShippingMethodToken('standard:')).toBe('standard:');
+    expect(findInvalidFreeShippingMethodToken(':flat_rate')).toBe(':flat_rate');
+    expect(findInvalidFreeShippingMethodToken('a:b:c')).toBe('a:b:c');
+
+    expect(findInvalidAttributeOptionLine('')).toBeNull();
+    expect(findInvalidAttributeOptionLine('color=noir,granite\nsize=m')).toBeNull();
+    expect(findInvalidAttributeOptionLine('color_noir')).toBe('color_noir');
+    expect(findInvalidAttributeOptionLine('color=')).toBe('color=');
+    expect(findInvalidAttributeOptionLine('=noir')).toBe('=noir');
+  });
+});
+
+describe('Marketing — review fixes (P1.4e)', () => {
+  it('CR-08: surfaces the French field message of a refused batch', () => {
+    const err = new HttpErrorResponse({
+      status: 422,
+      error: {
+        type: 'urn:gelyan:error:validation_failed',
+        errors: { code_length: ['Codes trop courts pour cette quantité : ils seraient faciles à deviner.'] },
+      },
+    });
+    expect(adminFieldError(err, 'code_length')).toContain('Codes trop courts');
+    expect(adminFieldError(err, 'quantity')).toBeNull();
+    expect(adminFieldError(new Error('x'), 'code_length')).toBeNull();
+  });
+
+  it('CR-11: pre-fills the start time in the channel time zone, not a hard-coded one', () => {
+    const instant = new Date('2026-12-16T12:00:00Z');
+    expect(defaultStartLocal('Europe/Paris', instant)).toBe('2026-12-16T13:00');
+    expect(defaultStartLocal('America/Guadeloupe', instant)).toBe('2026-12-16T08:00');
+    expect(defaultStartLocal('Indian/Reunion', instant)).toBe('2026-12-16T16:00');
+  });
+
+  it('CR-11: compares decimal strings without floating-point arithmetic', () => {
+    expect(isPositiveDecimal('0')).toBe(false);
+    expect(isPositiveDecimal('0.0000')).toBe(false);
+    expect(isPositiveDecimal('0.0001')).toBe(true);
+    expect(isPositiveDecimal('12')).toBe(true);
+    expect(isAtMostHundred('99.9999')).toBe(true);
+    expect(isAtMostHundred('100')).toBe(true);
+    expect(isAtMostHundred('100.0000')).toBe(true);
+    expect(isAtMostHundred('100.0001')).toBe(false);
+    expect(isAtMostHundred('250')).toBe(false);
+  });
+});
+
+describe('Marketing — independent review fixes (P14E)', () => {
+  it('P14E-023: parses whole integers only', () => {
+    expect(parseStrictInt('')).toBeUndefined();
+    expect(parseStrictInt(' 12 ')).toBe(12);
+    expect(parseStrictInt('2.5')).toBeNull();
+    expect(parseStrictInt('1e2')).toBeNull();
+    expect(parseStrictInt('3 x')).toBeNull();
+    expect(parseStrictInt('-1')).toBeNull();
+    expect(parseStrictInt('0', 1)).toBeNull();
+    expect(parseStrictInt('2147483648')).toBeNull();
+  });
+
+  it('P14E-008: refuses a minimum subtotal it cannot read instead of dropping it', () => {
+    expect(minSubtotalError('')).toBeNull();
+    expect(minSubtotalError('150,00')).toBeNull();
+    expect(minSubtotalError('150 €')).toContain('montant valide');
+    expect(minSubtotalError('-5')).toContain('montant valide');
+  });
+
+  it('P14E-024: maps server 422 keys to form fields with French messages', () => {
+    const mapped = mapServerFieldErrors({
+      valid_to: ['must be strictly after valid_from'],
+      'conditions.min_subtotal': ['Le sous-total doit être positif.'],
+      unknown_key: ['x'],
+    });
+    expect(mapped.validToLocal).toBe('Valeur refusée par le serveur : vérifiez ce champ.');
+    expect(mapped.minSubtotal).toBe('Le sous-total doit être positif.');
+    expect(Object.keys(mapped)).toHaveLength(2);
+  });
+
+  it('P14E-058/059: one minor unit is no condition and an automatic rule is never personal', () => {
+    const base = { announcement: 'public' as const, actionType: 'percent' as const, minQty: '' };
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '0.01' }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '0,01' }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '0.02' }).isAnnounced).toBe(false);
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '1', minorUnits: 0 }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '0.002', minorUnits: 3 }).isAnnounced).toBe(false);
+    expect(
+      evaluateAnnouncedNotice({ ...base, minSubtotal: '', announcement: 'personal', couponMode: 'automatic' })
+        .isAnnounced,
+    ).toBe(true);
+    expect(
+      evaluateAnnouncedNotice({ ...base, minSubtotal: '', announcement: 'personal', couponMode: 'single_code' })
+        .isAnnounced,
+    ).toBe(false);
+    expect(exceedsOneMinorUnit('0.010', 2)).toBe(false);
+    expect(exceedsOneMinorUnit('150', 2)).toBe(true);
+  });
+
+  it('P14E-004: a minimum of one item keeps a public reduction announced', () => {
+    const base = { announcement: 'public' as const, actionType: 'percent' as const, minSubtotal: '' };
+    expect(evaluateAnnouncedNotice({ ...base, minQty: '1' }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minQty: '0', minSubtotal: '0' }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minQty: '2' }).isAnnounced).toBe(false);
+    expect(evaluateAnnouncedNotice({ ...base, minQty: '', minSubtotal: '50' }).isAnnounced).toBe(false);
+  });
+});
+
+describe('SalesRulesListPageComponent (P1.4e)', () => {
+  afterEach(() => {
+    TestBed.inject(HttpTestingController).verify();
+  });
+
+  it('shows server status badges and hides delete on rules already used by orders', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SalesRulesListPageComponent);
+    fixture.detectChanges();
+
+    const req = http.expectOne((r) => r.url === '/api/admin/v1/marketing/sales-rules');
+    req.flush({
+      items: [
+        {
+          id: 'rule-used',
+          channel_id: CHANNEL_ID,
+          channel_code: 'fr_channel',
+          channel_name: 'Canal France',
+          currency_code: 'EUR',
+          name: 'Offre bienvenue',
+          label: 'Bienvenue -10 %',
+          is_active: true,
+          status: 'active',
+          valid_from: '2026-01-01T00:00:00Z',
+          coupon_mode: 'single_code',
+          announcement: 'personal',
+          is_announced_reduction: false,
+          priority: 10,
+          stop_further_rules: false,
+          action_type: 'percent',
+          action_value: '10',
+          action_value_display: '10 %',
+          single_coupon_code: 'BIENVENUE10',
+          uses_count: 4,
+          has_orders: true,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'rule-unused',
+          channel_id: CHANNEL_ID,
+          channel_code: 'fr_channel',
+          channel_name: 'Canal France',
+          currency_code: 'EUR',
+          name: 'Brouillon été',
+          label: 'Été -5 €',
+          is_active: false,
+          status: 'inactive',
+          valid_from: '2026-06-01T00:00:00Z',
+          coupon_mode: 'automatic',
+          announcement: 'public',
+          is_announced_reduction: false,
+          priority: 20,
+          stop_further_rules: false,
+          action_type: 'fixed_cart',
+          action_value: '5',
+          action_value_display: '5,00\u202F€',
+          uses_count: 0,
+          has_orders: false,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      per_page: 20,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Active');
+    expect(el.textContent).toContain('Inactive');
+    expect(el.textContent).not.toContain('Réduction annoncée');
+    expect(el.textContent).toContain('5,00\u202F€');
+    expect(el.textContent).not.toContain('5 EUR');
+    // Only the unused rule offers deletion (rule-used has has_orders=true).
+    const deleteBtns = el.querySelectorAll('[data-testid="delete-rule-btn"]');
+    expect(deleteBtns.length).toBe(1);
+    const deactivateBtns = el.querySelectorAll('[data-testid="deactivate-rule-btn"]');
+    expect(deactivateBtns.length).toBe(1);
+  });
+});
+
+describe('SalesRuleEditPageComponent (P1.4e)', () => {
+  afterEach(() => {
+    TestBed.inject(HttpTestingController).verify();
+  });
+
+  it('displays priority conflict inline on the priority field and shows guest-email weak-check notice', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SalesRuleEditPageComponent);
+    fixture.detectChanges();
+
+    http.expectOne('/api/admin/v1/customer-groups').flush({
+      items: [{ id: GROUP_GUEST_ID, code: 'guest', name: 'Guest' }],
+    });
+    http.expectOne((r) => r.url === '/api/admin/v1/categories/tree').flush({ roots: [] });
+    http.expectOne((r) => r.url === '/api/admin/v1/products').flush({
+      items: [
+        { id: 'draft-1', sku: 'DRAFT-1', name: 'Brouillon', status: 'draft', product_type: 'simple' },
+        { id: 'cfg-1', sku: 'CFG-1', name: 'Parent', status: 'active', product_type: 'configurable', price_display: '79,90\u202F€' },
+        { id: PROD_ID, sku: 'SKU-1', name: 'Pull', status: 'active', product_type: 'simple', price_display: '89,90\u202F€' },
+      ],
+      total: 3,
+      page: 1,
+      per_page: 100,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance as unknown as {
+      model: { update: (fn: (m: Record<string, unknown>) => Record<string, unknown>) => void };
+      save: () => Promise<void>;
+    };
+    comp.model.update((m) => ({
+      ...m,
+      name: 'Conflit priorité',
+      labelFr: 'Remise -10 %',
+      singleCouponCode: 'CONFLIT10',
+      usesPerGuestEmail: '1',
+    }));
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="guest-email-warning"]')).not.toBeNull();
+
+    // Review CR-02: an automatic rule cannot carry a guest-email limit (the e-mail is only known at
+    // checkout), so the field and its notice disappear in that mode.
+    comp.model.update((m) => ({ ...m, couponMode: 'automatic' }));
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="rule-uses-per-guest-email"]')).toBeNull();
+    expect(el.querySelector('[data-testid="guest-email-warning"]')).toBeNull();
+    comp.model.update((m) => ({ ...m, couponMode: 'single_code' }));
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="announced-qualification-callout"]')?.textContent).toContain(
+      'Réduction annoncée : pas encore disponible',
+    );
+
+    // Announced reductions are deferred to P1.4i: the form refuses to send one.
+    await comp.save();
+    fixture.detectChanges();
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain(
+      'ne sont pas encore disponibles',
+    );
+
+    comp.model.update((m) => ({ ...m, announcement: 'personal' }));
+    fixture.detectChanges();
+    const savePromise = comp.save();
+    fixture.detectChanges();
+    const postReq = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    postReq.flush(
+      {
+        type: 'urn:gelyan:error:sales_rule_priority_conflict',
+        title: 'Conflict',
+        status: 409,
+        detail: 'priority conflict',
+      },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await savePromise;
+    fixture.detectChanges();
+
+    expect(el.querySelector('[data-testid="rule-priority-input"]')?.getAttribute('aria-invalid')).toBe('true');
+    expect(el.querySelector('[data-testid="rule-priority-conflict-error"]')?.textContent).toContain('priorité');
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain('priorité');
+  });
+
+  it('P14E-046: shows a refused carrier under its field, focuses it, and clears it once edited', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SalesRuleEditPageComponent);
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/customer-groups').flush({
+      items: [{ id: GROUP_GUEST_ID, code: 'guest', name: 'Guest' }],
+    });
+    http.expectOne((r) => r.url === '/api/admin/v1/categories/tree').flush({ roots: [] });
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/products')
+      .flush({ items: [], total: 0, page: 1, per_page: 100 });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance as unknown as {
+      model: { update: (fn: (m: Record<string, unknown>) => Record<string, unknown>) => void };
+      save: () => Promise<void>;
+    };
+    comp.model.update((m) => ({
+      ...m,
+      name: 'Livraison offerte',
+      labelFr: 'Livraison offerte',
+      singleCouponCode: 'LIVRAISON',
+      actionType: 'free_shipping',
+      freeShippingMethodsText: 'inconnu:standard',
+    }));
+    fixture.detectChanges();
+
+    const savePromise = comp.save();
+    fixture.detectChanges();
+    http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' }).flush(
+      {
+        type: 'urn:gelyan:error:validation_failed',
+        title: 'Unprocessable Entity',
+        status: 422,
+        errors: {
+          free_shipping_methods: ['Transporteur inconnu « inconnu » : choisissez un transporteur activé.'],
+        },
+      },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await savePromise;
+    fixture.detectChanges();
+    vi.runAllTimers();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const textarea = el.querySelector<HTMLTextAreaElement>('[data-testid="action-free-shipping-methods"]');
+    expect(textarea?.getAttribute('aria-invalid')).toBe('true');
+    expect(textarea?.closest('mat-form-field')?.textContent).toContain('Transporteur inconnu « inconnu »');
+    expect(document.activeElement).toBe(textarea);
+
+    comp.model.update((m) => ({ ...m, freeShippingMethodsText: 'standard:flat_rate' }));
+    fixture.detectChanges();
+    expect(textarea?.closest('mat-form-field')?.textContent).not.toContain('Transporteur inconnu');
+    vi.useRealTimers();
+  });
+});

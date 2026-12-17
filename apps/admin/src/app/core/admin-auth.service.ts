@@ -43,6 +43,12 @@ export class AdminAuthService {
     return role === 'super_admin' || role === 'admin';
   });
 
+  /** Roles authorized for Marketing › Cart price rules (`MARKETING_RULES_ROLES`). */
+  readonly canManageMarketingRules = computed(() => {
+    const role = this._admin()?.role_code;
+    return role === 'super_admin' || role === 'admin';
+  });
+
   /** « Catalogue — import » permission (`CATALOG_IMPORT_ROLES`): `super_admin` and `admin`. */
   readonly canImportCatalog = computed(() => {
     const role = this._admin()?.role_code;

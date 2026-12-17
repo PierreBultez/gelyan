@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE carts\n        SET subtotal_excl_tax = $1,\n            subtotal_incl_tax = $2,\n            discount_amount = $3,\n            shipping_excl_tax = $4,\n            shipping_incl_tax = $5,\n            tax_amount = $6,\n            grand_total = $7,\n            shipping_carrier_code = $8,\n            shipping_method_code = $9,\n            pickup_point_snapshot = $10,\n            extension_data = $11,\n            coupon_code = $12,\n            applied_rules_snapshot = $13,\n            updated_at = now()\n        WHERE id = $14\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Numeric",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "Text",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d0c9d7591a84a4b0e94043f780e2f8279cc3c4a1cd14daa3e28ba4577e75d91f"
+}

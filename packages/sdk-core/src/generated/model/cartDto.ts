@@ -5,6 +5,8 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AppliedRuleDto } from './appliedRuleDto';
+import type { CartCouponStatusDto } from './cartCouponStatusDto';
 import type { CartItemDto } from './cartItemDto';
 import type { CurrencyCode } from './currencyCode';
 import type { Money } from './money';
@@ -12,7 +14,11 @@ import type { PickupPointSnapshotDto } from './pickupPointSnapshotDto';
 import type { TaxBreakdownEntryDto } from './taxBreakdownEntryDto';
 
 export interface CartDto {
+  applied_rules: AppliedRuleDto[];
   channel_id: string;
+  /** @nullable */
+  coupon_code?: string | null;
+  coupon_status?: CartCouponStatusDto | null;
   currency_code: CurrencyCode;
   /** @minimum 0 */
   currency_minor_units: number;

@@ -54,6 +54,18 @@ import { formatDateFr } from '../../core/format';
         <dl class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">
           <dt>Sous-total</dt><dd class="text-right">{{ o.subtotal_incl_tax_display }}</dd>
           <dt>Livraison</dt><dd class="text-right">{{ o.shipping_incl_tax_display }}</dd>
+          @if ((o.applied_rules ?? []).length > 0) {
+            <!-- One dt/dd group: a caption term, then one dd per rule (valid dl content, CC-05). -->
+            <div class="col-span-2">
+              <dt class="kp-xs kp-muted">Remises déjà déduites des montants ci-dessus :</dt>
+              @for (rule of o.applied_rules ?? []; track rule.sales_rule_id) {
+                <dd class="kp-sm text-sale flex justify-between gap-4" data-testid="order-discount-line">
+                  <span>{{ rule.label }}@if (rule.coupon_code) { ({{ rule.coupon_code }})}</span>
+                  <span class="text-right">−{{ rule.total_discount_amount_display }}</span>
+                </dd>
+              }
+            </div>
+          }
           <dt class="kp-strong">Total</dt><dd class="kp-strong text-right" data-testid="order-total">{{ o.grand_total_display }}</dd>
           <dt class="kp-sm">dont TVA</dt><dd class="kp-sm text-right">{{ o.tax_amount_display }}</dd>
         </dl>

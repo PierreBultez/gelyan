@@ -291,6 +291,9 @@ pub struct AdminScopeChannel {
     pub is_active: bool,
     /// Whether the channel's catalogue prices include VAT.
     pub default_tax_included: bool,
+    /// IANA time zone of the channel's legal entity: the zone in which Admin wall-clock dates
+    /// (e.g. cart price rule validity periods) are entered and converted.
+    pub timezone: String,
     pub stores: Vec<AdminScopeStore>,
 }
 
@@ -298,9 +301,11 @@ pub struct AdminScopeChannel {
 pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, GelyanError> {
     let channel_rows = sqlx::query!(
         r#"
-        SELECT id, code, name, base_currency, default_country, is_active, default_tax_included
-        FROM channels
-        ORDER BY code ASC
+        SELECT ch.id, ch.code, ch.name, ch.base_currency, ch.default_country, ch.is_active,
+               ch.default_tax_included, le.timezone
+        FROM channels ch
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        ORDER BY ch.code ASC
         "#
     )
     .fetch_all(pool)
@@ -348,6 +353,7 @@ pub async fn list_admin_scopes(pool: &PgPool) -> Result<Vec<AdminScopeChannel>, 
                 default_country: ch.default_country.trim().to_owned(),
                 is_active: ch.is_active,
                 default_tax_included: ch.default_tax_included,
+                timezone: ch.timezone,
                 stores,
             }
         })
@@ -542,6 +548,13 @@ impl ConfigService {
             tokens: self.account_token_key(),
             throttle: self.account_throttle_key(),
         }
+    }
+
+    /// HMAC key for guest-email coupon usage counters (`docs/specs/cart-price-rules-and-coupons.md §6`).
+    pub fn coupon_subject_key(&self) -> crate::promotions::CouponSubjectKey {
+        crate::promotions::CouponSubjectKey::new(
+            self.master_key.derive_key("gelyan/coupon-guest-subject/v1"),
+        )
     }
 
     /// All registered declarative configuration sections.

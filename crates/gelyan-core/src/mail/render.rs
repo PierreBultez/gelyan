@@ -335,6 +335,7 @@ pub async fn prepare_context(
                 r#"SELECT payment_status, currency_code, subtotal_incl_tax, shipping_incl_tax,
                           tax_amount, discount_amount, grand_total, total_paid, contract_snapshot,
                           shipping_description, pickup_point_snapshot,
+                          coupon_code, applied_rules_snapshot,
                           terms_version, terms_accepted_at, created_at
                    FROM orders WHERE id = $1"#,
             )
@@ -452,6 +453,22 @@ pub async fn prepare_context(
             let discount = money("discount_amount")?;
             let grand_total = money("grand_total")?;
             let total_paid = money("total_paid")?;
+            let coupon_code: Option<String> = r.try_get("coupon_code").map_err(db_err)?;
+            let applied_rules_raw: JsonValue =
+                r.try_get("applied_rules_snapshot").map_err(db_err)?;
+            let applied_rules: Vec<JsonValue> = serde_json::from_value::<
+                Vec<crate::promotions::AppliedRuleSnapshot>,
+            >(applied_rules_raw)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rule| {
+                json!({
+                    "label": rule.label,
+                    "coupon_code": rule.coupon_code,
+                    "discount_display": rule.total_discount_amount_display,
+                })
+            })
+            .collect();
             ctx["order"] = json!({
                 "number": order.order_number,
                 "created_at_display": format_datetime_display(created_at, &order.timezone),
@@ -465,6 +482,8 @@ pub async fn prepare_context(
                 "tax_display": money_display(money("tax_amount")?, &currency, minor),
                 "has_discount": !discount.is_zero(),
                 "discount_display": money_display(discount, &currency, minor),
+                "coupon_code": coupon_code,
+                "applied_rules": applied_rules,
                 "grand_total_display": money_display(grand_total, &currency, minor),
                 "total_paid_display": money_display(total_paid, &currency, minor),
                 "amount_due_display": money_display(grand_total - total_paid, &currency, minor),

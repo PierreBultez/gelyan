@@ -64,10 +64,19 @@ pub const PAYMENT_WRITE_ROLES: &[&str] = &["super_admin", "admin"];
 /// global until P2 RBAC introduces per-store assignments.
 pub const MAIL_QUEUE_ROLES: &[&str] = &["super_admin", "admin"];
 
+/// Roles allowed to manage Marketing cart price rules, coupon batches, exports, and simulations (P1.4e).
+pub const MARKETING_RULES_ROLES: &[&str] = &["super_admin", "admin"];
+
 /// Whether `role_code` may read the mail queue and retry a delivery.
 #[must_use]
 pub fn can_manage_mail_queue(role_code: &str) -> bool {
     MAIL_QUEUE_ROLES.contains(&role_code)
+}
+
+/// Whether `role_code` may read and manage Marketing cart price rules & coupons (P1.4e).
+#[must_use]
+pub fn can_manage_marketing_rules(role_code: &str) -> bool {
+    MARKETING_RULES_ROLES.contains(&role_code)
 }
 
 /// Whether `role_code` may modify `config_values`.

@@ -14,6 +14,7 @@ import type { AdminOrderPaymentDto } from './adminOrderPaymentDto';
 import type { AdminOrderStatusHistoryDto } from './adminOrderStatusHistoryDto';
 import type { AdminOrderTaxBreakdownEntryDto } from './adminOrderTaxBreakdownEntryDto';
 import type { AdminPaymentRefundDto } from './adminPaymentRefundDto';
+import type { AppliedRuleDto } from './appliedRuleDto';
 import type { CurrencyCode } from './currencyCode';
 import type { FulfillmentStatus } from './fulfillmentStatus';
 import type { Money } from './money';
@@ -24,6 +25,7 @@ import type { PickupPointSnapshotDto } from './pickupPointSnapshotDto';
 
 export interface AdminOrderDetailDto {
   amount_due_display: string;
+  applied_rules: AppliedRuleDto[];
   billing_address_snapshot: AdminOrderDetailDtoBillingAddressSnapshot;
   /** @nullable */
   buyer_company_name?: string | null;
@@ -32,6 +34,8 @@ export interface AdminOrderDetailDto {
   /** @nullable */
   buyer_vat_number?: string | null;
   contract_snapshot: AdminOrderDetailDtoContractSnapshot;
+  /** @nullable */
+  coupon_code?: string | null;
   created_at: string;
   currency_code: CurrencyCode;
   customer_email: string;

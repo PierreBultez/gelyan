@@ -1,0 +1,3899 @@
+//! PostgreSQL persistence, Admin CRUD, simulation, storefront coupon validation & throttling,
+//! and PlaceOrder / settlement / cancellation usage lifecycle (`docs/specs/cart-price-rules-and-coupons.md`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::Arc;
+
+use gelyan_ext::ShippingCarrier;
+use gelyan_types::{
+    CurrencyCode, DEFAULT_DISPLAY_LOCALE, GelyanError, Money, fits_minor_units,
+    format_local_datetime_in_timezone, format_rate, format_rate_display_for_locale,
+    parse_local_datetime_utc, round_currency,
+};
+use rust_decimal::Decimal;
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+use crate::accounts::{ThrottleKey, throttle};
+use crate::catalog::parse_currency;
+use crate::tax::{
+    CalculationLineInput, CalculationShippingInput, CartCalculationInput, ResolvedTaxRate,
+    SellerTaxProfile, calculate_cart_totals_with_line_discounts, effective_unit_price,
+    load_channel_tax_settings_tx, lookup_tax_rule_tx, resolve_tax_rate_with_short_circuits,
+    resolve_vat_territory,
+};
+
+use super::calc::{
+    AppliedRuleUsageTarget, PromotionCalcInput, PromotionCalcOutput, PromotionLineInput,
+    PromotionRuleInput, evaluate_cart_promotions, explain_announced_qualification,
+    is_announced_reduction,
+};
+use super::coupons::{
+    JOB_TYPE_PROMOTIONS_GENERATE_COUPONS, format_coupon_batch_csv, normalize_coupon_code,
+    validate_generate_coupons_input,
+};
+use super::types::{
+    Announcement, CartCouponStatus, CouponBatchStatus, CouponBatchView, CouponFormat, CouponMode,
+    CustomerGroupView, FreeShippingMethodRef, GenerateCouponsInput, PaginatedCouponBatches,
+    PaginatedCoupons, PaginatedSalesRules, RuleAction, RuleActionType, RuleConditions,
+    SalesRuleCouponView, SalesRuleDetailView, SalesRuleListFilter, SalesRuleSort, SalesRuleStatus,
+    SalesRuleSummaryView, SimulationInput, SimulationLineResult, SimulationResult,
+    UpsertSalesRuleInput,
+};
+use super::{CouponSubjectKey, customer_subject_key};
+
+/// Storefront brute-force protection limits (`docs/specs/cart-price-rules-and-coupons.md §5`).
+pub const COUPON_ATTEMPTS_PER_CART_HOUR: i32 = 10;
+pub const COUPON_ATTEMPTS_PER_IP_HOUR: i32 = 30;
+const COUPON_THROTTLE_WINDOW: Duration = Duration::hours(1);
+
+/// Maximum monetary threshold/discount accepted on a cart price rule (fits `NUMERIC(19, 4)` safely).
+const MAX_RULE_AMOUNT_WHOLE: i64 = 999_999_999_999;
+
+/// Normalize a client IP address for brute-force throttling so IPv4-mapped IPv6 addresses
+/// (`::ffff:1.2.3.4`) share the IPv4 bucket and IPv6 addresses are grouped by `/64` prefix
+/// (preventing trivial `/64` rotation bypasses).
+#[must_use]
+pub(crate) fn normalize_throttle_ip(ip: IpAddr) -> String {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => {
+            let masked = u128::from(v6) & (u128::MAX << 64);
+            format!("{}/64", Ipv6Addr::from(masked))
+        }
+    }
+}
+
+/// Format a rule's action value for display in the Admin (`fr-FR` via `Money::display_for_locale_with_minor_units`
+/// and `format_rate_display_for_locale`, never raw decimal + ISO currency concatenation in the browser).
+#[must_use]
+pub fn format_action_value_display(
+    action_type: RuleActionType,
+    action_value: Decimal,
+    currency: CurrencyCode,
+    minor_units: u32,
+    locale: &str,
+) -> String {
+    match action_type {
+        RuleActionType::Percent => format_rate_display_for_locale(action_value, locale),
+        RuleActionType::FixedPerItem | RuleActionType::FixedCart => {
+            Money::rounded(action_value, currency, minor_units)
+                .display_for_locale_with_minor_units(locale, minor_units)
+        }
+        RuleActionType::FreeShipping => "Livraison offerte".to_owned(),
+    }
+}
+
+/// Resolve a customer-facing rule label for a store locale (`fr-FR` → `fr` → fallback).
+#[must_use]
+pub fn resolve_rule_label(
+    label_i18n: &BTreeMap<String, String>,
+    locale: &str,
+    fallback_name: &str,
+) -> String {
+    let trimmed_locale = locale.trim();
+    if let Some(v) = label_i18n
+        .get(trimmed_locale)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return v.to_owned();
+    }
+    if let Some(lang) = trimmed_locale.split(['-', '_']).next()
+        && let Some(v) = label_i18n
+            .get(lang)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    {
+        return v.to_owned();
+    }
+    for key in ["fr-FR", "fr", "en-US", "en"] {
+        if let Some(v) = label_i18n
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
+            return v.to_owned();
+        }
+    }
+    if let Some(v) = label_i18n
+        .values()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+    {
+        return v.to_owned();
+    }
+    fallback_name.to_owned()
+}
+
+fn parse_label_i18n(val: &Value) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Some(obj) = val.as_object() {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    map.insert(k.clone(), trimmed.to_owned());
+                }
+            }
+        }
+    }
+    map
+}
+
+fn parse_rule_action(
+    action_type: RuleActionType,
+    action_value: Decimal,
+    max_discounted_units: Option<i32>,
+    applies_to_shipping: bool,
+    free_shipping_methods_json: &Value,
+) -> Result<RuleAction, GelyanError> {
+    match action_type {
+        RuleActionType::Percent => Ok(RuleAction::Percent {
+            value: action_value,
+            applies_to_shipping,
+        }),
+        RuleActionType::FixedPerItem => Ok(RuleAction::FixedPerItem {
+            value: action_value,
+            max_discounted_units,
+        }),
+        RuleActionType::FixedCart => Ok(RuleAction::FixedCart {
+            value: action_value,
+        }),
+        RuleActionType::FreeShipping => {
+            let methods: Vec<FreeShippingMethodRef> =
+                serde_json::from_value(free_shipping_methods_json.clone()).map_err(|err| {
+                    GelyanError::Internal {
+                        message: format!("invalid sales_rules.free_shipping_methods: {err}"),
+                    }
+                })?;
+            Ok(RuleAction::FreeShipping { methods })
+        }
+    }
+}
+
+fn parse_conditions(val: &Value) -> Result<RuleConditions, GelyanError> {
+    serde_json::from_value(val.clone()).map_err(|err| GelyanError::Internal {
+        message: format!("invalid sales_rules.conditions JSONB: {err}"),
+    })
+}
+
+fn extract_attribute_options(attrs: &Value) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let Some(obj) = attrs.as_object() else {
+        return out;
+    };
+    for (k, v) in obj {
+        let key = k.trim().to_ascii_lowercase();
+        let mut vals = Vec::new();
+        match v {
+            Value::String(s) if !s.trim().is_empty() => vals.push(s.trim().to_owned()),
+            Value::Array(arr) => {
+                for el in arr {
+                    if let Some(s) = el.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        vals.push(s.to_owned());
+                    }
+                }
+            }
+            Value::Bool(b) => vals.push(b.to_string()),
+            Value::Number(n) => vals.push(n.to_string()),
+            _ => {}
+        }
+        if !vals.is_empty() {
+            out.insert(key, vals);
+        }
+    }
+    out
+}
+
+// ============================================================================
+// Cart Evaluation Bridge (Shared by Cart Recalculation, PlaceOrder & Simulation)
+// ============================================================================
+
+/// Per-line metadata supplied by `cart.rs` into [`evaluate_cart_promotions_in_tx`].
+#[derive(Debug, Clone)]
+pub struct PromotionsLineMeta {
+    pub item_id: Uuid,
+    pub product_id: Uuid,
+    pub parent_product_id: Option<Uuid>,
+    pub sku: String,
+    pub qty: Decimal,
+    pub raw_unit_price: Decimal,
+    pub price_tax_included: bool,
+    pub origin_tax_rate: Decimal,
+    pub dest_tax: ResolvedTaxRate,
+    pub is_on_sale: bool,
+}
+
+/// Output of [`evaluate_cart_promotions_in_tx`].
+#[derive(Debug, Clone)]
+pub struct EvaluatedCartPromotions {
+    pub calc: PromotionCalcOutput,
+    pub persisted_coupon_code: Option<String>,
+    pub coupon_auto_removed: bool,
+    /// `true` when the cart's coupon was stripped specifically because its usage limit
+    /// (`usage_limit` or `uses_per_customer`) was reached, so `PlaceOrder` returns
+    /// `409 coupon_usage_exhausted` rather than `409 price_changed`.
+    pub coupon_exhausted: bool,
+}
+
+struct DbRuleRow {
+    id: Uuid,
+    name: String,
+    label_i18n: Value,
+    announcement: String,
+    priority: i32,
+    stop_further_rules: bool,
+    action_type: String,
+    action_value: Decimal,
+    max_discounted_units: Option<i32>,
+    applies_to_shipping: bool,
+    free_shipping_methods: Value,
+    conditions: Value,
+    uses_per_customer: Option<i32>,
+    uses_per_guest_email: Option<i32>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+}
+
+async fn resolve_effective_customer_group_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    channel_id: Uuid,
+    customer_id: Option<Uuid>,
+) -> Result<(Uuid, Option<Uuid>), GelyanError> {
+    if let Some(cid) = customer_id {
+        let group_id: Option<Uuid> =
+            sqlx::query_scalar("SELECT group_id FROM customers WHERE id = $1 AND channel_id = $2")
+                .bind(cid)
+                .bind(channel_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(db_err)?;
+        if let Some(gid) = group_id {
+            return Ok((gid, Some(cid)));
+        }
+    }
+    let guest_group: Uuid =
+        sqlx::query_scalar("SELECT id FROM customer_groups WHERE code = 'guest'")
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_err)?;
+    Ok((guest_group, None))
+}
+
+async fn load_product_categories_and_attributes_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    lines: &[PromotionsLineMeta],
+) -> Result<
+    (
+        HashMap<Uuid, BTreeSet<Uuid>>,
+        HashMap<Uuid, BTreeMap<String, Vec<String>>>,
+    ),
+    GelyanError,
+> {
+    let mut product_ids: Vec<Uuid> = Vec::with_capacity(lines.len() * 2);
+    for l in lines {
+        if !product_ids.contains(&l.product_id) {
+            product_ids.push(l.product_id);
+        }
+        if let Some(pid) = l.parent_product_id
+            && !product_ids.contains(&pid)
+        {
+            product_ids.push(pid);
+        }
+    }
+    if product_ids.is_empty() {
+        return Ok((HashMap::new(), HashMap::new()));
+    }
+
+    // Categories including ALL ancestor categories via GiST-indexed `ltree` containment.
+    let cat_rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"
+        SELECT DISTINCT pc.product_id, anc.id
+        FROM product_categories pc
+        JOIN categories leaf ON leaf.id = pc.category_id
+        JOIN categories anc ON anc.path @> leaf.path
+        WHERE pc.product_id = ANY($1)
+        "#,
+    )
+    .bind(&product_ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let mut cats_by_product: HashMap<Uuid, BTreeSet<Uuid>> = HashMap::new();
+    for (prod_id, cat_id) in cat_rows {
+        cats_by_product.entry(prod_id).or_default().insert(cat_id);
+    }
+
+    let attr_rows: Vec<(Uuid, Value)> =
+        sqlx::query_as("SELECT id, attributes FROM products WHERE id = ANY($1)")
+            .bind(&product_ids)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db_err)?;
+
+    let mut attrs_by_product: HashMap<Uuid, BTreeMap<String, Vec<String>>> = HashMap::new();
+    for (prod_id, attrs_json) in attr_rows {
+        attrs_by_product.insert(prod_id, extract_attribute_options(&attrs_json));
+    }
+
+    Ok((cats_by_product, attrs_by_product))
+}
+
+fn build_promotion_rule_input(
+    row: &DbRuleRow,
+    locale: &str,
+    coupon_id: Option<Uuid>,
+    coupon_code: Option<String>,
+) -> Result<PromotionRuleInput, GelyanError> {
+    let label_map = parse_label_i18n(&row.label_i18n);
+    let label = resolve_rule_label(&label_map, locale, &row.name);
+    let announcement = Announcement::parse(&row.announcement)?;
+    let action_type = RuleActionType::parse(&row.action_type)?;
+    let action = parse_rule_action(
+        action_type,
+        row.action_value,
+        row.max_discounted_units,
+        row.applies_to_shipping,
+        &row.free_shipping_methods,
+    )?;
+    let conditions = parse_conditions(&row.conditions)?;
+    Ok(PromotionRuleInput {
+        rule_id: row.id,
+        label,
+        priority: row.priority,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        stop_further_rules: row.stop_further_rules,
+        announcement,
+        action,
+        conditions,
+        coupon_id,
+        coupon_code,
+        uses_per_customer: row.uses_per_customer,
+        uses_per_guest_email: row.uses_per_guest_email,
+    })
+}
+
+struct InMemoryDraftRule {
+    replaces_rule_id: Option<Uuid>,
+    rule: PromotionRuleInput,
+    coupon_mode: CouponMode,
+    customer_group_ids: Vec<Uuid>,
+    coupon_code_normalized: Option<String>,
+    coupon_code_display: Option<String>,
+}
+
+/// Evaluate all active automatic rules and the cart's optional coupon code inside an active SQL
+/// transaction, using the exact same price basis as `tax::calculate_cart_totals`.
+#[allow(clippy::too_many_arguments)]
+pub async fn evaluate_cart_promotions_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    channel_id: Uuid,
+    store_locale: &str,
+    currency: CurrencyCode,
+    minor_units: u32,
+    channel_tax_included: bool,
+    seller: &SellerTaxProfile,
+    customer_id: Option<Uuid>,
+    customer_group_override: Option<Uuid>,
+    eval_now: OffsetDateTime,
+    cart_coupon_code_raw: Option<&str>,
+    requires_shipping: bool,
+    has_explicit_destination: bool,
+    destination_country: &str,
+    selected_shipping: Option<(&str, &str)>,
+    raw_shipping_amount: Decimal,
+    lines: &[PromotionsLineMeta],
+) -> Result<EvaluatedCartPromotions, GelyanError> {
+    evaluate_cart_promotions_with_draft_in_tx(
+        tx,
+        channel_id,
+        store_locale,
+        currency,
+        minor_units,
+        channel_tax_included,
+        seller,
+        customer_id,
+        customer_group_override,
+        eval_now,
+        cart_coupon_code_raw,
+        requires_shipping,
+        has_explicit_destination,
+        destination_country,
+        selected_shipping,
+        raw_shipping_amount,
+        lines,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_cart_promotions_with_draft_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    channel_id: Uuid,
+    store_locale: &str,
+    currency: CurrencyCode,
+    minor_units: u32,
+    channel_tax_included: bool,
+    seller: &SellerTaxProfile,
+    customer_id: Option<Uuid>,
+    customer_group_override: Option<Uuid>,
+    eval_now: OffsetDateTime,
+    cart_coupon_code_raw: Option<&str>,
+    requires_shipping: bool,
+    has_explicit_destination: bool,
+    destination_country: &str,
+    selected_shipping: Option<(&str, &str)>,
+    raw_shipping_amount: Decimal,
+    lines: &[PromotionsLineMeta],
+    in_memory_draft: Option<&InMemoryDraftRule>,
+) -> Result<EvaluatedCartPromotions, GelyanError> {
+    let (customer_group_id, verified_customer_id) = match customer_group_override {
+        Some(gid) => (gid, None),
+        None => resolve_effective_customer_group_tx(tx, channel_id, customer_id).await?,
+    };
+    let cust_subject_key = verified_customer_id.map(customer_subject_key);
+    let replaced_rule_id = in_memory_draft.and_then(|d| d.replaces_rule_id);
+
+    // 1. Load active automatic rules for this channel, customer group, and instant.
+    let auto_rows = sqlx::query(
+        r#"
+        SELECT
+            r.id, r.name, r.label_i18n, r.announcement, r.priority, r.stop_further_rules,
+            r.action_type, r.action_value, r.max_discounted_units, r.applies_to_shipping,
+            r.free_shipping_methods, r.conditions, r.uses_per_customer, r.uses_per_guest_email,
+            r.created_at, r.updated_at,
+            COALESCE(uc.uses, 0) AS subject_uses
+        FROM sales_rules r
+        JOIN sales_rule_customer_groups g ON g.rule_id = r.id
+        -- The shopper's own counters come with the rules, in one query (review P14E-015).
+        LEFT JOIN sales_rule_usage_counters uc
+          ON uc.rule_id = r.id AND uc.subject_key = $4
+        WHERE r.channel_id = $1
+          AND r.is_active = TRUE
+          AND r.coupon_mode = 'automatic'
+          AND r.valid_period @> $2
+          AND g.customer_group_id = $3
+        ORDER BY r.priority ASC, r.created_at ASC, r.id ASC
+        "#,
+    )
+    .bind(channel_id)
+    .bind(eval_now)
+    .bind(customer_group_id)
+    .bind(cust_subject_key.as_ref().map(|k| k.as_slice()))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let mut candidate_rules: Vec<PromotionRuleInput> = Vec::with_capacity(auto_rows.len() + 2);
+    for r in auto_rows {
+        let row = db_rule_from_row(&r)?;
+        if replaced_rule_id == Some(row.id) {
+            continue;
+        }
+        if let (Some(max_per_cust), Some(_)) = (row.uses_per_customer, cust_subject_key.as_ref()) {
+            let used: i32 = r.try_get("subject_uses").map_err(db_err)?;
+            if used >= max_per_cust {
+                continue;
+            }
+        }
+        candidate_rules.push(build_promotion_rule_input(&row, store_locale, None, None)?);
+    }
+
+    if let Some(draft) = in_memory_draft
+        && draft.coupon_mode == CouponMode::Automatic
+        && draft.customer_group_ids.contains(&customer_group_id)
+    {
+        candidate_rules.push(draft.rule.clone());
+    }
+
+    // 2. Validate cart coupon code (if present). Automatically clear ONLY if invalid, expired, or exhausted (`§5`).
+    let mut persisted_coupon_code: Option<String> = None;
+    let mut coupon_auto_removed = false;
+    let mut coupon_exhausted = false;
+    let mut cart_coupon_rule_id: Option<Uuid> = None;
+
+    if let Some(raw_code) = cart_coupon_code_raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok((_, normalized)) = normalize_coupon_code(raw_code) {
+            let matched_draft = in_memory_draft.filter(|draft| {
+                draft.coupon_mode != CouponMode::Automatic
+                    && draft.coupon_code_normalized.as_deref() == Some(normalized.as_str())
+            });
+
+            if let Some(draft) = matched_draft {
+                if draft.customer_group_ids.contains(&customer_group_id) {
+                    let stored_code = draft
+                        .coupon_code_display
+                        .clone()
+                        .unwrap_or_else(|| normalized.clone());
+                    persisted_coupon_code = Some(stored_code.clone());
+                    cart_coupon_rule_id = Some(draft.rule.rule_id);
+                    let mut rule = draft.rule.clone();
+                    rule.coupon_code = Some(stored_code);
+                    candidate_rules.push(rule);
+                } else {
+                    coupon_auto_removed = true;
+                }
+            } else {
+                let coupon_row = sqlx::query(
+                    r#"
+                    SELECT
+                        c.id AS coupon_id,
+                        c.code AS coupon_code,
+                        c.usage_limit,
+                        c.times_used,
+                        r.id, r.name, r.label_i18n, r.announcement, r.priority, r.stop_further_rules,
+                        r.action_type, r.action_value, r.max_discounted_units, r.applies_to_shipping,
+                        r.free_shipping_methods, r.conditions, r.uses_per_customer, r.uses_per_guest_email,
+                        r.created_at, r.updated_at
+                    FROM sales_rule_coupons c
+                    JOIN sales_rules r ON r.id = c.rule_id
+                    JOIN sales_rule_customer_groups g ON g.rule_id = r.id
+                    WHERE c.channel_id = $1
+                      AND c.code_normalized = $2
+                      AND r.coupon_mode <> 'automatic'
+                      AND r.is_active = TRUE
+                      AND r.valid_period @> $3
+                      AND g.customer_group_id = $4
+                    "#,
+                )
+                .bind(channel_id)
+                .bind(&normalized)
+                .bind(eval_now)
+                .bind(customer_group_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(db_err)?;
+
+                if let Some(r) = coupon_row {
+                    let rule_row = db_rule_from_row(&r)?;
+                    if replaced_rule_id == Some(rule_row.id) {
+                        coupon_auto_removed = true;
+                    } else {
+                        let coupon_id: Uuid = r.try_get("coupon_id").map_err(db_err)?;
+                        let stored_code: String = r.try_get("coupon_code").map_err(db_err)?;
+                        let usage_limit: Option<i32> = r.try_get("usage_limit").map_err(db_err)?;
+                        let times_used: i32 = r.try_get("times_used").map_err(db_err)?;
+
+                        let global_exhausted = usage_limit.is_some_and(|lim| times_used >= lim);
+                        let customer_exhausted = if let (Some(max_per_cust), Some(sub_key)) =
+                            (rule_row.uses_per_customer, cust_subject_key)
+                        {
+                            let used: i32 = sqlx::query_scalar(
+                                "SELECT COALESCE((SELECT uses FROM sales_rule_usage_counters WHERE rule_id = $1 AND subject_key = $2), 0)",
+                            )
+                            .bind(rule_row.id)
+                            .bind(sub_key.as_slice())
+                            .fetch_one(&mut **tx)
+                            .await
+                            .map_err(db_err)?;
+                            used >= max_per_cust
+                        } else {
+                            false
+                        };
+
+                        if global_exhausted || customer_exhausted {
+                            coupon_auto_removed = true;
+                            coupon_exhausted = true;
+                        } else {
+                            persisted_coupon_code = Some(stored_code.clone());
+                            cart_coupon_rule_id = Some(rule_row.id);
+                            candidate_rules.push(build_promotion_rule_input(
+                                &rule_row,
+                                store_locale,
+                                Some(coupon_id),
+                                Some(stored_code),
+                            )?);
+                        }
+                    }
+                } else {
+                    coupon_auto_removed = true;
+                }
+            }
+        } else {
+            coupon_auto_removed = true;
+        }
+    }
+
+    // Fast path: zero candidate rules -> zero line-metadata or Omnibus queries.
+    if candidate_rules.is_empty() {
+        let zero = Decimal::new(0, minor_units);
+        return Ok(EvaluatedCartPromotions {
+            calc: PromotionCalcOutput {
+                line_discounts: vec![zero; lines.len()],
+                shipping_discount: zero,
+                applied_rules: Vec::new(),
+                usage_targets: Vec::new(),
+                coupon_status: None,
+            },
+            persisted_coupon_code,
+            coupon_auto_removed,
+            coupon_exhausted,
+        });
+    }
+
+    let (cats_by_product, attrs_by_product) =
+        load_product_categories_and_attributes_tx(tx, lines).await?;
+
+    let mut promo_lines = Vec::with_capacity(lines.len());
+    for l in lines {
+        let eff_unit = effective_unit_price(
+            l.raw_unit_price,
+            l.price_tax_included,
+            channel_tax_included,
+            l.origin_tax_rate,
+            &l.dest_tax,
+            seller,
+            minor_units,
+        );
+        let raw_line_total = round_currency(eff_unit * l.qty, minor_units);
+
+        // Categories: union of product's own categories (with ancestors) and configurable parent's categories (with ancestors).
+        let mut category_ids = cats_by_product
+            .get(&l.product_id)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(pid) = l.parent_product_id
+            && let Some(parent_cats) = cats_by_product.get(&pid)
+        {
+            category_ids.extend(parent_cats.iter().copied());
+        }
+
+        // Attributes: parent attributes merged with variant's own attributes (variant overrides parent).
+        let mut attribute_options = l
+            .parent_product_id
+            .and_then(|pid| attrs_by_product.get(&pid))
+            .cloned()
+            .unwrap_or_default();
+        if let Some(own_attrs) = attrs_by_product.get(&l.product_id) {
+            for (k, v) in own_attrs {
+                attribute_options.insert(k.clone(), v.clone());
+            }
+        }
+
+        promo_lines.push(PromotionLineInput {
+            item_id: l.item_id,
+            product_id: l.product_id,
+            sku: l.sku.clone(),
+            qty: l.qty,
+            eff_unit_price: eff_unit,
+            raw_line_total,
+            is_on_sale: l.is_on_sale,
+            category_ids,
+            attribute_options,
+        });
+    }
+
+    let mut calc = evaluate_cart_promotions(&PromotionCalcInput {
+        currency,
+        minor_units,
+        locale: store_locale.to_owned(),
+        requires_shipping,
+        has_explicit_destination,
+        destination_country: destination_country.to_owned(),
+        selected_shipping: selected_shipping.map(|(c, m)| (c.to_owned(), m.to_owned())),
+        raw_shipping_amount,
+        lines: promo_lines,
+        rules: candidate_rules,
+        cart_coupon_rule_id,
+        cart_coupon_code: persisted_coupon_code.clone(),
+    })?;
+    for rule in &mut calc.applied_rules {
+        rule.amounts_tax_included = Some(channel_tax_included);
+    }
+
+    Ok(EvaluatedCartPromotions {
+        calc,
+        persisted_coupon_code,
+        coupon_auto_removed,
+        coupon_exhausted,
+    })
+}
+
+fn db_rule_from_row(r: &sqlx::postgres::PgRow) -> Result<DbRuleRow, GelyanError> {
+    Ok(DbRuleRow {
+        id: r.try_get("id").map_err(db_err)?,
+        name: r.try_get("name").map_err(db_err)?,
+        label_i18n: r.try_get("label_i18n").map_err(db_err)?,
+        announcement: r.try_get("announcement").map_err(db_err)?,
+        priority: r.try_get("priority").map_err(db_err)?,
+        stop_further_rules: r.try_get("stop_further_rules").map_err(db_err)?,
+        action_type: r.try_get("action_type").map_err(db_err)?,
+        action_value: r.try_get("action_value").map_err(db_err)?,
+        max_discounted_units: r.try_get("max_discounted_units").map_err(db_err)?,
+        applies_to_shipping: r.try_get("applies_to_shipping").map_err(db_err)?,
+        free_shipping_methods: r.try_get("free_shipping_methods").map_err(db_err)?,
+        conditions: r.try_get("conditions").map_err(db_err)?,
+        uses_per_customer: r.try_get("uses_per_customer").map_err(db_err)?,
+        uses_per_guest_email: r.try_get("uses_per_guest_email").map_err(db_err)?,
+        created_at: r.try_get("created_at").map_err(db_err)?,
+        updated_at: r.try_get("updated_at").map_err(db_err)?,
+    })
+}
+
+// ============================================================================
+// Storefront Coupon Validation & Hourly Brute-Force Protection (§5, §10)
+// ============================================================================
+
+pub(crate) fn coupon_invalid_err() -> GelyanError {
+    GelyanError::Validation {
+        code: "coupon_invalid".to_owned(),
+        message: "Ce code promo n’est pas valide.".to_owned(),
+        fields: BTreeMap::from([("code".to_owned(), vec!["Code promo invalide.".to_owned()])]),
+    }
+}
+
+fn coupon_expired_err() -> GelyanError {
+    GelyanError::Validation {
+        code: "coupon_expired".to_owned(),
+        message: "Ce code promo est expiré.".to_owned(),
+        fields: BTreeMap::from([("code".to_owned(), vec!["Code promo expiré.".to_owned()])]),
+    }
+}
+
+pub(crate) fn coupon_exhausted_apply_err() -> GelyanError {
+    GelyanError::Validation {
+        code: "coupon_usage_exhausted".to_owned(),
+        message: "Ce code promo a atteint sa limite d’utilisation.".to_owned(),
+        fields: BTreeMap::from([(
+            "code".to_owned(),
+            vec!["Ce code promo n’est plus disponible.".to_owned()],
+        )]),
+    }
+}
+
+fn too_many_attempts_err(retry_after_secs: u64) -> GelyanError {
+    GelyanError::TooManyRequests {
+        code: "too_many_attempts".to_owned(),
+        message: "Trop de tentatives de code promo. Veuillez patienter avant de réessayer."
+            .to_owned(),
+        retry_after_secs: Some(retry_after_secs),
+    }
+}
+
+/// Validate a storefront coupon submission under hourly brute-force limits (`10/cart/h`, `30/IP/h`),
+/// returning the stored coupon code ready to persist on `carts.coupon_code`.
+///
+/// Guarantees:
+/// - Never logs the submitted code or client IP.
+/// - Atomic reserve-before-check, release-on-success prevents concurrent brute-force races.
+/// - Returns identical `422 coupon_invalid` for unknown, other-channel, inactive, not-yet-started,
+///   and wrong-customer-group codes (zero enumeration).
+#[allow(clippy::too_many_arguments)]
+pub async fn validate_and_resolve_storefront_coupon(
+    pool: &PgPool,
+    throttle_key: &ThrottleKey,
+    cart_id: Uuid,
+    channel_id: Uuid,
+    customer_id: Option<Uuid>,
+    client_ip: IpAddr,
+    raw_code: &str,
+    now_override: Option<OffsetDateTime>,
+) -> Result<String, GelyanError> {
+    let now = now_override.unwrap_or_else(OffsetDateTime::now_utc);
+    let cart_subject = throttle_key.subject("coupon_cart", channel_id, &cart_id.to_string());
+    let ip_prefix = normalize_throttle_ip(client_ip);
+    let ip_subject = throttle_key.subject("coupon_ip", channel_id, &ip_prefix);
+
+    let reservation = match throttle::reserve_fixed_window_pair(
+        pool,
+        (&cart_subject, COUPON_ATTEMPTS_PER_CART_HOUR),
+        (&ip_subject, COUPON_ATTEMPTS_PER_IP_HOUR),
+        COUPON_THROTTLE_WINDOW,
+        now,
+    )
+    .await
+    .map_err(crate::accounts::AccountError::into_gelyan)?
+    {
+        Ok(reservation) => reservation,
+        Err(wait) => return Err(too_many_attempts_err(wait)),
+    };
+
+    let (_, normalized) = match normalize_coupon_code(raw_code) {
+        Ok(pair) => pair,
+        Err(_) => return Err(coupon_invalid_err()),
+    };
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let eval_now = match now_override {
+        Some(ts) => ts,
+        None => sqlx::query_scalar::<_, OffsetDateTime>("SELECT now()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?,
+    };
+    let (customer_group_id, verified_customer_id) =
+        resolve_effective_customer_group_tx(&mut tx, channel_id, customer_id).await?;
+
+    let row = sqlx::query(
+        r#"
+        SELECT
+            c.code,
+            c.usage_limit,
+            c.times_used,
+            r.id AS rule_id,
+            r.is_active,
+            lower(r.valid_period) AS valid_from,
+            CASE WHEN upper_inf(r.valid_period) THEN NULL ELSE upper(r.valid_period) END AS valid_to,
+            r.uses_per_customer,
+            EXISTS (
+                SELECT 1 FROM sales_rule_customer_groups g
+                WHERE g.rule_id = r.id AND g.customer_group_id = $3
+            ) AS group_matches
+        FROM sales_rule_coupons c
+        JOIN sales_rules r ON r.id = c.rule_id
+        WHERE c.channel_id = $1
+          AND c.code_normalized = $2
+          AND r.coupon_mode <> 'automatic'
+        "#,
+    )
+    .bind(channel_id)
+    .bind(&normalized)
+    .bind(customer_group_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let Some(row) = row else {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(coupon_invalid_err());
+    };
+
+    let is_active: bool = row.try_get("is_active").map_err(db_err)?;
+    let group_matches: bool = row.try_get("group_matches").map_err(db_err)?;
+    let valid_from: OffsetDateTime = row.try_get("valid_from").map_err(db_err)?;
+    let valid_to: Option<OffsetDateTime> = row.try_get("valid_to").map_err(db_err)?;
+
+    // Non-enumeration: inactive, wrong group, or not-yet-started MUST look identical to unknown.
+    if !is_active || !group_matches || eval_now < valid_from {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(coupon_invalid_err());
+    }
+
+    if valid_to.is_some_and(|end| eval_now >= end) {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(coupon_expired_err());
+    }
+
+    let usage_limit: Option<i32> = row.try_get("usage_limit").map_err(db_err)?;
+    let times_used: i32 = row.try_get("times_used").map_err(db_err)?;
+    if usage_limit.is_some_and(|lim| times_used >= lim) {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(coupon_exhausted_apply_err());
+    }
+
+    let rule_id: Uuid = row.try_get("rule_id").map_err(db_err)?;
+    let uses_per_customer: Option<i32> = row.try_get("uses_per_customer").map_err(db_err)?;
+    if let (Some(max_per_cust), Some(cid)) = (uses_per_customer, verified_customer_id) {
+        let sub_key = customer_subject_key(cid);
+        let used: i32 = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT uses FROM sales_rule_usage_counters WHERE rule_id = $1 AND subject_key = $2), 0)",
+        )
+        .bind(rule_id)
+        .bind(sub_key.as_slice())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if used >= max_per_cust {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(coupon_exhausted_apply_err());
+        }
+    }
+
+    let stored_code: String = row.try_get("code").map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+
+    // Valid code: release the reserved failure slot so valid codes do not count toward brute-force cap.
+    let _ = throttle::release_fixed_window_pair(pool, &reservation, now).await;
+
+    Ok(stored_code)
+}
+
+// ============================================================================
+// PlaceOrder Usage Reservation, Payment Consumption & Cancel/Expiry Release (§6)
+// ============================================================================
+
+/// Reserved usage record returned by [`lock_and_increment_usage_counters_tx`] and persisted into
+/// `sales_rule_usages` once the `orders` row has been inserted.
+#[derive(Debug, Clone)]
+pub struct ReservedUsageRecord {
+    pub rule_id: Uuid,
+    pub coupon_id: Option<Uuid>,
+    pub subject_key: Option<[u8; 32]>,
+    pub is_guest_subject: bool,
+}
+
+/// Phase 1 of `PlaceOrder`: lock and increment coupon & per-subject counters **STRICTLY BEFORE**
+/// locking `inventory_items` (`docs/specs/cart-price-rules-and-coupons.md §6`).
+///
+/// Global lock order enforced everywhere:
+///   1. `sales_rule_coupons` rows sorted by `id ASC` (`FOR UPDATE`)
+///   2. applied `sales_rules` rows sorted by `id ASC` (`FOR SHARE`, version re-check)
+///   3. `sales_rule_usage_counters` rows sorted by `(rule_id ASC, subject_key ASC)` (`FOR UPDATE`)
+///   4. (Caller proceeds to `inventory_items` sorted by `(product_id ASC, source_code ASC)`)
+pub async fn lock_and_increment_usage_counters_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    targets: &[AppliedRuleUsageTarget],
+    customer_id: Option<Uuid>,
+    guest_email: &str,
+    guest_subject_key: Option<&CouponSubjectKey>,
+    eval_now: OffsetDateTime,
+) -> Result<Vec<ReservedUsageRecord>, GelyanError> {
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // 1. Lock all coupon rows in ascending `coupon_id` order and read their current code and usage.
+    let mut coupon_targets: Vec<&AppliedRuleUsageTarget> =
+        targets.iter().filter(|t| t.coupon_id.is_some()).collect();
+    coupon_targets.sort_by_key(|t| t.coupon_id);
+    coupon_targets.dedup_by_key(|t| t.coupon_id);
+
+    let changed = || GelyanError::Conflict {
+        code: "cart_changed".to_owned(),
+        message: "the coupon or its rule changed while the order was placed; reload the cart"
+            .to_owned(),
+    };
+    let mut coupon_usage: Vec<(Uuid, Option<i32>, i32)> = Vec::with_capacity(coupon_targets.len());
+    for target in &coupon_targets {
+        let Some(coupon_id) = target.coupon_id.as_ref() else {
+            continue;
+        };
+        // Only the coupon row is read here. After waiting for a lock, PostgreSQL re-reads the
+        // locked row but keeps the joined rows of the statement's first snapshot, so the rule is
+        // read by a separate statement below (review P14E-041).
+        let row = sqlx::query(
+            "SELECT code, usage_limit, times_used FROM sales_rule_coupons WHERE id = $1 FOR UPDATE",
+        )
+        .bind(*coupon_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        let Some(row) = row else {
+            return Err(GelyanError::Conflict {
+                code: "coupon_usage_exhausted".to_owned(),
+                message: "the applied coupon is no longer available".to_owned(),
+            });
+        };
+        // A rename that committed after the cart was priced keeps the row id: refuse instead of
+        // debiting a code the shopper never entered (review P14E-009). `cart_changed` makes the
+        // storefront reload the cart and show the new total before a new attempt.
+        let locked_code: String = row.try_get("code").map_err(db_err)?;
+        if target.coupon_code.as_deref() != Some(locked_code.as_str()) {
+            return Err(changed());
+        }
+        let usage_limit: Option<i32> = row.try_get("usage_limit").map_err(db_err)?;
+        let times_used: i32 = row.try_get("times_used").map_err(db_err)?;
+        coupon_usage.push((*coupon_id, usage_limit, times_used));
+    }
+
+    // 1b. Read every applied rule in a fresh statement (READ COMMITTED: a new snapshot, taken after
+    // the coupon locks above) and hold it `FOR SHARE` until commit. `FOR SHARE` conflicts with the
+    // `FOR NO KEY UPDATE` / `UPDATE` of every Admin write, so no edit or deactivation can commit
+    // between this check and the order. Admin writes lock coupons before the rule, which keeps the
+    // order coupons → rules everywhere (review P14E-041).
+    let mut rule_ids: Vec<Uuid> = targets.iter().map(|t| t.rule_id).collect();
+    rule_ids.sort();
+    rule_ids.dedup();
+    let rule_rows: Vec<(Uuid, OffsetDateTime, bool, bool)> = sqlx::query_as(
+        r#"
+        SELECT id, updated_at, is_active, (valid_period @> $2) AS in_window
+        FROM sales_rules
+        WHERE id = ANY($1)
+        ORDER BY id
+        FOR SHARE
+        "#,
+    )
+    .bind(&rule_ids)
+    .bind(eval_now)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    let rules_now: HashMap<Uuid, (OffsetDateTime, bool, bool)> = rule_rows
+        .into_iter()
+        .map(|(id, updated_at, active, in_window)| (id, (updated_at, active, in_window)))
+        .collect();
+    for t in targets {
+        match rules_now.get(&t.rule_id) {
+            Some((version, _, _)) if *version == t.rule_updated_at => {}
+            _ => return Err(changed()),
+        }
+    }
+
+    for target in &coupon_targets {
+        let Some(coupon_id) = target.coupon_id else {
+            continue;
+        };
+        let Some((_, usage_limit, times_used)) =
+            coupon_usage.iter().find(|(id, _, _)| *id == coupon_id)
+        else {
+            continue;
+        };
+        let (is_active, in_window) = rules_now
+            .get(&target.rule_id)
+            .map_or((false, false), |(_, a, w)| (*a, *w));
+        if !is_active || !in_window || usage_limit.is_some_and(|lim| *times_used >= lim) {
+            return Err(GelyanError::Conflict {
+                code: "coupon_usage_exhausted".to_owned(),
+                message: "the coupon usage limit has been reached".to_owned(),
+            });
+        }
+
+        sqlx::query("UPDATE sales_rule_coupons SET times_used = times_used + 1 WHERE id = $1")
+            .bind(coupon_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
+    }
+
+    // 2. Build & lock per-subject counter rows in ascending `(rule_id, subject_key)` order.
+    struct SubjectCounterWork {
+        rule_id: Uuid,
+        subject_key: [u8; 32],
+        limit: i32,
+        is_guest: bool,
+        /// `true` for the rule reached through the cart's code, `false` for an automatic rule.
+        has_code: bool,
+    }
+    let mut counter_work: Vec<SubjectCounterWork> = Vec::new();
+    let mut subject_by_rule: HashMap<Uuid, ([u8; 32], bool)> = HashMap::new();
+
+    for t in targets {
+        match customer_id {
+            Some(cid) => {
+                if let Some(limit) = t.uses_per_customer {
+                    let key = customer_subject_key(cid);
+                    subject_by_rule.insert(t.rule_id, (key, false));
+                    counter_work.push(SubjectCounterWork {
+                        rule_id: t.rule_id,
+                        subject_key: key,
+                        limit,
+                        is_guest: false,
+                        has_code: t.coupon_id.is_some(),
+                    });
+                }
+            }
+            None => {
+                if let Some(limit) = t.uses_per_guest_email {
+                    let key_deriver = guest_subject_key.ok_or_else(|| GelyanError::Internal {
+                        message: "missing CouponSubjectKey for per-guest-email usage limit"
+                            .to_owned(),
+                    })?;
+                    let key = key_deriver.for_guest_email(guest_email);
+                    subject_by_rule.insert(t.rule_id, (key, true));
+                    counter_work.push(SubjectCounterWork {
+                        rule_id: t.rule_id,
+                        subject_key: key,
+                        limit,
+                        is_guest: true,
+                        has_code: t.coupon_id.is_some(),
+                    });
+                }
+            }
+        }
+    }
+
+    counter_work.sort_by(|a, b| {
+        a.rule_id
+            .cmp(&b.rule_id)
+            .then_with(|| a.subject_key.cmp(&b.subject_key))
+    });
+
+    for work in &counter_work {
+        sqlx::query(
+            r#"
+            INSERT INTO sales_rule_usage_counters (rule_id, subject_key, uses, updated_at)
+            VALUES ($1, $2, 0, now())
+            ON CONFLICT (rule_id, subject_key) DO NOTHING
+            "#,
+        )
+        .bind(work.rule_id)
+        .bind(work.subject_key.as_slice())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        let current_uses: i32 = sqlx::query_scalar(
+            "SELECT uses FROM sales_rule_usage_counters WHERE rule_id = $1 AND subject_key = $2 FOR UPDATE",
+        )
+        .bind(work.rule_id)
+        .bind(work.subject_key.as_slice())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_err)?;
+
+        if current_uses >= work.limit {
+            // Only the code's own rule says `coupon_usage_exhausted`: the storefront then drops the
+            // code from the cart. An automatic rule has no code to drop (counter-review CC-04).
+            let code = if work.has_code {
+                "coupon_usage_exhausted"
+            } else {
+                "promotion_usage_exhausted"
+            };
+            return Err(GelyanError::Conflict {
+                code: code.to_owned(),
+                message: "the per-customer usage limit for this promotion has been reached"
+                    .to_owned(),
+            });
+        }
+
+        sqlx::query(
+            "UPDATE sales_rule_usage_counters SET uses = uses + 1, updated_at = now() WHERE rule_id = $1 AND subject_key = $2",
+        )
+        .bind(work.rule_id)
+        .bind(work.subject_key.as_slice())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+        let _ = work.is_guest;
+    }
+
+    // Build ledger records for every applied rule (so used rules cannot be deleted even without limits).
+    let mut records = Vec::with_capacity(targets.len());
+    for t in targets {
+        let (sub_key, is_guest) = subject_by_rule
+            .get(&t.rule_id)
+            .map_or((None, false), |(k, g)| (Some(*k), *g));
+        records.push(ReservedUsageRecord {
+            rule_id: t.rule_id,
+            coupon_id: t.coupon_id,
+            subject_key: sub_key,
+            is_guest_subject: is_guest,
+        });
+    }
+
+    Ok(records)
+}
+
+/// Insert `sales_rule_usages` rows (`status = 'reserved'`) after `INSERT INTO orders` in Phase 1.
+pub async fn record_reserved_usages_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
+    records: &[ReservedUsageRecord],
+) -> Result<(), GelyanError> {
+    for rec in records {
+        sqlx::query(
+            r#"
+            INSERT INTO sales_rule_usages (
+                rule_id, coupon_id, order_id, subject_key, is_guest_subject, status
+            )
+            VALUES ($1, $2, $3, $4, $5, 'reserved')
+            "#,
+        )
+        .bind(rec.rule_id)
+        .bind(rec.coupon_id)
+        .bind(order_id)
+        .bind(rec.subject_key.as_ref().map(|k| k.as_slice()))
+        .bind(rec.is_guest_subject)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Mark all `reserved` usages of `order_id` as `consumed` inside the payment settlement transaction
+/// (bank transfer confirmation or Stripe webhook). Refunds never revert `consumed` usages (`§6`).
+pub async fn consume_order_usages_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
+) -> Result<(), GelyanError> {
+    sqlx::query(
+        r#"
+        UPDATE sales_rule_usages
+        SET status = 'consumed', updated_at = now()
+        WHERE order_id = $1
+          AND status = 'reserved'
+        "#,
+    )
+    .bind(order_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Release all `reserved` usages of a canceled/expired unpaid order in the SAME transaction as
+/// stock release, strictly **BEFORE** locking `inventory_items`, following the exact global lock
+/// order (1. `sales_rule_coupons` ASC `id`, 2. `sales_rule_usage_counters` ASC `(rule_id, subject_key)`).
+///
+/// Called strictly behind the winning conditional `UPDATE orders ... RETURNING id` gate so a race
+/// between cancellation and expiration releases each usage **exactly once** (`§6`, P3).
+type ReservedUsageRow = (Uuid, Uuid, Option<Uuid>, Option<Vec<u8>>);
+
+pub async fn release_order_usages_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    order_id: Uuid,
+) -> Result<(), GelyanError> {
+    let usages: Vec<ReservedUsageRow> = sqlx::query_as(
+        r#"
+        SELECT id, rule_id, coupon_id, subject_key
+        FROM sales_rule_usages
+        WHERE order_id = $1
+          AND status = 'reserved'
+        ORDER BY id ASC
+        FOR UPDATE
+        "#,
+    )
+    .bind(order_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    if usages.is_empty() {
+        return Ok(());
+    }
+
+    // 1. Lock & decrement coupons in ascending `coupon_id` order.
+    let mut coupon_ids: Vec<Uuid> = usages.iter().filter_map(|(_, _, cid, _)| *cid).collect();
+    coupon_ids.sort();
+    coupon_ids.dedup();
+    for coupon_id in coupon_ids {
+        sqlx::query(
+            "UPDATE sales_rule_coupons SET times_used = times_used - 1 WHERE id = $1 AND times_used > 0",
+        )
+        .bind(coupon_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+
+    // 2. Lock & decrement per-subject counters in ascending `(rule_id, subject_key)` order.
+    let mut counters: Vec<(Uuid, Vec<u8>)> = usages
+        .iter()
+        .filter_map(|(_, rule_id, _, sub)| sub.clone().map(|k| (*rule_id, k)))
+        .collect();
+    counters.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    counters.dedup();
+    for (rule_id, subject_key) in counters {
+        sqlx::query(
+            "UPDATE sales_rule_usage_counters SET uses = uses - 1, updated_at = now() WHERE rule_id = $1 AND subject_key = $2 AND uses > 0",
+        )
+        .bind(rule_id)
+        .bind(subject_key.as_slice())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+
+    // 3. Mark ledger rows released (one-way terminal state enforced by SQL trigger).
+    let usage_ids: Vec<Uuid> = usages.into_iter().map(|(id, _, _, _)| id).collect();
+    sqlx::query(
+        r#"
+        UPDATE sales_rule_usages
+        SET status = 'released', updated_at = now()
+        WHERE id = ANY($1)
+          AND status = 'reserved'
+        "#,
+    )
+    .bind(&usage_ids)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    Ok(())
+}
+
+// ============================================================================
+// Admin CRUD, Customer Groups, Coupon Listing, Batch Queue & Simulation (§9)
+// ============================================================================
+
+/// List all customer groups (`guest`, `retail`, `b2b`, ...) for Admin rule configuration & simulation.
+pub async fn list_customer_groups(pool: &PgPool) -> Result<Vec<CustomerGroupView>, GelyanError> {
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, code, name FROM customer_groups ORDER BY CASE code WHEN 'guest' THEN 0 WHEN 'retail' THEN 1 ELSE 2 END, name ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, code, name)| CustomerGroupView { id, code, name })
+        .collect())
+}
+
+struct ValidatedRulePayload {
+    channel_id: Uuid,
+    channel_timezone: String,
+    currency_code: CurrencyCode,
+    minor_units: u32,
+    name: String,
+    label_i18n: BTreeMap<String, String>,
+    is_active: bool,
+    valid_from: OffsetDateTime,
+    valid_to: Option<OffsetDateTime>,
+    coupon_mode: CouponMode,
+    announcement: Announcement,
+    priority: i32,
+    stop_further_rules: bool,
+    action_type: RuleActionType,
+    action_value: Decimal,
+    max_discounted_units: Option<i32>,
+    applies_to_shipping: bool,
+    free_shipping_methods: Vec<FreeShippingMethodRef>,
+    conditions: RuleConditions,
+    customer_group_ids: Vec<Uuid>,
+    uses_per_customer: Option<i32>,
+    uses_per_guest_email: Option<i32>,
+    single_coupon: Option<(String, String, Option<i32>)>,
+}
+
+const LABEL_CONTROL_CHARS_MESSAGE: &str = "Le libellé doit compter au plus 160 caractères, sans caractère de contrôle (tabulation, retour à la ligne…).";
+
+/// A rule name or customer label: no control character at all (they have no place in a one-line
+/// label) and only characters XML 1.0 accepts, since the label is printed on Factur-X invoices.
+fn is_printable_label(value: &str) -> bool {
+    value
+        .chars()
+        .all(|ch| !ch.is_control() && crate::accounting::facturx::is_xml_char(ch))
+}
+
+async fn validate_upsert_input_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    input: &UpsertSalesRuleInput,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<ValidatedRulePayload, GelyanError> {
+    let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    let channel_row: Option<(String, String, i16)> = sqlx::query_as(
+        r#"
+        SELECT le.timezone, ch.base_currency, cur.minor_units
+        FROM channels ch
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        JOIN currencies cur ON cur.code = ch.base_currency
+        WHERE ch.id = $1
+        "#,
+    )
+    .bind(input.channel_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let Some((channel_timezone, currency_raw, minor_raw)) = channel_row else {
+        fields.insert(
+            "channel_id".to_owned(),
+            vec!["channel not found".to_owned()],
+        );
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid cart price rule".to_owned(),
+            fields,
+        });
+    };
+    let currency_code = parse_currency(&currency_raw)?;
+    let minor_units = minor_raw as u32;
+
+    let name = input.name.trim().to_owned();
+    if name.is_empty() || name.chars().count() > 160 {
+        fields.insert(
+            "name".to_owned(),
+            vec!["must be between 1 and 160 characters".to_owned()],
+        );
+    } else if !is_printable_label(&name) {
+        fields.insert(
+            "name".to_owned(),
+            vec![LABEL_CONTROL_CHARS_MESSAGE.to_owned()],
+        );
+    }
+
+    let mut label_i18n = BTreeMap::new();
+    for (k, v) in &input.label_i18n {
+        let key = k.trim();
+        let val = v.trim();
+        if !key.is_empty() && !val.is_empty() {
+            // The customer label is frozen on the order and becomes the Factur-X BT-139 reason: a
+            // control character accepted here would make that invoice impossible to render
+            // (review P14E-002).
+            if !is_printable_label(val) || val.chars().count() > 160 {
+                fields.insert(
+                    "label_i18n".to_owned(),
+                    vec![LABEL_CONTROL_CHARS_MESSAGE.to_owned()],
+                );
+            }
+            label_i18n.insert(key.to_owned(), val.to_owned());
+        }
+    }
+    if label_i18n.is_empty() {
+        fields.insert(
+            "label_i18n".to_owned(),
+            vec!["at least one customer label (e.g. fr-FR) is required".to_owned()],
+        );
+    }
+
+    if input.priority < 0 {
+        fields.insert("priority".to_owned(), vec!["must be >= 0".to_owned()]);
+    }
+
+    let valid_from = match parse_local_datetime_utc(&input.valid_from, &channel_timezone) {
+        Ok(ts) => Some(ts),
+        Err(err) => {
+            fields.insert("valid_from".to_owned(), vec![err.to_string()]);
+            None
+        }
+    };
+    let valid_to = match input
+        .valid_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match parse_local_datetime_utc(raw, &channel_timezone) {
+            Ok(ts) => Some(ts),
+            Err(err) => {
+                fields.insert("valid_to".to_owned(), vec![err.to_string()]);
+                None
+            }
+        },
+        None => None,
+    };
+    if let (Some(from), Some(to)) = (valid_from, valid_to)
+        && to <= from
+    {
+        fields.insert(
+            "valid_to".to_owned(),
+            vec!["must be strictly after valid_from".to_owned()],
+        );
+    }
+
+    // Action validation.
+    let max_rule_amount = Decimal::from(MAX_RULE_AMOUNT_WHOLE);
+    let mut action_value = input.action_value;
+    match input.action_type {
+        RuleActionType::Percent => {
+            if action_value <= Decimal::ZERO || action_value > Decimal::ONE_HUNDRED {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec!["percentage must be > 0 and <= 100".to_owned()],
+                );
+            } else if !fits_minor_units(action_value, 4) {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec!["percentage supports at most 4 decimal places".to_owned()],
+                );
+            }
+            if input.max_discounted_units.is_some() {
+                fields.insert(
+                    "max_discounted_units".to_owned(),
+                    vec!["only allowed for fixed_per_item actions".to_owned()],
+                );
+            }
+        }
+        RuleActionType::FixedPerItem => {
+            if action_value <= Decimal::ZERO {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec!["discount amount must be > 0".to_owned()],
+                );
+            } else if action_value > max_rule_amount {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec![format!(
+                        "discount amount must be <= {MAX_RULE_AMOUNT_WHOLE}"
+                    )],
+                );
+            } else if !fits_minor_units(action_value, minor_units) {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec![format!(
+                        "discount amount must have at most {minor_units} decimal places"
+                    )],
+                );
+            } else {
+                action_value = round_currency(action_value, minor_units);
+            }
+            if input.max_discounted_units.is_some_and(|u| u <= 0) {
+                fields.insert(
+                    "max_discounted_units".to_owned(),
+                    vec!["must be strictly positive".to_owned()],
+                );
+            }
+            if input.applies_to_shipping {
+                fields.insert(
+                    "applies_to_shipping".to_owned(),
+                    vec!["only supported for percent actions".to_owned()],
+                );
+            }
+        }
+        RuleActionType::FixedCart => {
+            if action_value <= Decimal::ZERO {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec!["discount amount must be > 0".to_owned()],
+                );
+            } else if action_value > max_rule_amount {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec![format!(
+                        "discount amount must be <= {MAX_RULE_AMOUNT_WHOLE}"
+                    )],
+                );
+            } else if !fits_minor_units(action_value, minor_units) {
+                fields.insert(
+                    "action_value".to_owned(),
+                    vec![format!(
+                        "discount amount must have at most {minor_units} decimal places"
+                    )],
+                );
+            } else {
+                action_value = round_currency(action_value, minor_units);
+            }
+            if input.max_discounted_units.is_some() {
+                fields.insert(
+                    "max_discounted_units".to_owned(),
+                    vec!["only allowed for fixed_per_item actions".to_owned()],
+                );
+            }
+            if input.applies_to_shipping {
+                fields.insert(
+                    "applies_to_shipping".to_owned(),
+                    vec!["only supported for percent actions".to_owned()],
+                );
+            }
+        }
+        RuleActionType::FreeShipping => {
+            action_value = Decimal::ZERO;
+            if input.max_discounted_units.is_some() {
+                fields.insert(
+                    "max_discounted_units".to_owned(),
+                    vec!["only allowed for fixed_per_item actions".to_owned()],
+                );
+            }
+            if input.applies_to_shipping {
+                fields.insert(
+                    "applies_to_shipping".to_owned(),
+                    vec!["not used for free_shipping".to_owned()],
+                );
+            }
+        }
+    }
+
+    // Validate `free_shipping_methods` against registered carriers when carriers are supplied.
+    let mut cleaned_shipping_methods = Vec::new();
+    if input.action_type == RuleActionType::FreeShipping {
+        for m in &input.free_shipping_methods {
+            let carrier_code = m.carrier_code.trim().to_owned();
+            let method_code = m.method_code.trim().to_owned();
+            if carrier_code.is_empty() || method_code.is_empty() {
+                fields
+                    .entry("free_shipping_methods".to_owned())
+                    .or_default()
+                    .push(
+                        "Indiquez un transporteur et une méthode (transporteur:methode)."
+                            .to_owned(),
+                    );
+                continue;
+            }
+            if !shipping_carriers.is_empty()
+                && !shipping_carriers.iter().any(|c| c.code() == carrier_code)
+            {
+                fields
+                    .entry("free_shipping_methods".to_owned())
+                    .or_default()
+                    .push(format!(
+                        "Transporteur inconnu « {carrier_code} » : choisissez un transporteur activé."
+                    ));
+                continue;
+            }
+            let entry = FreeShippingMethodRef {
+                carrier_code,
+                method_code,
+            };
+            if !cleaned_shipping_methods.contains(&entry) {
+                cleaned_shipping_methods.push(entry);
+            }
+        }
+    }
+
+    // Validate customer groups (at least one, all existing).
+    let mut group_ids: Vec<Uuid> = Vec::new();
+    for &gid in &input.customer_group_ids {
+        if !group_ids.contains(&gid) {
+            group_ids.push(gid);
+        }
+    }
+    if group_ids.is_empty() {
+        fields.insert(
+            "customer_group_ids".to_owned(),
+            vec!["select at least one customer group".to_owned()],
+        );
+    } else {
+        let found: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM customer_groups WHERE id = ANY($1)")
+                .bind(&group_ids)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db_err)?;
+        if found != group_ids.len() as i64 {
+            fields.insert(
+                "customer_group_ids".to_owned(),
+                vec!["one or more customer groups do not exist".to_owned()],
+            );
+        }
+    }
+
+    if input.uses_per_customer.is_some_and(|v| v <= 0) {
+        fields.insert(
+            "uses_per_customer".to_owned(),
+            vec!["must be strictly positive".to_owned()],
+        );
+    }
+    if input.uses_per_guest_email.is_some_and(|v| v <= 0) {
+        fields.insert(
+            "uses_per_guest_email".to_owned(),
+            vec!["must be strictly positive".to_owned()],
+        );
+    }
+    if input.uses_per_guest_email.is_some() && input.coupon_mode == CouponMode::Automatic {
+        // The guest email is unknown while the cart is priced, so an automatic rule could only be
+        // refused at PlaceOrder after being shown (review CR-02): the limit requires a code.
+        fields.insert(
+            "uses_per_guest_email".to_owned(),
+            vec!["La limite par e-mail invité n’est possible qu’avec un code promo.".to_owned()],
+        );
+    }
+
+    // Validate conditions.
+    let mut conditions = input.conditions.clone();
+    if let Err(GelyanError::Validation { fields: cond_f, .. }) = conditions.normalize_and_validate()
+    {
+        fields.extend(cond_f);
+    }
+    if let Some(min_sub) = conditions.min_subtotal
+        && min_sub > Decimal::ZERO
+    {
+        if min_sub > max_rule_amount {
+            fields.insert(
+                "conditions.min_subtotal".to_owned(),
+                vec![format!("must be <= {MAX_RULE_AMOUNT_WHOLE}")],
+            );
+        } else if !fits_minor_units(min_sub, minor_units) {
+            fields.insert(
+                "conditions.min_subtotal".to_owned(),
+                vec![format!("must have at most {minor_units} decimal places")],
+            );
+        } else {
+            conditions.min_subtotal = Some(round_currency(min_sub, minor_units));
+        }
+    }
+    if !conditions.destination_countries.is_empty() {
+        let valid_countries: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM countries WHERE code = ANY($1) AND is_active = TRUE",
+        )
+        .bind(&conditions.destination_countries)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_err)?;
+        if valid_countries != conditions.destination_countries.len() as i64 {
+            fields.insert(
+                "conditions.destination_countries".to_owned(),
+                vec!["one or more country codes are unknown or inactive".to_owned()],
+            );
+        }
+    }
+    let all_cat_ids: Vec<Uuid> = conditions
+        .include_category_ids
+        .iter()
+        .chain(conditions.exclude_category_ids.iter())
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !all_cat_ids.is_empty() {
+        let valid_cats: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM categories WHERE id = ANY($1)")
+                .bind(&all_cat_ids)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(db_err)?;
+        if valid_cats != all_cat_ids.len() as i64 {
+            fields.insert(
+                "conditions.include_category_ids".to_owned(),
+                vec!["one or more category IDs do not exist".to_owned()],
+            );
+        }
+    }
+
+    // Validate single_code coupon.
+    let single_coupon = match input.coupon_mode {
+        CouponMode::SingleCode => {
+            if input.single_coupon_usage_limit.is_some_and(|l| l <= 0) {
+                fields.insert(
+                    "single_coupon_usage_limit".to_owned(),
+                    vec!["must be strictly positive".to_owned()],
+                );
+            }
+            match input
+                .single_coupon_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match normalize_coupon_code(raw) {
+                    Ok((trimmed, norm)) => Some((trimmed, norm, input.single_coupon_usage_limit)),
+                    Err(_) => {
+                        fields.insert(
+                            "single_coupon_code".to_owned(),
+                            vec!["must be 4 to 32 characters from A-Z, 0-9 and '-'".to_owned()],
+                        );
+                        None
+                    }
+                },
+                None => {
+                    fields.insert(
+                        "single_coupon_code".to_owned(),
+                        vec!["a coupon code is required for single_code mode".to_owned()],
+                    );
+                    None
+                }
+            }
+        }
+        CouponMode::Automatic | CouponMode::Generated => None,
+    };
+
+    // An active automatic 100 % rule with shipping brings every cart it applies to down to 0 €, and
+    // adding items never makes such a cart payable again, whatever its minimum subtotal, minimum
+    // quantity, destinations or groups: until free orders are supported it closes the shop to those
+    // carts (reviews P14E-033, P14E-058). Only a product filter (an item outside the rule stays
+    // payable) or a code (the shopper can remove it) keeps every cart orderable.
+    let c = &conditions;
+    if input.is_active
+        && input.coupon_mode == CouponMode::Automatic
+        && input.action_type == RuleActionType::Percent
+        && input.action_value >= Decimal::ONE_HUNDRED
+        && input.applies_to_shipping
+        && c.include_category_ids.is_empty()
+        && c.include_skus.is_empty()
+        && c.include_attribute_options.is_empty()
+        && c.exclude_category_ids.is_empty()
+        && c.exclude_skus.is_empty()
+        && c.exclude_attribute_options.is_empty()
+        && !c.exclude_on_sale
+    {
+        fields.insert(
+            "action_value".to_owned(),
+            vec![UNIVERSAL_FREE_AUTOMATIC_RULE_FR.to_owned()],
+        );
+    }
+
+    let announcement = input
+        .announcement
+        .unwrap_or_else(|| input.coupon_mode.default_announcement());
+    // An automatic rule reaches every cart of its groups without any code or selection, so it is
+    // never a personal offer (review P14E-059, `chk_sales_rules_automatic_is_public`).
+    if input.coupon_mode == CouponMode::Automatic && announcement == Announcement::Personal {
+        fields.insert(
+            "announcement".to_owned(),
+            vec![AUTOMATIC_RULE_IS_PUBLIC_FR.to_owned()],
+        );
+    } else if is_announced_reduction(announcement, input.action_type, &conditions, minor_units) {
+        // An announced price reduction needs the 30-day prior price of Art. L112-1-1 taken from
+        // what cart rules made accessible. That is deferred to P1.4i (spec §4, decision 44): until
+        // then the rule is refused here and by the `sales_rules` integrity trigger.
+        fields.insert(
+            "announcement".to_owned(),
+            vec![ANNOUNCED_REDUCTION_UNAVAILABLE_FR.to_owned()],
+        );
+    }
+
+    if !fields.is_empty() {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "cart price rule validation failed".to_owned(),
+            fields,
+        });
+    }
+
+    let valid_from = valid_from.ok_or_else(|| GelyanError::Internal {
+        message: "validated valid_from missing".to_owned(),
+    })?;
+
+    Ok(ValidatedRulePayload {
+        channel_id: input.channel_id,
+        channel_timezone,
+        currency_code,
+        minor_units,
+        name,
+        label_i18n,
+        is_active: input.is_active,
+        valid_from,
+        valid_to,
+        coupon_mode: input.coupon_mode,
+        announcement,
+        priority: input.priority,
+        stop_further_rules: input.stop_further_rules,
+        action_type: input.action_type,
+        action_value,
+        max_discounted_units: input.max_discounted_units,
+        applies_to_shipping: input.applies_to_shipping,
+        free_shipping_methods: cleaned_shipping_methods,
+        conditions,
+        customer_group_ids: group_ids,
+        uses_per_customer: input.uses_per_customer,
+        uses_per_guest_email: input.uses_per_guest_email,
+        single_coupon,
+    })
+}
+
+fn map_rule_db_err(err: sqlx::Error) -> GelyanError {
+    if let sqlx::Error::Database(ref info) = err
+        && info.code().as_deref() == Some("23505")
+    {
+        if info.constraint() == Some("idx_sales_rules_active_priority") {
+            return GelyanError::Conflict {
+                code: "sales_rule_priority_conflict".to_owned(),
+                message: "Une autre règle active de ce canal utilise déjà cette priorité."
+                    .to_owned(),
+            };
+        }
+        if info.constraint() == Some("sales_rule_coupons_channel_id_code_normalized_key") {
+            return GelyanError::Validation {
+                code: "coupon_code_exists".to_owned(),
+                message: "Ce code promo existe déjà sur ce canal.".to_owned(),
+                fields: BTreeMap::from([(
+                    "single_coupon_code".to_owned(),
+                    vec!["Ce code promo est déjà utilisé sur ce canal.".to_owned()],
+                )]),
+            };
+        }
+    }
+    db_err(err)
+}
+
+/// Create a new cart price rule.
+pub async fn create_sales_rule(
+    pool: &PgPool,
+    input: &UpsertSalesRuleInput,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<SalesRuleDetailView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let v = validate_upsert_input_tx(&mut tx, input, shipping_carriers).await?;
+
+    let label_json = serde_json::to_value(&v.label_i18n).map_err(ser_err)?;
+    let methods_json = serde_json::to_value(&v.free_shipping_methods).map_err(ser_err)?;
+    let cond_json = serde_json::to_value(&v.conditions).map_err(ser_err)?;
+
+    let rule_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO sales_rules (
+            channel_id, name, label_i18n, is_active,
+            valid_period, coupon_mode, announcement, priority, stop_further_rules,
+            action_type, action_value, max_discounted_units, applies_to_shipping,
+            free_shipping_methods, conditions, uses_per_customer, uses_per_guest_email
+        )
+        VALUES (
+            $1, $2, $3, $4,
+            tstzrange($5, $6, '[)'), $7, $8, $9, $10,
+            $11, $12, $13, $14,
+            $15, $16, $17, $18
+        )
+        RETURNING id
+        "#,
+    )
+    .bind(v.channel_id)
+    .bind(&v.name)
+    .bind(label_json)
+    .bind(v.is_active)
+    .bind(v.valid_from)
+    .bind(v.valid_to)
+    .bind(v.coupon_mode.as_str())
+    .bind(v.announcement.as_str())
+    .bind(v.priority)
+    .bind(v.stop_further_rules)
+    .bind(v.action_type.as_str())
+    .bind(v.action_value)
+    .bind(v.max_discounted_units)
+    .bind(v.applies_to_shipping)
+    .bind(methods_json)
+    .bind(cond_json)
+    .bind(v.uses_per_customer)
+    .bind(v.uses_per_guest_email)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(map_rule_db_err)?;
+
+    for gid in &v.customer_group_ids {
+        sqlx::query(
+            "INSERT INTO sales_rule_customer_groups (rule_id, customer_group_id) VALUES ($1, $2)",
+        )
+        .bind(rule_id)
+        .bind(*gid)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+
+    if let Some((raw_code, norm_code, usage_limit)) = &v.single_coupon {
+        sqlx::query(
+            r#"
+            INSERT INTO sales_rule_coupons (rule_id, channel_id, code, code_normalized, usage_limit)
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(rule_id)
+        .bind(v.channel_id)
+        .bind(raw_code)
+        .bind(norm_code)
+        .bind(*usage_limit)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_rule_db_err)?;
+    }
+
+    let _ = (&v.channel_timezone, v.currency_code, v.minor_units);
+    tx.commit().await.map_err(db_err)?;
+    get_sales_rule(pool, rule_id).await
+}
+
+/// Update an existing cart price rule.
+pub async fn update_sales_rule(
+    pool: &PgPool,
+    rule_id: Uuid,
+    input: &UpsertSalesRuleInput,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<SalesRuleDetailView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+
+    // Lock order for every Admin write on a rule: its batches, then its coupons (`id ASC`), then the
+    // rule itself — the same coupons-before-rule order as PlaceOrder and `delete_sales_rule`.
+    // Batches first waits for a generation chunk in flight, so a mode switch below never misses
+    // codes that chunk is about to commit (counter-review CC-02); coupons before the rule keeps an
+    // edit and a delete of the same rule from deadlocking (counter-review CC-06).
+    sqlx::query(
+        "SELECT id FROM sales_rule_coupon_batches WHERE rule_id = $1 ORDER BY id FOR UPDATE",
+    )
+    .bind(rule_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query("SELECT id FROM sales_rule_coupons WHERE rule_id = $1 ORDER BY id FOR UPDATE")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+    let existing: Option<(Uuid, String, OffsetDateTime)> = sqlx::query_as(
+        // `FOR NO KEY UPDATE` (not `FOR UPDATE`): a concurrent PlaceOrder holds the coupon row and then
+        // takes `FOR KEY SHARE` on this rule through the usage foreign keys. A full `FOR UPDATE` here
+        // would make an ordinary edit wait on every checkout of an automatic rule (review CR-03).
+        "SELECT channel_id, coupon_mode, updated_at FROM sales_rules WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(rule_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let Some((existing_channel_id, existing_mode_raw, existing_updated_at)) = existing else {
+        return Err(GelyanError::NotFound {
+            resource: format!("sales_rule {rule_id}"),
+        });
+    };
+    if let Some(expected) = input.expected_updated_at
+        && existing_updated_at != expected
+    {
+        return Err(GelyanError::Conflict {
+            code: "sales_rule_changed".to_owned(),
+            message: "sales rule was modified concurrently; reload before saving".to_owned(),
+        });
+    }
+    let existing_mode = CouponMode::parse(&existing_mode_raw)?;
+
+    let mut v = validate_upsert_input_tx(&mut tx, input, shipping_carriers).await?;
+    keep_unedited_period_bounds_tx(&mut tx, rule_id, input, &mut v).await?;
+
+    if v.coupon_mode != existing_mode {
+        // A mode switch is only allowed on a rule no order uses. `FOR UPDATE` conflicts with the
+        // `FOR KEY SHARE` an in-flight PlaceOrder takes through its usage row, so the check below
+        // sees every order that could still commit (counter-review CC-03). Coupons are already
+        // locked, so no checkout can be waiting on us here.
+        sqlx::query("SELECT id FROM sales_rules WHERE id = $1 FOR UPDATE")
+            .bind(rule_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    }
+
+    let has_orders: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sales_rule_usages WHERE rule_id = $1)")
+            .bind(rule_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+
+    if v.channel_id != existing_channel_id {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "channel_id cannot be changed on an existing rule".to_owned(),
+            fields: BTreeMap::from([(
+                "channel_id".to_owned(),
+                vec!["cannot be modified after creation".to_owned()],
+            )]),
+        });
+    }
+    if has_orders && v.coupon_mode != existing_mode {
+        return Err(GelyanError::Conflict {
+            code: "sales_rule_in_use".to_owned(),
+            message: "cannot change coupon_mode of a rule already used by orders".to_owned(),
+        });
+    }
+
+    let label_json = serde_json::to_value(&v.label_i18n).map_err(ser_err)?;
+    let methods_json = serde_json::to_value(&v.free_shipping_methods).map_err(ser_err)?;
+    let cond_json = serde_json::to_value(&v.conditions).map_err(ser_err)?;
+
+    sqlx::query(
+        r#"
+        UPDATE sales_rules
+        SET name = $2,
+            label_i18n = $3,
+            is_active = $4,
+            valid_period = tstzrange($5, $6, '[)'),
+            coupon_mode = $7,
+            announcement = $8,
+            priority = $9,
+            stop_further_rules = $10,
+            action_type = $11,
+            action_value = $12,
+            max_discounted_units = $13,
+            applies_to_shipping = $14,
+            free_shipping_methods = $15,
+            conditions = $16,
+            uses_per_customer = $17,
+            uses_per_guest_email = $18,
+            updated_at = now()
+        WHERE id = $1
+        "#,
+    )
+    .bind(rule_id)
+    .bind(&v.name)
+    .bind(label_json)
+    .bind(v.is_active)
+    .bind(v.valid_from)
+    .bind(v.valid_to)
+    .bind(v.coupon_mode.as_str())
+    .bind(v.announcement.as_str())
+    .bind(v.priority)
+    .bind(v.stop_further_rules)
+    .bind(v.action_type.as_str())
+    .bind(v.action_value)
+    .bind(v.max_discounted_units)
+    .bind(v.applies_to_shipping)
+    .bind(methods_json)
+    .bind(cond_json)
+    .bind(v.uses_per_customer)
+    .bind(v.uses_per_guest_email)
+    .execute(&mut *tx)
+    .await
+    .map_err(map_rule_db_err)?;
+
+    sqlx::query("DELETE FROM sales_rule_customer_groups WHERE rule_id = $1")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    for gid in &v.customer_group_ids {
+        sqlx::query(
+            "INSERT INTO sales_rule_customer_groups (rule_id, customer_group_id) VALUES ($1, $2)",
+        )
+        .bind(rule_id)
+        .bind(*gid)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+
+    // Reconcile coupons when switching coupon_mode on an unused rule (`!has_orders`), preventing
+    // orphaned generated or single-code rows.
+    if !has_orders && existing_mode != v.coupon_mode {
+        sqlx::query("DELETE FROM sales_rule_coupons WHERE rule_id = $1")
+            .bind(rule_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        sqlx::query("DELETE FROM sales_rule_coupon_batches WHERE rule_id = $1")
+            .bind(rule_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    }
+
+    // Reconcile single_code coupon.
+    match v.coupon_mode {
+        CouponMode::SingleCode => {
+            if let Some((raw_code, norm_code, usage_limit)) = &v.single_coupon {
+                let existing_coupon: Option<(Uuid, String, i32)> = sqlx::query_as(
+                    "SELECT id, code_normalized, times_used FROM sales_rule_coupons WHERE rule_id = $1 ORDER BY created_at ASC LIMIT 1 FOR UPDATE",
+                )
+                .bind(rule_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_err)?;
+
+                match existing_coupon {
+                    Some((cid, old_norm, times_used)) => {
+                        if let Some(limit) = usage_limit
+                            && *limit < times_used
+                        {
+                            return Err(GelyanError::Validation {
+                                code: "validation_failed".to_owned(),
+                                message: "usage limit cannot be lower than current uses".to_owned(),
+                                fields: BTreeMap::from([(
+                                    "single_coupon_usage_limit".to_owned(),
+                                    vec![format!("must be at least {times_used} (already used)")],
+                                )]),
+                            });
+                        }
+                        if (times_used > 0 || has_orders) && old_norm != *norm_code {
+                            return Err(GelyanError::Conflict {
+                                code: "sales_rule_in_use".to_owned(),
+                                message: "cannot rename a coupon code that has already been used"
+                                    .to_owned(),
+                            });
+                        }
+                        sqlx::query(
+                            "UPDATE sales_rule_coupons SET code = $2, code_normalized = $3, usage_limit = $4 WHERE id = $1",
+                        )
+                        .bind(cid)
+                        .bind(raw_code)
+                        .bind(norm_code)
+                        .bind(*usage_limit)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(map_rule_db_err)?;
+                    }
+                    None => {
+                        sqlx::query(
+                            "INSERT INTO sales_rule_coupons (rule_id, channel_id, code, code_normalized, usage_limit) VALUES ($1, $2, $3, $4, $5)",
+                        )
+                        .bind(rule_id)
+                        .bind(v.channel_id)
+                        .bind(raw_code)
+                        .bind(norm_code)
+                        .bind(*usage_limit)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(map_rule_db_err)?;
+                    }
+                }
+            }
+        }
+        CouponMode::Automatic => {
+            if !has_orders {
+                sqlx::query("DELETE FROM sales_rule_coupons WHERE rule_id = $1")
+                    .bind(rule_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+            }
+        }
+        CouponMode::Generated => {}
+    }
+
+    tx.commit().await.map_err(db_err)?;
+    get_sales_rule(pool, rule_id).await
+}
+
+/// Deactivate a rule (`is_active = FALSE`). Safe for rules already used by orders.
+pub async fn deactivate_sales_rule(
+    pool: &PgPool,
+    rule_id: Uuid,
+) -> Result<SalesRuleDetailView, GelyanError> {
+    let updated =
+        sqlx::query("UPDATE sales_rules SET is_active = FALSE, updated_at = now() WHERE id = $1")
+            .bind(rule_id)
+            .execute(pool)
+            .await
+            .map_err(db_err)?;
+    if updated.rows_affected() == 0 {
+        return Err(GelyanError::NotFound {
+            resource: format!("sales_rule {rule_id}"),
+        });
+    }
+    get_sales_rule(pool, rule_id).await
+}
+
+/// Delete an unused cart price rule. Rules used by any order CANNOT be deleted (`409 sales_rule_in_use`).
+pub async fn delete_sales_rule(pool: &PgPool, rule_id: Uuid) -> Result<(), GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    // Same lock order as `update_sales_rule` (spec §6): batches, then coupons (`id ASC`), then the
+    // rule. A generation worker holds its batch row and then takes `FOR KEY SHARE` on the rule for
+    // every code it inserts; waiting on the batch first lets that chunk commit before the cascade
+    // instead of deadlocking with it (review P14E-001). Coupons before the rule keeps PlaceOrder,
+    // which locks a coupon and then shares the rule, out of the cycle (review CR-03).
+    sqlx::query(
+        "SELECT id FROM sales_rule_coupon_batches WHERE rule_id = $1 ORDER BY id FOR UPDATE",
+    )
+    .bind(rule_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query("SELECT id FROM sales_rule_coupons WHERE rule_id = $1 ORDER BY id FOR UPDATE")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM sales_rules WHERE id = $1 FOR UPDATE")
+            .bind(rule_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    if exists.is_none() {
+        return Err(GelyanError::NotFound {
+            resource: format!("sales_rule {rule_id}"),
+        });
+    }
+
+    let has_orders: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sales_rule_usages WHERE rule_id = $1)")
+            .bind(rule_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    if has_orders {
+        return Err(GelyanError::Conflict {
+            code: "sales_rule_in_use".to_owned(),
+            message: "Une règle déjà utilisée par une commande ne peut plus être supprimée ; désactivez-la.".to_owned(),
+        });
+    }
+
+    let res = sqlx::query("DELETE FROM sales_rules WHERE id = $1")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await;
+    match res {
+        Ok(_) => {
+            tx.commit().await.map_err(db_err)?;
+            Ok(())
+        }
+        Err(sqlx::Error::Database(ref info)) if info.code().as_deref() == Some("23503") => {
+            Err(GelyanError::Conflict {
+                code: "sales_rule_in_use".to_owned(),
+                message: "Une règle déjà utilisée par une commande ne peut plus être supprimée ; désactivez-la.".to_owned(),
+            })
+        }
+        Err(err) => Err(db_err(err)),
+    }
+}
+
+/// Fetch complete Admin detail of a single cart price rule.
+pub async fn get_sales_rule(
+    pool: &PgPool,
+    rule_id: Uuid,
+) -> Result<SalesRuleDetailView, GelyanError> {
+    let now = OffsetDateTime::now_utc();
+    let row = sqlx::query(
+        r#"
+        SELECT
+            r.id, r.channel_id, ch.code AS channel_code, ch.name AS channel_name,
+            le.timezone AS channel_timezone, ch.base_currency AS currency_code, cur.minor_units,
+            ch.default_tax_included,
+            r.name, r.label_i18n, r.is_active,
+            lower(r.valid_period) AS valid_from,
+            CASE WHEN upper_inf(r.valid_period) THEN NULL ELSE upper(r.valid_period) END AS valid_to,
+            r.coupon_mode, r.announcement, r.priority, r.stop_further_rules,
+            r.action_type, r.action_value, r.max_discounted_units, r.applies_to_shipping,
+            r.free_shipping_methods, r.conditions, r.uses_per_customer, r.uses_per_guest_email,
+            r.created_at, r.updated_at,
+            (SELECT COUNT(*) FROM sales_rule_usages u WHERE u.rule_id = r.id AND u.status IN ('reserved', 'consumed')) AS uses_count,
+            EXISTS (SELECT 1 FROM sales_rule_usages u WHERE u.rule_id = r.id) AS has_orders
+        FROM sales_rules r
+        JOIN channels ch ON ch.id = r.channel_id
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        JOIN currencies cur ON cur.code = ch.base_currency
+        WHERE r.id = $1
+        "#,
+    )
+    .bind(rule_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("sales_rule {rule_id}"),
+    })?;
+
+    let customer_group_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT customer_group_id FROM sales_rule_customer_groups WHERE rule_id = $1 ORDER BY customer_group_id",
+    )
+    .bind(rule_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let coupon_mode = CouponMode::parse(row.try_get("coupon_mode").map_err(db_err)?)?;
+    let (single_coupon_code, single_coupon_usage_limit, single_coupon_times_used) = if coupon_mode
+        == CouponMode::SingleCode
+    {
+        let c: Option<(String, Option<i32>, i32)> = sqlx::query_as(
+                "SELECT code, usage_limit, times_used FROM sales_rule_coupons WHERE rule_id = $1 ORDER BY created_at ASC LIMIT 1",
+            )
+            .bind(rule_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+        match c {
+            Some((code, lim, used)) => (Some(code), lim, Some(used)),
+            None => (None, None, None),
+        }
+    } else {
+        (None, None, None)
+    };
+
+    let channel_timezone: String = row.try_get("channel_timezone").map_err(db_err)?;
+    let currency_code = parse_currency(row.try_get("currency_code").map_err(db_err)?)?;
+    let minor_units = row.try_get::<i16, _>("minor_units").map_err(db_err)? as u32;
+    let is_active: bool = row.try_get("is_active").map_err(db_err)?;
+    let valid_from: OffsetDateTime = row.try_get("valid_from").map_err(db_err)?;
+    let valid_to: Option<OffsetDateTime> = row.try_get("valid_to").map_err(db_err)?;
+    let announcement = Announcement::parse(row.try_get("announcement").map_err(db_err)?)?;
+    let action_type = RuleActionType::parse(row.try_get("action_type").map_err(db_err)?)?;
+    let action_value: Decimal = row.try_get("action_value").map_err(db_err)?;
+    let conditions = parse_conditions(&row.try_get::<Value, _>("conditions").map_err(db_err)?)?;
+    let free_shipping_methods: Vec<FreeShippingMethodRef> = serde_json::from_value(
+        row.try_get::<Value, _>("free_shipping_methods")
+            .map_err(db_err)?,
+    )
+    .map_err(|err| GelyanError::Internal {
+        message: format!("invalid free_shipping_methods: {err}"),
+    })?;
+    let label_i18n = parse_label_i18n(&row.try_get::<Value, _>("label_i18n").map_err(db_err)?);
+    let valid_from_local =
+        format_local_datetime_in_timezone(valid_from, &channel_timezone).unwrap_or_default();
+    let valid_to_local = valid_to
+        .map(|ts| format_local_datetime_in_timezone(ts, &channel_timezone).unwrap_or_default());
+
+    Ok(SalesRuleDetailView {
+        id: row.try_get("id").map_err(db_err)?,
+        channel_id: row.try_get("channel_id").map_err(db_err)?,
+        channel_code: row.try_get("channel_code").map_err(db_err)?,
+        channel_name: row.try_get("channel_name").map_err(db_err)?,
+        channel_timezone,
+        currency_code,
+        currency_minor_units: minor_units,
+        channel_tax_included: row.try_get("default_tax_included").map_err(db_err)?,
+        name: row.try_get("name").map_err(db_err)?,
+        label_i18n,
+        is_active,
+        status: SalesRuleStatus::compute(is_active, valid_from, valid_to, now),
+        valid_from,
+        valid_to,
+        valid_from_local,
+        valid_to_local,
+        coupon_mode,
+        announcement,
+        announced_qualification: explain_announced_qualification(
+            announcement,
+            action_type,
+            &conditions,
+            minor_units,
+        ),
+        priority: row.try_get("priority").map_err(db_err)?,
+        stop_further_rules: row.try_get("stop_further_rules").map_err(db_err)?,
+        action_type,
+        action_value: action_value.normalize().to_string(),
+        action_value_display: format_action_value_display(
+            action_type,
+            action_value,
+            currency_code,
+            minor_units,
+            DEFAULT_DISPLAY_LOCALE,
+        ),
+        max_discounted_units: row.try_get("max_discounted_units").map_err(db_err)?,
+        applies_to_shipping: row.try_get("applies_to_shipping").map_err(db_err)?,
+        free_shipping_methods,
+        conditions,
+        customer_group_ids,
+        uses_per_customer: row.try_get("uses_per_customer").map_err(db_err)?,
+        uses_per_guest_email: row.try_get("uses_per_guest_email").map_err(db_err)?,
+        single_coupon_code,
+        single_coupon_usage_limit,
+        single_coupon_times_used,
+        uses_count: row.try_get("uses_count").map_err(db_err)?,
+        has_orders: row.try_get("has_orders").map_err(db_err)?,
+        created_at: row.try_get("created_at").map_err(db_err)?,
+        updated_at: row.try_get("updated_at").map_err(db_err)?,
+    })
+}
+
+/// The editor sends local minutes: a bound sent back as it was displayed keeps its stored instant,
+/// with its seconds and the right side of a repeated autumn hour, instead of being rebuilt from
+/// the minute (review P14E-035).
+async fn keep_unedited_period_bounds_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    rule_id: Uuid,
+    input: &UpsertSalesRuleInput,
+    v: &mut ValidatedRulePayload,
+) -> Result<(), GelyanError> {
+    let (stored_from, stored_to): (OffsetDateTime, Option<OffsetDateTime>) = sqlx::query_as(
+        "SELECT lower(valid_period), upper(valid_period) FROM sales_rules WHERE id = $1",
+    )
+    .bind(rule_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    let unchanged = |sent: &str, stored: OffsetDateTime| {
+        format_local_datetime_in_timezone(stored, &v.channel_timezone)
+            .is_ok_and(|shown| shown == sent.trim().replace(' ', "T"))
+    };
+    if unchanged(&input.valid_from, stored_from) {
+        v.valid_from = stored_from;
+    }
+    if let (Some(sent), Some(stored)) = (input.valid_to.as_deref(), stored_to)
+        && unchanged(sent, stored)
+    {
+        v.valid_to = Some(stored);
+    }
+    Ok(())
+}
+
+/// `(page - 1) * per_page`, refused as a `page` field error when it would overflow (review
+/// P14E-025).
+fn page_offset(page: i64, per_page: i64) -> Result<i64, GelyanError> {
+    (page - 1)
+        .checked_mul(per_page)
+        .ok_or_else(|| GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "page is too large".to_owned(),
+            fields: BTreeMap::from([("page".to_owned(), vec!["Page trop grande.".to_owned()])]),
+        })
+}
+
+/// Paginated list of cart price rules with server-computed statuses, filters, and sort (`§9`).
+pub async fn list_sales_rules(
+    pool: &PgPool,
+    filter: &SalesRuleListFilter,
+) -> Result<PaginatedSalesRules, GelyanError> {
+    let page = filter.page.max(1);
+    let per_page = filter.per_page.clamp(1, 100);
+    let offset = page_offset(page, per_page)?;
+    let now = OffsetDateTime::now_utc();
+
+    let status_filter = filter.status.map(SalesRuleStatus::as_str);
+    let mode_filter = filter.coupon_mode.map(CouponMode::as_str);
+    let q_pattern = filter
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{}%", crate::orders::escape_ilike_pattern(s)));
+
+    let order_clause = match filter.sort {
+        SalesRuleSort::PriorityAsc => "r.priority ASC, r.created_at ASC, r.id ASC",
+        SalesRuleSort::PriorityDesc => "r.priority DESC, r.created_at DESC, r.id DESC",
+        SalesRuleSort::CreatedDesc => "r.created_at DESC, r.id DESC",
+        SalesRuleSort::NameAsc => "lower(r.name) ASC, r.id ASC",
+        SalesRuleSort::UsesDesc => "uses_count DESC, r.priority ASC, r.id ASC",
+    };
+
+    let count_sql = r#"
+        SELECT COUNT(*)
+        FROM sales_rules r
+        WHERE ($1::uuid IS NULL OR r.channel_id = $1)
+          AND ($2::text IS NULL OR r.coupon_mode = $2)
+          AND (
+              $3::text IS NULL
+              OR ($3 = 'inactive' AND r.is_active = FALSE)
+              OR ($3 = 'scheduled' AND r.is_active = TRUE AND lower(r.valid_period) > $5)
+              OR ($3 = 'expired' AND r.is_active = TRUE AND NOT upper_inf(r.valid_period) AND upper(r.valid_period) <= $5)
+              OR ($3 = 'active' AND r.is_active = TRUE AND r.valid_period @> $5)
+          )
+          AND (
+              $4::text IS NULL
+              OR r.name ILIKE $4 ESCAPE '\'
+              OR EXISTS (
+                  SELECT 1 FROM sales_rule_coupons c
+                  WHERE c.rule_id = r.id AND c.code_normalized ILIKE $4 ESCAPE '\'
+              )
+          )
+    "#;
+    let total: i64 = sqlx::query_scalar(count_sql)
+        .bind(filter.channel_id)
+        .bind(mode_filter)
+        .bind(status_filter)
+        .bind(q_pattern.as_deref())
+        .bind(now)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
+
+    let mut qb: sqlx::QueryBuilder<sqlx::Postgres> = sqlx::QueryBuilder::new(
+        r#"
+        SELECT
+            r.id, r.channel_id, ch.code AS channel_code, ch.name AS channel_name,
+            ch.base_currency AS currency_code, cur.minor_units, r.name, r.label_i18n, r.is_active,
+            lower(r.valid_period) AS valid_from,
+            CASE WHEN upper_inf(r.valid_period) THEN NULL ELSE upper(r.valid_period) END AS valid_to,
+            r.coupon_mode, r.announcement, r.priority, r.stop_further_rules,
+            r.action_type, r.action_value, r.conditions,
+            r.created_at, r.updated_at,
+            (SELECT COUNT(*) FROM sales_rule_usages u WHERE u.rule_id = r.id AND u.status IN ('reserved', 'consumed')) AS uses_count,
+            EXISTS (SELECT 1 FROM sales_rule_usages u WHERE u.rule_id = r.id) AS has_orders,
+            (SELECT c.code FROM sales_rule_coupons c WHERE c.rule_id = r.id ORDER BY c.created_at ASC LIMIT 1) AS single_coupon_code
+        FROM sales_rules r
+        JOIN channels ch ON ch.id = r.channel_id
+        JOIN currencies cur ON cur.code = ch.base_currency
+        WHERE 1 = 1
+        "#,
+    );
+    if let Some(channel_id) = filter.channel_id {
+        qb.push(" AND r.channel_id = ").push_bind(channel_id);
+    }
+    if let Some(mode) = mode_filter {
+        qb.push(" AND r.coupon_mode = ").push_bind(mode);
+    }
+    if let Some(status) = status_filter {
+        match status {
+            "inactive" => {
+                qb.push(" AND r.is_active = FALSE");
+            }
+            "scheduled" => {
+                qb.push(" AND r.is_active = TRUE AND lower(r.valid_period) > ")
+                    .push_bind(now);
+            }
+            "expired" => {
+                qb.push(" AND r.is_active = TRUE AND NOT upper_inf(r.valid_period) AND upper(r.valid_period) <= ")
+                    .push_bind(now);
+            }
+            "active" => {
+                qb.push(" AND r.is_active = TRUE AND r.valid_period @> ")
+                    .push_bind(now);
+            }
+            _ => {}
+        }
+    }
+    if let Some(pat) = q_pattern.as_deref() {
+        qb.push(" AND (r.name ILIKE ")
+            .push_bind(pat)
+            .push(r" ESCAPE '\' OR EXISTS (SELECT 1 FROM sales_rule_coupons c WHERE c.rule_id = r.id AND c.code_normalized ILIKE ")
+            .push_bind(pat)
+            .push(r" ESCAPE '\'))");
+    }
+    qb.push(" ORDER BY ")
+        .push(order_clause)
+        .push(" LIMIT ")
+        .push_bind(per_page)
+        .push(" OFFSET ")
+        .push_bind(offset);
+
+    let rows = qb.build().fetch_all(pool).await.map_err(db_err)?;
+
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let is_active: bool = row.try_get("is_active").map_err(db_err)?;
+        let valid_from: OffsetDateTime = row.try_get("valid_from").map_err(db_err)?;
+        let valid_to: Option<OffsetDateTime> = row.try_get("valid_to").map_err(db_err)?;
+        let name: String = row.try_get("name").map_err(db_err)?;
+        let label_map = parse_label_i18n(&row.try_get::<Value, _>("label_i18n").map_err(db_err)?);
+        let label = resolve_rule_label(&label_map, DEFAULT_DISPLAY_LOCALE, &name);
+        let coupon_mode = CouponMode::parse(row.try_get("coupon_mode").map_err(db_err)?)?;
+        let announcement = Announcement::parse(row.try_get("announcement").map_err(db_err)?)?;
+        let action_type = RuleActionType::parse(row.try_get("action_type").map_err(db_err)?)?;
+        let action_value: Decimal = row.try_get("action_value").map_err(db_err)?;
+        let conditions = parse_conditions(&row.try_get::<Value, _>("conditions").map_err(db_err)?)?;
+        let single_code: Option<String> = if coupon_mode == CouponMode::SingleCode {
+            row.try_get("single_coupon_code").map_err(db_err)?
+        } else {
+            None
+        };
+
+        let currency_code = parse_currency(row.try_get("currency_code").map_err(db_err)?)?;
+        let minor_units = row.try_get::<i16, _>("minor_units").map_err(db_err)? as u32;
+        items.push(SalesRuleSummaryView {
+            id: row.try_get("id").map_err(db_err)?,
+            channel_id: row.try_get("channel_id").map_err(db_err)?,
+            channel_code: row.try_get("channel_code").map_err(db_err)?,
+            channel_name: row.try_get("channel_name").map_err(db_err)?,
+            currency_code,
+            name,
+            label,
+            is_active,
+            status: SalesRuleStatus::compute(is_active, valid_from, valid_to, now),
+            valid_from,
+            valid_to,
+            coupon_mode,
+            announcement,
+            is_announced_reduction: is_announced_reduction(
+                announcement,
+                action_type,
+                &conditions,
+                minor_units,
+            ),
+            priority: row.try_get("priority").map_err(db_err)?,
+            stop_further_rules: row.try_get("stop_further_rules").map_err(db_err)?,
+            action_type,
+            action_value: action_value.normalize().to_string(),
+            action_value_display: format_action_value_display(
+                action_type,
+                action_value,
+                currency_code,
+                minor_units,
+                DEFAULT_DISPLAY_LOCALE,
+            ),
+            uses_count: row.try_get("uses_count").map_err(db_err)?,
+            has_orders: row.try_get("has_orders").map_err(db_err)?,
+            single_coupon_code: single_code,
+            created_at: row.try_get("created_at").map_err(db_err)?,
+            updated_at: row.try_get("updated_at").map_err(db_err)?,
+        });
+    }
+
+    Ok(PaginatedSalesRules {
+        items,
+        total,
+        page,
+        per_page,
+    })
+}
+
+/// Paginated coupon list for a rule (`Codes` tab).
+pub async fn list_rule_coupons(
+    pool: &PgPool,
+    rule_id: Uuid,
+    q: Option<&str>,
+    batch_id: Option<Uuid>,
+    page: i64,
+    per_page: i64,
+) -> Result<PaginatedCoupons, GelyanError> {
+    ensure_rule_exists(pool, rule_id).await?;
+    let page = page.max(1);
+    let per_page = per_page.clamp(1, 200);
+    let offset = page_offset(page, per_page)?;
+    let q_pattern = q.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+        format!(
+            "%{}%",
+            crate::orders::escape_ilike_pattern(&s.to_ascii_uppercase())
+        )
+    });
+
+    let total: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM sales_rule_coupons
+        WHERE rule_id = $1
+          AND ($2::uuid IS NULL OR batch_id = $2)
+          AND ($3::text IS NULL OR code_normalized LIKE $3 ESCAPE '\')
+        "#,
+    )
+    .bind(rule_id)
+    .bind(batch_id)
+    .bind(q_pattern.as_deref())
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+
+    type RuleCouponDbRow = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Option<i32>,
+        i32,
+        Option<Uuid>,
+        OffsetDateTime,
+    );
+    let rows: Vec<RuleCouponDbRow> = sqlx::query_as(
+        r#"
+            SELECT id, rule_id, code, code_normalized, usage_limit, times_used, batch_id, created_at
+            FROM sales_rule_coupons
+            WHERE rule_id = $1
+              AND ($2::uuid IS NULL OR batch_id = $2)
+              AND ($3::text IS NULL OR code_normalized LIKE $3 ESCAPE '\')
+            ORDER BY created_at DESC, id DESC
+            LIMIT $4 OFFSET $5
+            "#,
+    )
+    .bind(rule_id)
+    .bind(batch_id)
+    .bind(q_pattern.as_deref())
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(PaginatedCoupons {
+        items: rows
+            .into_iter()
+            .map(
+                |(
+                    id,
+                    rule_id,
+                    code,
+                    code_normalized,
+                    usage_limit,
+                    times_used,
+                    batch_id,
+                    created_at,
+                )| {
+                    SalesRuleCouponView {
+                        id,
+                        rule_id,
+                        code,
+                        code_normalized,
+                        usage_limit,
+                        times_used,
+                        batch_id,
+                        created_at,
+                    }
+                },
+            )
+            .collect(),
+        total,
+        page,
+        per_page,
+    })
+}
+
+/// One page of a rule's generation batches, newest first with a stable order (review P14E-020).
+pub async fn list_rule_coupon_batches(
+    pool: &PgPool,
+    rule_id: Uuid,
+    page: i64,
+    per_page: i64,
+) -> Result<PaginatedCouponBatches, GelyanError> {
+    ensure_rule_exists(pool, rule_id).await?;
+    let page = page.max(1);
+    let per_page = per_page.clamp(1, 100);
+    let offset = page_offset(page, per_page)?;
+    let (total, has_pending): (i64, bool) = sqlx::query_as(
+        r#"
+        SELECT count(*), COALESCE(bool_or(status IN ('queued', 'running')), FALSE)
+        FROM sales_rule_coupon_batches
+        WHERE rule_id = $1
+        "#,
+    )
+    .bind(rule_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+    let rows = sqlx::query(
+        r#"
+        SELECT id, rule_id, requested_qty, generated_qty, code_length, format,
+               prefix, suffix, dash_every, usage_limit, status, error_message,
+               created_at, completed_at
+        FROM sales_rule_coupon_batches
+        WHERE rule_id = $1
+        ORDER BY created_at DESC, id DESC
+        LIMIT $2 OFFSET $3
+        "#,
+    )
+    .bind(rule_id)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    Ok(PaginatedCouponBatches {
+        items: rows
+            .into_iter()
+            .map(batch_from_row)
+            .collect::<Result<_, _>>()?,
+        total,
+        page,
+        per_page,
+        has_pending,
+    })
+}
+
+/// Enqueue a batch generation job (`promotions.generate_coupons`) for a `generated` rule.
+pub async fn enqueue_coupon_batch(
+    pool: &PgPool,
+    rule_id: Uuid,
+    input: &GenerateCouponsInput,
+) -> Result<CouponBatchView, GelyanError> {
+    let (quantity, code_length, prefix, suffix, dash_every, usage_limit) =
+        validate_generate_coupons_input(input)?;
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let rule_row: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT channel_id, coupon_mode FROM sales_rules WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(rule_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let Some((channel_id, coupon_mode_raw)) = rule_row else {
+        return Err(GelyanError::NotFound {
+            resource: format!("sales_rule {rule_id}"),
+        });
+    };
+    if CouponMode::parse(&coupon_mode_raw)? != CouponMode::Generated {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "batch generation is only available for rules in generated coupon mode"
+                .to_owned(),
+            fields: BTreeMap::from([(
+                "coupon_mode".to_owned(),
+                vec!["rule must be in 'generated' coupon mode".to_owned()],
+            )]),
+        });
+    }
+
+    // Guessing resistance holds for the whole channel, not batch by batch (review P14E-011): a
+    // random guess of a given shape may hit a code of any batch with that shape, so the batches
+    // of one channel are serialized and their codes counted together.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('gelyan:coupon-batches:' || $1::text, 0))",
+    )
+    .bind(channel_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let same_shape: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COALESCE(SUM(requested_qty), 0)::bigint
+        FROM sales_rule_coupon_batches
+        WHERE channel_id = $1 AND format = $2 AND code_length = $3
+          AND prefix = $4 AND suffix = $5 AND status <> 'failed'
+        "#,
+    )
+    .bind(channel_id)
+    .bind(input.format.as_str())
+    .bind(code_length)
+    .bind(&prefix)
+    .bind(&suffix)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let channel_codes = u128::try_from(same_shape)
+        .unwrap_or(0)
+        .saturating_add(u128::try_from(quantity).unwrap_or(0));
+    if channel_codes.saturating_mul(super::coupons::MIN_KEYSPACE_PER_CODE)
+        > super::coupons::generation_capacity(input.format, code_length)
+    {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "coupon keyspace shared with earlier batches is too small".to_owned(),
+            fields: BTreeMap::from([(
+                "code_length".to_owned(),
+                vec![
+                    "Avec les lots déjà créés sur ce canal au même format, ces codes seraient trop faciles à deviner. Allongez les codes ou choisissez un autre préfixe."
+                        .to_owned(),
+                ],
+            )]),
+        });
+    }
+
+    let batch_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO sales_rule_coupon_batches (
+            rule_id, channel_id, requested_qty, code_length, format,
+            prefix, suffix, dash_every, usage_limit, status
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued')
+        RETURNING id
+        "#,
+    )
+    .bind(rule_id)
+    .bind(channel_id)
+    .bind(quantity)
+    .bind(code_length)
+    .bind(input.format.as_str())
+    .bind(&prefix)
+    .bind(&suffix)
+    .bind(dash_every)
+    .bind(usage_limit)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    let payload = json!({ "batch_id": batch_id });
+    let job_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+        VALUES ('default', $1, $2, 5)
+        RETURNING id
+        "#,
+    )
+    .bind(JOB_TYPE_PROMOTIONS_GENERATE_COUPONS)
+    .bind(payload)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    sqlx::query("UPDATE sales_rule_coupon_batches SET job_id = $2 WHERE id = $1")
+        .bind(batch_id)
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+    tx.commit().await.map_err(db_err)?;
+    get_coupon_batch(pool, rule_id, batch_id).await
+}
+
+/// Fetch status & progress of a coupon generation batch.
+pub async fn get_coupon_batch(
+    pool: &PgPool,
+    rule_id: Uuid,
+    batch_id: Uuid,
+) -> Result<CouponBatchView, GelyanError> {
+    let row = sqlx::query(
+        r#"
+        SELECT id, rule_id, requested_qty, generated_qty, code_length, format,
+               prefix, suffix, dash_every, usage_limit, status, error_message,
+               created_at, completed_at
+        FROM sales_rule_coupon_batches
+        WHERE id = $1 AND rule_id = $2
+        "#,
+    )
+    .bind(batch_id)
+    .bind(rule_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("coupon_batch {batch_id}"),
+    })?;
+
+    batch_from_row(row)
+}
+
+/// Export all coupon codes belonging to `batch_id` as a spreadsheet-safe UTF-8 CSV.
+pub async fn export_coupon_batch_csv(
+    pool: &PgPool,
+    rule_id: Uuid,
+    batch_id: Uuid,
+) -> Result<(String, String), GelyanError> {
+    let _batch = get_coupon_batch(pool, rule_id, batch_id).await?;
+    let rows: Vec<(String, Option<i32>, i32, OffsetDateTime)> = sqlx::query_as(
+        r#"
+        SELECT code, usage_limit, times_used, created_at
+        FROM sales_rule_coupons
+        WHERE rule_id = $1 AND batch_id = $2
+        ORDER BY id ASC
+        "#,
+    )
+    .bind(rule_id)
+    .bind(batch_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let filename = format!("coupons-{}.csv", &batch_id.to_string()[..8]);
+    let csv = format_coupon_batch_csv(&rows);
+    Ok((filename, csv))
+}
+
+fn batch_from_row(row: sqlx::postgres::PgRow) -> Result<CouponBatchView, GelyanError> {
+    Ok(CouponBatchView {
+        id: row.try_get("id").map_err(db_err)?,
+        rule_id: row.try_get("rule_id").map_err(db_err)?,
+        requested_qty: row.try_get("requested_qty").map_err(db_err)?,
+        generated_qty: row.try_get("generated_qty").map_err(db_err)?,
+        code_length: row.try_get("code_length").map_err(db_err)?,
+        format: CouponFormat::parse(row.try_get("format").map_err(db_err)?)?,
+        prefix: row.try_get("prefix").map_err(db_err)?,
+        suffix: row.try_get("suffix").map_err(db_err)?,
+        dash_every: row.try_get("dash_every").map_err(db_err)?,
+        usage_limit: row.try_get("usage_limit").map_err(db_err)?,
+        status: CouponBatchStatus::parse(row.try_get("status").map_err(db_err)?)?,
+        error_message: row.try_get("error_message").map_err(db_err)?,
+        created_at: row.try_get("created_at").map_err(db_err)?,
+        completed_at: row.try_get("completed_at").map_err(db_err)?,
+    })
+}
+
+async fn ensure_rule_exists(pool: &PgPool, rule_id: Uuid) -> Result<(), GelyanError> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sales_rules WHERE id = $1)")
+            .bind(rule_id)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+    if !exists {
+        return Err(GelyanError::NotFound {
+            resource: format!("sales_rule {rule_id}"),
+        });
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Admin Simulation Panel (Zero DB Writes, Real Calculation Engine, §9)
+// ============================================================================
+
+/// Simulate cart rules on a merchant-supplied sample basket using the REAL promotion & VAT engines
+/// inside a rolled-back transaction (zero DB writes).
+pub async fn simulate_cart_rules(
+    pool: &PgPool,
+    input: &SimulationInput,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<SimulationResult, GelyanError> {
+    // Same Art. 59c decision as the cart (review P14E-031): priced at origin first, and again at
+    // destination only when its net after discounts takes the year over the threshold.
+    match simulate_cart_rules_pass(pool, input, shipping_carriers, false).await? {
+        (result, false) => Ok(result),
+        (_, true) => Ok(
+            simulate_cart_rules_pass(pool, input, shipping_carriers, true)
+                .await?
+                .0,
+        ),
+    }
+}
+
+/// Placeholder that stands for "one valid generated code" in a draft simulation without a code.
+pub const SIMULATED_GENERATED_CODE: &str = "SIMU-CODE";
+
+/// Most lines one simulation may hold (review P14E-012).
+/// Shown when an active automatic 100 % rule with shipping would make carts free (decision 34).
+pub(crate) const UNIVERSAL_FREE_AUTOMATIC_RULE_FR: &str = "Une règle automatique à 100 % livraison comprise rendrait gratuit chaque panier qu’elle touche, même au-delà d’un seuil : ajouter un article ne permettrait jamais de payer, et les commandes à 0 € ne sont pas encore possibles. Utilisez un code promo, limitez la règle à certains produits ou excluez-en, ou baissez le pourcentage.";
+
+/// Shown when an automatic rule is declared personal (decision 45).
+pub(crate) const AUTOMATIC_RULE_IS_PUBLIC_FR: &str = "Une règle automatique s’applique sans code à tous les paniers de ses groupes de clients : elle ne peut pas être une offre personnelle. Choisissez « Publique », ou utilisez des codes générés envoyés à des clients choisis.";
+
+/// Shown when a rule would be an announced price reduction (spec §4, decision 44).
+pub(crate) const ANNOUNCED_REDUCTION_UNAVAILABLE_FR: &str = "Les réductions annoncées au public (pourcentage ou montant par article, sans seuil) ne sont pas encore disponibles pour les règles panier : leur prix de référence sur 30 jours n’est pas encore géré. Utilisez une promotion catalogue sur le produit, ajoutez un seuil (montant ou quantité minimum), ou choisissez une offre personnelle (codes générés envoyés à des clients choisis).";
+
+const MAX_SIMULATION_LINES: usize = 100;
+/// Highest simulated shipping amount (review P14E-012).
+const MAX_SIMULATION_SHIPPING: Decimal = Decimal::from_parts(1_000_000, 0, 0, false, 0);
+
+/// One simulation pass; the flag says whether the cart must be priced again at destination.
+async fn simulate_cart_rules_pass(
+    pool: &PgPool,
+    input: &SimulationInput,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+    force_destination: bool,
+) -> Result<(SimulationResult, bool), GelyanError> {
+    if input.items.is_empty() {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "simulation requires at least one item".to_owned(),
+            fields: BTreeMap::from([(
+                "items".to_owned(),
+                vec!["add at least one product to simulate".to_owned()],
+            )]),
+        });
+    }
+
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    // Enforce read-only semantics at PostgreSQL level: simulation NEVER writes to the database.
+    sqlx::query("SET TRANSACTION READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+    let ch = sqlx::query(
+        r#"
+        SELECT
+            ch.id, ch.legal_entity_id, ch.base_currency AS currency_code, ch.default_country,
+            ch.default_tax_included, cur.minor_units,
+            le.timezone, le.is_vat_exempt, le.vat_exemption_mention,
+            oc.is_eu_vat_territory AS origin_is_eu,
+            COALESCE(
+                (SELECT s.locale FROM stores s WHERE s.channel_id = ch.id AND s.is_active = TRUE
+                 ORDER BY s.is_default DESC, s.created_at ASC LIMIT 1),
+                'fr-FR'
+            ) AS store_locale
+        FROM channels ch
+        JOIN currencies cur ON cur.code = ch.base_currency
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        JOIN countries oc ON oc.code = ch.default_country
+        WHERE ch.id = $1
+        "#,
+    )
+    .bind(input.channel_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("channel {}", input.channel_id),
+    })?;
+
+    let currency = parse_currency(ch.try_get("currency_code").map_err(db_err)?)?;
+    let minor_units = ch.try_get::<i16, _>("minor_units").map_err(db_err)? as u32;
+    let channel_tax_included: bool = ch.try_get("default_tax_included").map_err(db_err)?;
+    let origin_country: String = ch.try_get("default_country").map_err(db_err)?;
+    let origin_is_eu: bool = ch.try_get("origin_is_eu").map_err(db_err)?;
+    let is_vat_exempt: bool = ch.try_get("is_vat_exempt").map_err(db_err)?;
+    let vat_exemption_mention: Option<String> =
+        ch.try_get("vat_exemption_mention").map_err(db_err)?;
+    let timezone: String = ch.try_get("timezone").map_err(db_err)?;
+    let store_locale: String = ch.try_get("store_locale").map_err(db_err)?;
+
+    let tax_settings = load_channel_tax_settings_tx(&mut tx, input.channel_id, None).await?;
+    let seller = SellerTaxProfile {
+        origin_country: origin_country.clone(),
+        origin_is_eu_vat_territory: origin_is_eu,
+        is_vat_exempt,
+        vat_exemption_mention,
+        cross_border_policy: tax_settings.cross_border_policy,
+    };
+
+    let has_explicit_destination = input
+        .destination_country
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let dest_country = input
+        .destination_country
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase)
+        .unwrap_or_else(|| origin_country.clone());
+
+    let dest_is_eu: bool = sqlx::query_scalar(
+        "SELECT is_eu_vat_territory FROM countries WHERE code = $1 AND is_active = TRUE",
+    )
+    .bind(&dest_country)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::Validation {
+        code: "validation_failed".to_owned(),
+        message: format!("unknown destination country '{dest_country}'"),
+        fields: BTreeMap::from([(
+            "destination_country".to_owned(),
+            vec!["country not found or inactive".to_owned()],
+        )]),
+    })?;
+
+    let eval_now: OffsetDateTime = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+    let customer_group_id = match input.customer_group_id {
+        Some(gid) => gid,
+        None => {
+            resolve_effective_customer_group_tx(&mut tx, input.channel_id, None)
+                .await?
+                .0
+        }
+    };
+    let customer_tax_class_code: String = sqlx::query_scalar(
+        r#"
+        SELECT tc.code
+        FROM customer_groups cg
+        JOIN tax_classes tc ON tc.id = cg.tax_class_id
+        WHERE cg.id = $1
+        "#,
+    )
+    .bind(customer_group_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .unwrap_or_else(|| "customer_retail".to_owned());
+
+    // Same bounds as a real cart (review P14E-012): with prices at most NUMERIC(19, 4), no line,
+    // sum or shipping amount can overflow `Decimal`.
+    if input
+        .shipping_amount
+        .is_some_and(|amt| amt < Decimal::ZERO || amt > MAX_SIMULATION_SHIPPING)
+    {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "simulation shipping_amount is out of range".to_owned(),
+            fields: BTreeMap::from([(
+                "shipping_amount".to_owned(),
+                vec!["Le port doit être compris entre 0 et 1 000 000.".to_owned()],
+            )]),
+        });
+    }
+    if input.items.len() > MAX_SIMULATION_LINES {
+        return Err(GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "too many simulation items".to_owned(),
+            fields: BTreeMap::from([(
+                "items".to_owned(),
+                vec![format!("Simulez au plus {MAX_SIMULATION_LINES} articles.")],
+            )]),
+        });
+    }
+
+    // Pass 1: resolve all product rows & compute basket-level `requires_shipping` BEFORE resolving
+    // VAT territories so line ordering (e.g. virtual before physical) never changes tax treatment.
+    struct SimProductMeta {
+        product_id: Uuid,
+        parent_id: Option<Uuid>,
+        sku: String,
+        product_name: String,
+        tax_class_id: Uuid,
+        qty: Decimal,
+    }
+    let mut loaded_items: Vec<SimProductMeta> = Vec::with_capacity(input.items.len());
+    let mut requires_shipping = false;
+
+    for sim_item in &input.items {
+        if sim_item.qty <= Decimal::ZERO
+            || sim_item.qty > Decimal::from(crate::cart::MAX_CART_ITEM_QTY)
+        {
+            return Err(GelyanError::Validation {
+                code: "validation_failed".to_owned(),
+                message: "simulation item qty is out of range".to_owned(),
+                fields: BTreeMap::from([(
+                    "items".to_owned(),
+                    vec![format!(
+                        "Chaque quantité doit être positive et au plus de {} unités.",
+                        crate::cart::MAX_CART_ITEM_QTY
+                    )],
+                )]),
+            });
+        }
+        let prod = sqlx::query(
+            r#"
+            SELECT p.id, p.parent_id, p.sku, p.product_type, p.tax_class_id,
+                   COALESCE(
+                       (SELECT pt.name FROM product_translations pt
+                        JOIN stores s ON s.id = pt.store_id
+                        WHERE pt.product_id = p.id AND s.channel_id = $2
+                        ORDER BY s.is_default DESC LIMIT 1),
+                       p.sku
+                   ) AS product_name
+            FROM products p
+            WHERE p.id = $1
+            "#,
+        )
+        .bind(sim_item.product_id)
+        .bind(input.channel_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| GelyanError::NotFound {
+            resource: format!("product {}", sim_item.product_id),
+        })?;
+
+        let prod_type: String = prod.try_get("product_type").map_err(db_err)?;
+        if !matches!(prod_type.as_str(), "virtual" | "downloadable") {
+            requires_shipping = true;
+        }
+        loaded_items.push(SimProductMeta {
+            product_id: sim_item.product_id,
+            parent_id: prod.try_get("parent_id").map_err(db_err)?,
+            sku: prod.try_get("sku").map_err(db_err)?,
+            product_name: prod.try_get("product_name").map_err(db_err)?,
+            tax_class_id: prod.try_get("tax_class_id").map_err(db_err)?,
+            qty: sim_item.qty,
+        });
+    }
+
+    let mut promo_line_metas: Vec<PromotionsLineMeta> = Vec::with_capacity(loaded_items.len());
+    let mut calc_lines: Vec<CalculationLineInput> = Vec::with_capacity(loaded_items.len());
+    let mut line_names: Vec<(Uuid, String, String, Decimal)> =
+        Vec::with_capacity(loaded_items.len());
+
+    let dest_territory = resolve_vat_territory(&dest_country, "", requires_shipping, dest_is_eu);
+
+    // Art. 59c: destination VAT once the year's distance sales are over EUR 10,000, as in the cart.
+    let distance_sale = !is_vat_exempt
+        && origin_is_eu
+        && dest_territory.is_inside_eu_vat()
+        && dest_territory
+            .effective_country()
+            .is_some_and(|dest| !dest.eq_ignore_ascii_case(&origin_country))
+        && !tax_settings.oss_opted_in
+        && currency == CurrencyCode::EUR;
+    let mut use_destination = force_destination;
+    let mut pending_threshold: Option<Decimal> = None;
+    if distance_sale && !force_destination {
+        let legal_entity_id: Uuid = ch.try_get("legal_entity_id").map_err(db_err)?;
+        let totals = crate::tax::compute_oss_totals_tx(
+            &mut tx,
+            legal_entity_id,
+            &origin_country,
+            &timezone,
+            eval_now,
+        )
+        .await?;
+        if totals.should_apply_destination_vat(false, Decimal::ZERO) {
+            use_destination = true;
+        } else {
+            pending_threshold = Some(totals.current_year_total_eur);
+        }
+    }
+
+    for meta in loaded_items {
+        let origin_tax_rate = if is_vat_exempt {
+            Decimal::ZERO
+        } else {
+            lookup_tax_rule_tx(
+                &mut tx,
+                meta.tax_class_id,
+                &customer_tax_class_code,
+                &origin_country,
+                "",
+                "",
+            )
+            .await?
+            .map(|r| r.rate)
+            .ok_or_else(|| GelyanError::Internal {
+                message: format!(
+                    "missing origin tax rule for product {} in country {}",
+                    meta.sku, origin_country
+                ),
+            })?
+        };
+
+        let base_price: Option<(Decimal, bool, Decimal)> = sqlx::query_as(
+            r#"
+            SELECT price, tax_included,
+                   catalog_amount_on_tax_basis(price, tax_included, $5, $6) AS comparison_price
+            FROM product_prices
+            WHERE product_id = $1
+              AND channel_id = $2
+              AND customer_group_id IS NULL
+              AND currency_code = $3
+              AND min_qty <= $4
+              AND valid_period @> $7
+            ORDER BY comparison_price ASC, min_qty DESC, updated_at DESC, id ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(meta.product_id)
+        .bind(input.channel_id)
+        .bind(currency.as_str())
+        .bind(meta.qty)
+        .bind(channel_tax_included)
+        .bind(origin_tax_rate)
+        .bind(eval_now)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+        let Some((base_p, base_inc, base_comp)) = base_price else {
+            return Err(GelyanError::Conflict {
+                code: "product_price_missing".to_owned(),
+                message: format!("no active price found for product {}", meta.sku),
+            });
+        };
+
+        let promo_price: Option<(Decimal, bool, Decimal)> = sqlx::query_as(
+            r#"
+            SELECT promotional_price, tax_included,
+                   catalog_amount_on_tax_basis(promotional_price, tax_included, $4, $5) AS comparison_price
+            FROM product_promotions
+            WHERE product_id = $1
+              AND channel_id = $2
+              AND customer_group_id IS NULL
+              AND currency_code = $3
+              AND valid_period @> $6
+            ORDER BY comparison_price ASC, id ASC
+            LIMIT 1
+            "#,
+        )
+        .bind(meta.product_id)
+        .bind(input.channel_id)
+        .bind(currency.as_str())
+        .bind(channel_tax_included)
+        .bind(origin_tax_rate)
+        .bind(eval_now)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+
+        let (unit_price, price_tax_included, is_on_sale) = match promo_price {
+            Some((pp, p_inc, p_comp)) if p_comp < base_comp => (pp, p_inc, true),
+            _ => (base_p, base_inc, false),
+        };
+
+        let eff_tax_country = if is_vat_exempt || !dest_territory.is_inside_eu_vat() {
+            origin_country.as_str()
+        } else if tax_settings.oss_opted_in || use_destination {
+            dest_territory
+                .effective_country()
+                .unwrap_or(origin_country.as_str())
+        } else {
+            origin_country.as_str()
+        };
+        let rule_candidate = if is_vat_exempt || !dest_territory.is_inside_eu_vat() {
+            None
+        } else {
+            lookup_tax_rule_tx(
+                &mut tx,
+                meta.tax_class_id,
+                &customer_tax_class_code,
+                eff_tax_country,
+                "",
+                "",
+            )
+            .await?
+        };
+        let resolved_tax =
+            resolve_tax_rate_with_short_circuits(&seller, &dest_territory, false, rule_candidate)?;
+
+        let item_id = Uuid::now_v7();
+        promo_line_metas.push(PromotionsLineMeta {
+            item_id,
+            product_id: meta.product_id,
+            parent_product_id: meta.parent_id,
+            sku: meta.sku.clone(),
+            qty: meta.qty,
+            raw_unit_price: unit_price,
+            price_tax_included,
+            origin_tax_rate,
+            dest_tax: resolved_tax.clone(),
+            is_on_sale,
+        });
+        calc_lines.push(CalculationLineInput {
+            item_id,
+            qty: meta.qty,
+            unit_price,
+            price_tax_included,
+            origin_tax_rate,
+            tax: resolved_tax,
+        });
+        line_names.push((meta.product_id, meta.sku, meta.product_name, meta.qty));
+    }
+
+    // Optional simulated shipping.
+    let mut calc_shipping: Option<CalculationShippingInput> = None;
+    let mut raw_shipping_amount = Decimal::ZERO;
+    let mut selected_shipping_owned: Option<(String, String)> = match (
+        input
+            .shipping_carrier_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        input
+            .shipping_method_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(c), Some(m)) => Some((c.to_owned(), m.to_owned())),
+        _ => None,
+    };
+
+    if requires_shipping
+        && let Some(ship_amt) = input.shipping_amount.filter(|a| *a > Decimal::ZERO)
+    {
+        if selected_shipping_owned.is_none() {
+            selected_shipping_owned = Some(("standard".to_owned(), "flat_rate".to_owned()));
+        }
+        let std_class_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM tax_classes WHERE code = 'product_standard'")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db_err)?;
+        let ship_orig_rate = if is_vat_exempt {
+            Decimal::ZERO
+        } else {
+            lookup_tax_rule_tx(
+                &mut tx,
+                std_class_id,
+                &customer_tax_class_code,
+                &origin_country,
+                "",
+                "",
+            )
+            .await?
+            .map(|r| r.rate)
+            .ok_or_else(|| GelyanError::Internal {
+                message: format!("missing origin shipping tax rule in country {origin_country}"),
+            })?
+        };
+        let dest_territory = resolve_vat_territory(&dest_country, "", true, dest_is_eu);
+        let eff_tax_country = if is_vat_exempt || !dest_territory.is_inside_eu_vat() {
+            origin_country.as_str()
+        } else if tax_settings.oss_opted_in || use_destination {
+            dest_territory
+                .effective_country()
+                .unwrap_or(origin_country.as_str())
+        } else {
+            origin_country.as_str()
+        };
+        let ship_cand = if is_vat_exempt || !dest_territory.is_inside_eu_vat() {
+            None
+        } else {
+            lookup_tax_rule_tx(
+                &mut tx,
+                std_class_id,
+                &customer_tax_class_code,
+                eff_tax_country,
+                "",
+                "",
+            )
+            .await?
+        };
+        let ship_tax =
+            resolve_tax_rate_with_short_circuits(&seller, &dest_territory, false, ship_cand)?;
+        raw_shipping_amount = round_currency(
+            effective_unit_price(
+                ship_amt,
+                channel_tax_included,
+                channel_tax_included,
+                ship_orig_rate,
+                &ship_tax,
+                &seller,
+                minor_units,
+            ),
+            minor_units,
+        );
+        calc_shipping = Some(CalculationShippingInput {
+            price: ship_amt,
+            price_tax_included: channel_tax_included,
+            discount: Decimal::ZERO,
+            origin_tax_rate: ship_orig_rate,
+            tax: ship_tax,
+        });
+    }
+
+    // If a draft rule was supplied, validate it and evaluate it purely in memory alongside active
+    // DB rules inside this READ ONLY transaction (zero DB writes, no spurious priority conflicts).
+    let mut effective_coupon_code = input
+        .coupon_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let in_memory_draft = if let Some(draft) = &input.draft_rule {
+        let v = validate_upsert_input_tx(&mut tx, draft, shipping_carriers).await?;
+        if v.channel_id != input.channel_id {
+            return Err(GelyanError::Validation {
+                code: "validation_failed".to_owned(),
+                message: "draft rule channel does not match simulation channel".to_owned(),
+                fields: BTreeMap::from([(
+                    "draft_rule.channel_id".to_owned(),
+                    vec!["must match channel_id".to_owned()],
+                )]),
+            });
+        }
+        let draft_rule_id = input.draft_rule_id.unwrap_or_else(Uuid::now_v7);
+        let label = resolve_rule_label(&v.label_i18n, &store_locale, &v.name);
+        let action = match v.action_type {
+            RuleActionType::Percent => RuleAction::Percent {
+                value: v.action_value,
+                applies_to_shipping: v.applies_to_shipping,
+            },
+            RuleActionType::FixedPerItem => RuleAction::FixedPerItem {
+                value: v.action_value,
+                max_discounted_units: v.max_discounted_units,
+            },
+            RuleActionType::FixedCart => RuleAction::FixedCart {
+                value: v.action_value,
+            },
+            RuleActionType::FreeShipping => RuleAction::FreeShipping {
+                methods: v.free_shipping_methods.clone(),
+            },
+        };
+
+        let (coupon_code_display, coupon_code_normalized) = match v.coupon_mode {
+            CouponMode::Automatic => (None, None),
+            CouponMode::SingleCode => {
+                if let Some((raw_code, norm_code, _)) = &v.single_coupon {
+                    if effective_coupon_code.is_none() {
+                        effective_coupon_code = Some(raw_code.clone());
+                    }
+                    (Some(raw_code.clone()), Some(norm_code.clone()))
+                } else {
+                    (None, None)
+                }
+            }
+            CouponMode::Generated => {
+                // A typed code stands for the draft only if it is one of this rule's own unused
+                // generated codes (review P14E-013); any other code is looked up like at the
+                // checkout. With no code, a placeholder marked as such stands for "a valid code".
+                match effective_coupon_code
+                    .as_deref()
+                    .and_then(|c| normalize_coupon_code(c).ok())
+                {
+                    Some((display, normalized)) => {
+                        let owned = match input.draft_rule_id {
+                            Some(rule_id) => sqlx::query_scalar::<_, bool>(
+                                r#"
+                                SELECT EXISTS (
+                                    SELECT 1 FROM sales_rule_coupons
+                                    WHERE rule_id = $1 AND channel_id = $2
+                                      AND code_normalized = $3
+                                      AND (usage_limit IS NULL OR times_used < usage_limit)
+                                )
+                                "#,
+                            )
+                            .bind(rule_id)
+                            .bind(input.channel_id)
+                            .bind(&normalized)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .map_err(db_err)?,
+                            None => false,
+                        };
+                        if owned {
+                            (Some(display), Some(normalized))
+                        } else {
+                            (None, None)
+                        }
+                    }
+                    None if effective_coupon_code.is_none() => {
+                        effective_coupon_code = Some(SIMULATED_GENERATED_CODE.to_owned());
+                        (
+                            Some(SIMULATED_GENERATED_CODE.to_owned()),
+                            Some(SIMULATED_GENERATED_CODE.to_owned()),
+                        )
+                    }
+                    None => (None, None),
+                }
+            }
+        };
+
+        let rule = PromotionRuleInput {
+            rule_id: draft_rule_id,
+            label,
+            priority: v.priority,
+            created_at: eval_now,
+            updated_at: eval_now,
+            stop_further_rules: v.stop_further_rules,
+            announcement: v.announcement,
+            action,
+            conditions: v.conditions,
+            coupon_id: (v.coupon_mode != CouponMode::Automatic).then(Uuid::now_v7),
+            coupon_code: coupon_code_display.clone(),
+            uses_per_customer: v.uses_per_customer,
+            uses_per_guest_email: v.uses_per_guest_email,
+        };
+        Some(InMemoryDraftRule {
+            replaces_rule_id: input.draft_rule_id,
+            rule,
+            coupon_mode: v.coupon_mode,
+            customer_group_ids: v.customer_group_ids,
+            coupon_code_normalized,
+            coupon_code_display,
+        })
+    } else {
+        None
+    };
+
+    let promo_eval = evaluate_cart_promotions_with_draft_in_tx(
+        &mut tx,
+        input.channel_id,
+        &store_locale,
+        currency,
+        minor_units,
+        channel_tax_included,
+        &seller,
+        None,
+        Some(customer_group_id),
+        eval_now,
+        effective_coupon_code.as_deref(),
+        requires_shipping,
+        has_explicit_destination,
+        &dest_country,
+        selected_shipping_owned
+            .as_ref()
+            .map(|(c, m)| (c.as_str(), m.as_str())),
+        raw_shipping_amount,
+        &promo_line_metas,
+        in_memory_draft.as_ref(),
+    )
+    .await?;
+
+    if let Some(ref mut ship) = calc_shipping {
+        ship.discount = promo_eval.calc.shipping_discount;
+    }
+
+    let calc_out = calculate_cart_totals_with_line_discounts(
+        &CartCalculationInput {
+            currency,
+            minor_units,
+            channel_tax_included,
+            seller,
+            lines: calc_lines,
+            shipping: calc_shipping,
+            cart_discount_amount: Decimal::ZERO,
+        },
+        Some(&promo_eval.calc.line_discounts),
+    )?;
+
+    // STRICTLY roll back — simulation NEVER writes anything to the database.
+    tx.rollback().await.map_err(db_err)?;
+
+    let fmt = |v: Decimal| -> (Money, String) {
+        let m = Money::rounded(v, currency, minor_units);
+        let s = m.display_for_locale_with_minor_units(&store_locale, minor_units);
+        (m, s)
+    };
+
+    let sim_lines = calc_out
+        .lines
+        .iter()
+        .zip(line_names)
+        .map(|(line, (product_id, sku, product_name, qty))| {
+            let (u_excl, u_excl_d) = fmt(line.unit_price_excl_tax);
+            let (u_incl, u_incl_d) = fmt(line.unit_price_incl_tax);
+            let (r_disc, r_disc_d) = fmt(line.row_discount_amount);
+            let (r_tax, r_tax_d) = fmt(line.row_tax_amount);
+            let (r_excl, r_excl_d) = fmt(line.row_total_excl_tax);
+            let (r_incl, r_incl_d) = fmt(line.row_total_incl_tax);
+            SimulationLineResult {
+                product_id,
+                sku,
+                product_name,
+                qty: qty.normalize().to_string(),
+                unit_price_excl_tax: u_excl,
+                unit_price_excl_tax_display: u_excl_d,
+                unit_price_incl_tax: u_incl,
+                unit_price_incl_tax_display: u_incl_d,
+                row_discount_amount: r_disc,
+                row_discount_amount_display: r_disc_d,
+                row_tax_amount: r_tax,
+                row_tax_amount_display: r_tax_d,
+                row_total_excl_tax: r_excl,
+                row_total_excl_tax_display: r_excl_d,
+                row_total_incl_tax: r_incl,
+                row_total_incl_tax_display: r_incl_d,
+                tax_rate_percent: format_rate(line.tax_rate, 2),
+            }
+        })
+        .collect();
+
+    let (sub_excl, sub_excl_d) = fmt(calc_out.subtotal_excl_tax);
+    let (sub_incl, sub_incl_d) = fmt(calc_out.subtotal_incl_tax);
+    let (disc, disc_d) = fmt(calc_out.discount_amount);
+    let (ship_excl, ship_excl_d) = fmt(calc_out.shipping_excl_tax);
+    let (ship_incl, ship_incl_d) = fmt(calc_out.shipping_incl_tax);
+    let needs_destination = !use_destination
+        && pending_threshold.is_some_and(|current_year_total| {
+            current_year_total + (calc_out.grand_total - calc_out.tax_amount)
+                > crate::tax::EU_OSS_THRESHOLD_EUR
+        });
+    let (tax, tax_d) = fmt(calc_out.tax_amount);
+    let (grand, grand_d) = fmt(calc_out.grand_total);
+
+    let coupon_status = if let Some(status) = promo_eval.calc.coupon_status {
+        Some(status)
+    } else if let Some(code) = effective_coupon_code
+        && promo_eval.coupon_auto_removed
+    {
+        Some(CartCouponStatus {
+            status: "invalid".to_owned(),
+            code,
+            reason: None,
+        })
+    } else {
+        None
+    };
+
+    Ok((
+        SimulationResult {
+            currency_code: currency,
+            currency_minor_units: minor_units,
+            channel_tax_included,
+            lines: sim_lines,
+            applied_rules: promo_eval.calc.applied_rules,
+            coupon_status,
+            subtotal_excl_tax: sub_excl,
+            subtotal_excl_tax_display: sub_excl_d,
+            subtotal_incl_tax: sub_incl,
+            subtotal_incl_tax_display: sub_incl_d,
+            discount_amount: disc,
+            discount_amount_display: disc_d,
+            shipping_excl_tax: ship_excl,
+            shipping_excl_tax_display: ship_excl_d,
+            shipping_incl_tax: ship_incl,
+            shipping_incl_tax_display: ship_incl_d,
+            tax_amount: tax,
+            tax_amount_display: tax_d,
+            grand_total: grand,
+            grand_total_display: grand_d,
+            tax_breakdown: calc_out.tax_breakdown,
+        },
+        needs_destination,
+    ))
+}
+
+fn db_err(err: sqlx::Error) -> GelyanError {
+    GelyanError::Internal {
+        message: format!("promotions database error: {err}"),
+    }
+}
+
+fn ser_err(err: serde_json::Error) -> GelyanError {
+    GelyanError::Internal {
+        message: format!("promotions serialization error: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+
+    #[test]
+    fn page_offset_refuses_overflow() {
+        // Review P14E-025: the largest page that fits is accepted, the next one is a field error.
+        let max_page = i64::MAX / 200 + 1;
+        assert_eq!(page_offset(max_page, 200).unwrap(), (max_page - 1) * 200);
+        assert!(matches!(
+            page_offset(max_page + 1, 200),
+            Err(GelyanError::Validation { fields, .. }) if fields.contains_key("page")
+        ));
+        assert!(page_offset(i64::MAX, 20).is_err());
+    }
+
+    #[test]
+    fn normalize_throttle_ip_groups_ipv6_by_64_and_canonicalizes_mapped_ipv4() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        let v4_mapped = IpAddr::V6("::ffff:203.0.113.7".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(normalize_throttle_ip(v4), "203.0.113.7");
+        assert_eq!(normalize_throttle_ip(v4_mapped), "203.0.113.7");
+
+        let v6_a = IpAddr::V6("2001:db8:abcd:1234::1".parse::<Ipv6Addr>().unwrap());
+        let v6_b = IpAddr::V6(
+            "2001:db8:abcd:1234:ffff:eeee:dddd:cccc"
+                .parse::<Ipv6Addr>()
+                .unwrap(),
+        );
+        let v6_other = IpAddr::V6("2001:db8:abcd:5678::1".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(normalize_throttle_ip(v6_a), "2001:db8:abcd:1234::/64");
+        assert_eq!(normalize_throttle_ip(v6_a), normalize_throttle_ip(v6_b));
+        assert_ne!(normalize_throttle_ip(v6_a), normalize_throttle_ip(v6_other));
+    }
+
+    #[test]
+    fn format_action_value_display_uses_french_percent_and_money_formatting() {
+        assert_eq!(
+            format_action_value_display(
+                RuleActionType::Percent,
+                "10.00".parse().unwrap(),
+                CurrencyCode::EUR,
+                2,
+                "fr-FR",
+            ),
+            "10\u{202F}%"
+        );
+        assert_eq!(
+            format_action_value_display(
+                RuleActionType::Percent,
+                "12.50".parse().unwrap(),
+                CurrencyCode::EUR,
+                2,
+                "fr-FR",
+            ),
+            "12,5\u{202F}%"
+        );
+        assert_eq!(
+            format_action_value_display(
+                RuleActionType::FixedCart,
+                "15.5".parse().unwrap(),
+                CurrencyCode::EUR,
+                2,
+                "fr-FR",
+            ),
+            "15,50\u{202F}€"
+        );
+        assert_eq!(
+            format_action_value_display(
+                RuleActionType::FreeShipping,
+                Decimal::ZERO,
+                CurrencyCode::EUR,
+                2,
+                "fr-FR",
+            ),
+            "Livraison offerte"
+        );
+    }
+}

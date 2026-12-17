@@ -1,0 +1,964 @@
+<div class="space-y-6">
+  <header class="flex flex-wrap items-start justify-between gap-4">
+    <div class="space-y-1">
+      <a
+        routerLink="/marketing/sales-rules"
+        class="inline-flex items-center gap-1 text-sm text-link underline"
+      >
+        <gelyan-admin-icon name="arrow-left" [size]="16" />
+        Retour aux règles panier
+      </a>
+      <div class="flex flex-wrap items-center gap-3">
+        <h1 class="text-2xl font-semibold tracking-tight">
+          {{ isNew() ? 'Nouvelle règle panier' : (ruleDetail()?.name || 'Règle panier') }}
+        </h1>
+        @if (ruleDetail(); as detail) {
+          @let detailBadge = statusBadge(detail.status);
+          <gelyan-admin-status-badge [label]="detailBadge.label" [family]="detailBadge.family" />
+        }
+      </div>
+      @if (ruleDetail(); as detail) {
+        <p class="text-xs text-text-muted">
+          {{ detail.channel_name }} · {{ detail.uses_count }} utilisation(s) · Créée le {{ formatDate(detail.created_at) }}
+        </p>
+      }
+    </div>
+
+    @if (ruleDetail(); as detail) {
+      <div class="flex flex-wrap gap-2">
+        @if (detail.is_active) {
+          <button
+            matButton="outlined"
+            type="button"
+            [disabled]="saving()"
+            (click)="deactivateRule()"
+            data-testid="edit-deactivate-btn"
+          >
+            Désactiver la règle
+          </button>
+        }
+        @if (!detail.has_orders) {
+          <button
+            matButton="outlined"
+            type="button"
+            [disabled]="saving()"
+            (click)="deleteRule()"
+            data-testid="edit-delete-btn"
+          >
+            Supprimer
+          </button>
+        }
+      </div>
+    }
+  </header>
+
+  @if (!auth.canManageMarketingRules()) {
+    <gelyan-admin-alert family="warn" title="Accès réservé">
+      Votre rôle ne permet pas de créer ou modifier les règles panier.
+    </gelyan-admin-alert>
+  } @else if (!isNew() && ruleResource.isLoading() && !ruleResource.hasValue()) {
+    <div class="rounded-lg border border-line bg-surface p-8 text-center text-sm text-text-muted" role="status">
+      Chargement de la règle…
+    </div>
+  } @else if (!isNew() && ruleResource.error()) {
+    <gelyan-admin-alert family="danger" title="Chargement impossible">
+      Impossible de charger cette règle panier.
+      <button mat-button type="button" (click)="reloadAfterConflict()">Réessayer</button>
+    </gelyan-admin-alert>
+  } @else {
+    @if (saveSuccess(); as msg) {
+      <gelyan-admin-alert family="done" data-testid="rule-save-success">{{ msg }}</gelyan-admin-alert>
+    }
+    @if (saveError(); as err) {
+      <gelyan-admin-alert family="danger" data-testid="rule-save-error">
+        {{ err }}
+        @if (editConflict()) {
+          <button mat-button type="button" (click)="reloadAfterConflict()">Recharger la fiche</button>
+        }
+      </gelyan-admin-alert>
+    }
+
+    <mat-tab-group animationDuration="0ms" data-testid="sales-rule-tabs">
+      <!-- ================================================================== -->
+      <!-- Tab 1: Configuration (Signal Forms in 4 sections)                  -->
+      <!-- ================================================================== -->
+      <mat-tab label="Configuration">
+        <form [formRoot]="ruleForm" novalidate class="space-y-6 pt-5">
+          <!-- Section 1: Général -->
+          <section class="rounded-lg border border-line bg-surface p-5 space-y-4" aria-labelledby="sec-general">
+            <h2 id="sec-general" class="text-base font-semibold">1. Général</h2>
+
+            <div class="grid gap-4 md:grid-cols-2">
+              <mat-form-field appearance="outline">
+                <mat-label>Nom interne (Admin)</mat-label>
+                <input matInput [formField]="ruleForm.name" data-testid="rule-name-input" />
+                @for (error of ruleForm.name().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Libellé client (fr-FR)</mat-label>
+                <input matInput [formField]="ruleForm.labelFr" data-testid="rule-label-input" />
+                <mat-hint>Affiché dans le panier, l’e-mail et la facture Factur-X.</mat-hint>
+                @for (error of ruleForm.labelFr().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Canal</mat-label>
+                <mat-select
+                  [value]="model().channelId"
+                  [disabled]="!isNew()"
+                  (selectionChange)="model.update(m => ({ ...m, channelId: $event.value }))"
+                  data-testid="rule-channel-select"
+                >
+                  @for (ch of scope.channels(); track ch.id) {
+                    <mat-option [value]="ch.id">{{ ch.name }} ({{ ch.base_currency }})</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Groupes de clients éligibles</mat-label>
+                <mat-select
+                  multiple
+                  [value]="model().customerGroupIds"
+                  (selectionChange)="model.update(m => ({ ...m, customerGroupIds: $event.value }))"
+                  data-testid="rule-groups-select"
+                >
+                  @for (group of customerGroups(); track group.id) {
+                    <mat-option [value]="group.id">{{ groupLabel(group.code, group.name) }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Début de validité (heure locale du magasin)</mat-label>
+                <input
+                  matInput
+                  type="datetime-local"
+                  [formField]="ruleForm.validFromLocal"
+                  data-testid="rule-valid-from"
+                />
+                <mat-hint>Fuseau : {{ ruleDetail()?.channel_timezone || selectedChannel()?.timezone || 'Europe/Paris' }}.</mat-hint>
+                @for (error of ruleForm.validFromLocal().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Fin de validité (facultatif)</mat-label>
+                <input
+                  matInput
+                  type="datetime-local"
+                  [formField]="ruleForm.validToLocal"
+                  data-testid="rule-valid-to"
+                />
+                <mat-hint>Laisser vide pour une validité sans date de fin.</mat-hint>
+                @for (error of ruleForm.validToLocal().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Priorité (unique parmi les règles actives du canal)</mat-label>
+                <input
+                  #priorityInput
+                  matInput
+                  type="number"
+                  [formField]="ruleForm.priority"
+                  (input)="onPriorityInput()"
+                  [attr.aria-invalid]="priorityConflictError() ? 'true' : null"
+                  data-testid="rule-priority-input"
+                />
+                <mat-hint>Les plus petits nombres s’appliquent en premier.</mat-hint>
+                @for (error of ruleForm.priority().errors(); track error.kind) {
+                  <mat-error
+                    [attr.data-testid]="error.kind === 'priority_conflict' ? 'rule-priority-conflict-error' : null"
+                  >
+                    {{ error.message }}
+                  </mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Portée de l’annonce (Omnibus)</mat-label>
+                <mat-select
+                  [value]="model().announcement"
+                  (selectionChange)="model.update(m => ({ ...m, announcement: $event.value }))"
+                  data-testid="rule-announcement-select"
+                >
+                  @for (opt of announcementOptions; track opt.value) {
+                    <mat-option
+                      [value]="opt.value"
+                      [disabled]="opt.value === 'personal' && model().couponMode === 'automatic'"
+                    >{{ opt.label }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Utilisations max par compte client (facultatif)</mat-label>
+                <input
+                  matInput
+                  type="number"
+                  [formField]="ruleForm.usesPerCustomer"
+                  data-testid="rule-uses-per-customer"
+                />
+                @for (error of ruleForm.usesPerCustomer().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <!-- The guest email is only known at checkout: this limit needs a code (review CR-02). -->
+              @if (model().couponMode !== 'automatic') {
+                <mat-form-field appearance="outline">
+                  <mat-label>Utilisations max par e-mail invité (facultatif)</mat-label>
+                  <input
+                    matInput
+                    type="number"
+                    [formField]="ruleForm.usesPerGuestEmail"
+                    data-testid="rule-uses-per-guest-email"
+                  />
+                  @for (error of ruleForm.usesPerGuestEmail().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
+                </mat-form-field>
+              }
+            </div>
+
+            <div class="flex flex-wrap gap-6">
+              <mat-checkbox
+                [checked]="model().isActive"
+                (change)="model.update(m => ({ ...m, isActive: $event.checked }))"
+                data-testid="rule-active-checkbox"
+              >
+                Règle active
+              </mat-checkbox>
+              <mat-checkbox
+                [checked]="model().stopFurtherRules"
+                (change)="model.update(m => ({ ...m, stopFurtherRules: $event.checked }))"
+                data-testid="rule-stop-checkbox"
+              >
+                Arrêter les règles suivantes après application
+              </mat-checkbox>
+            </div>
+
+            @if (showGuestEmailWarning()) {
+              <gelyan-admin-alert
+                family="warn"
+                title="Contrôle faible par adresse e-mail invité"
+                data-testid="guest-email-warning"
+              >
+                Un client invité peut contourner cette limite en utilisant une autre adresse e-mail ou un alias.
+                L’adresse est stockée uniquement sous forme d’empreinte HMAC côté serveur et effacée lors de
+                l’anonymisation de la commande.
+              </gelyan-admin-alert>
+            }
+          </section>
+
+          <!-- Section 2: Conditions -->
+          <section class="rounded-lg border border-line bg-surface p-5 space-y-4" aria-labelledby="sec-conditions">
+            <h2 id="sec-conditions" class="text-base font-semibold">2. Conditions</h2>
+            <p class="text-xs text-text-muted">
+              Toutes les conditions renseignées doivent être satisfaites. Le sous-total minimum s’entend dans le
+              mode fiscal du canal ({{ taxBasisLabel() }}), après
+              promotions produit et avant remises panier.
+            </p>
+
+            <div class="grid gap-4 md:grid-cols-3">
+              <mat-form-field appearance="outline">
+                <mat-label>Sous-total minimum éligible</mat-label>
+                <input matInput [formField]="ruleForm.minSubtotal" placeholder="Ex. 50.00" data-testid="cond-min-subtotal" />
+                @for (error of ruleForm.minSubtotal().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Quantité minimum éligible</mat-label>
+                <input matInput type="number" [formField]="ruleForm.minQty" placeholder="Ex. 3" data-testid="cond-min-qty" />
+                @for (error of ruleForm.minQty().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Pays de destination (codes ISO)</mat-label>
+                <input matInput [formField]="ruleForm.destinationCountriesText" placeholder="Ex. FR, BE" data-testid="cond-countries" />
+                <mat-hint>Séparés par virgule. Vide = tous pays.</mat-hint>
+                @for (error of ruleForm.destinationCountriesText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Catégories incluses (sous-catégories comprises)</mat-label>
+                <mat-select
+                  multiple
+                  [value]="model().includeCategoryIds"
+                  (selectionChange)="model.update(m => ({ ...m, includeCategoryIds: $event.value }))"
+                >
+                  @for (cat of categories(); track cat.id) {
+                    <mat-option [value]="cat.id">{{ cat.label }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Catégories exclues</mat-label>
+                <mat-select
+                  multiple
+                  [value]="model().excludeCategoryIds"
+                  (selectionChange)="model.update(m => ({ ...m, excludeCategoryIds: $event.value }))"
+                >
+                  @for (cat of categories(); track cat.id) {
+                    <mat-option [value]="cat.id">{{ cat.label }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+
+              <div class="flex items-center">
+                <mat-checkbox
+                  [checked]="model().excludeOnSale"
+                  (change)="model.update(m => ({ ...m, excludeOnSale: $event.checked }))"
+                  data-testid="cond-exclude-on-sale"
+                >
+                  Exclure les articles déjà en promotion produit
+                </mat-checkbox>
+              </div>
+
+              <mat-form-field appearance="outline">
+                <mat-label>SKU inclus</mat-label>
+                <input matInput [formField]="ruleForm.includeSkusText" placeholder="Ex. SKU-1, SKU-2" />
+                @for (error of ruleForm.includeSkusText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>SKU exclus</mat-label>
+                <input matInput [formField]="ruleForm.excludeSkusText" placeholder="Ex. CARTE-CADEAU" />
+                @for (error of ruleForm.excludeSkusText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+            </div>
+
+            <div class="grid gap-4 md:grid-cols-2">
+              <mat-form-field appearance="outline">
+                <mat-label>Options d’attribut incluses (code=opt1,opt2 par ligne)</mat-label>
+                <textarea matInput rows="2" [formField]="ruleForm.includeAttrOptionsText" placeholder="color=noir,granite"></textarea>
+                @for (error of ruleForm.includeAttrOptionsText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Options d’attribut exclues (code=opt1,opt2 par ligne)</mat-label>
+                <textarea matInput rows="2" [formField]="ruleForm.excludeAttrOptionsText" placeholder="edition=limitee"></textarea>
+                @for (error of ruleForm.excludeAttrOptionsText().errors(); track error.kind) {
+                  <mat-error>{{ error.message }}</mat-error>
+                }
+              </mat-form-field>
+            </div>
+          </section>
+
+          <!-- Section 3: Action -->
+          <section class="rounded-lg border border-line bg-surface p-5 space-y-4" aria-labelledby="sec-action">
+            <h2 id="sec-action" class="text-base font-semibold">3. Action</h2>
+
+            <div class="grid gap-4 md:grid-cols-3">
+              <mat-form-field appearance="outline">
+                <mat-label>Type de remise</mat-label>
+                <mat-select
+                  [value]="model().actionType"
+                  (selectionChange)="model.update(m => ({ ...m, actionType: $event.value }))"
+                  data-testid="action-type-select"
+                >
+                  @for (opt of actionOptions; track opt.value) {
+                    <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+
+              @if (model().actionType !== 'free_shipping') {
+                <mat-form-field appearance="outline">
+                  <mat-label>
+                    {{ model().actionType === 'percent' ? 'Pourcentage (%)' : 'Montant (' + (selectedChannel()?.base_currency || 'EUR') + ')' }}
+                  </mat-label>
+                  <input matInput [formField]="ruleForm.actionValue" data-testid="action-value-input" />
+                  @for (error of ruleForm.actionValue().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
+                </mat-form-field>
+              }
+
+              @if (model().actionType === 'fixed_per_item') {
+                <mat-form-field appearance="outline">
+                  <mat-label>Plafond d’unités remisées (facultatif)</mat-label>
+                  <input matInput type="number" [formField]="ruleForm.maxDiscountedUnits" data-testid="action-max-units" />
+                  @for (error of ruleForm.maxDiscountedUnits().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
+                </mat-form-field>
+              }
+
+              @if (model().actionType === 'percent') {
+                <div class="flex items-center">
+                  <mat-checkbox
+                    [checked]="model().appliesToShipping"
+                    (change)="model.update(m => ({ ...m, appliesToShipping: $event.checked }))"
+                    data-testid="action-applies-shipping"
+                  >
+                    Appliquer aussi ce pourcentage aux frais de livraison
+                  </mat-checkbox>
+                </div>
+              }
+
+              @if (model().actionType === 'free_shipping') {
+                <mat-form-field appearance="outline" class="md:col-span-2">
+                  <mat-label>Méthodes de livraison ciblées (facultatif, carrier:method)</mat-label>
+                  <textarea
+                    matInput
+                    rows="2"
+                    [formField]="ruleForm.freeShippingMethodsText"
+                    placeholder="Ex. standard:flat_rate"
+                    data-testid="action-free-shipping-methods"
+                  ></textarea>
+                  <mat-hint>Laisser vide pour offrir tous les modes de livraison disponibles.</mat-hint>
+                  @for (error of ruleForm.freeShippingMethodsText().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
+                </mat-form-field>
+              }
+            </div>
+
+            <gelyan-admin-alert
+              [family]="announcedNotice().isAnnounced ? 'warn' : 'neutral'"
+              [title]="announcedNotice().isAnnounced ? 'Réduction annoncée : pas encore disponible' : 'Calcul sur le prix courant'"
+              data-testid="announced-qualification-callout"
+            >
+              {{ announcedNotice().explanation }}
+            </gelyan-admin-alert>
+          </section>
+
+          <!-- Section 4: Codes -->
+          <section class="rounded-lg border border-line bg-surface p-5 space-y-4" aria-labelledby="sec-codes">
+            <h2 id="sec-codes" class="text-base font-semibold">4. Codes</h2>
+
+            <div class="grid gap-4 md:grid-cols-3">
+              <mat-form-field appearance="outline">
+                <mat-label>Mode de déclenchement</mat-label>
+                <mat-select
+                  [value]="model().couponMode"
+                  [disabled]="!!ruleDetail()?.has_orders"
+                  (selectionChange)="onCouponModeChange($event.value)"
+                  data-testid="coupon-mode-select"
+                >
+                  @for (opt of couponModeOptions; track opt.value) {
+                    <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+
+              @if (model().couponMode === 'single_code') {
+                <mat-form-field appearance="outline">
+                  <mat-label>Code promo unique</mat-label>
+                  <input matInput [formField]="ruleForm.singleCouponCode" placeholder="Ex. BIENVENUE10" data-testid="single-coupon-code-input" />
+                  <mat-hint>4 à 32 caractères (A–Z, 0–9, -).</mat-hint>
+                  @for (error of ruleForm.singleCouponCode().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
+                </mat-form-field>
+
+                <mat-form-field appearance="outline">
+                  <mat-label>Nombre total d’utilisations du code (facultatif)</mat-label>
+                  <input matInput type="number" [formField]="ruleForm.singleCouponUsageLimit" data-testid="single-coupon-limit-input" />
+                  @for (error of ruleForm.singleCouponUsageLimit().errors(); track error.kind) {
+                    <mat-error>{{ error.message }}</mat-error>
+                  }
+                </mat-form-field>
+              }
+            </div>
+
+            @if (model().couponMode === 'generated') {
+              <p class="text-sm text-text-muted">
+                Enregistrez la règle puis ouvrez l’onglet <strong>Codes</strong> pour générer jusqu’à 100 000 codes uniques et les exporter en CSV.
+              </p>
+            }
+          </section>
+
+          <div class="flex flex-wrap items-center justify-end gap-3">
+            <a matButton="outlined" routerLink="/marketing/sales-rules">Annuler</a>
+            <button
+              matButton="filled"
+              type="submit"
+              [disabled]="saving()"
+              data-testid="save-sales-rule-btn"
+            >
+              {{ saving() ? 'Enregistrement…' : (isNew() ? 'Créer la règle' : 'Enregistrer les modifications') }}
+            </button>
+          </div>
+        </form>
+      </mat-tab>
+
+      <!-- ================================================================== -->
+      <!-- Tab 2: Codes & Batch Generation (only for saved code-based rules)  -->
+      <!-- ================================================================== -->
+      @if (ruleDetail(); as detail) {
+        @if (detail.coupon_mode !== 'automatic') {
+          <mat-tab label="Codes">
+            <div class="space-y-6 pt-5">
+              @if (batchFeedback(); as msg) {
+                <gelyan-admin-alert family="done" data-testid="batch-feedback">{{ msg }}</gelyan-admin-alert>
+              }
+              @if (batchError(); as err) {
+                <gelyan-admin-alert family="danger" data-testid="batch-error">{{ err }}</gelyan-admin-alert>
+              }
+
+              @if (detail.coupon_mode === 'generated') {
+                <section class="rounded-lg border border-line bg-surface p-5 space-y-4" aria-labelledby="batch-gen-title">
+                  <h2 id="batch-gen-title" class="text-base font-semibold">Générer un lot de codes uniques</h2>
+                  <p class="text-xs text-text-muted">
+                    Générateur cryptographique avec alphabet sans caractères ambigus (sans 0, O, 1, I, L).
+                  </p>
+                  <form [formRoot]="batchForm" novalidate class="grid gap-4 md:grid-cols-4">
+                    <mat-form-field appearance="outline">
+                      <mat-label>Quantité (1 à 100 000)</mat-label>
+                      <input matInput type="number" [formField]="batchForm.quantity" data-testid="batch-qty-input" />
+                      @for (error of batchForm.quantity().errors(); track error.kind) {
+                        <mat-error>{{ error.message }}</mat-error>
+                      }
+                    </mat-form-field>
+
+                    <mat-form-field appearance="outline">
+                      <mat-label>Longueur aléatoire</mat-label>
+                      <input matInput type="number" [formField]="batchForm.codeLength" />
+                      @for (error of batchForm.codeLength().errors(); track error.kind) {
+                        <mat-error>{{ error.message }}</mat-error>
+                      }
+                    </mat-form-field>
+
+                    <mat-form-field appearance="outline">
+                      <mat-label>Format</mat-label>
+                      <mat-select
+                        [value]="batchModel().format"
+                        (selectionChange)="batchModel.update(b => ({ ...b, format: $event.value }))"
+                      >
+                        @for (opt of formatOptions; track opt.value) {
+                          <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
+                        }
+                      </mat-select>
+                    </mat-form-field>
+
+                    <mat-form-field appearance="outline">
+                      <mat-label>Utilisations par code</mat-label>
+                      <input matInput type="number" [formField]="batchForm.usageLimit" />
+                      @for (error of batchForm.usageLimit().errors(); track error.kind) {
+                        <mat-error>{{ error.message }}</mat-error>
+                      }
+                    </mat-form-field>
+
+                    <mat-form-field appearance="outline">
+                      <mat-label>Préfixe (facultatif)</mat-label>
+                      <input matInput [formField]="batchForm.prefix" placeholder="Ex. VIP-" />
+                    </mat-form-field>
+
+                    <mat-form-field appearance="outline">
+                      <mat-label>Suffixe (facultatif)</mat-label>
+                      <input matInput [formField]="batchForm.suffix" />
+                    </mat-form-field>
+
+                    <mat-form-field appearance="outline">
+                      <mat-label>Tiret tous les N caractères</mat-label>
+                      <input matInput type="number" [formField]="batchForm.dashEvery" />
+                      @for (error of batchForm.dashEvery().errors(); track error.kind) {
+                        <mat-error>{{ error.message }}</mat-error>
+                      }
+                    </mat-form-field>
+
+                    <div class="flex items-center">
+                      <button
+                        matButton="filled"
+                        type="submit"
+                        [disabled]="generatingBatch()"
+                        data-testid="generate-batch-btn"
+                      >
+                        {{ generatingBatch() ? 'Lancement…' : 'Générer le lot' }}
+                      </button>
+                    </div>
+                  </form>
+
+                  @if (batchesResource.error()) {
+                    <gelyan-admin-alert family="danger" title="Lots indisponibles" data-testid="batches-load-error">
+                      La liste des lots n’a pas pu être chargée.
+                      <button matButton="outlined" type="button" (click)="batchesResource.reload()">Réessayer</button>
+                    </gelyan-admin-alert>
+                  } @else if (batchesResource.hasValue() && (batchesResource.value()?.items?.length ?? 0) > 0) {
+                    <div class="overflow-x-auto pt-2">
+                      <table class="w-full text-left text-sm" aria-label="Lots de codes générés" data-testid="coupon-batches-table">
+                        <thead class="bg-surface-2">
+                          <tr>
+                            <th scope="col" class="px-3 py-2">Créé le</th>
+                            <th scope="col" class="px-3 py-2">Statut</th>
+                            <th scope="col" class="px-3 py-2">Progression</th>
+                            <th scope="col" class="px-3 py-2">Format</th>
+                            <th scope="col" class="px-3 py-2 text-right">Export</th>
+                          </tr>
+                        </thead>
+                        <tbody class="divide-y divide-line">
+                          @for (batch of batchesResource.value()?.items ?? []; track batch.id) {
+                            <tr>
+                              <td class="px-3 py-2">{{ formatDate(batch.created_at) }}</td>
+                              <td class="px-3 py-2">
+                                @let bStatus = batchStatusBadge(batch.status);
+                                <gelyan-admin-status-badge [label]="bStatus.label" [family]="bStatus.family" />
+                              </td>
+                              <td class="px-3 py-2 tabular-nums">
+                                {{ batch.generated_qty }} / {{ batch.requested_qty }}
+                              </td>
+                              <td class="px-3 py-2 text-xs text-text-muted">
+                                {{ formatCouponFormat(batch.format) }} · {{ batch.code_length }} car.
+                              </td>
+                              <td class="px-3 py-2 text-right">
+                                <button
+                                  matButton="outlined"
+                                  type="button"
+                                  [disabled]="batch.status !== 'completed' || exportingBatchId() === batch.id"
+                                  (click)="exportBatchCsv(batch)"
+                                  data-testid="export-batch-csv-btn"
+                                >
+                                  Exporter CSV
+                                </button>
+                              </td>
+                            </tr>
+                          }
+                        </tbody>
+                      </table>
+                    </div>
+                    <mat-paginator
+                      [length]="batchesResource.value()?.total ?? 0"
+                      [pageIndex]="batchPage() - 1"
+                      [pageSize]="batchPerPage()"
+                      [pageSizeOptions]="[20, 50, 100]"
+                      (page)="onBatchPage($event)"
+                      aria-label="Pagination des lots de codes"
+                      data-testid="coupon-batches-paginator"
+                    />
+                  }
+                </section>
+              }
+
+              <section class="rounded-lg border border-line bg-surface p-5 space-y-4" aria-labelledby="codes-list-title">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <h2 id="codes-list-title" class="text-base font-semibold">Codes de la règle</h2>
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                    <mat-label>Rechercher un code</mat-label>
+                    <input matInput type="search" [value]="couponSearch()" (input)="onCouponSearch($event)" />
+                  </mat-form-field>
+                </div>
+
+                @if (couponsResource.error()) {
+                  <gelyan-admin-alert family="danger" title="Codes indisponibles" data-testid="coupons-load-error">
+                    La liste des codes n’a pas pu être chargée.
+                    <button matButton="outlined" type="button" (click)="couponsResource.reload()">Réessayer</button>
+                  </gelyan-admin-alert>
+                } @else if (couponsResource.isLoading() && !couponsResource.hasValue()) {
+                  <p class="text-sm text-text-muted" role="status">Chargement des codes…</p>
+                } @else if (couponsResource.hasValue() && (couponsResource.value()?.items?.length ?? 0) === 0) {
+                  <p class="text-sm text-text-muted">Aucun code pour le moment.</p>
+                } @else if (couponsResource.hasValue() && couponsResource.value(); as pageData) {
+                  <div class="overflow-x-auto">
+                    <table class="w-full text-left text-sm" aria-label="Liste des codes promo" data-testid="rule-coupons-table">
+                      <thead class="bg-surface-2">
+                        <tr>
+                          <th scope="col" class="px-3 py-2">Code</th>
+                          <th scope="col" class="px-3 py-2 text-right">Utilisations</th>
+                          <th scope="col" class="px-3 py-2">Créé le</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-line">
+                        @for (c of pageData.items; track c.id) {
+                          <tr>
+                            <td class="px-3 py-2 font-mono font-semibold">{{ c.code }}</td>
+                            <td class="px-3 py-2 text-right tabular-nums">
+                              {{ c.times_used }}@if (c.usage_limit !== null && c.usage_limit !== undefined) { / {{ c.usage_limit }}}
+                            </td>
+                            <td class="px-3 py-2 text-xs text-text-muted">{{ formatDate(c.created_at) }}</td>
+                          </tr>
+                        }
+                      </tbody>
+                    </table>
+                  </div>
+                  <mat-paginator
+                    [length]="pageData.total"
+                    [pageIndex]="couponPage() - 1"
+                    [pageSize]="couponPerPage()"
+                    [pageSizeOptions]="[25, 50, 100]"
+                    (page)="onCouponPage($event)"
+                    aria-label="Pagination des codes promo"
+                  />
+                }
+              </section>
+            </div>
+          </mat-tab>
+        }
+      }
+
+      <!-- ================================================================== -->
+      <!-- Tab 3: Simulation (Real server engine, strictly read-only)         -->
+      <!-- ================================================================== -->
+      <mat-tab label="Simulation">
+        <div class="space-y-6 pt-5" data-testid="simulation-panel">
+          <section class="rounded-lg border border-line bg-surface p-5 space-y-4" aria-labelledby="sim-title">
+            <h2 id="sim-title" class="text-base font-semibold">Simuler un panier (sans écriture en base)</h2>
+            <p class="text-xs text-text-muted">
+              Exécute exactement le même moteur de calcul que la boutique et PlaceOrder. Les montants affichés proviennent directement du serveur.
+            </p>
+
+            <div class="space-y-3">
+              <p class="text-sm font-medium">Articles du panier d’exemple</p>
+              <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full md:w-96">
+                <mat-label>Rechercher un produit (nom ou SKU)</mat-label>
+                <input
+                  matInput
+                  type="search"
+                  [value]="simProductQuery()"
+                  (input)="onSimProductSearch($event)"
+                  data-testid="sim-product-search"
+                />
+                <mat-hint>Les 50 premiers résultats actifs et prix renseigné sont proposés.</mat-hint>
+              </mat-form-field>
+              @for (line of simLines(); track $index) {
+                <div class="flex flex-wrap items-center gap-3">
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic" class="min-w-64 flex-1">
+                    <mat-label>Produit</mat-label>
+                    <mat-select
+                      [value]="line.productId"
+                      (selectionChange)="updateSimLineProduct($index, $event.value)"
+                      data-testid="sim-product-select"
+                    >
+                      @for (p of simProductOptions(line); track p.id) {
+                        <mat-option [value]="p.id">{{ p.label }}</mat-option>
+                      }
+                    </mat-select>
+                  </mat-form-field>
+
+                  <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-28">
+                    <mat-label>Quantité</mat-label>
+                    <input
+                      matInput
+                      type="number"
+                      min="1"
+                      [value]="line.qty"
+                      (input)="updateSimLineQty($index, $any($event.target).value)"
+                      data-testid="sim-qty-input"
+                    />
+                  </mat-form-field>
+
+                  @if (simLines().length > 1) {
+                    <button mat-button type="button" (click)="removeSimLine($index)">Retirer</button>
+                  }
+                </div>
+              }
+              <button matButton="outlined" type="button" (click)="addSimLine()">
+                Ajouter un article
+              </button>
+            </div>
+
+            <div class="grid gap-4 md:grid-cols-4 pt-2">
+              <mat-form-field appearance="outline">
+                <mat-label>Groupe client</mat-label>
+                <mat-select
+                  [value]="simCustomerGroupId()"
+                  (selectionChange)="simCustomerGroupId.set($event.value)"
+                  data-testid="sim-group-select"
+                >
+                  @for (group of customerGroups(); track group.id) {
+                    <mat-option [value]="group.id">{{ groupLabel(group.code, group.name) }}</mat-option>
+                  }
+                </mat-select>
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Pays de destination</mat-label>
+                <input
+                  matInput
+                  [value]="simDestinationCountry()"
+                  (input)="simDestinationCountry.set($any($event.target).value)"
+                  data-testid="sim-country-input"
+                />
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Code promo saisi (facultatif)</mat-label>
+                <input
+                  matInput
+                  [value]="simCouponCode()"
+                  (input)="simCouponCode.set($any($event.target).value)"
+                  data-testid="sim-coupon-input"
+                />
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Frais de livraison (facultatif)</mat-label>
+                <input
+                  matInput
+                  placeholder="Ex. 6.90"
+                  [value]="simShippingAmount()"
+                  (input)="simShippingAmount.set($any($event.target).value)"
+                  data-testid="sim-shipping-amount"
+                />
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Transporteur (facultatif)</mat-label>
+                <input
+                  matInput
+                  placeholder="Ex. standard"
+                  [value]="simShippingCarrier()"
+                  (input)="simShippingCarrier.set($any($event.target).value)"
+                  data-testid="sim-shipping-carrier"
+                />
+              </mat-form-field>
+
+              <mat-form-field appearance="outline">
+                <mat-label>Méthode de livraison (facultatif)</mat-label>
+                <input
+                  matInput
+                  placeholder="Ex. flat_rate"
+                  [value]="simShippingMethod()"
+                  (input)="simShippingMethod.set($any($event.target).value)"
+                  data-testid="sim-shipping-method"
+                />
+              </mat-form-field>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <mat-checkbox
+                [checked]="simIncludeDraft()"
+                (change)="simIncludeDraft.set($event.checked)"
+              >
+                Inclure le brouillon courant dans la simulation
+              </mat-checkbox>
+
+              <button
+                matButton="filled"
+                type="button"
+                [disabled]="simLoading()"
+                (click)="runSimulation()"
+                data-testid="run-simulation-btn"
+              >
+                {{ simLoading() ? 'Calcul en cours…' : 'Simuler le calcul' }}
+              </button>
+            </div>
+
+            @if (simError(); as err) {
+              <gelyan-admin-alert family="danger" data-testid="sim-error">{{ err }}</gelyan-admin-alert>
+            }
+          </section>
+
+          @if (simResult(); as res) {
+            <section class="rounded-lg border border-line bg-surface p-5 space-y-4" data-testid="sim-result">
+              <h3 class="text-base font-semibold">Résultat de la simulation</h3>
+
+              @if (simCouponStatusText(res.coupon_status); as statusText) {
+                <gelyan-admin-alert
+                  [family]="res.coupon_status?.status === 'applied' ? 'done' : 'warn'"
+                  data-testid="sim-coupon-status"
+                >
+                  {{ statusText }}
+                </gelyan-admin-alert>
+              }
+
+              <div class="overflow-x-auto">
+                <table class="w-full text-left text-sm" aria-label="Lignes simulées">
+                  <thead class="bg-surface-2">
+                    <tr>
+                      <th scope="col" class="px-3 py-2">Article</th>
+                      <th scope="col" class="px-3 py-2 text-right">Qté</th>
+                      <th scope="col" class="px-3 py-2 text-right">
+                        {{ res.channel_tax_included ? 'Prix unit. TTC' : 'Prix unit. HT' }}
+                      </th>
+                      <th scope="col" class="px-3 py-2 text-right">Remise ligne</th>
+                      <th scope="col" class="px-3 py-2 text-right">TVA</th>
+                      <th scope="col" class="px-3 py-2 text-right">
+                        {{ res.channel_tax_included ? 'Total TTC' : 'Total HT' }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-line">
+                    @for (line of res.lines; track $index) {
+                      <tr>
+                        <td class="px-3 py-2">
+                          <div class="font-medium">{{ line.product_name }}</div>
+                          <div class="font-mono text-xs text-text-muted">{{ line.sku }}</div>
+                        </td>
+                        <td class="px-3 py-2 text-right tabular-nums">{{ line.qty }}</td>
+                        <td class="px-3 py-2 text-right tabular-nums">
+                          {{ res.channel_tax_included ? line.unit_price_incl_tax_display : line.unit_price_excl_tax_display }}
+                        </td>
+                        <td class="px-3 py-2 text-right tabular-nums text-danger">{{ line.row_discount_amount_display }}</td>
+                        <td class="px-3 py-2 text-right tabular-nums">{{ line.row_tax_amount_display }}</td>
+                        <td class="px-3 py-2 text-right font-semibold tabular-nums">
+                          {{ res.channel_tax_included ? line.row_total_incl_tax_display : line.row_total_excl_tax_display }}
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="grid gap-4 md:grid-cols-2 border-t border-line pt-4 text-sm">
+                <div class="space-y-2">
+                  <h4 class="font-semibold">Règles appliquées</h4>
+                  @if (res.applied_rules.length === 0) {
+                    <p class="text-text-muted">Aucune règle appliquée.</p>
+                  } @else {
+                    <ul class="space-y-1">
+                      @for (rule of res.applied_rules; track rule.sales_rule_id) {
+                        <li class="flex justify-between gap-3" data-testid="sim-applied-rule">
+                          <span>
+                            {{ rule.label }}
+                            @if (rule.coupon_code) {
+                              <span class="font-mono text-xs text-text-muted">({{ rule.coupon_code }})</span>
+                            }
+                          </span>
+                          <span class="font-semibold text-danger tabular-nums">−{{ rule.total_discount_amount_display }}</span>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </div>
+
+                <dl class="space-y-1 tabular-nums">
+                  <div class="flex justify-between">
+                    <dt>Sous-total HT</dt><dd>{{ res.subtotal_excl_tax_display }}</dd>
+                  </div>
+                  <div class="flex justify-between">
+                    <dt>Sous-total TTC</dt><dd>{{ res.subtotal_incl_tax_display }}</dd>
+                  </div>
+                  <div class="flex justify-between text-danger">
+                    <dt>Remise totale articles</dt><dd>−{{ res.discount_amount_display }}</dd>
+                  </div>
+                  <div class="flex justify-between">
+                    <dt>Livraison TTC</dt><dd>{{ res.shipping_incl_tax_display }}</dd>
+                  </div>
+                  <div class="flex justify-between text-text-muted">
+                    <dt>TVA</dt><dd>{{ res.tax_amount_display }}</dd>
+                  </div>
+                  <div class="flex justify-between border-t border-line pt-2 text-base font-semibold">
+                    <dt>Total TTC</dt><dd data-testid="sim-grand-total">{{ res.grand_total_display }}</dd>
+                  </div>
+                </dl>
+              </div>
+            </section>
+          }
+        </div>
+      </mat-tab>
+    </mat-tab-group>
+  }
+</div>

@@ -25,7 +25,8 @@ pub use order::{
 };
 pub use scope::{Scope, ScopeLevel};
 pub use time_utils::{
-    TimeError, calendar_year_bounds_utc, calendar_year_in_timezone, parse_local_date_midnight_utc,
+    TimeError, calendar_year_bounds_utc, calendar_year_in_timezone,
+    format_local_datetime_in_timezone, parse_local_date_midnight_utc, parse_local_datetime_utc,
     subtract_calendar_days_in_timezone,
 };
 pub use weight::{WeightUnit, weight_to_grams};

@@ -24,6 +24,31 @@ fn line(name: &str, quantity: &str, unit_price: &str, net: &str, vat: Vat) -> Li
         unit_price: dec(unit_price),
         net: dec(net),
         vat,
+        allowances: Vec::new(),
+    }
+}
+
+fn discounted_line(
+    name: &str,
+    quantity: &str,
+    unit_price: &str,
+    allowance_amount: &str,
+    allowance_label: &str,
+    net: &str,
+    vat: Vat,
+) -> Line {
+    Line {
+        name: name.to_owned(),
+        sku: "REF-001".to_owned(),
+        quantity: dec(quantity),
+        unit_price: dec(unit_price),
+        net: dec(net),
+        vat,
+        allowances: vec![LineAllowance {
+            amount: dec(allowance_amount),
+            reason_code: "95",
+            label: allowance_label.to_owned(),
+        }],
     }
 }
 
@@ -47,7 +72,7 @@ fn ship(vat: Vat, amount: &str) -> AllowanceCharge {
     }
 }
 
-fn fixtures() -> [(&'static str, Document); 6] {
+fn fixtures() -> [(&'static str, Document); 7] {
     let std = vat("20");
     let reduced = vat("5.5");
     let exempt = Vat {
@@ -90,8 +115,10 @@ fn fixtures() -> [(&'static str, Document); 6] {
         delivery_date: Some(Date::new(2026, 12, 8).unwrap()),
         currency: CurrencyCode::EUR,
         minor_units: 2,
+        channel_tax_included: false,
         lines: vec![line("Écharpe « Granite »", "2", "50", "100", std)],
         allowances_charges: vec![],
+        applied_rules: vec![],
         vat_breakdown: vec![tax(std, "100", "20")],
         line_total: dec("100"),
         tax_total: dec("20"),
@@ -187,6 +214,52 @@ fn fixtures() -> [(&'static str, Document); 6] {
         }),
         ..multi.clone()
     };
+    let coupon_discount = Document {
+        number: "INV-2026-000006".to_owned(),
+        order_number: "ORD-2026-000006".to_owned(),
+        delivery_date: None,
+        lines: vec![
+            discounted_line(
+                "Écharpe « Granite »",
+                "2",
+                "50",
+                "15",
+                "Offre bienvenue -15 %",
+                "85",
+                std,
+            ),
+            discounted_line(
+                "Carnet illustré",
+                "1",
+                "20",
+                "3",
+                "Offre bienvenue -15 %",
+                "17",
+                reduced,
+            ),
+        ],
+        allowances_charges: vec![ship(std, "6")],
+        applied_rules: vec![
+            AppliedRuleNote {
+                label: "Offre bienvenue -15 %".to_owned(),
+                coupon_code: Some("BIENVENUE15".to_owned()),
+                discount_amount_display: Some("18,00 €".to_owned()),
+                shipping_discount_display: None,
+            },
+            AppliedRuleNote {
+                label: "Frais de port réduits".to_owned(),
+                coupon_code: None,
+                discount_amount_display: None,
+                shipping_discount_display: Some("4,00 €".to_owned()),
+            },
+        ],
+        vat_breakdown: vec![tax(std, "91", "18.2"), tax(reduced, "17", "0.94")],
+        line_total: dec("102"),
+        tax_total: dec("19.14"),
+        rounding: Decimal::ZERO,
+        grand_total: dec("127.14"),
+        ..b2c.clone()
+    };
     [
         ("01-b2c-20", b2c),
         ("02-multi-rate-shipping", multi),
@@ -194,6 +267,7 @@ fn fixtures() -> [(&'static str, Document); 6] {
         ("04-b2b-siren-vat", b2b),
         ("05-partial-credit-note", credit),
         ("06-pickup-point-delivery", pickup),
+        ("07-coupon-discount", coupon_discount),
     ]
 }
 
@@ -388,4 +462,29 @@ fn signed_discount_residuals_reconcile_per_vat_group() {
     validate_document(&doc).unwrap();
     assert_eq!(doc.allowance_charge_total(false), dec("5"));
     assert_eq!(doc.total_excluding_tax(), dec("147"));
+}
+
+#[test]
+fn coupon_discount_fixture_emits_bg27_line_allowances_and_code_95() {
+    let [.., (name, doc)] = fixtures();
+    assert_eq!(name, "07-coupon-discount");
+    validate_document(&doc).unwrap();
+    let xml = String::from_utf8(xml::serialize(&doc).unwrap()).unwrap();
+    assert_eq!(
+        xml.matches("<ram:ReasonCode>95</ram:ReasonCode>").count(),
+        2
+    );
+    assert_eq!(
+        xml.matches("<ram:Reason>Offre bienvenue -15 %</ram:Reason>")
+            .count(),
+        2
+    );
+    assert!(xml.contains("<ram:ChargeAmount>50</ram:ChargeAmount>"));
+    assert!(xml.contains("<ram:ActualAmount>15</ram:ActualAmount>"));
+    assert!(xml.contains("<ram:LineTotalAmount>85</ram:LineTotalAmount>"));
+    assert!(xml.contains("<ram:ChargeAmount>20</ram:ChargeAmount>"));
+    assert!(xml.contains("<ram:ActualAmount>3</ram:ActualAmount>"));
+    assert!(xml.contains("<ram:LineTotalAmount>17</ram:LineTotalAmount>"));
+    assert!(xml.contains("<ram:ReasonCode>FC</ram:ReasonCode>"));
+    assert!(xml.contains("<ram:ActualAmount>6</ram:ActualAmount>"));
 }

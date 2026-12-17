@@ -24,6 +24,7 @@ import {
   CartStateService,
   type OrderSnapshot,
   type PaymentMethodCode,
+  couponNotApplicableMessage,
   exemptionMention,
   isResumableStripeOrder,
   taxRatesLabel,
@@ -594,6 +595,11 @@ const NOTHING_LEFT =
                 </ul>
                 <hr class="kp-hair" />
                 <div class="kp-sum"><span>Sous-total</span><span>{{ cart.subtotal_incl_tax_display }}</span></div>
+                @if (couponNotApplicable(); as couponNotice) {
+                  <kp-alert tone="warning" data-testid="checkout-coupon-not-applicable">
+                    {{ couponNotice }}
+                  </kp-alert>
+                }
                 @if (cart.requires_shipping) {
                   <div class="kp-sum" data-testid="summary-shipping">
                     @if (selectedRate(); as rate) {
@@ -605,6 +611,22 @@ const NOTHING_LEFT =
                 } @else {
                   <div class="kp-sum" data-testid="summary-shipping">
                     <span>Livraison</span><span class="kp-muted">Sans livraison (article immatériel)</span>
+                  </div>
+                }
+                @if ((cart.applied_rules ?? []).length > 0) {
+                  <div class="kp-stack gap-1" data-testid="checkout-discounts">
+                    <p class="kp-xs kp-muted">Remises déjà déduites des montants ci-dessus :</p>
+                    @for (rule of cart.applied_rules ?? []; track rule.sales_rule_id) {
+                      <div class="kp-sum kp-sm text-sale" data-testid="checkout-discount-line">
+                        <span>
+                          {{ rule.label }}
+                          @if (rule.coupon_code) {
+                            <span class="kp-xs kp-muted"> ({{ rule.coupon_code }})</span>
+                          }
+                        </span>
+                        <span>−{{ rule.total_discount_amount_display }}</span>
+                      </div>
+                    }
                   </div>
                 }
                 <hr class="kp-rule" />
@@ -989,6 +1011,9 @@ export class CheckoutPageComponent implements OnInit {
     const cart = this.cartState.cart();
     return cart ? exemptionMention(cart) : null;
   });
+  protected readonly couponNotApplicable = computed(() =>
+    couponNotApplicableMessage(this.cartState.cart()?.coupon_status),
+  );
   protected readonly excludedNames = computed(() =>
     (this.cartState.cart()?.items ?? [])
       .filter((item) => item.is_withdrawal_excluded)
@@ -1567,6 +1592,41 @@ export class CheckoutPageComponent implements OnInit {
         this.pageError.set(problemMessage(err, ''));
         break;
       }
+      case 'coupon_usage_exhausted':
+        // The limit can be reached only at order time (e.g. per guest e-mail): take the code off the
+        // cart so the shopper sees the new total and the next attempt is not refused again (CR-02).
+        this.showCartLink.set(true);
+        if (this.cartState.cart()?.coupon_code) {
+          const removed = await this.cartState
+            .removeCoupon()
+            .then(() => true)
+            .catch(() => false);
+          if (removed) {
+            this.pageError.set(
+              'Ce code promo a atteint sa limite d’utilisation et a été retiré de votre panier. Vérifiez le nouveau total avant de confirmer.',
+            );
+            break;
+          }
+        }
+        await this.cartState.loadCart().catch(() => undefined);
+        this.pageError.set(problemMessage(err, ''));
+        break;
+      case 'promotion_usage_exhausted':
+        // An automatic offer reached its limit for this shopper at order time (counter-review
+        // CC-04): the code, if any, stays; the refreshed cart no longer carries that offer.
+        this.showCartLink.set(true);
+        await this.cartState.loadCart().catch(() => undefined);
+        this.pageError.set(problemMessage(err, ''));
+        break;
+      case 'order_total_zero':
+        // Without a code, the advice to remove one would lead nowhere (review P14E-033).
+        this.showCartLink.set(true);
+        this.pageError.set(
+          this.cartState.cart()?.coupon_code
+            ? problemMessage(err, '')
+            : 'Une commande à 0 € ne peut pas être payée en ligne. Ajoutez un article payant à votre panier, puis validez à nouveau.',
+        );
+        break;
       case 'out_of_stock':
       case 'product_unavailable':
         this.showCartLink.set(true);

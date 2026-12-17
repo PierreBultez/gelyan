@@ -22,12 +22,15 @@ import type {
   AdminCategoryTreeResponseDto,
   AdminConfigSchemaResponseDto,
   AdminConfigValuesResponseDto,
+  AdminCouponBatchDto,
+  AdminCouponBatchListResponseDto,
   AdminCreditMemoDetailDto,
   AdminCreditMemoListResponseDto,
   AdminCreditMemoRefundDto,
   AdminCustomerActionDto,
   AdminCustomerActionResultDto,
   AdminCustomerDetailDto,
+  AdminCustomerGroupListResponseDto,
   AdminCustomerPageDto,
   AdminDashboardDto,
   AdminInvoiceDetailDto,
@@ -58,13 +61,18 @@ import type {
   AdminProductPromotionDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminSalesRuleCouponListResponseDto,
+  AdminSalesRuleDetailDto,
+  AdminSalesRuleListResponseDto,
   AdminScopesResponseDto,
   AdminShipmentDetailDto,
   AdminShipmentTrackDto,
+  AdminSimulationResultDto,
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
   AdminVariantAxesResponseDto,
+  ApplyCartCouponRequestDto,
   ArchiveDocumentRequestDto,
   ArchiveExceptionRequestDto,
   ArchiveLookupDto,
@@ -101,6 +109,7 @@ import type {
   EmailChangeDto,
   ExportAdminOrdersCsvParams,
   FileAssistedPrivacyRequestParams,
+  GenerateAdminCouponsRequestDto,
   GenerateVariantsRequestDto,
   GenerateVariantsResponseDto,
   GetAdminCatalogImportReportParams,
@@ -135,6 +144,9 @@ import type {
   ListAdminOrdersParams,
   ListAdminPaymentAlertsParams,
   ListAdminProductsParams,
+  ListAdminSalesRuleCouponBatchesParams,
+  ListAdminSalesRuleCouponsParams,
+  ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
   ListAdminWithdrawalsParams,
@@ -202,6 +214,7 @@ import type {
   ShipmentTrackInputDto,
   SignedInDto,
   SignedOutDto,
+  SimulateAdminCartRulesRequestDto,
   StorefrontBootstrapDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
@@ -226,6 +239,7 @@ import type {
   UploadAdminProductMediaFormDto,
   UploadCatalogImportFormDto,
   UploadSwatchImageFormDto,
+  UpsertAdminSalesRuleRequestDto,
   VerifyCustomerEmailParams,
   WithdrawalCompleteRequest,
   WithdrawalDecisionRequest,
@@ -2615,6 +2629,66 @@ export const downloadAdminCreditMemoPdf = async (id: string, options?: RequestIn
 
 
 
+export type listAdminCustomerGroupsResponse200 = {
+  data: AdminCustomerGroupListResponseDto
+  status: 200
+}
+
+export type listAdminCustomerGroupsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listAdminCustomerGroupsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminCustomerGroupsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type listAdminCustomerGroupsResponseSuccess = (listAdminCustomerGroupsResponse200) & {
+  headers: Headers;
+};
+export type listAdminCustomerGroupsResponseError = (listAdminCustomerGroupsResponse400 | listAdminCustomerGroupsResponse401 | listAdminCustomerGroupsResponse429) & {
+  headers: Headers;
+};
+
+export type listAdminCustomerGroupsResponse = (listAdminCustomerGroupsResponseSuccess | listAdminCustomerGroupsResponseError)
+
+export const getListAdminCustomerGroupsUrl = () => {
+
+
+
+
+  return `/api/admin/v1/customer-groups`
+}
+
+/**
+ * @summary List available customer groups (including `guest`) for rule targeting & pricing screens.
+ */
+export const listAdminCustomerGroups = async ( options?: RequestInit): Promise<listAdminCustomerGroupsResponse> => {
+
+  const res = await fetch(getListAdminCustomerGroupsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminCustomerGroupsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminCustomerGroupsResponse
+}
+
+
+
 export type listAdminCustomersResponse200 = {
   data: AdminCustomerPageDto
   status: 200
@@ -4647,6 +4721,951 @@ export const retryAdminMailOutboxItem = async (id: string,
 
   const data: retryAdminMailOutboxItemResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as retryAdminMailOutboxItemResponse
+}
+
+
+
+export type listAdminSalesRulesResponse200 = {
+  data: AdminSalesRuleListResponseDto
+  status: 200
+}
+
+export type listAdminSalesRulesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listAdminSalesRulesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminSalesRulesResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type listAdminSalesRulesResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listAdminSalesRulesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type listAdminSalesRulesResponseSuccess = (listAdminSalesRulesResponse200) & {
+  headers: Headers;
+};
+export type listAdminSalesRulesResponseError = (listAdminSalesRulesResponse400 | listAdminSalesRulesResponse401 | listAdminSalesRulesResponse403 | listAdminSalesRulesResponse422 | listAdminSalesRulesResponse429) & {
+  headers: Headers;
+};
+
+export type listAdminSalesRulesResponse = (listAdminSalesRulesResponseSuccess | listAdminSalesRulesResponseError)
+
+export const getListAdminSalesRulesUrl = (params?: ListAdminSalesRulesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/marketing/sales-rules?${stringifiedParams}` : `/api/admin/v1/marketing/sales-rules`
+}
+
+/**
+ * @summary List cart price rules with server-computed status, filters, and sort.
+ */
+export const listAdminSalesRules = async (params?: ListAdminSalesRulesParams, options?: RequestInit): Promise<listAdminSalesRulesResponse> => {
+
+  const res = await fetch(getListAdminSalesRulesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminSalesRulesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminSalesRulesResponse
+}
+
+
+
+export type createAdminSalesRuleResponse201 = {
+  data: AdminSalesRuleDetailDto
+  status: 201
+}
+
+export type createAdminSalesRuleResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type createAdminSalesRuleResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createAdminSalesRuleResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminSalesRuleResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createAdminSalesRuleResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type createAdminSalesRuleResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type createAdminSalesRuleResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminSalesRuleResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type createAdminSalesRuleResponseSuccess = (createAdminSalesRuleResponse201) & {
+  headers: Headers;
+};
+export type createAdminSalesRuleResponseError = (createAdminSalesRuleResponse400 | createAdminSalesRuleResponse401 | createAdminSalesRuleResponse403 | createAdminSalesRuleResponse409 | createAdminSalesRuleResponse413 | createAdminSalesRuleResponse415 | createAdminSalesRuleResponse422 | createAdminSalesRuleResponse429) & {
+  headers: Headers;
+};
+
+export type createAdminSalesRuleResponse = (createAdminSalesRuleResponseSuccess | createAdminSalesRuleResponseError)
+
+export const getCreateAdminSalesRuleUrl = () => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules`
+}
+
+/**
+ * @summary Create a cart price rule.
+ */
+export const createAdminSalesRule = async (upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: RequestInit): Promise<createAdminSalesRuleResponse> => {
+
+  const res = await fetch(getCreateAdminSalesRuleUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(upsertAdminSalesRuleRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminSalesRuleResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminSalesRuleResponse
+}
+
+
+
+export type simulateAdminSalesRulesResponse200 = {
+  data: AdminSimulationResultDto
+  status: 200
+}
+
+export type simulateAdminSalesRulesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type simulateAdminSalesRulesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type simulateAdminSalesRulesResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type simulateAdminSalesRulesResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type simulateAdminSalesRulesResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type simulateAdminSalesRulesResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type simulateAdminSalesRulesResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type simulateAdminSalesRulesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type simulateAdminSalesRulesResponseSuccess = (simulateAdminSalesRulesResponse200) & {
+  headers: Headers;
+};
+export type simulateAdminSalesRulesResponseError = (simulateAdminSalesRulesResponse400 | simulateAdminSalesRulesResponse401 | simulateAdminSalesRulesResponse403 | simulateAdminSalesRulesResponse404 | simulateAdminSalesRulesResponse413 | simulateAdminSalesRulesResponse415 | simulateAdminSalesRulesResponse422 | simulateAdminSalesRulesResponse429) & {
+  headers: Headers;
+};
+
+export type simulateAdminSalesRulesResponse = (simulateAdminSalesRulesResponseSuccess | simulateAdminSalesRulesResponseError)
+
+export const getSimulateAdminSalesRulesUrl = () => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/simulate`
+}
+
+/**
+ * @summary Simulate cart price rules on a sample basket using the real server calculation engine (strictly read-only).
+ */
+export const simulateAdminSalesRules = async (simulateAdminCartRulesRequestDto: SimulateAdminCartRulesRequestDto, options?: RequestInit): Promise<simulateAdminSalesRulesResponse> => {
+
+  const res = await fetch(getSimulateAdminSalesRulesUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(simulateAdminCartRulesRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: simulateAdminSalesRulesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as simulateAdminSalesRulesResponse
+}
+
+
+
+export type getAdminSalesRuleResponse200 = {
+  data: AdminSalesRuleDetailDto
+  status: 200
+}
+
+export type getAdminSalesRuleResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type getAdminSalesRuleResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminSalesRuleResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type getAdminSalesRuleResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminSalesRuleResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type getAdminSalesRuleResponseSuccess = (getAdminSalesRuleResponse200) & {
+  headers: Headers;
+};
+export type getAdminSalesRuleResponseError = (getAdminSalesRuleResponse400 | getAdminSalesRuleResponse401 | getAdminSalesRuleResponse403 | getAdminSalesRuleResponse404 | getAdminSalesRuleResponse429) & {
+  headers: Headers;
+};
+
+export type getAdminSalesRuleResponse = (getAdminSalesRuleResponseSuccess | getAdminSalesRuleResponseError)
+
+export const getGetAdminSalesRuleUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/${id}`
+}
+
+/**
+ * @summary Fetch a single cart price rule with full conditions, local validity strings, and Omnibus qualification.
+ */
+export const getAdminSalesRule = async (id: string, options?: RequestInit): Promise<getAdminSalesRuleResponse> => {
+
+  const res = await fetch(getGetAdminSalesRuleUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminSalesRuleResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminSalesRuleResponse
+}
+
+
+
+export type updateAdminSalesRuleResponse200 = {
+  data: AdminSalesRuleDetailDto
+  status: 200
+}
+
+export type updateAdminSalesRuleResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type updateAdminSalesRuleResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type updateAdminSalesRuleResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateAdminSalesRuleResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type updateAdminSalesRuleResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type updateAdminSalesRuleResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type updateAdminSalesRuleResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type updateAdminSalesRuleResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateAdminSalesRuleResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type updateAdminSalesRuleResponseSuccess = (updateAdminSalesRuleResponse200) & {
+  headers: Headers;
+};
+export type updateAdminSalesRuleResponseError = (updateAdminSalesRuleResponse400 | updateAdminSalesRuleResponse401 | updateAdminSalesRuleResponse403 | updateAdminSalesRuleResponse404 | updateAdminSalesRuleResponse409 | updateAdminSalesRuleResponse413 | updateAdminSalesRuleResponse415 | updateAdminSalesRuleResponse422 | updateAdminSalesRuleResponse429) & {
+  headers: Headers;
+};
+
+export type updateAdminSalesRuleResponse = (updateAdminSalesRuleResponseSuccess | updateAdminSalesRuleResponseError)
+
+export const getUpdateAdminSalesRuleUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/${id}`
+}
+
+/**
+ * @summary Update an existing cart price rule.
+ */
+export const updateAdminSalesRule = async (id: string,
+    upsertAdminSalesRuleRequestDto: UpsertAdminSalesRuleRequestDto, options?: RequestInit): Promise<updateAdminSalesRuleResponse> => {
+
+  const res = await fetch(getUpdateAdminSalesRuleUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(upsertAdminSalesRuleRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateAdminSalesRuleResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateAdminSalesRuleResponse
+}
+
+
+
+export type deleteAdminSalesRuleResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteAdminSalesRuleResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type deleteAdminSalesRuleResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type deleteAdminSalesRuleResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type deleteAdminSalesRuleResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type deleteAdminSalesRuleResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type deleteAdminSalesRuleResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type deleteAdminSalesRuleResponseSuccess = (deleteAdminSalesRuleResponse204) & {
+  headers: Headers;
+};
+export type deleteAdminSalesRuleResponseError = (deleteAdminSalesRuleResponse400 | deleteAdminSalesRuleResponse401 | deleteAdminSalesRuleResponse403 | deleteAdminSalesRuleResponse404 | deleteAdminSalesRuleResponse409 | deleteAdminSalesRuleResponse429) & {
+  headers: Headers;
+};
+
+export type deleteAdminSalesRuleResponse = (deleteAdminSalesRuleResponseSuccess | deleteAdminSalesRuleResponseError)
+
+export const getDeleteAdminSalesRuleUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/${id}`
+}
+
+/**
+ * @summary Delete a cart price rule that has never been used by any order.
+ */
+export const deleteAdminSalesRule = async (id: string, options?: RequestInit): Promise<deleteAdminSalesRuleResponse> => {
+
+  const res = await fetch(getDeleteAdminSalesRuleUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: deleteAdminSalesRuleResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as deleteAdminSalesRuleResponse
+}
+
+
+
+export type listAdminSalesRuleCouponsResponse200 = {
+  data: AdminSalesRuleCouponListResponseDto
+  status: 200
+}
+
+export type listAdminSalesRuleCouponsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listAdminSalesRuleCouponsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminSalesRuleCouponsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type listAdminSalesRuleCouponsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type listAdminSalesRuleCouponsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type listAdminSalesRuleCouponsResponseSuccess = (listAdminSalesRuleCouponsResponse200) & {
+  headers: Headers;
+};
+export type listAdminSalesRuleCouponsResponseError = (listAdminSalesRuleCouponsResponse400 | listAdminSalesRuleCouponsResponse401 | listAdminSalesRuleCouponsResponse403 | listAdminSalesRuleCouponsResponse404 | listAdminSalesRuleCouponsResponse429) & {
+  headers: Headers;
+};
+
+export type listAdminSalesRuleCouponsResponse = (listAdminSalesRuleCouponsResponseSuccess | listAdminSalesRuleCouponsResponseError)
+
+export const getListAdminSalesRuleCouponsUrl = (id: string,
+    params?: ListAdminSalesRuleCouponsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/marketing/sales-rules/${id}/coupons?${stringifiedParams}` : `/api/admin/v1/marketing/sales-rules/${id}/coupons`
+}
+
+/**
+ * @summary List paginated coupon codes belonging to a sales rule.
+ */
+export const listAdminSalesRuleCoupons = async (id: string,
+    params?: ListAdminSalesRuleCouponsParams, options?: RequestInit): Promise<listAdminSalesRuleCouponsResponse> => {
+
+  const res = await fetch(getListAdminSalesRuleCouponsUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminSalesRuleCouponsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminSalesRuleCouponsResponse
+}
+
+
+
+export type listAdminSalesRuleCouponBatchesResponse200 = {
+  data: AdminCouponBatchListResponseDto
+  status: 200
+}
+
+export type listAdminSalesRuleCouponBatchesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listAdminSalesRuleCouponBatchesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminSalesRuleCouponBatchesResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type listAdminSalesRuleCouponBatchesResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type listAdminSalesRuleCouponBatchesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type listAdminSalesRuleCouponBatchesResponseSuccess = (listAdminSalesRuleCouponBatchesResponse200) & {
+  headers: Headers;
+};
+export type listAdminSalesRuleCouponBatchesResponseError = (listAdminSalesRuleCouponBatchesResponse400 | listAdminSalesRuleCouponBatchesResponse401 | listAdminSalesRuleCouponBatchesResponse403 | listAdminSalesRuleCouponBatchesResponse404 | listAdminSalesRuleCouponBatchesResponse429) & {
+  headers: Headers;
+};
+
+export type listAdminSalesRuleCouponBatchesResponse = (listAdminSalesRuleCouponBatchesResponseSuccess | listAdminSalesRuleCouponBatchesResponseError)
+
+export const getListAdminSalesRuleCouponBatchesUrl = (id: string,
+    params?: ListAdminSalesRuleCouponBatchesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches?${stringifiedParams}` : `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches`
+}
+
+/**
+ * @summary List coupon generation batches for a `generated`-mode sales rule.
+ */
+export const listAdminSalesRuleCouponBatches = async (id: string,
+    params?: ListAdminSalesRuleCouponBatchesParams, options?: RequestInit): Promise<listAdminSalesRuleCouponBatchesResponse> => {
+
+  const res = await fetch(getListAdminSalesRuleCouponBatchesUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminSalesRuleCouponBatchesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminSalesRuleCouponBatchesResponse
+}
+
+
+
+export type getAdminSalesRuleCouponBatchResponse200 = {
+  data: AdminCouponBatchDto
+  status: 200
+}
+
+export type getAdminSalesRuleCouponBatchResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type getAdminSalesRuleCouponBatchResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminSalesRuleCouponBatchResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type getAdminSalesRuleCouponBatchResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminSalesRuleCouponBatchResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type getAdminSalesRuleCouponBatchResponseSuccess = (getAdminSalesRuleCouponBatchResponse200) & {
+  headers: Headers;
+};
+export type getAdminSalesRuleCouponBatchResponseError = (getAdminSalesRuleCouponBatchResponse400 | getAdminSalesRuleCouponBatchResponse401 | getAdminSalesRuleCouponBatchResponse403 | getAdminSalesRuleCouponBatchResponse404 | getAdminSalesRuleCouponBatchResponse429) & {
+  headers: Headers;
+};
+
+export type getAdminSalesRuleCouponBatchResponse = (getAdminSalesRuleCouponBatchResponseSuccess | getAdminSalesRuleCouponBatchResponseError)
+
+export const getGetAdminSalesRuleCouponBatchUrl = (id: string,
+    batchId: string,) => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches/${batchId}`
+}
+
+/**
+ * @summary Fetch status and progress of a single coupon generation batch.
+ */
+export const getAdminSalesRuleCouponBatch = async (id: string,
+    batchId: string, options?: RequestInit): Promise<getAdminSalesRuleCouponBatchResponse> => {
+
+  const res = await fetch(getGetAdminSalesRuleCouponBatchUrl(id,batchId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminSalesRuleCouponBatchResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminSalesRuleCouponBatchResponse
+}
+
+
+
+export type exportAdminSalesRuleCouponBatchCsvResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type exportAdminSalesRuleCouponBatchCsvResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type exportAdminSalesRuleCouponBatchCsvResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type exportAdminSalesRuleCouponBatchCsvResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type exportAdminSalesRuleCouponBatchCsvResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type exportAdminSalesRuleCouponBatchCsvResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type exportAdminSalesRuleCouponBatchCsvResponseSuccess = (exportAdminSalesRuleCouponBatchCsvResponse200) & {
+  headers: Headers;
+};
+export type exportAdminSalesRuleCouponBatchCsvResponseError = (exportAdminSalesRuleCouponBatchCsvResponse400 | exportAdminSalesRuleCouponBatchCsvResponse401 | exportAdminSalesRuleCouponBatchCsvResponse403 | exportAdminSalesRuleCouponBatchCsvResponse404 | exportAdminSalesRuleCouponBatchCsvResponse429) & {
+  headers: Headers;
+};
+
+export type exportAdminSalesRuleCouponBatchCsvResponse = (exportAdminSalesRuleCouponBatchCsvResponseSuccess | exportAdminSalesRuleCouponBatchCsvResponseError)
+
+export const getExportAdminSalesRuleCouponBatchCsvUrl = (id: string,
+    batchId: string,) => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/${id}/coupons/batches/${batchId}/export.csv`
+}
+
+/**
+ * @summary Export generated coupon codes for a batch as a formula-safe UTF-8 CSV attachment.
+ */
+export const exportAdminSalesRuleCouponBatchCsv = async (id: string,
+    batchId: string, options?: RequestInit): Promise<exportAdminSalesRuleCouponBatchCsvResponse> => {
+
+  const res = await fetch(getExportAdminSalesRuleCouponBatchCsvUrl(id,batchId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: exportAdminSalesRuleCouponBatchCsvResponse['data'] = body as exportAdminSalesRuleCouponBatchCsvResponse['data']
+  return { data, status: res.status, headers: res.headers } as exportAdminSalesRuleCouponBatchCsvResponse
+}
+
+
+
+export type generateAdminSalesRuleCouponsResponse202 = {
+  data: AdminCouponBatchDto
+  status: 202
+}
+
+export type generateAdminSalesRuleCouponsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type generateAdminSalesRuleCouponsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type generateAdminSalesRuleCouponsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type generateAdminSalesRuleCouponsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type generateAdminSalesRuleCouponsResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type generateAdminSalesRuleCouponsResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type generateAdminSalesRuleCouponsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type generateAdminSalesRuleCouponsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type generateAdminSalesRuleCouponsResponseSuccess = (generateAdminSalesRuleCouponsResponse202) & {
+  headers: Headers;
+};
+export type generateAdminSalesRuleCouponsResponseError = (generateAdminSalesRuleCouponsResponse400 | generateAdminSalesRuleCouponsResponse401 | generateAdminSalesRuleCouponsResponse403 | generateAdminSalesRuleCouponsResponse404 | generateAdminSalesRuleCouponsResponse413 | generateAdminSalesRuleCouponsResponse415 | generateAdminSalesRuleCouponsResponse422 | generateAdminSalesRuleCouponsResponse429) & {
+  headers: Headers;
+};
+
+export type generateAdminSalesRuleCouponsResponse = (generateAdminSalesRuleCouponsResponseSuccess | generateAdminSalesRuleCouponsResponseError)
+
+export const getGenerateAdminSalesRuleCouponsUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/${id}/coupons/generate`
+}
+
+/**
+ * @summary Enqueue an asynchronous coupon batch generation job (`async_jobs`, up to 100,000 codes).
+ */
+export const generateAdminSalesRuleCoupons = async (id: string,
+    generateAdminCouponsRequestDto: GenerateAdminCouponsRequestDto, options?: RequestInit): Promise<generateAdminSalesRuleCouponsResponse> => {
+
+  const res = await fetch(getGenerateAdminSalesRuleCouponsUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(generateAdminCouponsRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: generateAdminSalesRuleCouponsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as generateAdminSalesRuleCouponsResponse
+}
+
+
+
+export type deactivateAdminSalesRuleResponse200 = {
+  data: AdminSalesRuleDetailDto
+  status: 200
+}
+
+export type deactivateAdminSalesRuleResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type deactivateAdminSalesRuleResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type deactivateAdminSalesRuleResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type deactivateAdminSalesRuleResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type deactivateAdminSalesRuleResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type deactivateAdminSalesRuleResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type deactivateAdminSalesRuleResponseSuccess = (deactivateAdminSalesRuleResponse200) & {
+  headers: Headers;
+};
+export type deactivateAdminSalesRuleResponseError = (deactivateAdminSalesRuleResponse400 | deactivateAdminSalesRuleResponse401 | deactivateAdminSalesRuleResponse403 | deactivateAdminSalesRuleResponse404 | deactivateAdminSalesRuleResponse413 | deactivateAdminSalesRuleResponse429) & {
+  headers: Headers;
+};
+
+export type deactivateAdminSalesRuleResponse = (deactivateAdminSalesRuleResponseSuccess | deactivateAdminSalesRuleResponseError)
+
+export const getDeactivateAdminSalesRuleUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/${id}/deactivate`
+}
+
+/**
+ * @summary Deactivate a cart price rule (`is_active = false`). Safe for rules already referenced by orders.
+ */
+export const deactivateAdminSalesRule = async (id: string, options?: RequestInit): Promise<deactivateAdminSalesRuleResponse> => {
+
+  const res = await fetch(getDeactivateAdminSalesRuleUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: deactivateAdminSalesRuleResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as deactivateAdminSalesRuleResponse
 }
 
 
@@ -11550,6 +12569,116 @@ export const getCart = async (params?: GetCartParams, options?: RequestInit): Pr
 
   const data: getCartResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getCartResponse
+}
+
+
+
+export type applyCartCouponResponse200 = {
+  data: CartResponseDto
+  status: 200
+}
+
+export type applyCartCouponResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type applyCartCouponResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type applyCartCouponResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type applyCartCouponResponseSuccess = (applyCartCouponResponse200) & {
+  headers: Headers;
+};
+export type applyCartCouponResponseError = (applyCartCouponResponse404 | applyCartCouponResponse422 | applyCartCouponResponse429) & {
+  headers: Headers;
+};
+
+export type applyCartCouponResponse = (applyCartCouponResponseSuccess | applyCartCouponResponseError)
+
+export const getApplyCartCouponUrl = () => {
+
+
+
+
+  return `/api/store/v1/cart/coupon`
+}
+
+/**
+ * @summary Apply or replace a coupon code on the active storefront cart (`cart-price-rules-and-coupons.md §5 & §10`).
+ */
+export const applyCartCoupon = async (applyCartCouponRequestDto: ApplyCartCouponRequestDto, options?: RequestInit): Promise<applyCartCouponResponse> => {
+
+  const res = await fetch(getApplyCartCouponUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(applyCartCouponRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: applyCartCouponResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as applyCartCouponResponse
+}
+
+
+
+export type removeCartCouponResponse200 = {
+  data: CartResponseDto
+  status: 200
+}
+
+export type removeCartCouponResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type removeCartCouponResponseSuccess = (removeCartCouponResponse200) & {
+  headers: Headers;
+};
+export type removeCartCouponResponseError = (removeCartCouponResponse404) & {
+  headers: Headers;
+};
+
+export type removeCartCouponResponse = (removeCartCouponResponseSuccess | removeCartCouponResponseError)
+
+export const getRemoveCartCouponUrl = () => {
+
+
+
+
+  return `/api/store/v1/cart/coupon`
+}
+
+/**
+ * @summary Remove the active coupon code from the storefront cart and return the freshly recalculated cart.
+ */
+export const removeCartCoupon = async ( options?: RequestInit): Promise<removeCartCouponResponse> => {
+
+  const res = await fetch(getRemoveCartCouponUrl(),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: removeCartCouponResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as removeCartCouponResponse
 }
 
 

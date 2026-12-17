@@ -402,7 +402,7 @@
           <div class="card-top"><span class="pill p1">P1.3</span><span class="phase-tag">Légal FR/EU</span></div>
           <h3>Rétractation Art. D221-5, RGPD 2 Niveaux &amp; Emails</h3>
           <ul class="tasks">
-            <li><input type="checkbox" data-id="p1-3-spec" checked /><span>Spécification rédigée et sprints définis, en attente de revue</span></li>
+            <li><input type="checkbox" data-id="p1-3-spec" checked /><span>Spécification rédigée, relue et découpée en sprints</span></li>
             <li><input type="checkbox" data-id="p1-3a" checked /><span><strong>P1.3a</strong> · Emails transactionnels, PDF scellés et démo sans envoi externe</span></li>
             <li><input type="checkbox" data-id="p1-3b" checked /><span><strong>P1.3b</strong> · Rétractation sans compte, accusé durable et traitement marchand</span></li>
             <li><input type="checkbox" data-id="p1-3c" checked /><span><strong>P1.3c</strong> · Export RGPD, effacement, archive restreinte et anonymisation à échéance</span></li>
@@ -418,16 +418,17 @@
           <div class="card-top"><span class="pill p1">P1.4</span><span class="phase-tag">E-Commerce Complet</span></div>
           <h3>Comptes, Points Relais FR, Import CSV &amp; Facettes</h3>
           <ul class="tasks">
-            <li><input type="checkbox" data-id="p1-4-spec" checked /><span>Spécifications rédigées et sprints définis, en attente de revue</span></li>
+            <li><input type="checkbox" data-id="p1-4-spec" checked /><span>Spécifications rédigées, relues et découpées en sprints</span></li>
             <li><input type="checkbox" data-id="p1-4a" checked /><span><strong>P1.4a</strong> · Comptes clients, sessions, fusion du panier et suivi de commande invité</span></li>
             <li><input type="checkbox" data-id="p1-4b" checked /><span><strong>P1.4b</strong> · Points relais : liste accessible au checkout et Mondial Relay</span></li>
             <li><input type="checkbox" data-id="p1-4c" checked /><span><strong>P1.4c</strong> · Chronopost Pickup</span></li>
             <li><input type="checkbox" data-id="p1-4c-r4" /><span><strong>P1.4c</strong> · Recette R4 avec un vrai compte Chronopost, avant la mise en production</span></li>
             <li><input type="checkbox" data-id="p1-4d" checked /><span><strong>P1.4d</strong> · Import CSV compatible export Magento, avec images en ZIP</span></li>
-            <li><input type="checkbox" data-id="p1-4e" /><span><strong>P1.4e</strong> · Règles panier et codes promo (remises EN 16931, prix antérieur)</span></li>
+            <li><input type="checkbox" data-id="p1-4e" checked /><span><strong>P1.4e</strong> · Règles panier et codes promo (remises EN 16931 ; réductions annoncées en P1.4i)</span></li>
             <li><input type="checkbox" data-id="p1-4f" /><span><strong>P1.4f</strong> · Recherche complète et filtres Meilisearch</span></li>
             <li><input type="checkbox" data-id="p1-4g" /><span><strong>P1.4g</strong> · Pages légales CMS, sitemap, robots.txt et formulaire de contact</span></li>
             <li><input type="checkbox" data-id="p1-4h" /><span><strong>P1.4h</strong> · Étiquettes transporteur générées depuis l’Admin</span></li>
+            <li><input type="checkbox" data-id="p1-4i" /><span><strong>P1.4i</strong> · Réductions panier annoncées (prix de référence sur 30 jours)</span></li>
           </ul>
         </div>
       </div>
@@ -480,90 +481,84 @@
       <span><strong>DoD :</strong> <code>cargo fmt</code> · <code>clippy -D warnings</code> · <code>cargo deny check licenses advisories</code> · <code>sqlx::test</code> · Orval 8 · Vitest · Playwright/axe</span>
     </footer>
 
-    <!-- Inventaire vérifié dans le code (ultra-review du 2026-12-07). Volontairement SANS
+    <!-- Inventaire vérifié dans le code (sprint/p1.4e-coupons f5201e3, 2026-12-16). Volontairement SANS
          input[type="checkbox"][data-id] : cette section n'entre pas dans le compteur d'avancement. -->
     <section class="inventory" aria-labelledby="inventory-title">
       <div class="inventory-head">
         <div>
-          <h2 id="inventory-title">Ce qui est intégré et fonctionnel aujourd'hui — Phase 0 (v0.3.1)</h2>
+          <h2 id="inventory-title">Ce qui est intégré et fonctionnel aujourd'hui — P0 + P1.1 → P1.4e</h2>
           <p>
-            Inventaire vérifié dans le code de <code>master</code> (2457767) + branche Sprint 5 Lot G et par exécution de
-            <code>./scripts/check-all.sh</code> le 8 décembre 2026. ✓ = câblé de bout en bout ·
-            ◐ = partiel, limite indiquée · ○ = pas encore livré (P1+).
+            Inventaire vérifié dans le code de <code>master</code> (c8b3f6e) + branche P1.4e (f5201e3, PR #64) et par
+            exécution de <code>./scripts/check-all.sh</code> le 16 décembre 2026. ✓ = câblé de bout en bout ·
+            ◐ = partiel, limite indiquée · ○ = pas encore livré.
           </p>
         </div>
         <div class="proof" aria-label="Preuves d'exécution">
-          <span>check-all.sh : 13 étapes vertes</span>
-          <span>252 tests Rust (PG 18)</span>
-          <span>244 tests Vitest</span>
-          <span>53 E2E Playwright + axe</span>
-          <span>OpenAPI ↔ SDK sans dérive</span>
+          <span>check-all.sh : 14 étapes vertes</span>
+          <span>740 tests Rust (PG 18)</span>
+          <span>519 tests Vitest</span>
+          <span>114 E2E Playwright + axe</span>
+          <span>11 PDF Factur-X validés</span>
         </div>
       </div>
 
       <div class="grid-4">
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S0 · S2</span></div>
-            <h3>Socle natif &amp; sécurité</h3>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S0 · S2 · P1.3</span></div>
+            <h3>Socle natif, sécurité &amp; RGPD</h3>
             <ul class="feat">
-              <li>Workspace Rust 10 crates, frontières zéro Axum (<code>ext</code>, <code>core</code>, virement, livraison) vérifiées<span class="scope">S0</span></li>
-              <li>PostgreSQL 18 : 4 migrations par sprint, rôles <code>gelyan_migrator</code> / <code>gelyan_app</code>, journaux append-only<span class="scope">S0</span></li>
-              <li>Rétention légale 10 ans calculée en SQL (fin d'exercice, fuseau IANA) + garde d'anonymisation<span class="scope">S0</span></li>
-              <li>Garde-fous : zéro float, arrondi centralisé, <code>cargo deny</code>, <code>clippy -D warnings</code><span class="scope">S0</span></li>
-              <li>Auth Admin Argon2id, verrouillage, sessions PG, cookie <code>HttpOnly</code>, en-tête anti-CSRF<span class="scope">S2</span></li>
-              <li>Rate limiting avec proxys de confiance, RBAC 3 rôles (<code>super_admin</code>, <code>admin</code>, <code>operator</code>)<span class="scope">S2</span></li>
-              <li>Secrets de modules chiffrés AES-256-GCM, erreurs RFC 9457 <code>urn:gelyan:error:*</code><span class="scope">S2</span></li>
+              <li>Workspace Rust 13 crates, frontières zéro Axum vérifiées, 33 migrations PostgreSQL 18 par sprint<span class="scope">S0</span></li>
+              <li>Rôles <code>gelyan_migrator</code> / <code>gelyan_app</code>, journaux append-only, zéro float, arrondi unique<span class="scope">S0</span></li>
+              <li>Auth Admin Argon2id, sessions PG, anti-CSRF, rate limiting, RBAC 3 rôles, secrets AES-256-GCM<span class="scope">S2</span></li>
+              <li>RGPD à deux vitesses : export JSON, effacement vérifié, archive restreinte, anonymisation à échéance<span class="scope">P1.3c</span></li>
+              <li>Rétention 10 ans calculée en SQL (fin d'exercice, prolongée à la livraison)<span class="scope">P1.2a</span></li>
+              <li>Consentement cookies par finalité, mentions vendeur et confidentialité, médiateur<span class="scope">P1.3d</span></li>
             </ul>
           </div>
         </div>
 
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S3</span></div>
-            <h3>Catalogue, Omnibus &amp; recherche</h3>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S3 · P1.1 · P1.4d</span></div>
+            <h3>Catalogue, Omnibus &amp; import</h3>
             <ul class="feat">
-              <li>Attributs typés, options et jeux d'attributs ; validation stricte des produits</li>
-              <li>Produits simples : brouillon supprimable, archivage, GPSR, prix unitaire, exclusion L221-28</li>
-              <li>Prix de base, paliers par quantité, promotions datées sans chevauchement (<code>WITHOUT OVERLAPS</code>)</li>
-              <li>Prix de référence Omnibus 30 jours calculé en direct (chaînes de démarques comprises)</li>
-              <li>Catégories <code>ltree</code> + verrou d'arbre, glisser-déposer Admin, redirections 301 auto</li>
-              <li>Indexation asynchrone Meilisearch CE + barre de recherche instantanée</li>
-              <li>Médias : WebP + AVIF avec pertes, déclinaisons responsives 400 / 800 / 1600 px (sans agrandissement), contrôle format / taille / dimensions / EXIF</li>
+              <li>Attributs typés, produits simples, virtuels et configurables (axes de variantes, assistant 4 étapes)<span class="scope">P1.1</span></li>
+              <li>Swatches couleur / image / texte, galerie par variante, <code>ProductGroup</code> JSON-LD<span class="scope">P1.1</span></li>
+              <li>Prix, paliers, promotions datées <code>WITHOUT OVERLAPS</code>, prix de référence Omnibus 30 jours</li>
+              <li>Catégories <code>ltree</code> + redirections 301, médias WebP / AVIF responsives</li>
+              <li>Import CSV d'export Magento 2.4 + ZIP d'images : vérification à blanc, lots en arrière-plan, réimport sans doublon<span class="scope">P1.4d</span></li>
+              <li class="partial">Recherche instantanée Meilisearch CE<span class="scope">facettes et page de résultats en P1.4f</span></li>
             </ul>
           </div>
         </div>
 
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S1 · S4a</span></div>
-            <h3>TVA EN 16931 &amp; monnaie</h3>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S4a · P1.2</span></div>
+            <h3>TVA EN 16931, factures &amp; avoirs</h3>
             <ul class="feat">
-              <li><code>Money</code> décimal sérialisé en chaîne, arrondi <code>MidpointAwayFromZero</code> unique</li>
-              <li>Affichage serveur localisé : <code>79,90 €</code> (fr-FR, espace fine) / <code>€79.90</code> (en)</li>
-              <li>TVA calculée par taux, répartition « plus forts restes » sans résidu</li>
-              <li>Catégories S / Z / E / G, franchise art. 293 B avec mention légale</li>
-              <li>Territorialité : Monaco, Irlande du Nord, DOM / COM, zones exclues par code postal</li>
-              <li>Politiques TTC fixe / HT fixe, compteur OSS 10 000 € avec alertes 80 % / 100 %</li>
-              <li>CRUD des règles de TVA et régime fiscal de l'entité dans l'Admin</li>
-              <li class="partial">Autoliquidation B2B (K) prête dans le moteur<span class="scope">validation VIES en P1</span></li>
+              <li>TVA par taux, « plus forts restes », catégories S / Z / E / G, franchise 293 B, OSS 10 000 €</li>
+              <li>Territorialité : Monaco, Irlande du Nord, DOM / COM, exclusions par code postal</li>
+              <li>Factures et avoirs immuables (XID + <code>issued_at</code>, triggers différés), numérotation sans trou<span class="scope">P1.2a</span></li>
+              <li>Factur-X EN 16931 : XML CII + PDF/A-3b + XMP, validé veraPDF / XSD / Schematron en CI<span class="scope">P1.2b</span></li>
+              <li>Remises de ligne BG-27 par règle promo, avoirs partiels puis final exacts au centime<span class="scope">P1.4e</span></li>
+              <li class="partial">Autoliquidation B2B (K) prête dans le moteur<span class="scope">validation VIES plus tard</span></li>
             </ul>
           </div>
         </div>
 
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S1 · S4a</span></div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S1 · P1.2 · P1.4</span></div>
             <h3>Panier, livraison &amp; commandes</h3>
             <ul class="feat">
-              <li>Panier invité (jeton <code>X-Cart-Token</code>), panier complet recalculé à chaque mutation</li>
-              <li>Livraison standard : forfait, franco, grille UE / DOM / international, poids et pays</li>
-              <li>Commande en 3 phases, aucun appel externe en transaction, <code>409 price_changed</code></li>
-              <li>Réservation de stock triée par produit : zéro survente, zéro interblocage (tests T1–T6)</li>
-              <li>Numéro annuel <code>ORD-AAAA-NNNNNN</code> sûr au 1er janvier (fuseau de l'entité)</li>
-              <li>3 axes de statut, attente / reprise / annulation / transitions, historique d'audit</li>
-              <li>Expiration automatique des commandes impayées avec libération du stock</li>
-              <li class="partial">Expédié / livré : statut manuel<span class="scope">expéditions et stock physique en P1.2</span></li>
+              <li>Commande en 3 phases, stock trié par produit (zéro survente, zéro interblocage)</li>
+              <li>Livraison standard (forfait, franco, grilles) + points relais <strong>Mondial Relay</strong> et <strong>Chronopost Pickup</strong><span class="scope">P1.4b · c</span></li>
+              <li>Expéditions avec suivi colis, <code>delivered_at</code>, sortie du stock à l'expédition, remboursements<span class="scope">P1.2a</span></li>
+              <li>Règles panier &amp; codes promo : 4 actions, lots de codes jusqu'à 100 000, limites d'usage atomiques<span class="scope">P1.4e</span></li>
+              <li>Expiration automatique des impayés, restitution des usages promo exactement une fois</li>
+              <li class="partial">Recette Chronopost avec un vrai compte<span class="scope">avant la mise en production</span></li>
             </ul>
           </div>
         </div>
@@ -574,10 +569,8 @@
             <h3>Paiements virement &amp; Stripe</h3>
             <ul class="feat">
               <li>Virement : instructions IBAN / BIC, confirmation Admin au montant exact</li>
-              <li>Virement tardif sur commande annulée : enregistrement idempotent + remboursement suivi</li>
-              <li>Stripe Checkout Sessions (carte), clé d'idempotence par tentative, expiration alignée</li>
-              <li>Nouvelle tentative de paiement : session précédente expirée, reprise après crash</li>
-              <li>Webhook signé HMAC (fenêtre 300 s), traitement dans une seule transaction</li>
+              <li>Stripe Checkout Sessions, idempotence par tentative, relance et reprise après crash</li>
+              <li>Webhook signé HMAC, traitement dans une seule transaction</li>
               <li>Anomalies (paiement tardif, trop-perçu, devise) → remboursement automatique</li>
               <li>Clés live refusées en mode démo ; aucune exemption de caisse revendiquée (BOFiP)</li>
             </ul>
@@ -586,48 +579,46 @@
 
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S4b · S5</span></div>
-            <h3>Admin Gelyan &amp; Storefront Kopang SSR</h3>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">P1.3 · P1.4a</span></div>
+            <h3>Clients, e-mails &amp; droits légaux</h3>
             <ul class="feat">
-              <li>Admin refondu (S5) : tableau de bord « À traiter », navigation groupée, recherche Ctrl K, thème Gelyan provisoire</li>
-              <li>Admin : commandes (vues, export CSV, prochaine étape), fiche produit unique, fiscalité, réglages par sujet</li>
-              <li>Storefront SSR : accueil, catégorie, produit (JSON-LD, Omnibus, GPSR, garantie légale)</li>
-              <li>Recherche, panier, destination + livraison, checkout virement / Stripe, B2B SIREN / TVA</li>
-              <li>Bouton « Commande avec obligation de paiement », confirmation, retry Stripe, 404</li>
-              <li>Cache HTML <code>Cache-Control</code> + <code>ETag</code>, page de maintenance 503 statique</li>
-              <li>Thème Granite, polices OFL auto-hébergées, cookies strictement nécessaires</li>
+              <li>Comptes clients : e-mail confirmé, mot de passe CNIL, sessions <code>__Host-</code>, carnet d'adresses, fusion du panier<span class="scope">P1.4a</span></li>
+              <li>Espace client (commandes, factures scellées) et suivi de commande invité <code>/suivi-commande</code><span class="scope">P1.4a</span></li>
+              <li>E-mails transactionnels SMTP ou KulaMail, PDF scellés, suivi de livraison et reprise<span class="scope">P1.3a · e</span></li>
+              <li>Rétractation sans compte en 2 étapes (art. D221-5), accusé durable, traitement marchand<span class="scope">P1.3b</span></li>
+              <li>Garantie légale accessible, contrôle des prix publiés par variante<span class="scope">P1.3d</span></li>
             </ul>
           </div>
         </div>
 
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S0 · S2 · S4b</span></div>
-            <h3>Extensibilité, worker &amp; qualité E2E</h3>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S4b · S5 · P1</span></div>
+            <h3>Admin Gelyan &amp; Storefront Kopang SSR</h3>
             <ul class="feat">
-              <li>Traits <code>gelyan-ext</code>, hooks panier / checkout, routes de modules, <code>@gelyan/admin-sdk</code></li>
-              <li>Configuration multi-scope Store → Canal → Global → défaut Rust</li>
-              <li>Worker <code>SKIP LOCKED</code> : backoff, file morte, reprise des tâches bloquées, purge</li>
-              <li>OpenAPI 3.1 → Orval 8 : <code>sdk-core</code> + <code>sdk-angular</code> (TS 6.0)</li>
-              <li>CLI : migrate, seed, admin create, demo install, search reindex, openapi export</li>
-              <li>CI GitHub Actions native, Playwright + axe WCAG 2.1 AA à 375 et 1280 px (storefront + toutes les pages Admin)</li>
+              <li>Admin : tableau de bord, commandes, factures, avoirs, rétractations, clients, RGPD, e-mails</li>
+              <li>Admin : produits et variantes, catégories, attributs, import CSV, Marketing › Règles panier, fiscalité, réglages</li>
+              <li>Storefront SSR : catalogue, panier avec code promo, checkout relais / virement / Stripe, compte client</li>
+              <li>Pages légales et aide statiques, bouton L221-14, cache <code>ETag</code>, page 503</li>
+              <li>OpenAPI 3.1 → Orval 8, Playwright + axe WCAG 2.1 AA à 375 et 1280 px, CI GitHub native</li>
             </ul>
           </div>
         </div>
 
         <div class="card feat-card not-yet">
           <div>
-            <div class="card-top"><span class="pill warn">PAS ENCORE</span><span class="phase-tag">P1 et au-delà</span></div>
-            <h3>Volontairement hors v0.3.1</h3>
+            <div class="card-top"><span class="pill warn">PAS ENCORE</span><span class="phase-tag">P1.4f → P1.6</span></div>
+            <h3>Reste avant la v1.0</h3>
             <ul class="feat">
-              <li>Factures et avoirs Factur-X, expéditions, mouvements de stock physique</li>
-              <li>Rétractation en ligne (le lien du pied de page mène à une page d'attente)</li>
-              <li>Comptes clients, suivi de commande invité, emails transactionnels</li>
-              <li>Validation VIES, codes promo, facettes de recherche, CMS légal</li>
-              <li>Effacement RGPD et export JSON, 2FA Admin, journal d'audit</li>
+              <li>Facettes et page de recherche complète Meilisearch (P1.4f)</li>
+              <li>Pages légales éditables (CMS), sitemap, robots.txt, formulaire de contact (P1.4g)</li>
+              <li>Étiquettes transporteur depuis l'Admin (P1.4h)</li>
+              <li>Réductions panier annoncées au public avec prix de référence sur 30 jours (P1.4i)</li>
+              <li>Boutique démo Kopang finalisée (P1.5)</li>
+              <li>2FA Admin, journal d'audit, runbook sauvegarde / PITR, audit RGAA final (P1.6)</li>
             </ul>
           </div>
-          <div class="limit">Correctifs de l'ultra-review à traiter avant d'ouvrir P1.</div>
+          <div class="limit">Promotions avancées (X acheté = Y offert, multi-codes, cartes cadeaux) prévues en P2 / P3.</div>
         </div>
       </div>
 

@@ -28,6 +28,20 @@ import type { OrderSnapshot } from '../core/cart-state.service';
           <span>Livraison</span><span class="kp-muted">Sans livraison (article immatériel)</span>
         </li>
       }
+      @if ((order().appliedRules ?? []).length > 0) {
+        <li class="kp-xs kp-muted">Remises déjà déduites des montants ci-dessus :</li>
+        @for (rule of order().appliedRules ?? []; track $index) {
+          <li class="kp-sum kp-sm text-sale" data-testid="summary-discount-line">
+            <span>
+              {{ rule.label }}
+              @if (rule.couponCode) {
+                <span class="kp-xs kp-muted"> ({{ rule.couponCode }})</span>
+              }
+            </span>
+            <span>−{{ rule.totalDisplay }}</span>
+          </li>
+        }
+      }
     </ul>
     <hr class="kp-rule" />
     <div class="kp-sum kp-sum--total">

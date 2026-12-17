@@ -64,6 +64,7 @@ describe('AdminShellComponent (README §4)', () => {
             admin: signal({ first_name: 'Ada', last_name: 'Lovelace', role_code: 'admin' }),
             isAuthenticated: signal(true),
             canManageMailQueue: signal(true),
+            canManageMarketingRules: signal(true),
             canImportCatalog: signal(true),
             logout,
           },
@@ -131,6 +132,7 @@ describe('AdminShellComponent (README §4)', () => {
     expect(nav.querySelector('a[href="/invoices"]')).not.toBeNull();
     expect(nav.querySelector('a[href="/withdrawals"]')).not.toBeNull();
     expect(nav.querySelector('a[href="/credit-memos"]')).not.toBeNull();
+    expect(nav.querySelector('a[href="/marketing/sales-rules"]')).not.toBeNull();
     const group = (id: string) => nav.querySelector(`[data-nav-group="${id}"]`)?.textContent ?? '';
     expect(group('customers')).toContain('CRM VIP');
     expect(group('extensions')).toContain('Fidélité');
@@ -196,7 +198,14 @@ describe('AdminShellComponent (README §4)', () => {
 
   it('builds groups from extensions only when they have entries', () => {
     const groups = buildShellNav([]);
-    expect(groups.map((g) => g.id)).toEqual(['home', 'sales', 'catalog', 'customers', 'settings']);
+    expect(groups.map((g) => g.id)).toEqual(['home', 'sales', 'catalog', 'marketing', 'customers', 'settings']);
+  });
+
+  it('hides marketing cart price rules from roles without MARKETING_RULES_ROLES', () => {
+    const withAccess = buildShellNav([], { canManageMailQueue: true, canManageMarketingRules: true });
+    const withoutAccess = buildShellNav([], { canManageMailQueue: false, canManageMarketingRules: false });
+    expect(withAccess.find((g) => g.id === 'marketing')?.entries.map((e) => e.path)).toContain('/marketing/sales-rules');
+    expect(withoutAccess.find((g) => g.id === 'marketing')).toBeUndefined();
   });
 
   it('hides the e-mail queue from operators (MAIL_QUEUE_ROLES) but keeps it for admins', () => {

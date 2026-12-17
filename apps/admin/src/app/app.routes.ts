@@ -164,6 +164,35 @@ export const routes: Routes = [
       import('./pages/attributes-page.component').then((m) => m.AttributesPageComponent),
   },
   {
+    path: 'marketing/sales-rules',
+    title: 'Règles panier · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/marketing/sales-rules-list-page.component').then(
+        (m) => m.SalesRulesListPageComponent,
+      ),
+  },
+  {
+    path: 'marketing/sales-rules/new',
+    title: 'Nouvelle règle panier · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    canDeactivate: [unsavedChangesGuard],
+    loadComponent: () =>
+      import('./pages/marketing/sales-rule-edit-page.component').then(
+        (m) => m.SalesRuleEditPageComponent,
+      ),
+  },
+  {
+    path: 'marketing/sales-rules/:id',
+    title: 'Règle panier · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    canDeactivate: [unsavedChangesGuard],
+    loadComponent: () =>
+      import('./pages/marketing/sales-rule-edit-page.component').then(
+        (m) => m.SalesRuleEditPageComponent,
+      ),
+  },
+  {
     path: 'settings/tax',
     title: 'Fiscalité (TVA) · Gelyan Admin',
     canActivate: [adminAuthGuard],

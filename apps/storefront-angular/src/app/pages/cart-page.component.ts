@@ -1,8 +1,8 @@
-import { Component, OnInit, computed, inject, signal, viewChildren } from '@angular/core';
+import { Component, ElementRef, OnInit, computed, inject, signal, viewChild, viewChildren } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import type { CartItemDto } from '@gelyan/sdk-angular';
+import type { CartCouponStatusDto, CartItemDto } from '@gelyan/sdk-angular';
 
-import { CartStateService, exemptionMention, taxRatesLabel } from '../core/cart-state.service';
+import { CartStateService, couponNotApplicableMessage, exemptionMention, taxRatesLabel } from '../core/cart-state.service';
 import { discountLabel, parseQty } from '../core/format';
 import { problemMessage } from '../core/problem';
 import { SeoService } from '../core/seo.service';
@@ -150,6 +150,9 @@ export function customOptionsLabel(options: unknown): string | null {
                         (valueChange)="changeQty(item.id, $event)"
                       />
                       <p class="kp-price" data-testid="line-total">{{ item.row_total_incl_tax_display }}</p>
+                      @if (hasRowDiscount(item.row_discount_amount.amount)) {
+                        <p class="kp-xs text-sale" data-testid="line-discount">dont remise −{{ item.row_discount_amount_display }}</p>
+                      }
                     }
                     <button
                       type="button"
@@ -187,6 +190,88 @@ export function customOptionsLabel(options: unknown): string | null {
                 <span class="kp-muted">Sans livraison (article immatériel)</span>
               }
             </div>
+            <!-- Line totals, the subtotal and shipping are already net of discounts (vat-and-rounding §2.8):
+                 the rules are listed as deducted amounts, never subtracted a second time (review CR-01). -->
+            @if ((cart.applied_rules ?? []).length > 0) {
+              <div class="kp-stack gap-1" data-testid="cart-discounts">
+                <p class="kp-xs kp-muted">Remises déjà déduites des montants ci-dessus :</p>
+                @for (rule of cart.applied_rules ?? []; track rule.sales_rule_id) {
+                  <div class="kp-sum kp-sm text-sale" data-testid="cart-discount-line">
+                    <span>
+                      {{ rule.label }}
+                      @if (rule.coupon_code) {
+                        <span class="kp-xs kp-muted">({{ rule.coupon_code }})</span>
+                      }
+                    </span>
+                    <span>−{{ rule.total_discount_amount_display }}</span>
+                  </div>
+                }
+              </div>
+            }
+
+            <section class="border-t border-border pt-3 kp-stack gap-2" aria-labelledby="coupon-heading" data-testid="cart-coupon-section">
+              <form (submit)="submitCoupon($event)" novalidate class="kp-stack gap-2">
+                <label id="coupon-heading" class="kp-label" for="cart-coupon-input">Code promo</label>
+                <div class="flex flex-wrap gap-2">
+                  <input
+                    #couponInput
+                    id="cart-coupon-input"
+                    type="text"
+                    class="kp-input min-w-0 flex-1"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Ex. BIENVENUE10"
+                    [value]="couponDraft()"
+                    (input)="onCouponInput($event)"
+                    [attr.aria-invalid]="couponError() ? 'true' : null"
+                    [attr.aria-describedby]="couponDescribedBy()"
+                    data-testid="coupon-input"
+                  />
+                  <button
+                    type="submit"
+                    class="kp-btn kp-btn--secondary min-h-11"
+                    [disabled]="couponBusy() || cartState.loading()"
+                    data-testid="coupon-apply-btn"
+                  >
+                    Appliquer
+                  </button>
+                </div>
+              </form>
+
+              @if (cart.coupon_code; as activeCode) {
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs" data-testid="coupon-active-bar">
+                  <!-- « Code actif » only once the code really applies (review P14E-022). -->
+                  <span class="min-w-0 [overflow-wrap:anywhere]">
+                    {{ cart.coupon_status?.status === 'applied' ? 'Code actif' : 'Code enregistré, pas encore appliqué' }} :
+                    <strong class="kp-strong">{{ activeCode }}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    class="kp-link min-h-11 inline-flex items-center"
+                    [disabled]="couponBusy() || cartState.loading()"
+                    (click)="removeCoupon()"
+                    data-testid="coupon-remove-btn"
+                  >
+                    Retirer<span class="kp-sr"> le code promo {{ activeCode }}</span>
+                  </button>
+                </div>
+              }
+
+              @if (notApplicableMessage(cart.coupon_status); as reasonText) {
+                <kp-alert id="cart-coupon-reason" tone="warning" data-testid="coupon-not-applicable">
+                  {{ reasonText }}
+                </kp-alert>
+              }
+
+              @if (couponError(); as errText) {
+                <kp-alert id="cart-coupon-error" tone="error" data-testid="coupon-error">
+                  {{ errText }}
+                </kp-alert>
+              }
+
+              <p role="status" aria-live="polite" class="kp-sr" data-testid="coupon-live">{{ couponLiveMessage() }}</p>
+            </section>
+
             <hr class="kp-rule" />
             <div class="kp-sum kp-sum--total">
               <span>{{ cart.is_vat_exempt ? 'Total' : 'Total TTC' }}</span><span data-testid="grand-total">{{ cart.grand_total_display }}</span>
@@ -221,7 +306,17 @@ export class CartPageComponent implements OnInit {
   protected readonly cartState = inject(CartStateService);
   protected readonly errorMsg = signal<string | null>(null);
   protected readonly liveMessage = signal('');
+  protected readonly couponDraft = signal('');
+  protected readonly couponBusy = signal(false);
+  protected readonly couponError = signal<string | null>(null);
+  protected readonly couponLiveMessage = signal('');
   protected readonly maxQty = MAX_QTY_PER_ORDER;
+
+  /** `true` when the server-computed decimal string is not zero (no arithmetic in the browser). */
+  protected hasRowDiscount(amount: string): boolean {
+    return /[1-9]/.test(amount);
+  }
+  private readonly couponInput = viewChild<ElementRef<HTMLInputElement>>('couponInput');
 
   protected readonly countLabel = computed(() => {
     const n = this.cartState.itemCount();
@@ -304,6 +399,90 @@ export class CartPageComponent implements OnInit {
       this.liveMessage.set('Article retiré du panier.');
     } catch (err) {
       this.errorMsg.set(problemMessage(err, 'Impossible de retirer cet article. Réessayez.'));
+    }
+  }
+
+  protected onCouponInput(event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    this.couponDraft.set(value);
+    if (this.couponError()) {
+      this.couponError.set(null);
+    }
+  }
+
+  protected couponDescribedBy(): string | null {
+    const ids: string[] = [];
+    if (this.couponError()) {
+      ids.push('cart-coupon-error');
+    }
+    if (this.notApplicableMessage(this.cartState.cart()?.coupon_status)) {
+      ids.push('cart-coupon-reason');
+    }
+    return ids.length > 0 ? ids.join(' ') : null;
+  }
+
+  protected notApplicableMessage(status: CartCouponStatusDto | null | undefined): string | null {
+    return couponNotApplicableMessage(status);
+  }
+
+  protected async submitCoupon(event: Event): Promise<void> {
+    event.preventDefault();
+    const raw = this.couponDraft().trim();
+    if (!raw) {
+      this.couponError.set('Saisissez un code promo.');
+      this.couponLiveMessage.set('Saisissez un code promo.');
+      this.couponInput()?.nativeElement.focus();
+      return;
+    }
+    if (this.couponBusy() || this.cartState.loading()) {
+      return;
+    }
+    const previousCode = this.cartState.cart()?.coupon_code ?? null;
+    this.couponBusy.set(true);
+    this.couponError.set(null);
+    try {
+      const updated = await this.cartState.applyCoupon(raw);
+      this.couponDraft.set('');
+      const reason = this.notApplicableMessage(updated.coupon_status);
+      if (reason) {
+        this.couponLiveMessage.set(reason);
+      } else if (previousCode && updated.coupon_code && previousCode !== updated.coupon_code) {
+        this.couponLiveMessage.set(`Code promo remplacé par ${updated.coupon_code}. Panier mis à jour.`);
+      } else if (updated.coupon_code) {
+        this.couponLiveMessage.set(`Code promo ${updated.coupon_code} appliqué. Panier mis à jour.`);
+      } else {
+        // No code came back: never announce a success (review P14E-021).
+        const msg = 'Ce code promo n’a pas pu être appliqué. Vérifiez votre panier puis réessayez.';
+        this.couponError.set(msg);
+        this.couponLiveMessage.set(msg);
+        this.couponInput()?.nativeElement.focus();
+      }
+    } catch (err) {
+      const msg = problemMessage(err, 'Ce code promo n’a pas pu être appliqué. Réessayez.');
+      this.couponError.set(msg);
+      this.couponLiveMessage.set(msg);
+      this.couponInput()?.nativeElement.focus();
+    } finally {
+      this.couponBusy.set(false);
+    }
+  }
+
+  protected async removeCoupon(): Promise<void> {
+    if (this.couponBusy() || this.cartState.loading()) {
+      return;
+    }
+    this.couponBusy.set(true);
+    this.couponError.set(null);
+    try {
+      await this.cartState.removeCoupon();
+      this.couponLiveMessage.set('Code promo retiré du panier.');
+      this.couponInput()?.nativeElement.focus();
+    } catch (err) {
+      const msg = problemMessage(err, 'Impossible de retirer ce code promo. Réessayez.');
+      this.couponError.set(msg);
+      this.couponLiveMessage.set(msg);
+    } finally {
+      this.couponBusy.set(false);
     }
   }
 }

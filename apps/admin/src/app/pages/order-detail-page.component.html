@@ -343,6 +343,24 @@
                 </dt>
                 <dd class="whitespace-nowrap">{{ order.shipping_incl_tax_display }}</dd>
               </div>
+              <!-- Subtotal and shipping are already net of discounts: rules are shown as deducted amounts (CR-01). -->
+              <!-- One dt/dd group: a caption term, then one dd per rule (valid dl content, CC-05). -->
+              @if ((order.applied_rules ?? []).length > 0) {
+                <div class="order-discounts" data-testid="admin-order-discounts">
+                  <dt class="text-xs text-text-muted">Remises déjà déduites des montants ci-dessus :</dt>
+                  @for (rule of order.applied_rules ?? []; track rule.sales_rule_id) {
+                    <dd class="order-discount text-danger" data-testid="admin-order-discount-line">
+                      <span>
+                        {{ rule.label }}
+                        @if (rule.coupon_code) {
+                          <span class="font-mono text-xs">({{ rule.coupon_code }})</span>
+                        }
+                      </span>
+                      <span class="whitespace-nowrap">−{{ rule.total_discount_amount_display }}</span>
+                    </dd>
+                  }
+                </div>
+              }
               <div class="mt-2 border-t border-line pt-2 text-base font-semibold">
                 <dt>Total TTC</dt>
                 <dd class="whitespace-nowrap">{{ order.grand_total_display }}</dd>

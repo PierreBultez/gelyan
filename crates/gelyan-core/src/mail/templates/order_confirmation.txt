@@ -11,7 +11,8 @@ Récapitulatif de la commande :
 {% endfor %}  Sous-total : {{ order.subtotal_display }}
   Frais de livraison : {{ order.shipping_display }}
   TVA : {{ order.tax_display }}
-{% if order.has_discount %}  Remise : -{{ order.discount_display }}
+{% if order.applied_rules is defined and order.applied_rules %}{% for rule in order.applied_rules %}  Remise déjà déduite ({{ rule.label }}) : -{{ rule.discount_display }}
+{% endfor %}{% elif order.has_discount %}  Remise : -{{ order.discount_display }}
 {% endif %}  Total : {{ order.grand_total_display }}
 {% if order.pickup_point is defined and order.pickup_point %}
 Livraison en point relais ({{ order.pickup_point.method_label }}) :

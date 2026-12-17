@@ -33,6 +33,8 @@ interface ShellNavEntry {
   readonly exact?: boolean;
   /** Entry shown only to roles allowed to manage the e-mail queue. */
   readonly mailQueueOnly?: boolean;
+  /** Entry shown only to roles allowed to manage marketing cart price rules. */
+  readonly marketingRulesOnly?: boolean;
   /** Shown only with the « Catalogue — import » permission. */
   readonly catalogImportOnly?: boolean;
 }
@@ -82,6 +84,19 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
     ],
   },
   {
+    id: 'marketing',
+    label: 'Marketing',
+    entries: [
+      {
+        id: 'sales-rules',
+        label: 'Règles panier',
+        path: '/marketing/sales-rules',
+        icon: 'tag',
+        marketingRulesOnly: true,
+      },
+    ],
+  },
+  {
     id: 'customers',
     label: 'Clients & contenu',
     entries: [
@@ -112,16 +127,19 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
 
 const KNOWN_ICONS: ReadonlySet<string> = new Set<AdminIconName>([
   'dashboard', 'orders', 'invoice', 'receipt', 'mail', 'products', 'categories', 'attributes',
-  'stores', 'payments', 'shipping', 'tax', 'search', 'extensions',
+  'tag', 'stores', 'payments', 'shipping', 'tax', 'search', 'extensions',
 ]);
 
 /** Builds the sidebar groups: first-party entries + extension routes, empty groups hidden. */
 export function buildShellNav(
   extensions: readonly AdminNavRouteExtension[],
-  access: { readonly canManageMailQueue: boolean; readonly canImportCatalog?: boolean } = {
-    canManageMailQueue: true,
-  },
+  access: {
+    readonly canManageMailQueue: boolean;
+    readonly canManageMarketingRules?: boolean;
+    readonly canImportCatalog?: boolean;
+  } = { canManageMailQueue: true, canManageMarketingRules: true },
 ): readonly ShellNavGroup[] {
+  const canManageMarketing = access.canManageMarketingRules ?? true;
   const sorted = [...extensions].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   return FIRST_PARTY_NAV.map((group) => {
     const extra: ShellNavEntry[] = sorted
@@ -135,6 +153,7 @@ export function buildShellNav(
     const own = group.entries.filter(
       (entry) =>
         (!entry.mailQueueOnly || access.canManageMailQueue) &&
+        (!entry.marketingRulesOnly || canManageMarketing) &&
         (!entry.catalogImportOnly || (access.canImportCatalog ?? access.canManageMailQueue)),
     );
     return { ...group, entries: [...own, ...extra] };
@@ -312,6 +331,7 @@ export class AdminShellComponent {
   protected readonly navGroups = computed(() =>
     buildShellNav(flattenAdminExtensions(this.navExtensions), {
       canManageMailQueue: this.auth.canManageMailQueue(),
+      canManageMarketingRules: this.auth.canManageMarketingRules(),
       canImportCatalog: this.auth.canImportCatalog(),
     }),
   );
