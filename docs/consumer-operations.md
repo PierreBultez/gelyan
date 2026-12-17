@@ -425,6 +425,8 @@ Limits: 64 characters per term, 20 terms per synonym, 500 synonyms and 500 stop 
 
 Every change to filters, positions, synonyms or stop words queues **one** reindex per store concerned (repeated changes are merged). **Mise à jour de la recherche** shows *En attente*, *En cours*, *Terminé* or *Échec*; **Réindexer maintenant** queues one by hand. The server also pushes the index settings to every store when it starts, and the P1.4f migration queues a first full reindex per store. After *Échec*, check that Meilisearch answers (`curl -s $MEILISEARCH_URL/health`) and click **Réindexer maintenant**.
 
+A new filter appears on the storefront once its reindex has finished; until then listings keep working without it. Right after the P1.4f upgrade, category pages are listed from the database (*Filtres momentanément indisponibles*) until the first reindex of their store finishes, while search keeps answering from the existing index. Two reindexes of one store never run at the same time; a reindex that fails while another is already queued is merged into it.
+
 ### 4. When Meilisearch is down
 
 Category pages still list their products, from the database, sorted by newest or price, without filters, with the message *Filtres momentanément indisponibles*; these pages are cached 15 seconds only. The search page shows *Recherche momentanément indisponible* with links to the main categories and is never cached; the API answers `503 search_unavailable` with `Retry-After: 30`. Nothing answers `500`. Restart Meilisearch: pages recover on the next request, and the queued jobs catch up.

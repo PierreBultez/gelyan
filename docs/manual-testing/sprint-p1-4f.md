@@ -164,3 +164,45 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
     ```
 
     ✅ Both stop without error and the database is gone.
+
+## Retest after fix (review R1–R15)
+
+Covers only the scenarios the review fixes touch. Start from step 1 and 2 above (`npm run dev -- --fresh` recreates `gelyan_p14f` with the amended migration 34), then:
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `All checks passed`. The new cases: `failed_reindex_retry_is_superseded_by_a_pending_twin` (R1), `a_store_reindex_waits_while_another_holds_the_store_lock` (R7), `a_filter_enabled_before_its_settings_reach_the_engine_never_degrades_listings` (R2), `old_documents_never_empty_listings_before_the_first_current_reindex` (R3), `p1_4f_live_hostile_facet_values_round_trip_exactly` (R8), the task-polling schedule (R4) and the Vitest cases for focus (R5), price bounds (R12), the canonical `page` (R11) and the reserved-code toggle (R14).
+
+2. **Index state after the first reindex (terminal 2).**
+
+   ```bash
+   psql -h 127.0.0.1 -U gelyan_migrator -d gelyan_p14f -Atc "select array_length(filterable_attributes,1), document_schema, documents_indexed_at is not null from search_index_states"
+   ```
+
+   ✅ Prints `10|1|t`: settings applied, documents at schema 1.
+
+3. **Category listing uses the engine, sub-category chip, validation, whole bounds, canonical page (terminal 2).**
+
+   ```bash
+   A=http://127.0.0.1:8090/api/store/v1; PULLS=$(curl -s "$A/resolve?path=vetements/pulls" | python3 -c 'import json,sys; print(json.load(sys.stdin)["category"]["id"])')
+   curl -s "$A/categories/$PULLS/products?f.color=noir,gris-granit" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("facets_unavailable"), d["total"], [f["code"] for f in d["facets"]])'
+   curl -s "$A/search?q=pull&category=$PULLS" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["total"], [(a["facet"], a["label"]) for a in d["applied"]])'
+   curl -s -o /dev/null -w '%{http_code}\n' "$A/search?q=pull&category=00000000-0000-7000-8000-000000000000"
+   curl -s -o /dev/null -w '%{http_code}\n' "$A/search?q=$(python3 -c 'print("a"*201)')&limit=5"
+   curl -s "$A/categories/$PULLS/products?price=4917-5950" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=[f["price"] for f in d["facets"] if f["code"]=="price"][0]; print(p["selected_min_minor"], p["selected_min_whole"], p["selected_max_minor"], p["selected_max_whole"])'
+   for q in 'page=02' 'page=01' 'utm_source=b,a&color=noir'; do curl -s -o /dev/null -w "$q -> %{http_code} %{redirect_url}\n" -H 'Accept: text/html' "http://127.0.0.1:4200/c/vetements/pulls?$q"; done
+   ```
+
+   ✅ Prints, in order: `False 3 ['price', 'in_stock', 'color', 'size', 'season']`; `4 [('category', 'Pulls')]`; `400`; `400`; `4917 49 5950 60`; then `page=02 -> 301 …/c/vetements/pulls?page=2`, `page=01 -> 301 …/c/vetements/pulls`, `utm_source=b,a&color=noir -> 301 …/c/vetements/pulls?color=noir&utm_source=b,a` (campaign value not re-sorted).
+
+4. **R5: focus when an unticked option disappears (browser, 1280 px).** Open `http://127.0.0.1:4200/c/vetements/pulls?color=sable&size=s` (« Aucun produit trouvé »; « Sable (0) » is listed only because it is ticked). Press `Tab` until **Sable** has focus and press `Space`.
+
+   ✅ The URL becomes `?size=s`, « 2 produits trouvés » is announced, « Sable » leaves the list, and focus is on **Noir profond**, the first box of the same « Couleur » filter (never on the page body).
+
+5. **R12: a shared price bound stays exact (browser).** Open `http://127.0.0.1:4200/c/vetements/pulls?prix=7050-`. The chip reads « À partir de 70,50 € » and the minimum field shows `70`. Type `90` in **Maximum (€)** and press `Tab`.
+
+   ✅ The URL becomes `?prix=7050-9000`: the untouched minimum keeps 70,50 € instead of being widened to 70 €.
+
+6. **R14: the list toggle respects reserved codes (browser).** Sign in to the Admin as in step 10 above, open **Catalogue › Attributs**, click **Nouvel attribut**, label `Prix test`, code `prix`, type **Liste**. The red message « Le code « prix » est réservé… » shows; turn off **Filtre sur les pages catégorie** and **Filtre sur la page de recherche** (the message goes away) and click **Enregistrer**.
+
+   ✅ In the list, the « Prix test » row has its **Filtre catégorie** switch off and disabled; its **Recherche** switch stays usable.
+
+7. **Cleanup.** Same as step 15 above.
