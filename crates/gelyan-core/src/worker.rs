@@ -698,7 +698,14 @@ impl AsyncWorker {
                 JOB_TYPE_SEARCH_DELETE_PRODUCT.to_owned(),
                 search_handler.clone(),
             );
-            handlers.insert(JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(), search_handler);
+            handlers.insert(
+                JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(),
+                search_handler.clone(),
+            );
+            handlers.insert(
+                crate::search::JOB_TYPE_SEARCH_REINDEX_STORE.to_owned(),
+                search_handler,
+            );
         }
         let media_storage = registry.media_storage();
         if let Some(storage) = media_storage.clone() {

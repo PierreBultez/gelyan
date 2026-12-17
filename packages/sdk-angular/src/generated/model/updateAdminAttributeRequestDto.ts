@@ -10,8 +10,18 @@ import type { UpdateAdminAttributeRequestDtoLabelI18n } from './updateAdminAttri
 
 export interface UpdateAdminAttributeRequestDto {
   display_mode?: SwatchDisplayModeDto | null;
+  /**
+     * Filter panel position (0..=10000, ascending).
+     * @nullable
+     */
+  facet_position?: number | null;
   /** @nullable */
   is_filterable?: boolean | null;
+  /**
+     * Filter on the search page (P1.4f; select, multiselect and boolean attributes only).
+     * @nullable
+     */
+  is_filterable_in_search?: boolean | null;
   /** @nullable */
   is_required?: boolean | null;
   /** @nullable */

@@ -445,6 +445,7 @@ async fn load_services_status(
         JOB_TYPE_SEARCH_UPSERT_PRODUCT.to_owned(),
         JOB_TYPE_SEARCH_DELETE_PRODUCT.to_owned(),
         JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(),
+        crate::search::JOB_TYPE_SEARCH_REINDEX_STORE.to_owned(),
     ];
 
     let search_row = sqlx::query!(

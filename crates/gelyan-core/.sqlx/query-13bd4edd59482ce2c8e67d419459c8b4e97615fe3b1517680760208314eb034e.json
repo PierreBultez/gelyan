@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO category_translations (category_id, store_id, name, slug, description)\n        VALUES ($1, $2, 'Pulls', 'pulls', 'Mailles chaudes en laine et coton, du marin au col rond.')\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "13bd4edd59482ce2c8e67d419459c8b4e97615fe3b1517680760208314eb034e"
+}

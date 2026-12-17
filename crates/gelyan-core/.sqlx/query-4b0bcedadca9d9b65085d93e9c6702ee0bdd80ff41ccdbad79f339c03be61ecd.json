@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM search_synonyms WHERE id = $1 AND store_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4b0bcedadca9d9b65085d93e9c6702ee0bdd80ff41ccdbad79f339c03be61ecd"
+}

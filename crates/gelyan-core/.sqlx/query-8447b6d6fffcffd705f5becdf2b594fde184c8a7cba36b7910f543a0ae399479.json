@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM attribute_definitions\n        WHERE id = $1\n        RETURNING is_filterable, is_filterable_in_search, is_searchable\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_filterable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_filterable"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "is_filterable_in_search",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_filterable_in_search"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "is_searchable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_searchable"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8447b6d6fffcffd705f5becdf2b594fde184c8a7cba36b7910f543a0ae399479"
+}

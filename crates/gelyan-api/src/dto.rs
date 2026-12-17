@@ -302,6 +302,18 @@ pub struct StorefrontBootstrapDto {
     pub swatch_config: StorefrontSwatchConfigDto,
     pub featured_products: Vec<StorefrontProductSummaryDto>,
     pub countries: Vec<StorefrontCountryDto>,
+    /// Attribute filters of listings (P1.4f): the storefront forwards only these URL parameters.
+    pub listing_filters: StorefrontListingFiltersDto,
+}
+
+/// Attribute codes usable as listing filters: URL parameter `<code>` on the storefront, API
+/// parameter `f.<code>`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontListingFiltersDto {
+    /// Filterable on category pages.
+    pub category: Vec<String>,
+    /// Filterable on the search page.
+    pub search: Vec<String>,
 }
 
 /// Enabled payment module offered at checkout.
@@ -346,6 +358,7 @@ impl StorefrontBootstrapDto {
             seller_notice: None,
             guarantee_text: gelyan_core::mail::contract::GUARANTEE_TEXT.to_owned(),
             native_withdrawal: false,
+            listing_filters: StorefrontListingFiltersDto::default(),
             withdrawal_contact_email: None,
             registered_office: None,
             seller_siren: None,

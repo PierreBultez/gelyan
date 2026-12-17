@@ -17,6 +17,9 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod search;
+pub use search::*;
+
 /// Core descriptor implemented by every Gelyan module crate.
 pub trait GelyanModule: Send + Sync {
     /// Stable snake_case identifier (e.g. `bank_transfer`, `search_meilisearch`).
@@ -859,84 +862,6 @@ pub struct MediaImageVariant {
     pub url: String,
 }
 
-fn default_search_product_type() -> String {
-    "simple".to_owned()
-}
-
-/// Indexed catalog document for store-scoped search engines (e.g. Meilisearch CE).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SearchDocument {
-    pub product_id: Uuid,
-    pub sku: String,
-    #[serde(default = "default_search_product_type")]
-    pub product_type: String,
-    pub name: String,
-    pub slug: String,
-    /// Canonical storefront path (e.g. `hoodie-essentiel-kopang-noir`).
-    #[serde(default)]
-    pub path: String,
-    /// Short localized product teaser.
-    #[serde(default)]
-    pub short_description: Option<String>,
-    /// Integer minor units for deterministic range filtering and sorting.
-    pub price_minor: i64,
-    /// Pre-formatted commercial price string produced by `Money::display()`.
-    pub price_display: String,
-    /// `true` for configurable parents whose active priced variants span multiple effective prices.
-    #[serde(default)]
-    pub has_price_range: bool,
-    /// ISO 4217 currency code.
-    pub currency: String,
-    /// Stock availability flag (never exposes exact warehouse quantity).
-    #[serde(default)]
-    pub in_stock: bool,
-    /// Deduplicated sorted list of active variant SKUs for configurable parents.
-    #[serde(default)]
-    pub variant_skus: Vec<String>,
-    /// Assigned category UUIDs for filtering.
-    #[serde(default)]
-    pub category_ids: Vec<Uuid>,
-    /// Localized category names for full-text search.
-    #[serde(default)]
-    pub category_names: Vec<String>,
-    /// Optional primary image public path (e.g. `/media/products/.../main.webp`).
-    #[serde(default)]
-    pub image_url: Option<String>,
-    /// Responsive WebP/AVIF candidates of the primary image (`m21`); empty for documents indexed
-    /// before variants existed or for media without variants.
-    #[serde(default)]
-    pub image_variants: Vec<MediaImageVariant>,
-    /// Optional compact card swatch strip for configurable parents (`StorefrontProductCardSwatches`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub list_swatches: Option<serde_json::Value>,
-    /// Flattened filterable & searchable attributes.
-    pub attributes: serde_json::Value,
-}
-
-/// Index-level settings synchronized from `attribute_definitions` (`is_searchable`, `is_filterable`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct SearchIndexSettings {
-    pub searchable_attributes: Vec<String>,
-    pub filterable_attributes: Vec<String>,
-    pub sortable_attributes: Vec<String>,
-}
-
-/// Storefront search request parameters.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct SearchQuery {
-    pub store_code: String,
-    pub query: String,
-    pub limit: usize,
-    pub offset: usize,
-}
-
-/// Storefront search response payload.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct SearchResults {
-    pub hits: Vec<SearchDocument>,
-    pub estimated_total_hits: usize,
-}
-
 /// Search engine extension trait (`gelyan-search-meilisearch` in P0/P1, optional OpenSearch in P2).
 #[async_trait]
 pub trait SearchEngine: Send + Sync {
@@ -970,6 +895,12 @@ pub trait SearchEngine: Send + Sync {
 
     /// Execute a storefront search query.
     async fn search(&self, query: &SearchQuery) -> Result<SearchResults, GelyanError>;
+
+    /// Product ids currently held by a store index (full reindex removes the ones that are no
+    /// longer indexable without emptying the index first).
+    async fn list_document_ids(&self, _store_code: &str) -> Result<Vec<Uuid>, GelyanError> {
+        Ok(Vec::new())
+    }
 
     /// Lightweight readiness probe for the Admin dashboard service status card.
     async fn is_healthy(&self) -> bool {

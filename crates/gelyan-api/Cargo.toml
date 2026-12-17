@@ -26,6 +26,7 @@ tower-http.workspace = true
 tracing.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
@@ -40,4 +41,3 @@ image.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
-url.workspace = true

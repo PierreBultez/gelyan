@@ -7,23 +7,43 @@
  */
 
 export type SearchStorefrontProductsParams = {
-  /** Free-text search query (typo-tolerant via Meilisearch CE). */
+  /** Search terms (at most 200 characters). */
   q?: string;
+  /** Optional store code override. */
+  store?: string;
   /**
-   * Optional store code override.
-   * @nullable
+   * Attribute filter, repeated or comma-separated option codes: `f.color=noir,gris-granit`.
+   * OR inside one attribute, AND between attributes. Unknown option codes are ignored; an
+   * attribute that is not filterable on this page is `400 invalid_listing_query`.
    */
-  store?: string | null;
+  'f.{code}'?: string;
+  /** Inclusive price range in minor units, either side open: `2000-6000`, `2000-`, `-6000`. */
+  price?: string;
+  /** `true`: in-stock products only. */
+  in_stock?: boolean;
+  /** Category UUID (search page only; includes its subcategories). */
+  category?: string;
+  /** `relevance` (default on search), `newest`, `price_asc`, `price_desc`, `name_asc`. */
+  sort?: string;
   /**
-   * Maximum hits to return (1..=50, default 10).
+   * 1-based page.
    * @minimum 0
-   * @nullable
    */
-  limit?: number | null;
+  page?: number;
   /**
-   * Pagination offset (default 0).
+   * `24` or `48` (store default otherwise).
    * @minimum 0
-   * @nullable
    */
-  offset?: number | null;
+  page_size?: number;
+  /**
+   * Instant (header) search: maximum hits (1..=50). With `limit` or `offset` the response
+   * fills `hits` and ignores the listing parameters.
+   * @minimum 0
+   */
+  limit?: number;
+  /**
+   * Instant (header) search: offset.
+   * @minimum 0
+   */
+  offset?: number;
 };

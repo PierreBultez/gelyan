@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT status, COALESCE(completed_at, locked_at, created_at) AS \"at!\"\n        FROM async_jobs\n        WHERE job_type = $1 AND payload->>'store_id' = $2::uuid::text\n        ORDER BY\n            CASE status WHEN 'processing' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,\n            created_at DESC, id DESC\n        LIMIT 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "async_jobs",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "at!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "b11154d30cc389676fd7cc3322ff7b02c72cbeaf0b99145e4486d84a74b23e3a"
+}

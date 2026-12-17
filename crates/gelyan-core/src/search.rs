@@ -4,13 +4,14 @@
 //!
 //! Search engine HTTP calls NEVER execute inside an open PostgreSQL transaction.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    SearchDocument, SearchEngine, SearchIndexSettings, SearchQuery, SearchResults,
-    money_to_search_price_for_locale,
+    FacetFieldValue, FacetFields, SEARCH_MAX_TOTAL_HITS, SEARCH_MAX_VALUES_PER_FACET,
+    SearchDocument, SearchEngine, SearchFilters, SearchIndexSettings, SearchQuery, SearchResults,
+    SearchScope, money_to_search_price_for_locale,
 };
 use gelyan_types::{GelyanError, Money, round_currency};
 use rust_decimal::Decimal;
@@ -23,9 +24,16 @@ use crate::attributes::JOB_TYPE_SEARCH_SYNC_SETTINGS;
 use crate::catalog::{
     ActiveStoreRow, load_configurable_card_summary, parse_currency, resolve_active_store,
 };
+use crate::listing::{FilterAttribute, FilterDataType, load_filter_attributes};
 use crate::pricing::{JOB_TYPE_SEARCH_DELETE_PRODUCT, JOB_TYPE_SEARCH_UPSERT_PRODUCT};
 use crate::swatches::load_store_swatch_settings;
 use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
+
+/// Async job type of a full reindex of one store (settings, then every document).
+///
+/// At most one is pending per store (`uq_async_jobs_pending_search_reindex_store`), so a burst
+/// of settings changes enqueues a single reindex.
+pub const JOB_TYPE_SEARCH_REINDEX_STORE: &str = "search.reindex_store";
 
 /// Summary returned by [`reindex_search`] (`gelyan-cli search reindex`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,14 +50,17 @@ pub struct StoreReindexSummary {
     pub filterable_attributes: Vec<String>,
 }
 
-/// Build per-store Meilisearch index settings directly from `attribute_definitions`.
+/// Build the index settings of one store from `attribute_definitions` (searchable and filter
+/// attributes) and the store's synonyms and stop words.
 pub async fn build_search_index_settings(
     pool: &PgPool,
+    store_id: Uuid,
 ) -> Result<SearchIndexSettings, GelyanError> {
     let rows = sqlx::query!(
         r#"
-        SELECT code, data_type, is_searchable, is_filterable
+        SELECT code, data_type, is_searchable
         FROM attribute_definitions
+        WHERE is_searchable
         ORDER BY sort_order ASC, code ASC
         "#
     )
@@ -64,36 +75,168 @@ pub async fn build_search_index_settings(
         "short_description".to_owned(),
         "category_names".to_owned(),
     ];
+    for r in rows {
+        searchable.push(format!("attributes.{}", r.code));
+        if r.data_type == "select" || r.data_type == "multiselect" {
+            searchable.push(format!("attributes.{}_labels", r.code));
+        }
+    }
+
     let mut filterable = vec![
         "price_minor".to_owned(),
         "in_stock".to_owned(),
         "category_ids".to_owned(),
+        "category_path_ids".to_owned(),
         "product_type".to_owned(),
+        "visible_in_search".to_owned(),
+        "visible_in_catalog".to_owned(),
     ];
-
-    for r in rows {
-        if r.is_searchable {
-            searchable.push(format!("attributes.{}", r.code));
-            if r.data_type == "select" || r.data_type == "multiselect" {
-                searchable.push(format!("attributes.{}_labels", r.code));
-            }
-        }
-        if r.is_filterable {
-            filterable.push(format!("attributes.{}", r.code));
-        }
+    for attribute in load_filter_attributes(pool).await? {
+        filterable.push(attribute.code.field_name());
     }
+
+    let (synonyms, stop_words) = load_store_vocabulary(pool, store_id).await?;
 
     Ok(SearchIndexSettings {
         searchable_attributes: searchable,
         filterable_attributes: filterable,
-        sortable_attributes: vec!["price_minor".to_owned(), "name".to_owned()],
+        sortable_attributes: vec![
+            "price_minor".to_owned(),
+            "name_sort".to_owned(),
+            "created_at_ts".to_owned(),
+        ],
+        synonyms,
+        stop_words,
+        max_total_hits: SEARCH_MAX_TOTAL_HITS,
+        max_values_per_facet: SEARCH_MAX_VALUES_PER_FACET,
     })
+}
+
+/// Engine synonyms and stop words of one store: a group makes every term a synonym of the
+/// others; a one-way entry makes a search for its source also match its terms.
+async fn load_store_vocabulary(
+    pool: &PgPool,
+    store_id: Uuid,
+) -> Result<(BTreeMap<String, Vec<String>>, Vec<String>), GelyanError> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT terms, one_way_source
+        FROM search_synonyms
+        WHERE store_id = $1
+        ORDER BY created_at ASC, id ASC
+        "#,
+        store_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let mut synonyms: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for row in rows {
+        match row.one_way_source {
+            Some(source) => {
+                synonyms
+                    .entry(source)
+                    .or_default()
+                    .extend(row.terms.iter().cloned());
+            }
+            None => {
+                for term in &row.terms {
+                    let entry = synonyms.entry(term.clone()).or_default();
+                    entry.extend(row.terms.iter().filter(|t| *t != term).cloned());
+                }
+            }
+        }
+    }
+    let stop_words = sqlx::query_scalar!(
+        "SELECT word FROM search_stop_words WHERE store_id = $1 ORDER BY word ASC",
+        store_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    Ok((
+        synonyms
+            .into_iter()
+            .map(|(term, others)| (term, others.into_iter().collect()))
+            .collect(),
+        stop_words,
+    ))
+}
+
+/// Lower-cased name with common Latin accents folded (`Écru` sorts with `ecru`, not after `z`).
+#[must_use]
+pub fn sortable_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            other => other,
+        })
+        .collect::<String>()
+        .replace(['œ'], "oe")
+        .replace(['æ'], "ae")
+}
+
+/// Facet fields of a document: for each filter attribute, the product's option codes that still
+/// exist (`"true"` / `"false"` for a boolean), from its merged (parent + active variants) values.
+fn build_facet_fields(
+    merged: &serde_json::Map<String, serde_json::Value>,
+    filter_attributes: &[FilterAttribute],
+) -> FacetFields {
+    let mut fields = BTreeMap::new();
+    for attribute in filter_attributes {
+        let Some(raw) = merged.get(attribute.code.as_str()) else {
+            continue;
+        };
+        let (items, is_array): (Vec<&serde_json::Value>, bool) = match raw {
+            serde_json::Value::Array(values) => (values.iter().collect(), true),
+            other => (vec![other], false),
+        };
+        let mut codes: Vec<String> = Vec::new();
+        for item in items {
+            let code = match attribute.data_type {
+                FilterDataType::Boolean => match item {
+                    serde_json::Value::Bool(b) => Some(b.to_string()),
+                    serde_json::Value::String(s) if s == "true" || s == "false" => Some(s.clone()),
+                    _ => None,
+                },
+                FilterDataType::Select | FilterDataType::Multiselect => item
+                    .as_str()
+                    .filter(|code| attribute.options.iter().any(|o| o.code == *code))
+                    .map(str::to_owned),
+            };
+            if let Some(code) = code
+                && !codes.contains(&code)
+            {
+                codes.push(code);
+            }
+        }
+        if codes.is_empty() {
+            continue;
+        }
+        codes.sort();
+        let value = if is_array || attribute.data_type == FilterDataType::Multiselect {
+            FacetFieldValue::Many(codes)
+        } else {
+            FacetFieldValue::One(codes.remove(0))
+        };
+        fields.insert(attribute.code.clone(), value);
+    }
+    FacetFields(fields)
 }
 
 /// Build a single [`SearchDocument`] for `(store_id, product_id)`.
 ///
 /// Returns `Ok(None)` when the product is not indexable in that store (draft/archived,
-/// visibility not `catalog_search`/`search`, channel disabled, missing translation, or missing active base price).
+/// `not_visible`, channel disabled, missing translation, or missing active base price).
 pub async fn build_search_document_for_store(
     pool: &PgPool,
     store_id: Uuid,
@@ -130,6 +273,8 @@ pub async fn build_search_document_for_store(
             p.sku,
             p.product_type,
             p.attributes,
+            p.visibility,
+            p.created_at,
             pt.name,
             pt.slug,
             pt.short_description,
@@ -195,7 +340,7 @@ pub async fn build_search_document_for_store(
         ) media ON TRUE
         WHERE p.id = $4
           AND p.status = 'active'
-          AND p.visibility IN ('catalog_search', 'search')
+          AND p.visibility IN ('catalog_search', 'search', 'catalog')
           AND (p.product_type = 'configurable' OR pp.price IS NOT NULL)
         "#,
         store.channel_id,
@@ -328,19 +473,44 @@ pub async fn build_search_document_for_store(
     .map_err(db_err)?;
 
     let category_ids: Vec<Uuid> = cat_rows.iter().map(|c| c.category_id).collect();
+    // Every ancestor of an assigned active category, so a category page lists its subtree.
+    let category_path_ids: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT DISTINCT anc.id
+        FROM product_categories pc
+        JOIN categories c ON c.id = pc.category_id AND c.is_active = TRUE
+        JOIN categories anc ON c.path <@ anc.path
+        WHERE pc.product_id = $1
+        ORDER BY anc.id
+        "#,
+        product_id,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
     let category_names: Vec<String> = cat_rows
         .into_iter()
         .filter_map(|c| c.name)
         .filter(|n| !n.trim().is_empty())
         .collect();
 
+    let filter_attributes = load_filter_attributes(pool).await?;
+    let facet_fields = build_facet_fields(&effective_attrs, &filter_attributes);
+
     // Merge global `attributes` + localized `attributes_i18n` and enrich select/multiselect option labels.
     let flattened_attrs = enrich_attribute_labels(pool, effective_attrs, &store.locale).await?;
 
+    let name_sort = sortable_name(&row.name);
     Ok(Some(SearchDocument {
         product_id: row.id,
         sku: row.sku,
         product_type: row.product_type,
+        visible_in_search: matches!(row.visibility.as_str(), "catalog_search" | "search"),
+        visible_in_catalog: matches!(row.visibility.as_str(), "catalog_search" | "catalog"),
+        created_at_ts: row.created_at.unix_timestamp(),
+        name_sort,
+        category_path_ids,
+        facet_fields,
         name: row.name,
         slug: row.slug,
         path: row.path,
@@ -517,29 +687,87 @@ pub async fn delete_product_from_search(
     Ok(())
 }
 
-/// Synchronize Meilisearch `searchableAttributes`, `filterableAttributes`, and `sortableAttributes`
-/// from `attribute_definitions` across all active stores.
+/// Synchronize the index settings of every active store (legacy `search.sync_settings` job).
 pub async fn sync_search_settings_all_stores(
     pool: &PgPool,
     engine: &dyn SearchEngine,
-) -> Result<SearchIndexSettings, GelyanError> {
-    let settings = build_search_index_settings(pool).await?;
-    let store_codes: Vec<String> = sqlx::query_scalar!(
+) -> Result<(), GelyanError> {
+    for (store_id, code) in active_stores(pool).await? {
+        let settings = build_search_index_settings(pool, store_id).await?;
+        engine.configure_index(&code, &settings).await?;
+    }
+    Ok(())
+}
+
+async fn active_stores(pool: &PgPool) -> Result<Vec<(Uuid, String)>, GelyanError> {
+    Ok(sqlx::query!(
         r#"
-        SELECT s.code
+        SELECT s.id, s.code
         FROM stores s
         JOIN channels c ON c.id = s.channel_id
         WHERE s.is_active = TRUE AND c.is_active = TRUE
+        ORDER BY s.is_default DESC, s.created_at ASC
+        "#
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?
+    .into_iter()
+    .map(|r| (r.id, r.code))
+    .collect())
+}
+
+/// Full reindex of one store without emptying its index first: push the settings, upsert every
+/// indexable product, then delete the documents of products that are no longer indexable.
+/// Idempotent: running it twice gives the same index.
+pub async fn reindex_store(
+    pool: &PgPool,
+    engine: &dyn SearchEngine,
+    store_id: Uuid,
+    store_code: &str,
+) -> Result<StoreReindexSummary, GelyanError> {
+    let settings = build_search_index_settings(pool, store_id).await?;
+    engine.configure_index(store_code, &settings).await?;
+
+    let product_ids: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM products
+        WHERE status = 'active'
+          AND visibility IN ('catalog_search', 'search', 'catalog')
+        ORDER BY created_at ASC, id ASC
         "#
     )
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
 
-    for code in store_codes {
-        engine.configure_index(&code, &settings).await?;
+    let mut docs = Vec::new();
+    for &pid in &product_ids {
+        if let Some(doc) = build_search_document_for_store(pool, store_id, pid).await? {
+            docs.push(doc);
+        }
     }
-    Ok(settings)
+    for chunk in docs.chunks(200) {
+        engine.upsert_documents(store_code, chunk).await?;
+    }
+    let kept: BTreeSet<Uuid> = docs.iter().map(|d| d.product_id).collect();
+    let stale: Vec<Uuid> = engine
+        .list_document_ids(store_code)
+        .await?
+        .into_iter()
+        .filter(|id| !kept.contains(id))
+        .collect();
+    for chunk in stale.chunks(500) {
+        engine.delete_documents(store_code, chunk).await?;
+    }
+
+    Ok(StoreReindexSummary {
+        store_code: store_code.to_owned(),
+        documents_indexed: docs.len(),
+        searchable_attributes: settings.searchable_attributes,
+        filterable_attributes: settings.filterable_attributes,
+    })
 }
 
 /// Full reindex of one store (or all active stores when `store_code` is `None`).
@@ -550,8 +778,6 @@ pub async fn reindex_search(
     engine: &dyn SearchEngine,
     store_code: Option<&str>,
 ) -> Result<ReindexReport, GelyanError> {
-    let settings = build_search_index_settings(pool).await?;
-
     let stores = if let Some(code) = store_code.map(str::trim).filter(|s| !s.is_empty()) {
         let row = sqlx::query!(
             r#"
@@ -570,62 +796,60 @@ pub async fn reindex_search(
         })?;
         vec![(row.id, row.code)]
     } else {
-        sqlx::query!(
-            r#"
-            SELECT s.id, s.code
-            FROM stores s
-            JOIN channels c ON c.id = s.channel_id
-            WHERE s.is_active = TRUE AND c.is_active = TRUE
-            ORDER BY s.is_default DESC, s.created_at ASC
-            "#
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(db_err)?
-        .into_iter()
-        .map(|r| (r.id, r.code))
-        .collect()
+        active_stores(pool).await?
     };
 
-    let product_ids: Vec<Uuid> = sqlx::query_scalar!(
+    let mut summaries = Vec::with_capacity(stores.len());
+    for (store_id, code) in stores {
+        summaries.push(reindex_store(pool, engine, store_id, &code).await?);
+    }
+    Ok(ReindexReport { stores: summaries })
+}
+
+/// Enqueue a full reindex of one store inside `tx`; a no-op when one is already pending.
+pub async fn enqueue_store_reindex_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    store_id: Uuid,
+) -> Result<(), GelyanError> {
+    sqlx::query!(
         r#"
-        SELECT id
-        FROM products
-        WHERE status = 'active'
-          AND visibility IN ('catalog_search', 'search')
-        ORDER BY created_at ASC
-        "#
+        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+        VALUES ('default', $1, jsonb_build_object('store_id', $2::uuid), 5)
+        ON CONFLICT ((payload->>'store_id'))
+            WHERE job_type = 'search.reindex_store' AND status = 'pending'
+        DO NOTHING
+        "#,
+        JOB_TYPE_SEARCH_REINDEX_STORE,
+        store_id,
     )
-    .fetch_all(pool)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?;
+    Ok(())
+}
 
-    let mut summaries = Vec::with_capacity(stores.len());
-
-    for (store_id, code) in stores {
-        engine.configure_index(&code, &settings).await?;
-        engine.clear_index(&code).await?;
-
-        let mut docs = Vec::new();
-        for &pid in &product_ids {
-            if let Some(doc) = build_search_document_for_store(pool, store_id, pid).await? {
-                docs.push(doc);
-            }
-        }
-
-        for chunk in docs.chunks(200) {
-            engine.upsert_documents(&code, chunk).await?;
-        }
-
-        summaries.push(StoreReindexSummary {
-            store_code: code,
-            documents_indexed: docs.len(),
-            searchable_attributes: settings.searchable_attributes.clone(),
-            filterable_attributes: settings.filterable_attributes.clone(),
-        });
-    }
-
-    Ok(ReindexReport { stores: summaries })
+/// Enqueue a full reindex of every active store inside `tx` (attribute filter settings are
+/// global, so every store index changes).
+pub async fn enqueue_all_stores_reindex_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<(), GelyanError> {
+    sqlx::query!(
+        r#"
+        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
+        SELECT 'default', $1, jsonb_build_object('store_id', s.id), 5
+        FROM stores s
+        JOIN channels c ON c.id = s.channel_id
+        WHERE s.is_active = TRUE AND c.is_active = TRUE
+        ON CONFLICT ((payload->>'store_id'))
+            WHERE job_type = 'search.reindex_store' AND status = 'pending'
+        DO NOTHING
+        "#,
+        JOB_TYPE_SEARCH_REINDEX_STORE,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// Execute a storefront search query against the active [`SearchEngine`] for the resolved store.
@@ -645,6 +869,11 @@ pub async fn search_storefront_products(
             query: query.trim().to_owned(),
             limit: clamped_limit,
             offset,
+            filters: SearchFilters {
+                scope: Some(SearchScope::Search),
+                ..SearchFilters::default()
+            },
+            ..SearchQuery::default()
         })
         .await
 }
@@ -711,13 +940,85 @@ impl AsyncJobHandler for SearchAsyncJobHandler {
                 }
             }
             JOB_TYPE_SEARCH_SYNC_SETTINGS => {
-                let _ = sync_search_settings_all_stores(&self.pool, self.engine.as_ref()).await?;
-                Ok(())
+                sync_search_settings_all_stores(&self.pool, self.engine.as_ref()).await
             }
+            JOB_TYPE_SEARCH_REINDEX_STORE => self.handle_store_reindex(job).await,
             other => Err(GelyanError::Internal {
                 message: format!("SearchAsyncJobHandler received unsupported job type '{other}'"),
             }),
         }
+    }
+}
+
+impl SearchAsyncJobHandler {
+    /// Full reindex of the job's store. Two reindexes of one store never run at the same time:
+    /// while another one is processing, this job re-enqueues itself a little later (the pending
+    /// slot is deduplicated) and completes, so the latest settings are always applied last.
+    async fn handle_store_reindex(&self, job: &ClaimedAsyncJob) -> Result<(), GelyanError> {
+        let store_id = job
+            .payload
+            .get("store_id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(|| GelyanError::Validation {
+                code: "invalid_job_payload".to_owned(),
+                message: format!("job '{}' missing valid store_id UUID", job.job_type),
+                fields: BTreeMap::new(),
+            })?;
+        let busy: bool = sqlx::query_scalar!(
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM async_jobs
+                WHERE job_type = $1
+                  AND status = 'processing'
+                  AND id <> $2
+                  AND payload->>'store_id' = $3::uuid::text
+                  AND locked_at > now() - interval '15 minutes'
+            ) AS "busy!"
+            "#,
+            JOB_TYPE_SEARCH_REINDEX_STORE,
+            job.id,
+            store_id,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(db_err)?;
+        if busy {
+            sqlx::query!(
+                r#"
+                INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
+                VALUES ('default', $1, jsonb_build_object('store_id', $2::uuid), 5,
+                        now() + interval '20 seconds')
+                ON CONFLICT ((payload->>'store_id'))
+                    WHERE job_type = 'search.reindex_store' AND status = 'pending'
+                DO NOTHING
+                "#,
+                JOB_TYPE_SEARCH_REINDEX_STORE,
+                store_id,
+            )
+            .execute(&self.pool)
+            .await
+            .map_err(db_err)?;
+            return Ok(());
+        }
+        let store_code: Option<String> = sqlx::query_scalar!(
+            r#"
+            SELECT s.code
+            FROM stores s
+            JOIN channels c ON c.id = s.channel_id
+            WHERE s.id = $1 AND s.is_active = TRUE AND c.is_active = TRUE
+            "#,
+            store_id,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_err)?;
+        // A store deactivated since the job was enqueued has nothing to reindex.
+        let Some(store_code) = store_code else {
+            return Ok(());
+        };
+        reindex_store(&self.pool, self.engine.as_ref(), store_id, &store_code).await?;
+        Ok(())
     }
 }
 

@@ -104,6 +104,8 @@ async fn setup_apparel_catalog(pool: &PgPool) -> TestCatalogCtx {
             data_type: "select".to_owned(),
             is_translatable: false,
             is_filterable: true,
+            is_filterable_in_search: None,
+            facet_position: None,
             is_searchable: true,
             is_variant_axis: true,
             is_required: true,
@@ -154,6 +156,8 @@ async fn setup_apparel_catalog(pool: &PgPool) -> TestCatalogCtx {
             data_type: "select".to_owned(),
             is_translatable: false,
             is_filterable: true,
+            is_filterable_in_search: None,
+            facet_position: None,
             is_searchable: true,
             is_variant_axis: true,
             is_required: true,
@@ -1765,7 +1769,9 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
     assert!(card.list_swatches.is_some());
 
     // 5. Meilisearch settings & parent document aggregation
-    let settings = build_search_index_settings(&pool).await.expect("settings");
+    let settings = build_search_index_settings(&pool, ctx.store_id)
+        .await
+        .expect("settings");
     let sku_idx = settings
         .searchable_attributes
         .iter()

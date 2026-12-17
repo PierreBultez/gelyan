@@ -640,6 +640,8 @@ async fn attributes_still_used_by_products_cannot_be_removed(migrator_pool: PgPo
         data_type: data_type.to_owned(),
         is_translatable: false,
         is_filterable: false,
+        is_filterable_in_search: None,
+        facet_position: None,
         is_searchable: false,
         is_variant_axis: false,
         is_required: false,

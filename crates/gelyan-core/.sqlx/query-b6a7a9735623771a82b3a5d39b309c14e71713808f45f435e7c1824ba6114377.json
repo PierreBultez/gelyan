@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT anc.id\n        FROM product_categories pc\n        JOIN categories c ON c.id = pc.category_id AND c.is_active = TRUE\n        JOIN categories anc ON c.path <@ anc.path\n        WHERE pc.product_id = $1\n        ORDER BY anc.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "categories",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b6a7a9735623771a82b3a5d39b309c14e71713808f45f435e7c1824ba6114377"
+}

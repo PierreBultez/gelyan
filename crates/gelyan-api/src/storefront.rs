@@ -19,13 +19,12 @@ use gelyan_core::{
     format_point_kind_fr, get_guest_cart_for_customer, get_storefront_bootstrap,
     place_order_for_storefront_with_pickup, quote_cart_shipping_rates,
     read_cart_pickup_search_context, remove_cart_coupon_with_services,
-    remove_cart_item_for_customer, resolve_storefront_path_page, search_storefront_products,
+    remove_cart_item_for_customer, resolve_storefront_path_page,
     select_cart_shipping_method_with_pickup_for_customer, update_cart_destination_for_customer,
     update_cart_item_for_customer, validate_search_postcode,
 };
 use gelyan_ext::{
-    CarrierErrorCategory, NoopSearchEngine, PickupPointKind, PickupPointSearch, SearchEngine,
-    classify_carrier_error,
+    CarrierErrorCategory, PickupPointKind, PickupPointSearch, classify_carrier_error,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
@@ -33,7 +32,6 @@ use serde::Deserialize;
 use utoipa::IntoParams;
 use uuid::Uuid;
 
-use crate::catalog_dto::StorefrontSearchResponseDto;
 use crate::dto::{
     AddCartItemRequestDto, CartResponseDto, CartShippingRatesResponseDto,
     CreatePaymentAttemptRequestDto, FormattedClosureDto, FormattedOpeningDayDto,
@@ -63,19 +61,6 @@ pub struct ResolveQuery {
     pub store: Option<String>,
     /// 1-based page of a category listing (`48` products per page); ignored for products.
     pub page: Option<u32>,
-}
-
-#[derive(Debug, Deserialize, IntoParams)]
-pub struct SearchProductsQuery {
-    /// Free-text search query (typo-tolerant via Meilisearch CE).
-    #[serde(default)]
-    pub q: String,
-    /// Optional store code override.
-    pub store: Option<String>,
-    /// Maximum hits to return (1..=50, default 10).
-    pub limit: Option<usize>,
-    /// Pagination offset (default 0).
-    pub offset: Option<usize>,
 }
 
 fn extract_cart_token(headers: &HeaderMap) -> Option<&str> {
@@ -161,6 +146,16 @@ fn public_cacheable_json<T: serde::Serialize>(
     request_headers: &HeaderMap,
     payload: &T,
 ) -> Result<Response, ApiError> {
+    public_cacheable_json_with(request_headers, payload, PUBLIC_SSR_CACHE_CONTROL)
+}
+
+/// [`public_cacheable_json`] with an explicit public `Cache-Control` (listings: a shorter
+/// `max-age` while serving the degraded SQL fallback).
+pub(crate) fn public_cacheable_json_with<T: serde::Serialize>(
+    request_headers: &HeaderMap,
+    payload: &T,
+    cache_control: &'static str,
+) -> Result<Response, ApiError> {
     let body = serde_json::to_vec(payload).map_err(|err| {
         ApiError::from(GelyanError::Internal {
             message: format!("failed to serialize cacheable storefront payload: {err}"),
@@ -186,7 +181,7 @@ fn public_cacheable_json<T: serde::Serialize>(
     // Explicitly public cacheable (NEVER no-store, private, or Set-Cookie) for Angular v22 SSR Transfer Cache.
     resp.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static(PUBLIC_SSR_CACHE_CONTROL),
+        HeaderValue::from_static(cache_control),
     );
     resp.headers_mut().insert(header::ETAG, etag_value);
     Ok(resp)
@@ -238,6 +233,13 @@ pub async fn get_bootstrap(
         state.withdrawal_url.clone(),
     );
     dto.mediator = state.mediator.clone();
+    let filter_codes = gelyan_core::listing::load_listing_filter_codes(&state.db)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+    dto.listing_filters = crate::dto::StorefrontListingFiltersDto {
+        category: filter_codes.category,
+        search: filter_codes.search,
+    };
     dto.native_withdrawal =
         state.native_withdrawal && state.withdrawal_url.is_none() && query.store.is_none();
     let (contact, office, siren): (String, Option<String>, Option<String>) = sqlx::query_as(
@@ -346,49 +348,6 @@ pub async fn resolve_path(
     .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/resolve"))?;
     let dto = ResolveRouteResponseDto::from(resolved);
     public_cacheable_json(&headers, &dto).map_err(|err| err.with_instance("/api/store/v1/resolve"))
-}
-
-/// Cookieless storefront product search powered by Meilisearch Community Edition (`gelyan-search-meilisearch`).
-#[utoipa::path(
-    get,
-    path = "/api/store/v1/search",
-    operation_id = "searchStorefrontProducts",
-    tag = "storefront",
-    params(SearchProductsQuery),
-    responses(
-        (status = 200, description = "Matching storefront products (strong ETag, public max-age=60)", body = StorefrontSearchResponseDto),
-        (status = 304, description = "Unchanged search results"),
-        (status = 503, description = "Search engine unavailable", body = ProblemDetails, content_type = "application/problem+json"),
-    )
-)]
-pub async fn search_products(
-    State(state): State<AppState>,
-    Query(query): Query<SearchProductsQuery>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let limit = query.limit.unwrap_or(10);
-    let offset = query.offset.unwrap_or(0);
-    let engine_opt = state.registry.search_engine();
-    let noop = NoopSearchEngine;
-    let engine: &dyn SearchEngine = match engine_opt.as_deref() {
-        Some(e) => e,
-        None => &noop,
-    };
-
-    let results = search_storefront_products(
-        &state.db,
-        engine,
-        query.store.as_deref(),
-        &query.q,
-        limit,
-        offset,
-    )
-    .await
-    .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/search"))?;
-
-    let dto = StorefrontSearchResponseDto::from_results(query.q, results);
-    public_cacheable_json(&headers, &dto)
-        .map_err(|error| error.with_instance("/api/store/v1/search"))
 }
 
 /// Retrieve the current guest cart with full EN 16931 recalculated totals.

@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT code, data_type, is_searchable\n        FROM attribute_definitions\n        WHERE is_searchable\n        ORDER BY sort_order ASC, code ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "data_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "data_type"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "is_searchable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_searchable"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ad5864147e4393f1e0195f51121335fd77b84fea6690cbce42766252eae5444d"
+}

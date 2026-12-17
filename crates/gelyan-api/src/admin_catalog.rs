@@ -90,7 +90,7 @@ fn media_too_large_err(inst: &str) -> ApiError {
     .with_instance(inst)
 }
 
-fn ensure_can_write_catalog_schema(
+pub(crate) fn ensure_can_write_catalog_schema(
     auth: &AuthenticatedAdmin,
     instance: &str,
     action: &str,
@@ -296,6 +296,8 @@ pub async fn post_attribute(
         use_product_image_for_swatch: body.use_product_image_for_swatch,
         show_in_product_list: body.show_in_product_list,
         sort_order: body.sort_order,
+        is_filterable_in_search: body.is_filterable_in_search,
+        facet_position: body.facet_position,
     };
     let created = create_attribute_definition(&state.db, &input)
         .await
@@ -345,6 +347,8 @@ pub async fn patch_attribute(
         use_product_image_for_swatch: body.use_product_image_for_swatch,
         show_in_product_list: body.show_in_product_list,
         sort_order: body.sort_order,
+        is_filterable_in_search: body.is_filterable_in_search,
+        facet_position: body.facet_position,
     };
     let updated = update_attribute_definition(&state.db, id, &input)
         .await

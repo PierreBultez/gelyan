@@ -83,9 +83,15 @@ import type {
   AdminSalesRuleDetailDto,
   AdminSalesRuleListResponseDto,
   AdminScopesResponseDto,
+  AdminSearchReindexStatusDto,
+  AdminSearchStopWordDto,
+  AdminSearchStopWordRequestDto,
+  AdminSearchSynonymDto,
+  AdminSearchSynonymRequestDto,
   AdminShipmentDetailDto,
   AdminShipmentTrackDto,
   AdminSimulationResultDto,
+  AdminStoreSearchVocabularyDto,
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
@@ -170,6 +176,7 @@ import type {
   ListAdminWithdrawalsParams,
   ListCustomerOrdersParams,
   ListPrivacyRequestsParams,
+  ListStorefrontCategoryProductsParams,
   LoginCustomerParams,
   LoginRequestDto,
   MarkPaymentRefundSucceededRequestDto,
@@ -233,6 +240,7 @@ import type {
   SignedOutDto,
   SimulateAdminCartRulesRequestDto,
   StorefrontBootstrapDto,
+  StorefrontListingDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
   TestAdminPickupCarrierParams,
@@ -6355,6 +6363,280 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
   }
 
 /**
+ * @summary Synonyms, stop words and reindex state of a store.
+ */
+ getAdminStoreSearchVocabulary<TData = AdminStoreSearchVocabularyDto>(storeId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminStoreSearchVocabulary<TData = AdminStoreSearchVocabularyDto>(storeId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminStoreSearchVocabulary<TData = AdminStoreSearchVocabularyDto>(storeId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminStoreSearchVocabulary<TData = AdminStoreSearchVocabularyDto>(
+    storeId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/stores/${storeId}/search`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/stores/${storeId}/search`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/stores/${storeId}/search`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Request a full reindex of the store (catalogue permission). Deduplicated with a pending one.
+ */
+ requestAdminStoreSearchReindex<TData = AdminSearchReindexStatusDto>(storeId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ requestAdminStoreSearchReindex<TData = AdminSearchReindexStatusDto>(storeId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ requestAdminStoreSearchReindex<TData = AdminSearchReindexStatusDto>(storeId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  requestAdminStoreSearchReindex<TData = AdminSearchReindexStatusDto>(
+    storeId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/reindex`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/reindex`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/reindex`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Add a stop word (catalogue permission). Enqueues a reindex of the store.
+ */
+ createAdminSearchStopWord<TData = AdminSearchStopWordDto>(storeId: string,
+    adminSearchStopWordRequestDto: AdminSearchStopWordRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminSearchStopWord<TData = AdminSearchStopWordDto>(storeId: string,
+    adminSearchStopWordRequestDto: AdminSearchStopWordRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminSearchStopWord<TData = AdminSearchStopWordDto>(storeId: string,
+    adminSearchStopWordRequestDto: AdminSearchStopWordRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminSearchStopWord<TData = AdminSearchStopWordDto>(
+    storeId: string,
+    adminSearchStopWordRequestDto: AdminSearchStopWordRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/stop-words`,
+      adminSearchStopWordRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/stop-words`,
+      adminSearchStopWordRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/stop-words`,
+      adminSearchStopWordRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Remove a stop word (catalogue permission). Enqueues a reindex of the store.
+ */
+ deleteAdminSearchStopWord<TData = void>(storeId: string,
+    word: string, options?: HttpClientBodyOptions): Observable<TData>;
+ deleteAdminSearchStopWord<TData = void>(storeId: string,
+    word: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ deleteAdminSearchStopWord<TData = void>(storeId: string,
+    word: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  deleteAdminSearchStopWord<TData = void>(
+    storeId: string,
+    word: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/stores/${storeId}/search/stop-words/${word}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/stores/${storeId}/search/stop-words/${word}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/admin/v1/stores/${storeId}/search/stop-words/${word}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Add a synonym entry (catalogue permission). Enqueues a reindex of the store.
+ */
+ createAdminSearchSynonym<TData = AdminSearchSynonymDto>(storeId: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminSearchSynonym<TData = AdminSearchSynonymDto>(storeId: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminSearchSynonym<TData = AdminSearchSynonymDto>(storeId: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminSearchSynonym<TData = AdminSearchSynonymDto>(
+    storeId: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms`,
+      adminSearchSynonymRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms`,
+      adminSearchSynonymRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms`,
+      adminSearchSynonymRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Replace a synonym entry (catalogue permission). Enqueues a reindex of the store.
+ */
+ updateAdminSearchSynonym<TData = AdminSearchSynonymDto>(storeId: string,
+    id: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateAdminSearchSynonym<TData = AdminSearchSynonymDto>(storeId: string,
+    id: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateAdminSearchSynonym<TData = AdminSearchSynonymDto>(storeId: string,
+    id: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateAdminSearchSynonym<TData = AdminSearchSynonymDto>(
+    storeId: string,
+    id: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms/${id}`,
+      adminSearchSynonymRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms/${id}`,
+      adminSearchSynonymRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms/${id}`,
+      adminSearchSynonymRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Delete a synonym entry (catalogue permission). Enqueues a reindex of the store.
+ */
+ deleteAdminSearchSynonym<TData = void>(storeId: string,
+    id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ deleteAdminSearchSynonym<TData = void>(storeId: string,
+    id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ deleteAdminSearchSynonym<TData = void>(storeId: string,
+    id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  deleteAdminSearchSynonym<TData = void>(
+    storeId: string,
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/admin/v1/stores/${storeId}/search/synonyms/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary List tax classes for product/customer forms.
  */
  listAdminTaxClasses<TData = AdminTaxClassesResponseDto>(params?: ListAdminTaxClassesParams, options?: HttpClientBodyOptions): Observable<TData>;
@@ -7194,6 +7476,47 @@ return immediately recalculated VAT / DOM / export totals.
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
+    );
+  }
+
+/**
+ * @summary Products of a category page with its filter panel. Served by the search index; while the
+engine is down, a SQL fallback answers without facets (`facets_unavailable: true`).
+ */
+ listStorefrontCategoryProducts<TData = StorefrontListingDto>(id: string,
+    params?: ListStorefrontCategoryProductsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listStorefrontCategoryProducts<TData = StorefrontListingDto>(id: string,
+    params?: ListStorefrontCategoryProductsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listStorefrontCategoryProducts<TData = StorefrontListingDto>(id: string,
+    params?: ListStorefrontCategoryProductsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listStorefrontCategoryProducts<TData = StorefrontListingDto>(
+    id: string,
+    params?: ListStorefrontCategoryProductsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/categories/${id}/products`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/categories/${id}/products`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/categories/${id}/products`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
     );
   }
 
@@ -8393,7 +8716,8 @@ opens a session.
   }
 
 /**
- * @summary Cookieless storefront product search powered by Meilisearch Community Edition (`gelyan-search-meilisearch`).
+ * @summary Search the storefront catalogue: a full listing with facets (search page), or instant
+header results when `limit` or `offset` is set.
  */
  searchStorefrontProducts<TData = StorefrontSearchResponseDto>(params?: SearchStorefrontProductsParams, options?: HttpClientBodyOptions): Observable<TData>;
  searchStorefrontProducts<TData = StorefrontSearchResponseDto>(params?: SearchStorefrontProductsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
@@ -8692,6 +9016,13 @@ export type TransitionAdminShipmentClientResult = NonNullable<AdminShipmentDetai
 export type GetAdminPickupCarriersStatusClientResult = NonNullable<AdminPickupCarriersStatusResponseDto>
 export type TestAdminPickupCarrierClientResult = NonNullable<AdminPickupCarrierTestResponseDto>
 export type SetAdminStoreRootCategoryClientResult = NonNullable<void>
+export type GetAdminStoreSearchVocabularyClientResult = NonNullable<AdminStoreSearchVocabularyDto>
+export type RequestAdminStoreSearchReindexClientResult = NonNullable<AdminSearchReindexStatusDto>
+export type CreateAdminSearchStopWordClientResult = NonNullable<AdminSearchStopWordDto>
+export type DeleteAdminSearchStopWordClientResult = NonNullable<void>
+export type CreateAdminSearchSynonymClientResult = NonNullable<AdminSearchSynonymDto>
+export type UpdateAdminSearchSynonymClientResult = NonNullable<AdminSearchSynonymDto>
+export type DeleteAdminSearchSynonymClientResult = NonNullable<void>
 export type ListAdminTaxClassesClientResult = NonNullable<AdminTaxClassesResponseDto>
 export type ListAdminTaxRulesClientResult = NonNullable<AdminTaxRulesResponseDto>
 export type CreateAdminTaxRuleClientResult = NonNullable<AdminTaxRuleDto>
@@ -8715,6 +9046,7 @@ export type RemoveCartItemClientResult = NonNullable<CartResponseDto>
 export type UpdateCartItemClientResult = NonNullable<CartResponseDto>
 export type SelectCartShippingClientResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesClientResult = NonNullable<CartShippingRatesResponseDto>
+export type ListStorefrontCategoryProductsClientResult = NonNullable<StorefrontListingDto>
 export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
 export type ListCustomerAddressesClientResult = NonNullable<SavedAddressDto[]>
 export type CreateCustomerAddressClientResult = NonNullable<SavedAddressDto>

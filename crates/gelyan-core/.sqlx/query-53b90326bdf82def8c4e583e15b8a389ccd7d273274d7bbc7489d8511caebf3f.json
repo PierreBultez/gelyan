@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO products (\n            sku, product_type, parent_id, variant_combination_key, attribute_set_id, tax_class_id,\n            status, visibility, weight_grams, unit_measure, unit_quantity,\n            is_withdrawal_excluded, attributes, created_at\n        )\n        VALUES (\n            $1, $9, $2, $3, $4, $5,\n            'active', $6, CASE WHEN $9 = 'configurable' THEN NULL ELSE 450 END, 'piece', 1,\n            FALSE, $7, now() + make_interval(secs => 60 - $8)\n        )\n        RETURNING id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Int4",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "53b90326bdf82def8c4e583e15b8a389ccd7d273274d7bbc7489d8511caebf3f"
+}

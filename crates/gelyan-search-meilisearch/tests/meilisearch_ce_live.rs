@@ -64,6 +64,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             "attributes.season".to_owned(),
         ],
         sortable_attributes: vec!["price_minor".to_owned()],
+        ..Default::default()
     };
 
     if let Err(err) = engine.configure_index(&store_code, &settings).await {
@@ -104,6 +105,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
                 "season_labels": "Été",
                 "color": "ecru"
             }),
+            ..Default::default()
         },
         SearchDocument {
             product_id: book_id,
@@ -128,6 +130,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
                 "season": "toute-saison",
                 "season_labels": "Toute saison"
             }),
+            ..Default::default()
         },
     ];
 
@@ -143,6 +146,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             query: "chausure".to_owned(),
             limit: 10,
             offset: 0,
+            ..Default::default()
         })
         .await
         .expect("typo search");
@@ -158,6 +162,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             query: "ete".to_owned(),
             limit: 10,
             offset: 0,
+            ..Default::default()
         })
         .await
         .expect("accent search");
@@ -173,6 +178,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             query: "KPG-BOOK-003".to_owned(),
             limit: 10,
             offset: 0,
+            ..Default::default()
         })
         .await
         .expect("sku search");

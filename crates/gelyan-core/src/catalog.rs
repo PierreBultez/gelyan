@@ -3,7 +3,7 @@
 //! All queries are strictly read-only and stateless (cookieless) so Angular v22 SSR
 //! `HTTP_TRANSFER_CACHE_ORIGIN_MAP` reuses responses without duplicate client calls.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gelyan_ext::MediaImageVariant;
 use gelyan_types::{
@@ -592,7 +592,7 @@ pub async fn get_storefront_bootstrap(
                   )
               )
           )
-        ORDER BY p.created_at ASC
+        ORDER BY p.created_at ASC, p.id ASC
         LIMIT 24
         "#,
         store.channel_id,
@@ -1139,6 +1139,191 @@ async fn resolve_storefront_category(
         resource: format!("category '{canonical_path}'"),
     })?;
 
+    let (ids, total_products) = category_listing_ids_sql(
+        pool,
+        store,
+        &cat.ltree_path,
+        SqlListingSort::Position,
+        false,
+        i64::from(CATEGORY_PAGE_SIZE),
+        i64::from(page - 1) * i64::from(CATEGORY_PAGE_SIZE),
+    )
+    .await?;
+
+    if ids.is_empty() && page > 1 {
+        return Err(GelyanError::NotFound {
+            resource: format!("category '{canonical_path}' page {page}"),
+        });
+    }
+    let breadcrumbs = load_category_trail(pool, store.store_id, &cat.ltree_path, false).await?;
+    let products = load_storefront_cards(pool, store, currency, minor_units, &ids).await?;
+
+    Ok(ResolvedStorefrontRoute::Category {
+        http_status: 200,
+        canonical_path: canonical_path.clone(),
+        category: Box::new(StorefrontCategoryDetail {
+            id: cat.id,
+            name: cat.name,
+            slug: cat.slug,
+            canonical_path,
+            description: cat.description,
+            meta_title: cat.meta_title,
+            meta_description: cat.meta_description,
+            breadcrumbs,
+            products,
+            total_products,
+            page,
+            page_size: CATEGORY_PAGE_SIZE,
+        }),
+    })
+}
+
+/// Order of a SQL category listing (the `/resolve` page and the search-engine fallback).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlListingSort {
+    /// Lowest merchandising `position` among the product's links to the subtree, then name.
+    Position,
+    /// `created_at` descending.
+    Newest,
+    /// Lowest stored effective price (simple product, or cheapest active priced variant).
+    PriceAsc,
+    PriceDesc,
+}
+
+/// Ids (in display order) and total of the listable products of a category subtree: active,
+/// visible in the catalogue, enabled in the store's channel, priced (or a configurable with an
+/// active priced variant), and in stock when `require_in_stock`.
+pub(crate) async fn category_listing_ids_sql(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    category_ltree_path: &str,
+    sort: SqlListingSort,
+    require_in_stock: bool,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<Uuid>, i64), GelyanError> {
+    let sort_code = match sort {
+        SqlListingSort::Position => "position",
+        SqlListingSort::Newest => "newest",
+        SqlListingSort::PriceAsc => "price_asc",
+        SqlListingSort::PriceDesc => "price_desc",
+    };
+    let rows = sqlx::query!(
+        r#"
+        WITH listable AS (
+            SELECT
+                p.id,
+                p.created_at,
+                pt.name,
+                rank.link_position,
+                CASE WHEN p.product_type = 'configurable' THEN cfg.min_price ELSE eff.price END AS sort_price,
+                CASE WHEN p.product_type = 'configurable' THEN cfg.any_in_stock ELSE eff.in_stock END AS in_stock
+            FROM products p
+            -- One row per product: its display rank is the lowest merchandising `position`
+            -- among its links to the category subtree.
+            JOIN LATERAL (
+                SELECT MIN(pc_link.position) AS link_position
+                FROM product_categories pc_link
+                JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE
+                WHERE pc_link.product_id = p.id
+                  AND desc_c.path <@ text2ltree($4)
+            ) rank ON rank.link_position IS NOT NULL
+            JOIN product_channels pc
+              ON pc.product_id = p.id AND pc.channel_id = $1 AND pc.is_enabled = TRUE
+            JOIN product_translations pt
+              ON pt.product_id = p.id AND pt.store_id = $2
+            LEFT JOIN LATERAL (
+                SELECT
+                    CASE WHEN promo.promotional_price IS NOT NULL
+                              AND promo.tax_included = pp.tax_included
+                              AND promo.promotional_price < pp.price
+                         THEN promo.promotional_price ELSE pp.price END AS price,
+                    COALESCE(inv.manage_stock = FALSE OR inv.allow_backorder
+                             OR inv.quantity - inv.reserved_qty > 0, FALSE) AS in_stock
+                FROM (
+                    SELECT price, tax_included FROM product_prices
+                    WHERE product_id = p.id AND channel_id = $1 AND customer_group_id IS NULL
+                      AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()
+                    ORDER BY updated_at DESC LIMIT 1
+                ) pp
+                LEFT JOIN LATERAL (
+                    SELECT promotional_price, tax_included FROM product_promotions
+                    WHERE product_id = p.id AND channel_id = $1 AND customer_group_id IS NULL
+                      AND currency_code = $3 AND valid_period @> now()
+                    ORDER BY promotional_price ASC LIMIT 1
+                ) promo ON TRUE
+                LEFT JOIN inventory_items inv ON inv.product_id = p.id AND inv.source_code = 'default'
+            ) eff ON p.product_type <> 'configurable'
+            LEFT JOIN LATERAL (
+                SELECT
+                    MIN(CASE WHEN ch_promo.promotional_price IS NOT NULL
+                                  AND ch_promo.tax_included = ch_pp.tax_included
+                                  AND ch_promo.promotional_price < ch_pp.price
+                             THEN ch_promo.promotional_price ELSE ch_pp.price END) AS min_price,
+                    BOOL_OR(COALESCE(ch_inv.manage_stock = FALSE OR ch_inv.allow_backorder
+                                     OR ch_inv.quantity - ch_inv.reserved_qty > 0, FALSE)) AS any_in_stock
+                FROM products ch
+                JOIN product_channels ch_pc
+                  ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
+                JOIN LATERAL (
+                    SELECT price, tax_included FROM product_prices
+                    WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL
+                      AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()
+                    ORDER BY updated_at DESC LIMIT 1
+                ) ch_pp ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT promotional_price, tax_included FROM product_promotions
+                    WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL
+                      AND currency_code = $3 AND valid_period @> now()
+                    ORDER BY promotional_price ASC LIMIT 1
+                ) ch_promo ON TRUE
+                LEFT JOIN inventory_items ch_inv ON ch_inv.product_id = ch.id AND ch_inv.source_code = 'default'
+                WHERE ch.parent_id = p.id AND ch.status = 'active'
+            ) cfg ON p.product_type = 'configurable'
+            WHERE p.status = 'active'
+              AND p.visibility IN ('catalog_search', 'catalog')
+        )
+        SELECT id AS "id!", COUNT(*) OVER () AS "total!"
+        FROM listable
+        WHERE sort_price IS NOT NULL
+          AND (NOT $5::boolean OR in_stock)
+        ORDER BY
+            CASE WHEN $6 = 'position' THEN link_position END ASC,
+            CASE WHEN $6 = 'newest' THEN created_at END DESC,
+            CASE WHEN $6 = 'price_asc' THEN sort_price END ASC,
+            CASE WHEN $6 = 'price_desc' THEN sort_price END DESC,
+            name ASC, id ASC
+        LIMIT $7 OFFSET $8
+        "#,
+        store.channel_id,
+        store.store_id,
+        store.currency_code.trim(),
+        category_ltree_path,
+        require_in_stock,
+        sort_code,
+        limit,
+        offset,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let total = rows.first().map_or(0, |row| row.total);
+    Ok((rows.into_iter().map(|row| row.id).collect(), total))
+}
+
+/// Storefront cards of `ids`, in the same order, built exactly like the category cards (price,
+/// promotion and prior price, stock, image, swatches). Products that are no longer listable
+/// (inactive, `not_visible`, disabled in the channel, unpriced) are skipped.
+pub(crate) async fn load_storefront_cards(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    currency: CurrencyCode,
+    minor_units: u32,
+    ids: &[Uuid],
+) -> Result<Vec<StorefrontProductSummary>, GelyanError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let swatch_settings =
         load_store_swatch_settings(pool, store.channel_id, store.store_id).await?;
 
@@ -1163,18 +1348,8 @@ async fn resolve_storefront_category(
             media.storage_key AS "image_key?",
             media.width AS "image_width?",
             media.height AS "image_height?",
-            media.variants AS "image_variants?",
-            COUNT(*) OVER () AS "total_products!"
+            media.variants AS "image_variants?"
         FROM products p
-        -- One row per product (no DISTINCT ON, which forced an ORDER BY p.id): its display rank is
-        -- the lowest merchandising `position` among its links to the category subtree.
-        JOIN LATERAL (
-            SELECT MIN(pc_link.position) AS link_position
-            FROM product_categories pc_link
-            JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE
-            WHERE pc_link.product_id = p.id
-              AND desc_c.path <@ text2ltree($4)
-        ) rank ON rank.link_position IS NOT NULL
         JOIN product_channels pc
           ON pc.product_id = p.id
          AND pc.channel_id = $1
@@ -1220,49 +1395,22 @@ async fn resolve_storefront_category(
             ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
             LIMIT 1
         ) media ON TRUE
-        WHERE p.status = 'active'
-          AND p.visibility IN ('catalog_search', 'catalog')
-          AND (
-              (p.product_type <> 'configurable' AND pp.price IS NOT NULL)
-              OR (
-                  p.product_type = 'configurable'
-                  AND EXISTS (
-                      SELECT 1
-                      FROM products ch
-                      JOIN product_channels ch_pc
-                        ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
-                      JOIN product_prices ch_pp
-                        ON ch_pp.product_id = ch.id AND ch_pp.channel_id = $1
-                       AND ch_pp.customer_group_id IS NULL AND ch_pp.currency_code = $3
-                       AND ch_pp.min_qty = 1 AND ch_pp.valid_period @> now()
-                      WHERE ch.parent_id = p.id AND ch.status = 'active'
-                  )
-              )
-          )
-        ORDER BY rank.link_position ASC, pt.name ASC, p.id ASC
-        LIMIT $5 OFFSET $6
+        WHERE p.id = ANY($4::uuid[])
+          AND p.status = 'active'
+          AND p.visibility <> 'not_visible'
         "#,
         store.channel_id,
         store.store_id,
         store.currency_code.trim(),
-        cat.ltree_path,
-        i64::from(CATEGORY_PAGE_SIZE),
-        i64::from(page - 1) * i64::from(CATEGORY_PAGE_SIZE),
+        ids,
     )
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
 
-    if product_rows.is_empty() && page > 1 {
-        return Err(GelyanError::NotFound {
-            resource: format!("category '{canonical_path}' page {page}"),
-        });
-    }
-    let total_products = product_rows.first().map_or(0, |row| row.total_products);
-    let breadcrumbs = load_category_trail(pool, store.store_id, &cat.ltree_path, false).await?;
-
     let eval_ts = OffsetDateTime::now_utc();
-    let mut products = Vec::with_capacity(product_rows.len());
+    let mut by_id: HashMap<Uuid, StorefrontProductSummary> =
+        HashMap::with_capacity(product_rows.len());
     for row in product_rows {
         let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
         let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
@@ -1294,24 +1442,27 @@ async fn resolve_storefront_category(
                 image_url = cfg.fallback_image_url;
                 image_variants = cfg.fallback_image_variants;
             }
-            products.push(StorefrontProductSummary {
-                id: row.id,
-                sku: row.sku,
-                product_type: row.product_type,
-                name: row.name,
-                slug: row.slug,
-                path: row.path,
-                short_description: row.short_description,
-                price: cfg.price,
-                price_display: cfg.price_display,
-                has_price_range: cfg.has_price_range,
-                tax_included: cfg.tax_included,
-                in_stock: cfg.in_stock,
-                image_url,
-                image_variants,
-                omnibus: cfg.omnibus,
-                list_swatches: cfg.list_swatches,
-            });
+            by_id.insert(
+                row.id,
+                StorefrontProductSummary {
+                    id: row.id,
+                    sku: row.sku,
+                    product_type: row.product_type,
+                    name: row.name,
+                    slug: row.slug,
+                    path: row.path,
+                    short_description: row.short_description,
+                    price: cfg.price,
+                    price_display: cfg.price_display,
+                    has_price_range: cfg.has_price_range,
+                    tax_included: cfg.tax_included,
+                    in_stock: cfg.in_stock,
+                    image_url,
+                    image_variants,
+                    omnibus: cfg.omnibus,
+                    list_swatches: cfg.list_swatches,
+                },
+            );
             continue;
         }
 
@@ -1353,44 +1504,29 @@ async fn resolve_storefront_category(
         } else {
             None
         };
-        products.push(StorefrontProductSummary {
-            id: row.id,
-            sku: row.sku,
-            product_type: row.product_type,
-            name: row.name,
-            slug: row.slug,
-            path: row.path,
-            short_description: row.short_description,
-            price: money,
-            price_display,
-            has_price_range: false,
-            tax_included,
-            in_stock,
-            image_variants,
-            image_url,
-            omnibus,
-            list_swatches: None,
-        });
+        by_id.insert(
+            row.id,
+            StorefrontProductSummary {
+                id: row.id,
+                sku: row.sku,
+                product_type: row.product_type,
+                name: row.name,
+                slug: row.slug,
+                path: row.path,
+                short_description: row.short_description,
+                price: money,
+                price_display,
+                has_price_range: false,
+                tax_included,
+                in_stock,
+                image_variants,
+                image_url,
+                omnibus,
+                list_swatches: None,
+            },
+        );
     }
-
-    Ok(ResolvedStorefrontRoute::Category {
-        http_status: 200,
-        canonical_path: canonical_path.clone(),
-        category: Box::new(StorefrontCategoryDetail {
-            id: cat.id,
-            name: cat.name,
-            slug: cat.slug,
-            canonical_path,
-            description: cat.description,
-            meta_title: cat.meta_title,
-            meta_description: cat.meta_description,
-            breadcrumbs,
-            products,
-            total_products,
-            page,
-            page_size: CATEGORY_PAGE_SIZE,
-        }),
-    })
+    Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
 /// Active categories on the ltree path of `ltree_path` that own a canonical route, root first.
