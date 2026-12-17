@@ -32456,7 +32456,7 @@
         "properties": {
           "facet": {
             "type": "string",
-            "description": "Facet code (attribute code, `price`, `availability`, `category`)."
+            "description": "Facet code, as in `ListingFacetDto.code`: an attribute code, `price`, `in_stock` or\n`category`."
           },
           "facet_label": {
             "type": "string"
@@ -36052,7 +36052,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "Attribute code for `options` facets; `price`, `availability` or `category` otherwise."
+            "description": "Attribute code for `options` facets; otherwise `price`, `in_stock` (kind\n`availability`) or `category`."
           },
           "kind": {
             "$ref": "#/components/schemas/ListingFacetKindDto"
@@ -39287,6 +39287,13 @@
           },
           "locale": {
             "type": "string"
+          },
+          "main_categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListingCategoryLinkDto"
+            },
+            "description": "Top-level categories of the store (P1.4f), read without the search engine: the links the\nstorefront offers while search is unavailable."
           },
           "mediator": {
             "oneOf": [

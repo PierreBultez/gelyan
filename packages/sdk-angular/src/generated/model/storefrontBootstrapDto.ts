@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { CurrencyCode } from './currencyCode';
+import type { ListingCategoryLinkDto } from './listingCategoryLinkDto';
 import type { MediatorDto } from './mediatorDto';
 import type { SellerNoticeDto } from './sellerNoticeDto';
 import type { StorefrontCountryDto } from './storefrontCountryDto';
@@ -37,6 +38,11 @@ export interface StorefrontBootstrapDto {
   /** Attribute filters of listings (P1.4f): the storefront forwards only these URL parameters. */
   listing_filters: StorefrontListingFiltersDto;
   locale: string;
+  /**
+     * Top-level categories of the store (P1.4f), read without the search engine: the links the
+     * storefront offers while search is unavailable.
+     */
+  main_categories?: ListingCategoryLinkDto[];
   mediator?: MediatorDto | null;
   native_withdrawal?: boolean;
   /**

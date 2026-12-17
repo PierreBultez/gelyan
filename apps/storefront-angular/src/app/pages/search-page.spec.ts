@@ -15,8 +15,9 @@ describe('SearchPageComponent', () => {
 
   async function renderSearch(
     query: Record<string, string>,
-    answer: object | 'unavailable' | null,
+    answer: object | 'unavailable' | 'outage' | null,
     providers: unknown[] = [],
+    bootstrap: Parameters<typeof flushBootstrap>[1] = {},
   ) {
     TestBed.configureTestingModule({
       providers: [
@@ -31,13 +32,18 @@ describe('SearchPageComponent', () => {
     const httpMock = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(SearchPageComponent);
     fixture.detectChanges();
-    flushBootstrap(httpMock);
+    flushBootstrap(httpMock, bootstrap);
     let req = null;
     if (answer !== null) {
       req = await nextRequest(fixture, httpMock, (r) => r.url === '/api/store/v1/search');
       if (answer === 'unavailable') {
         req.flush(
           { type: 'urn:gelyan:error:search_unavailable', status: 503 },
+          { status: 503, statusText: 'Service Unavailable' },
+        );
+      } else if (answer === 'outage') {
+        req.flush(
+          { type: 'urn:gelyan:error:service_unavailable', status: 503 },
           { status: 503, statusText: 'Service Unavailable' },
         );
       } else {
@@ -120,9 +126,25 @@ describe('SearchPageComponent', () => {
     expect(el.querySelector('[data-testid=search-unavailable]')?.textContent).toContain(
       'Recherche momentanément indisponible',
     );
-    expect(el.querySelector('nav[aria-label=Rayons] a')?.getAttribute('href')).toBe('/c/vetements');
+    // The store's own top-level categories (bootstrap, SQL), never the demo navigation.
+    expect(el.querySelector('nav[aria-label=Rayons] a')?.getAttribute('href')).toBe('/c/mobilier');
     expect(responseInit.status).toBeUndefined();
     expect(responseInit.headers?.['x-gelyan-listing-cache']).toBe('no-store');
+  });
+
+  it('links to the home page when the store has no category to offer', async () => {
+    const { el } = await renderSearch({ q: 'pull' }, 'unavailable', [], { main_categories: [] });
+    expect(el.querySelector('nav[aria-label=Rayons] a')?.getAttribute('href')).toBe('/');
+  });
+
+  it('answers 503 for a generic API outage, never the cached unavailable page (P14F-039)', async () => {
+    const responseInit: { status?: number; headers?: Record<string, string> } = {};
+    const { el } = await renderSearch({ q: 'pull' }, 'outage', [
+      { provide: PLATFORM_ID, useValue: 'server' },
+      { provide: RESPONSE_INIT, useValue: responseInit },
+    ]);
+    expect(el.querySelector('[data-testid=search-unavailable]')).toBeNull();
+    expect(responseInit.status).toBe(503);
   });
 
   it('opens the mobile filter dialog and returns focus to « Filtrer » on close', async () => {
@@ -148,4 +170,24 @@ describe('SearchPageComponent', () => {
     expect(document.querySelector('[role=dialog]')).toBeNull();
     expect(document.activeElement).toBe(open);
   });
+
+  it('closes the mobile filter dialog when an error replaces the results (P14F-038)', async () => {
+    const { el, fixture } = await renderSearch(
+      { q: 'pull' },
+      { ...listingFixture({ kind: 'search' }), query: 'pull', hits: [], estimated_total_hits: 2 },
+    );
+    el.querySelector<HTMLButtonElement>('[data-testid=open-filters]')!.click();
+    await settle(fixture);
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    // The next answer fails: the page swaps the results for its error message.
+    const httpMock = TestBed.inject(HttpTestingController);
+    fixture.componentInstance['search'].reload();
+    const req = await nextRequest(fixture, httpMock, (r) => r.url === '/api/store/v1/search');
+    req.flush({ type: 'urn:gelyan:error:bad_request', status: 400 }, { status: 400, statusText: 'Bad Request' });
+    await settle(fixture);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(el.querySelector('kp-listing-results')).toBeNull();
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+  });
 });
+

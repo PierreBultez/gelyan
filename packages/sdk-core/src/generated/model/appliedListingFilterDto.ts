@@ -10,7 +10,10 @@
  * One removable chip.
  */
 export interface AppliedListingFilterDto {
-  /** Facet code (attribute code, `price`, `availability`, `category`). */
+  /**
+     * Facet code, as in `ListingFacetDto.code`: an attribute code, `price`, `in_stock` or
+     * `category`.
+     */
   facet: string;
   facet_label: string;
   label: string;

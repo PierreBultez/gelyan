@@ -407,7 +407,7 @@ Storefront search and the filters of category pages run on Meilisearch Community
 
 1. Open **Catalogue › Attributs** and an attribute of type list, multi-select list or yes/no.
 2. Under **Filtres en boutique**, set **Filtre sur les pages catégorie** and **Filtre sur la page de recherche** (a new attribute's search filter follows the category one until you change it), and the **Position du filtre** (0–10 000, smallest first). Price, availability and, on the search page, category have fixed positions in the store settings (`core_catalog_listing`: category 0, price 10, availability 20 by default).
-3. Save. The codes `q`, `prix`, `tri`, `page`, `stock` and `categorie` are reserved for storefront addresses: an attribute with one of these codes cannot be a filter, and the form says so.
+3. Save. Some codes can never be a filter, and the form says so: the storefront address names `q`, `prix`, `tri`, `page`, `stock` and `categorie`, the built-in filters `price`, `category` and `in_stock`, and the campaign parameters (`utm_…`, `gclid`, `fbclid`, `msclkid`, `mc_cid`, `mc_eid`), so a campaign link never filters the catalogue.
 
 The attribute **code** is the name of the filter in storefront addresses (`/c/vetements/pulls?color=noir`), so choose stable codes; renaming an option code breaks old bookmarks only for that option, which is then ignored.
 
@@ -419,17 +419,23 @@ Open **Catalogue › Recherche**. The page works on the store chosen in the side
 - **Sens unique**: the searched word also finds the listed terms, not the reverse (*laine → mérinos*).
 - **Mots vides**: words ignored in searches.
 
+The searched word and a stop word are one term each: a comma is refused. A term cannot be `.` or `..`. Changing the store in the sidebar drops what you were typing.
+
 Limits: 64 characters per term, 20 terms per synonym, 500 synonyms and 500 stop words per store. Deleting asks for confirmation. Only `super_admin` and `admin` can change this page; other roles read it.
 
 ### 3. Reindex and status
 
 Every change to filters, positions, synonyms or stop words queues **one** reindex per store concerned (repeated changes are merged). **Mise à jour de la recherche** shows *En attente*, *En cours*, *Terminé* or *Échec*; **Réindexer maintenant** queues one by hand. The server also pushes the index settings to every store when it starts, and the P1.4f migration queues a first full reindex per store. After *Échec*, check that Meilisearch answers (`curl -s $MEILISEARCH_URL/health`) and click **Réindexer maintenant**.
 
+Full reindexes run on their own queue (`search_reindex`), read by a second worker inside `gelyan-server`: nothing to start or configure, and a long reindex never delays e-mails or the other jobs. Changes made to products while a reindex runs are applied again at its end.
+
 A new filter appears on the storefront once its reindex has finished; until then listings keep working without it. Right after the P1.4f upgrade, category pages are listed from the database (*Filtres momentanément indisponibles*) until the first reindex of their store finishes, while search keeps answering from the existing index. Two reindexes of one store never run at the same time; a reindex that fails while another is already queued is merged into it.
 
 ### 4. When Meilisearch is down
 
-Category pages still list their products, from the database, sorted by newest or price, without filters, with the message *Filtres momentanément indisponibles*; these pages are cached 15 seconds only. The search page shows *Recherche momentanément indisponible* with links to the main categories and is never cached; the API answers `503 search_unavailable` with `Retry-After: 30`. Nothing answers `500`. Restart Meilisearch: pages recover on the next request, and the queued jobs catch up.
+Category pages still list their products, from the database, sorted by newest or price, without filters, with the message *Filtres momentanément indisponibles*; these pages are cached 15 seconds only. The search page shows *Recherche momentanément indisponible* with links to the store's top-level categories (or to the home page) and is never cached; the API answers `503 search_unavailable` with `Retry-After: 30`. Nothing answers `500`. Restart Meilisearch: pages recover on the next request, and the queued jobs catch up. If the engine lost a store's index (data directory wiped, index deleted), the first request that notices it queues a full reindex of that store; categories are listed from the database until it finishes, and search answers *Recherche momentanément indisponible*.
+
+Two stores cannot have codes that differ only by case or by characters other than letters, digits, `_` and `-` (`boutique.fr` and `boutique_FR`): they would share one search index. The P1.4f migration stops and names such codes; rename one store, then run the migration again.
 
 ### 5. Search engines and privacy
 

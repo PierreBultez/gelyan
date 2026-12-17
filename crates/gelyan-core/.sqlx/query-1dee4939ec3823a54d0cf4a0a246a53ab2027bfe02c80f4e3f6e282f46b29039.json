@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH touched AS (\n            SELECT DISTINCT (payload->>'product_id')::uuid AS id\n            FROM async_jobs\n            WHERE job_type = ANY ($1)\n              AND created_at >= $2\n              AND payload->>'product_id' ~ '^[0-9a-fA-F-]{36}$'\n        )\n        SELECT id AS \"id!\" FROM touched\n        UNION\n        SELECT p.parent_id AS \"id!\"\n        FROM products p\n        JOIN touched t ON t.id = p.id\n        WHERE p.parent_id IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1dee4939ec3823a54d0cf4a0a246a53ab2027bfe02c80f4e3f6e282f46b29039"
+}

@@ -44,7 +44,8 @@ pub enum Condition {
     Equals(Field, String),
     /// `field = true|false`.
     IsBool(Field, bool),
-    /// `field != true|false`: also keeps documents without the field.
+    /// `NOT field = true|false`: also keeps documents without the field. (`field != value` is
+    /// not used: on Meilisearch CE it matches nothing while no document carries the field.)
     IsNotBool(Field, bool),
     /// `field >= n` (inclusive bound).
     AtLeast(Field, i64),
@@ -57,7 +58,7 @@ impl Condition {
         match self {
             Self::Equals(field, value) => format!("{} = {}", field.name(), quote(value)),
             Self::IsBool(field, value) => format!("{} = {value}", field.name()),
-            Self::IsNotBool(field, value) => format!("{} != {value}", field.name()),
+            Self::IsNotBool(field, value) => format!("NOT {} = {value}", field.name()),
             Self::AtLeast(field, n) => format!("{} >= {n}", field.name()),
             Self::AtMost(field, n) => format!("{} <= {n}", field.name()),
         }
@@ -196,7 +197,7 @@ fn uuid_condition(field: Field, id: Uuid) -> Condition {
 pub fn build_filter(filters: &SearchFilters) -> Filter {
     let mut filter = Filter::default();
     match filters.scope {
-        // `!= false` rather than `= true`: documents indexed before P1.4f have no
+        // `NOT … = false` rather than `= true`: documents indexed before P1.4f have no
         // `visible_in_search` field and were all searchable, so search keeps working while the
         // first P1.4f reindex of a store runs (category pages use the SQL fallback meanwhile).
         Some(SearchScope::Search) => filter.push(
@@ -373,7 +374,7 @@ mod tests {
         assert!(
             without_stock
                 .to_string()
-                .contains("visible_in_search != false")
+                .contains("NOT visible_in_search = false")
         );
         assert!(
             !filter

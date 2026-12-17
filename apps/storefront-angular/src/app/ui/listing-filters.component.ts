@@ -4,6 +4,9 @@ import type { ListingFacetDto, ListingPriceFacetDto } from '@gelyan/sdk-angular'
 
 import {
   type ListingUrlState,
+  MAX_FILTER_GROUPS,
+  MAX_FILTER_VALUES,
+  canAddOption,
   toggleOption,
 } from '../core/listing-url';
 
@@ -11,8 +14,6 @@ const CHECK_SVG = '<svg viewBox="0 0 16 16"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></
 
 /** Options shown before « Voir plus ». */
 export const VISIBLE_OPTIONS = 8;
-
-let nextId = 0;
 
 /** Whole-unit field value → minor units, with the API's `minor_per_unit` (no money formatting). */
 export function wholeToMinor(raw: string, minorPerUnit: number): number | null {
@@ -51,10 +52,10 @@ export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; ma
                 <div class="kp-stack gap-3">
                   <div class="grid grid-cols-2 gap-3">
                     <div class="kp-field">
-                      <label class="kp-label" [for]="uid + '-min'">Minimum ({{ currencySymbol() }})</label>
+                      <label class="kp-label" [for]="uid() + '-min'">Minimum ({{ currencySymbol() }})</label>
                       <input
                         class="kp-input"
-                        [id]="uid + '-min'"
+                        [id]="uid() + '-min'"
                         type="number"
                         inputmode="numeric"
                         [min]="price.min_whole"
@@ -66,10 +67,10 @@ export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; ma
                       />
                     </div>
                     <div class="kp-field">
-                      <label class="kp-label" [for]="uid + '-max'">Maximum ({{ currencySymbol() }})</label>
+                      <label class="kp-label" [for]="uid() + '-max'">Maximum ({{ currencySymbol() }})</label>
                       <input
                         class="kp-input"
-                        [id]="uid + '-max'"
+                        [id]="uid() + '-max'"
                         type="number"
                         inputmode="numeric"
                         [min]="price.min_whole"
@@ -77,10 +78,16 @@ export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; ma
                         step="1"
                         [value]="priceMax()"
                         (change)="onPriceField('max', $event, price)"
+                        [attr.aria-describedby]="priceError() ? uid() + '-price-error' : null"
                         data-testid="price-max"
                       />
                     </div>
                   </div>
+                  @if (priceError()) {
+                    <p class="kp-sm kp-error" role="alert" [id]="uid() + '-price-error'" data-testid="price-error">
+                      {{ priceError() }}
+                    </p>
+                  }
                   @if (price.max_whole > price.min_whole) {
                     <mat-slider
                       class="w-full"
@@ -125,12 +132,18 @@ export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; ma
               }
             }
             @default {
+              @let limit = limitMessage(facet);
+              @if (limit) {
+                <p class="kp-sm kp-muted" [id]="uid() + '-limit-' + facet.code" data-testid="filter-limit">{{ limit }}</p>
+              }
               @for (option of visibleOptions(facet); track option.code) {
-                <label class="kp-check" [class.is-checked]="option.selected">
+                <label class="kp-check" [class.is-checked]="option.selected" [class.is-disabled]="limit && !option.selected">
                   <input
                     class="kp-sr"
                     type="checkbox"
                     [checked]="option.selected"
+                    [disabled]="!!limit && !option.selected"
+                    [attr.aria-describedby]="limit && !option.selected ? uid() + '-limit-' + facet.code : null"
                     (change)="onOption(facet, option.code, $event)"
                     [attr.data-option]="option.code"
                   />
@@ -166,8 +179,15 @@ export class ListingFiltersComponent {
   /** Thumb label and `aria-valuetext`: whole units with the symbol (`59 €`), never a computed amount. */
   protected readonly sliderText = (value: number): string => `${value} ${this.currencySymbol()}`;
   readonly stateChange = output<ListingUrlState>();
+  /**
+   * Prefix of the field ids: deterministic (the SSR HTML, hence its ETag, is the same on every
+   * render), and distinct for the column panel and the mobile dialog, which can coexist.
+   */
+  readonly idPrefix = input('kp-filters');
 
-  protected readonly uid = `kp-filters-${nextId++}`;
+  protected readonly uid = computed(() => this.idPrefix());
+  /** Message of a crossed price range (the URL keeps its last valid range). */
+  protected readonly priceError = signal<string | null>(null);
   private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
   /** Box the shopper just unticked: the next facets may no longer list it (count 0, or past « Voir plus »). */
   private pendingFocus: { input: HTMLInputElement; facet: string; option: string } | null = null;
@@ -241,7 +261,23 @@ export class ListingFiltersComponent {
   }
 
   protected onStock(event: Event): void {
-    this.stateChange.emit({ ...this.state(), inStock: (event.target as HTMLInputElement).checked, page: 1 });
+    const box = event.target as HTMLInputElement;
+    // Unticked with a zero count, the switch disappears with its facet: keep focus in the panel.
+    this.pendingFocus = box.checked ? null : { input: box, facet: 'in_stock', option: 'true' };
+    this.stateChange.emit({ ...this.state(), inStock: box.checked, page: 1 });
+  }
+
+  /**
+   * Why no more option of this filter can be ticked (API bounds: 32 options of a filter, 16
+   * filters), else `null`. Ticked options can always be unticked.
+   */
+  protected limitMessage(facet: ListingFacetDto): string | null {
+    if (facet.kind !== 'options') return null;
+    const state = this.state();
+    if (canAddOption(state, facet.code)) return null;
+    return Object.hasOwn(state.filters, facet.code)
+      ? `${MAX_FILTER_VALUES} choix au plus pour ce filtre : retirez-en un pour en ajouter un autre.`
+      : `${MAX_FILTER_GROUPS} filtres au plus à la fois : retirez-en un pour utiliser celui-ci.`;
   }
 
   protected onPriceField(bound: 'min' | 'max', event: Event, price: ListingPriceFacetDto): void {
@@ -277,6 +313,22 @@ export class ListingFiltersComponent {
       kept != null && shownFrom === kept && whole === shownWhole ? kept : wholeToMinor(String(whole), per);
     const minMinor = toMinor(min, shown.min, price.selected_min_minor, current?.min);
     const maxMinor = toMinor(max, shown.max, price.selected_max_minor, current?.max);
+    // The whole-unit check above cannot see a kept exact bound crossing the new one
+    // (`prix=7050-` then a maximum of 70): refused, the URL keeps its last valid range.
+    if (minMinor != null && maxMinor != null && minMinor > maxMinor) {
+      this.priceError.set('Le prix maximum doit être supérieur ou égal au prix minimum.');
+      this.priceMin.set(shown.min);
+      this.priceMax.set(shown.max);
+      // The signals may be back to the value last rendered: Angular would then leave the typed
+      // value in the field, so the fields are reset here too.
+      const root = this.host.nativeElement;
+      const minField = root.querySelector<HTMLInputElement>('[data-testid=price-min]');
+      const maxField = root.querySelector<HTMLInputElement>('[data-testid=price-max]');
+      if (minField) minField.value = String(shown.min);
+      if (maxField) maxField.value = String(shown.max);
+      return;
+    }
+    this.priceError.set(null);
     // A bound at (or past) the facet edge is no filter at all; compared in exact minor units.
     const atMin = minMinor == null || minMinor <= price.min_minor;
     const atMax = maxMinor == null || maxMinor >= price.max_minor;

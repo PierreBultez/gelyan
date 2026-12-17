@@ -5,8 +5,9 @@
  * Shopper-facing parameters are French and stable:
  * - `q`          search terms (search page only);
  * - `<code>`     attribute filter, comma-separated option codes (`color=noir,gris-granit`); the
- *                parameter is the attribute code, which can never collide with a reserved name
- *                (SQL check) nor contain `-`;
+ *                parameter is the attribute code, which can never collide with a reserved name,
+ *                a built-in facet code or a campaign parameter (SQL check, also skipped here)
+ *                nor contain `-`; at most 32 options per filter and 16 filters (API bounds);
  * - `prix`       inclusive price range in MINOR units (`2000-6000`, `2000-`, `-6000`);
  * - `stock=1`    in-stock products only;
  * - `categorie`  category UUID (search page only);
@@ -20,6 +21,21 @@
 
 /** Reserved scalar parameters (never attribute codes). */
 export const RESERVED_LISTING_PARAMS = ['q', 'prix', 'tri', 'page', 'stock', 'categorie', 'par-page'] as const;
+
+/** Built-in facet codes of the API: never attribute filters (they would clash with the chips). */
+export const BUILT_IN_FACET_CODES = ['price', 'category', 'in_stock'] as const;
+
+/** Most options of one filter, and most attribute filters, the API accepts in one request. */
+export const MAX_FILTER_VALUES = 32;
+export const MAX_FILTER_GROUPS = 16;
+
+/** Longest search query the API accepts, in Unicode characters (code points). */
+export const MAX_QUERY_CHARS = 200;
+
+/** Own property of a plain object (`constructor`, `toString`, … are never inherited values). */
+function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
 
 /** URL sort slug → API sort code. */
 export const SORT_SLUGS = {
@@ -59,7 +75,6 @@ export interface ListingUrlState {
 
 const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_VALUES = 32;
 
 /** Query parameters as Angular's `Params` or `URLSearchParams` give them. */
 export type RawParams = Record<string, string | string[] | null | undefined>;
@@ -93,7 +108,9 @@ function splitValues(raw: string | string[] | null | undefined): string[] {
       values.add(value);
     }
   }
-  return [...values].sort().slice(0, MAX_VALUES);
+  // A hand-made link past the bound keeps its first options in canonical order; the panel never
+  // builds one (a new choice is refused at the bound, see `canAddOption`).
+  return [...values].sort().slice(0, MAX_FILTER_VALUES);
 }
 
 /** `"2000-6000"` (minor units) → bounds; `null` when malformed or fully open. */
@@ -120,30 +137,45 @@ export function formatPrice(price: PriceSelection): string {
 /** Parse the listing state; `filterCodes` = attribute codes filterable on this page. */
 export function parseListingParams(params: RawParams, filterCodes: readonly string[]): ListingUrlState {
   const filters: Record<string, string[]> = {};
-  for (const code of [...filterCodes].sort()) {
-    if (!CODE.test(code)) {
+  for (const code of [...new Set(filterCodes)].sort()) {
+    if (!CODE.test(code) || isReservedFilterCode(code)) {
       continue;
     }
-    const values = splitValues(params[code]);
-    if (values.length > 0) {
+    const values = splitValues(own(params, code));
+    if (values.length > 0 && Object.keys(filters).length < MAX_FILTER_GROUPS) {
       filters[code] = values;
     }
   }
-  const sortRaw = first(params['tri']);
-  const pageRaw = first(params['page']);
+  const sortRaw = first(own(params, 'tri'));
+  const pageRaw = first(own(params, 'page'));
   const page = pageRaw && /^\d{1,4}$/.test(pageRaw) ? Number.parseInt(pageRaw, 10) : 1;
-  const perPageRaw = first(params['par-page']);
-  const category = first(params['categorie']);
+  const perPageRaw = first(own(params, 'par-page'));
+  const category = first(own(params, 'categorie'));
   return {
-    q: (first(params['q']) ?? '').trim().slice(0, 200),
+    q: truncateQuery((first(own(params, 'q')) ?? '').trim()),
     filters,
-    price: parsePrice(first(params['prix'])),
-    inStock: first(params['stock']) === '1',
+    price: parsePrice(first(own(params, 'prix'))),
+    inStock: first(own(params, 'stock')) === '1',
     category: category && UUID.test(category) ? category.toLowerCase() : null,
-    sort: sortRaw && sortRaw in SORT_SLUGS ? (sortRaw as SortSlug) : null,
+    sort: sortRaw && Object.hasOwn(SORT_SLUGS, sortRaw) ? (sortRaw as SortSlug) : null,
     page: page >= 1 ? page : 1,
     perPage: perPageRaw === '24' ? 24 : perPageRaw === '48' ? 48 : null,
   };
+}
+
+/** First `MAX_QUERY_CHARS` code points (never half of a surrogate pair). */
+export function truncateQuery(q: string): string {
+  const chars = Array.from(q);
+  return chars.length > MAX_QUERY_CHARS ? chars.slice(0, MAX_QUERY_CHARS).join('') : q;
+}
+
+/** `true` for a code that can never be an attribute filter of the URL. */
+export function isReservedFilterCode(code: string): boolean {
+  return (
+    (RESERVED_LISTING_PARAMS as readonly string[]).includes(code) ||
+    (BUILT_IN_FACET_CODES as readonly string[]).includes(code) ||
+    isMarketingParam(code)
+  );
 }
 
 /** `true` when the shopper narrowed or reordered the list (filters, sort, page size). */
@@ -186,15 +218,19 @@ function encodeQuery(value: string): string {
     .replace(/%3B/gi, ';');
 }
 
-/** Campaign and click-id parameters: never rewritten, even when they look like option codes. */
-function isMarketingParam(key: string): boolean {
+/**
+ * Campaign and click-id parameters: never rewritten, never read as filters (they stay in the
+ * address and are never sent to the API), even when they look like option codes.
+ */
+export function isMarketingParam(key: string): boolean {
   return key.startsWith('utm_') || ['gclid', 'fbclid', 'msclkid', 'mc_cid', 'mc_eid'].includes(key);
 }
 
 /**
  * Canonical query string of a listing URL (`?a=1&b=2` or `''`): parameters sorted by name, the
  * values of an attribute parameter split, deduplicated and sorted, empty values and `page=1`
- * dropped. Unknown parameters are kept (sorted) so nothing the shopper sent is lost.
+ * dropped. Unknown parameters are kept (sorted) so nothing the shopper sent is lost; every
+ * occurrence of a repeated non-filter parameter (`utm_source=a&utm_source=b`) is kept, in order.
  * Idempotent: `canonicalListingSearch(canonicalListingSearch(x)) === canonicalListingSearch(x)`.
  */
 export function canonicalListingSearch(search: string): string {
@@ -205,6 +241,9 @@ export function canonicalListingSearch(search: string): string {
   }
   const reserved = new Set<string>(RESERVED_LISTING_PARAMS);
   const parts: string[] = [];
+  const push = (key: string, value: string): void => {
+    if (value !== '') parts.push(`${encodeQuery(key)}=${encodeQuery(value)}`);
+  };
   for (const key of [...grouped.keys()].sort()) {
     const values = grouped.get(key) ?? [];
     let value: string;
@@ -220,13 +259,13 @@ export function canonicalListingSearch(search: string): string {
       // A filter-like parameter: option codes sorted and de-duplicated.
       value = splitValues(values).join(',');
     } else {
-      // Anything else (`utm_campaign=Noël 2026`, hostile values) is kept as sent: the server
-      // never knows which codes are filters, and must not rewrite marketing parameters.
-      value = values.find((v) => v !== '') ?? '';
+      // Anything else (`utm_campaign=Noël 2026`, hostile values) is kept as sent, every
+      // occurrence in its order: the server never knows which codes are filters, and must not
+      // rewrite marketing parameters.
+      for (const v of values) push(key, v);
+      continue;
     }
-
-    if (value === '') continue;
-    parts.push(`${encodeQuery(key)}=${encodeQuery(value)}`);
+    push(key, value);
   }
   return parts.length > 0 ? `?${parts.join('&')}` : '';
 }
@@ -287,7 +326,7 @@ export function withoutFilter(state: ListingUrlState, facet: string, value: stri
   else if (facet === 'in_stock') next.inStock = false;
   else if (facet === 'category') next.category = null;
   else {
-    const values = (next.filters[facet] ?? []).filter((v) => v !== value);
+    const values = (own(next.filters, facet) ?? []).filter((v) => v !== value);
     if (values.length > 0) next.filters[facet] = values;
     else delete next.filters[facet];
   }
@@ -299,9 +338,20 @@ export function withoutFilters(state: ListingUrlState): ListingUrlState {
   return { ...state, filters: {}, price: null, inStock: false, category: null, page: 1 };
 }
 
-/** State with one option toggled (page reset). */
+/**
+ * Whether one more option of `code` fits the API bounds (32 options of a filter, 16 filters).
+ * Unticking is always possible.
+ */
+export function canAddOption(state: ListingUrlState, code: string): boolean {
+  const current = own(state.filters, code);
+  if (current) return current.length < MAX_FILTER_VALUES;
+  return Object.keys(state.filters).length < MAX_FILTER_GROUPS;
+}
+
+/** State with one option toggled (page reset); a choice past the API bounds is ignored. */
 export function toggleOption(state: ListingUrlState, code: string, value: string, on: boolean): ListingUrlState {
-  const current = new Set(state.filters[code] ?? []);
+  if (on && !canAddOption(state, code)) return state;
+  const current = new Set(own(state.filters, code) ?? []);
   if (on) current.add(value);
   else current.delete(value);
   const filters = { ...state.filters };

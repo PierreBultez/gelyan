@@ -7,7 +7,20 @@ import { Subject } from 'rxjs';
 
 import { AdminAuthService } from '../core/admin-auth.service';
 import { ConfirmActionService } from '../core/confirm-action.service';
-import { AttributesPageComponent } from './attributes-page.component';
+import { AttributesPageComponent, filterBlocker } from './attributes-page.component';
+
+describe('filterBlocker (P14F-011, P14F-046)', () => {
+  it('reserves the built-in facet codes and the campaign parameters', () => {
+    for (const code of ['price', 'category', 'in_stock']) {
+      expect(filterBlocker('select', code)).toContain('réservé');
+    }
+    for (const code of ['utm_source', 'utm_custom', 'gclid', 'fbclid', 'msclkid', 'mc_cid', 'mc_eid']) {
+      expect(filterBlocker('select', code)).toContain('paramètres de campagne');
+    }
+    expect(filterBlocker('select', 'utmost')).toBeNull();
+    expect(filterBlocker('select', 'color')).toBeNull();
+  });
+});
 
 describe('AttributesPageComponent', () => {
   const attribute = {

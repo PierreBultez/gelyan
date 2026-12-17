@@ -1170,6 +1170,18 @@ async fn serve() -> Result<(), GelyanError> {
                 },
             ),
         );
+        // P1.4f: full search reindexes have their own queue too: a rebuild that lasts minutes
+        // (large catalogue, slow engine) never holds back mail, refunds or product updates.
+        let reindex_worker = AsyncWorker::new(
+            pool.clone(),
+            WorkerConfig {
+                queue: gelyan_core::SEARCH_REINDEX_QUEUE.to_owned(),
+                poll_interval: Duration::from_millis(poll_ms),
+                run_maintenance: false,
+                ..WorkerConfig::default()
+            },
+            &registry,
+        );
         let mut purge_shutdown = shutdown_rx.clone();
         let purge_runtime = catalog_import.clone();
         let purge_task = async move {
@@ -1192,8 +1204,9 @@ async fn serve() -> Result<(), GelyanError> {
             Ok::<(), GelyanError>(())
         };
         let import_task = import_worker.run(shutdown_rx.clone());
+        let reindex_task = reindex_worker.run(shutdown_rx.clone());
         let worker_task = worker.run(shutdown_rx);
-        tokio::try_join!(http_srv, worker_task, import_task, purge_task)?;
+        tokio::try_join!(http_srv, worker_task, import_task, reindex_task, purge_task)?;
     } else {
         http_srv.await?;
     }

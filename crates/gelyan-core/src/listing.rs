@@ -29,8 +29,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::catalog::{
-    ActiveStoreRow, SqlListingSort, StorefrontProductSummary, category_listing_ids_sql,
-    load_storefront_cards, localized_i18n_label, parse_currency, resolve_active_store,
+    ActiveStoreRow, CardVisibility, SqlListingSort, StorefrontProductSummary,
+    category_listing_ids_sql, load_storefront_cards, localized_i18n_label, parse_currency,
+    resolve_active_store,
 };
 
 // ============================================================================
@@ -50,6 +51,23 @@ pub const CONFIG_CATEGORY_FACET_POSITION: &str = "category_facet_position";
 /// attribute is mirrored as `?<code>=...` next to these.
 pub const RESERVED_LISTING_PARAMETERS: &[&str] =
     &["q", "prix", "tri", "page", "stock", "categorie"];
+
+/// Built-in facet codes of the listing API (chips, `applied[].facet`): an attribute filter
+/// with one of these codes could not be told apart from the built-in facet.
+pub const BUILT_IN_FACET_CODES: &[&str] = &["price", "category", "in_stock"];
+
+/// Campaign and click-id parameters (besides every `utm_*`): kept in shared links and never
+/// read as filters, so no attribute filter may use them.
+pub const CAMPAIGN_PARAMETERS: &[&str] = &["gclid", "fbclid", "msclkid", "mc_cid", "mc_eid"];
+
+/// Whether `code` can never be an attribute filter code (SQL `search_filter_code_is_reserved`).
+#[must_use]
+pub fn is_reserved_filter_code(code: &str) -> bool {
+    RESERVED_LISTING_PARAMETERS.contains(&code)
+        || BUILT_IN_FACET_CODES.contains(&code)
+        || CAMPAIGN_PARAMETERS.contains(&code)
+        || code.starts_with("utm_")
+}
 
 /// Allowed products-per-page values (spec §4).
 pub const PAGE_SIZES: [u32; 2] = [24, 48];
@@ -452,20 +470,43 @@ pub struct ListingFilterCodes {
     pub search: Vec<String>,
 }
 
+/// Same definitions, predicate and order as `load_filter_attributes`, without their options:
+/// the bootstrap only needs the codes.
 pub async fn load_listing_filter_codes(pool: &PgPool) -> Result<ListingFilterCodes, GelyanError> {
-    let attributes = load_filter_attributes(pool).await?;
-    Ok(ListingFilterCodes {
-        category: attributes
-            .iter()
-            .filter(|a| a.is_filterable)
-            .map(|a| a.code.as_str().to_owned())
-            .collect(),
-        search: attributes
-            .iter()
-            .filter(|a| a.is_filterable_in_search)
-            .map(|a| a.code.as_str().to_owned())
-            .collect(),
-    })
+    let rows = sqlx::query!(
+        r#"
+        SELECT code, is_filterable, is_filterable_in_search
+        FROM attribute_definitions
+        WHERE (is_filterable OR is_filterable_in_search)
+          AND data_type IN ('select', 'multiselect', 'boolean')
+        ORDER BY facet_position ASC, code ASC
+        "#
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let mut codes = ListingFilterCodes::default();
+    for r in rows {
+        let Some(code) = FacetAttributeCode::parse(&r.code) else {
+            continue;
+        };
+        if r.is_filterable {
+            codes.category.push(code.as_str().to_owned());
+        }
+        if r.is_filterable_in_search {
+            codes.search.push(code.as_str().to_owned());
+        }
+    }
+    Ok(codes)
+}
+
+/// Top-level categories of a store, read from SQL only: the storefront's way out when the search
+/// engine is down (published by `/bootstrap`).
+pub async fn load_main_categories(
+    pool: &PgPool,
+    store_id: Uuid,
+) -> Result<Vec<ListingCategoryLink>, GelyanError> {
+    load_child_categories(pool, store_id, None).await
 }
 
 // ============================================================================
@@ -524,14 +565,17 @@ impl From<GelyanError> for ListingError {
 /// Trimmed search terms, refused when longer than [`MAX_QUERY_CHARS`] or with control
 /// characters. Shared by the search page and the header (instant) search.
 pub fn validate_search_terms(raw: Option<&str>) -> Result<String, ListingError> {
-    let q = raw.unwrap_or("").trim().to_owned();
+    let raw = raw.unwrap_or("");
+    // Checked on the raw value: trimming would silently drop a leading or trailing tab or
+    // line break that is refused anywhere else in the query.
+    if raw.chars().any(char::is_control) {
+        return Err(invalid("the search query contains control characters"));
+    }
+    let q = raw.trim().to_owned();
     if q.chars().count() > MAX_QUERY_CHARS {
         return Err(invalid(format!(
             "the search query is longer than {MAX_QUERY_CHARS} characters"
         )));
-    }
-    if q.chars().any(char::is_control) {
-        return Err(invalid("the search query contains control characters"));
     }
     Ok(q)
 }
@@ -915,7 +959,7 @@ async fn load_page_category(
 /// Active, routed child categories of `parent_id` (or of the store root when `None`).
 async fn load_child_categories(
     pool: &PgPool,
-    store: &ActiveStoreRow,
+    store_id: Uuid,
     parent_id: Option<Uuid>,
 ) -> Result<Vec<ListingCategoryLink>, GelyanError> {
     let rows = sqlx::query!(
@@ -931,7 +975,7 @@ async fn load_child_categories(
           AND c.parent_id = COALESCE($2::uuid, s.root_category_id)
         ORDER BY c.position ASC, ct.name ASC, c.id ASC
         "#,
-        store.store_id,
+        store_id,
         parent_id,
     )
     .fetch_all(pool)
@@ -987,10 +1031,10 @@ pub async fn run_listing(
         None => None,
     };
     let subcategories = match &category {
-        Some(cat) => load_child_categories(pool, &store, Some(cat.id)).await?,
+        Some(cat) => load_child_categories(pool, store.store_id, Some(cat.id)).await?,
         None => Vec::new(),
     };
-    let main_categories = load_child_categories(pool, &store, None).await?;
+    let main_categories = load_child_categories(pool, store.store_id, None).await?;
     // The search page's category filter must be an active category of this store's tree (a
     // sub-category is allowed and keeps its own name on the chip).
     let filter_category_name = match valid.category {
@@ -1028,16 +1072,29 @@ pub async fn run_listing(
         .filter(|a| a.applies_to(kind) && index_state.can_filter(&a.code.field_name()))
         .collect();
 
+    // Built-in fields are only asked for once the index settings filter them (an index from
+    // before P1.4f may still be waiting for its settings); visibility is then checked again
+    // in SQL when the cards are built. A shopper's own category filter cannot be dropped
+    // silently: without the field, the search is reported unavailable.
+    if valid.category.is_some() && !index_state.can_filter("category_path_ids") {
+        return Err(ListingError::SearchUnavailable);
+    }
+    let scope = match kind {
+        ListingKind::Search => SearchScope::Search,
+        ListingKind::Category => SearchScope::Catalog,
+    };
+    let scope_field = match scope {
+        SearchScope::Search => "visible_in_search",
+        SearchScope::Catalog => "visible_in_catalog",
+    };
+    let stock_filterable = index_state.can_filter("in_stock");
     let search_query = SearchQuery {
         store_code: store.store_code.clone(),
         query: valid.query.clone(),
         filters: SearchFilters {
-            scope: Some(match kind {
-                ListingKind::Search => SearchScope::Search,
-                ListingKind::Category => SearchScope::Catalog,
-            }),
+            scope: index_state.can_filter(scope_field).then_some(scope),
             category_page: category.as_ref().map(|c| c.id),
-            require_in_stock: !settings.show_out_of_stock_products,
+            require_in_stock: !settings.show_out_of_stock_products && stock_filterable,
             attributes: valid
                 .attributes
                 .iter()
@@ -1048,12 +1105,12 @@ pub async fn run_listing(
                 .collect(),
             category: valid.category,
             price: valid.price,
-            in_stock_only: valid.in_stock_only,
+            in_stock_only: valid.in_stock_only && stock_filterable,
         },
         facets: FacetRequest {
             attributes: context_attributes.iter().map(|a| a.code.clone()).collect(),
-            categories: kind == ListingKind::Search,
-            availability: settings.show_out_of_stock_products,
+            categories: kind == ListingKind::Search && index_state.can_filter("category_path_ids"),
+            availability: settings.show_out_of_stock_products && stock_filterable,
             price_stats: true,
         },
         sort: valid.sort,
@@ -1071,6 +1128,10 @@ pub async fn run_listing(
             message: "no search engine registered".to_owned(),
         }),
     };
+    if let Err(GelyanError::NotFound { .. }) = &outcome {
+        // The store index disappeared: never read that as an empty catalogue.
+        crate::search::mark_store_index_lost(pool, store.store_id).await?;
+    }
     let results = match outcome {
         Ok(results) => results,
         Err(err) => {
@@ -1112,8 +1173,23 @@ pub async fn run_listing(
         }));
     }
 
-    let items =
-        load_storefront_cards(pool, &store, currency, minor_units, &results.hit_ids).await?;
+    let items = load_storefront_cards(
+        pool,
+        &store,
+        currency,
+        minor_units,
+        &results.hit_ids,
+        CardVisibility::from(scope),
+    )
+    .await?;
+    // A hit no longer listable here (archived, visibility changed since its last indexing) is
+    // dropped by the SQL check above; the total drops with it so the count matches the cards.
+    // Facet counts keep it until the product's search job runs.
+    let dropped = u64::try_from(results.hit_ids.len().saturating_sub(items.len())).unwrap_or(0);
+    let total = total.saturating_sub(dropped);
+    let page_count = u32::try_from(total.div_ceil(u64::from(valid.page_size)))
+        .unwrap_or(u32::MAX)
+        .max(page_count.min(valid.page));
 
     let mut facets = Vec::new();
     let mut applied = Vec::new();
@@ -1357,20 +1433,35 @@ async fn sql_fallback(
         i64::from(valid.page - 1) * i64::from(valid.page_size),
     )
     .await?;
-    let total = u64::try_from(total).unwrap_or(0);
+    // Same page cap as the engine (`max_page`): a degraded listing never links to a page the
+    // API refuses, and the last page stops at the 5 000th product.
+    let total_raw = u64::try_from(total).unwrap_or(0);
+    let cap = u64::try_from(SEARCH_MAX_TOTAL_HITS).unwrap_or(u64::MAX);
+    let total = total_raw.min(cap);
     let page_count = u32::try_from(total.div_ceil(u64::from(valid.page_size))).unwrap_or(u32::MAX);
     if valid.page > 1 && valid.page > page_count {
         return Err(ListingError::NotFound(GelyanError::NotFound {
             resource: format!("listing page {}", valid.page),
         }));
     }
-    let items = load_storefront_cards(pool, store, currency, minor_units, &ids).await?;
+    let shown_before = u64::from(valid.page - 1) * u64::from(valid.page_size);
+    let keep = usize::try_from(total.saturating_sub(shown_before)).unwrap_or(usize::MAX);
+    let ids: Vec<Uuid> = ids.into_iter().take(keep).collect();
+    let items = load_storefront_cards(
+        pool,
+        store,
+        currency,
+        minor_units,
+        &ids,
+        CardVisibility::Catalog,
+    )
+    .await?;
     Ok(ListingPage {
         kind: valid.kind,
         query: None,
         items,
         total,
-        total_capped: false,
+        total_capped: total_raw >= cap,
         page: valid.page,
         page_size: valid.page_size,
         page_count,
@@ -1394,6 +1485,48 @@ fn db_err(err: sqlx::Error) -> GelyanError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_terms_refuse_control_characters_even_at_the_edges() {
+        for raw in ["pull\n", "\tpull", "pu\u{7}ll", "pull\r\n"] {
+            assert!(
+                matches!(
+                    validate_search_terms(Some(raw)),
+                    Err(ListingError::Invalid { .. })
+                ),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(validate_search_terms(Some("  pull  ")).unwrap(), "pull");
+        assert_eq!(validate_search_terms(None).unwrap(), "");
+    }
+
+    #[test]
+    fn reserved_filter_codes_cover_built_in_facets_and_campaign_parameters() {
+        for code in [
+            "q",
+            "prix",
+            "tri",
+            "page",
+            "stock",
+            "categorie",
+            "price",
+            "category",
+            "in_stock",
+            "gclid",
+            "fbclid",
+            "msclkid",
+            "mc_cid",
+            "mc_eid",
+            "utm_source",
+            "utm_whatever",
+        ] {
+            assert!(is_reserved_filter_code(code), "{code}");
+        }
+        for code in ["color", "size", "utmost", "pricey"] {
+            assert!(!is_reserved_filter_code(code), "{code}");
+        }
+    }
 
     fn attr(code: &str, filterable: bool, in_search: bool, options: &[&str]) -> FilterAttribute {
         FilterAttribute {

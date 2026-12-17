@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH listable AS (\n            SELECT\n                p.id,\n                p.created_at,\n                pt.name,\n                rank.link_position,\n                CASE WHEN p.product_type = 'configurable' THEN cfg.min_price ELSE eff.price END AS sort_price,\n                CASE WHEN p.product_type = 'configurable' THEN cfg.any_in_stock ELSE eff.in_stock END AS in_stock\n            FROM products p\n            -- One row per product: its display rank is the lowest merchandising `position`\n            -- among its links to the category subtree.\n            JOIN LATERAL (\n                SELECT MIN(pc_link.position) AS link_position\n                FROM product_categories pc_link\n                JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE\n                WHERE pc_link.product_id = p.id\n                  AND desc_c.path <@ text2ltree($4)\n            ) rank ON rank.link_position IS NOT NULL\n            JOIN product_channels pc\n              ON pc.product_id = p.id AND pc.channel_id = $1 AND pc.is_enabled = TRUE\n            JOIN product_translations pt\n              ON pt.product_id = p.id AND pt.store_id = $2\n            -- Prices are compared on the channel's display basis (`m18`): a price recorded\n            -- excluding VAT in a VAT-inclusive channel is converted with the product's rate,\n            -- and a promotion wins when lower on that basis (`simple_price_on_channel_basis`).\n            LEFT JOIN LATERAL (\n                SELECT CASE WHEN $9::boolean THEN 0::numeric ELSE (\n                    SELECT tr.rate\n                    FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id\n                    WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'\n                      AND tr.country_code = $10 AND tr.region_code = '' AND tr.postcode_pattern = ''\n                      AND tr.valid_period @> now()\n                    ORDER BY tr.priority DESC, tr.id\n                    LIMIT 1\n                ) END AS rate\n            ) tax ON p.product_type <> 'configurable'\n            LEFT JOIN LATERAL (\n                SELECT\n                    CASE WHEN promo.amount IS NOT NULL AND promo.amount < pp.amount\n                         THEN promo.amount ELSE pp.amount END AS price,\n                    COALESCE(inv.manage_stock = FALSE OR inv.allow_backorder\n                             OR inv.quantity - inv.reserved_qty > 0, FALSE) AS in_stock\n                FROM (\n                    SELECT catalog_amount_on_tax_basis(price, tax_included, $11, COALESCE(tax.rate, 0)) AS amount\n                    FROM product_prices\n                    WHERE product_id = p.id AND channel_id = $1 AND customer_group_id IS NULL\n                      AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()\n                    ORDER BY updated_at DESC LIMIT 1\n                ) pp\n                LEFT JOIN LATERAL (\n                    SELECT catalog_amount_on_tax_basis(promotional_price, tax_included, $11, COALESCE(tax.rate, 0)) AS amount\n                    FROM product_promotions\n                    WHERE product_id = p.id AND channel_id = $1 AND customer_group_id IS NULL\n                      AND currency_code = $3 AND valid_period @> now()\n                    ORDER BY 1 ASC LIMIT 1\n                ) promo ON TRUE\n                LEFT JOIN inventory_items inv ON inv.product_id = p.id AND inv.source_code = 'default'\n            ) eff ON p.product_type <> 'configurable'\n            -- A configurable sorts by its displayed starting price: the cheapest variant in\n            -- stock, or the cheapest of all when none is (`aggregate_configurable_price_pool`).\n            LEFT JOIN LATERAL (\n                SELECT\n                    COALESCE(MIN(v.price) FILTER (WHERE v.in_stock), MIN(v.price)) AS min_price,\n                    BOOL_OR(v.in_stock) AS any_in_stock\n                FROM (\n                    SELECT\n                        CASE WHEN ch_promo.amount IS NOT NULL AND ch_promo.amount < ch_pp.amount\n                             THEN ch_promo.amount ELSE ch_pp.amount END AS price,\n                        COALESCE(ch_inv.manage_stock = FALSE OR ch_inv.allow_backorder\n                                 OR ch_inv.quantity - ch_inv.reserved_qty > 0, FALSE) AS in_stock\n                    FROM products ch\n                    JOIN product_channels ch_pc\n                      ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE\n                    LEFT JOIN LATERAL (\n                        SELECT CASE WHEN $9::boolean THEN 0::numeric ELSE (\n                            SELECT tr.rate\n                            FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id\n                            WHERE tr.product_tax_class_id = ch.tax_class_id AND tc.code = 'customer_retail'\n                              AND tr.country_code = $10 AND tr.region_code = '' AND tr.postcode_pattern = ''\n                              AND tr.valid_period @> now()\n                            ORDER BY tr.priority DESC, tr.id\n                            LIMIT 1\n                        ) END AS rate\n                    ) ch_tax ON TRUE\n                    JOIN LATERAL (\n                        SELECT catalog_amount_on_tax_basis(price, tax_included, $11, COALESCE(ch_tax.rate, 0)) AS amount\n                        FROM product_prices\n                        WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL\n                          AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()\n                        ORDER BY updated_at DESC LIMIT 1\n                    ) ch_pp ON TRUE\n                    LEFT JOIN LATERAL (\n                        SELECT catalog_amount_on_tax_basis(promotional_price, tax_included, $11, COALESCE(ch_tax.rate, 0)) AS amount\n                        FROM product_promotions\n                        WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL\n                          AND currency_code = $3 AND valid_period @> now()\n                        ORDER BY 1 ASC LIMIT 1\n                    ) ch_promo ON TRUE\n                    LEFT JOIN inventory_items ch_inv ON ch_inv.product_id = ch.id AND ch_inv.source_code = 'default'\n                    WHERE ch.parent_id = p.id AND ch.status = 'active'\n                ) v\n            ) cfg ON p.product_type = 'configurable'\n            WHERE p.status = 'active'\n              AND p.visibility IN ('catalog_search', 'catalog')\n        )\n        SELECT id AS \"id!\", COUNT(*) OVER () AS \"total!\"\n        FROM listable\n        WHERE sort_price IS NOT NULL\n          AND (NOT $5::boolean OR in_stock)\n        ORDER BY\n            CASE WHEN $6 = 'position' THEN link_position END ASC,\n            CASE WHEN $6 = 'newest' THEN created_at END DESC,\n            CASE WHEN $6 = 'price_asc' THEN sort_price END ASC,\n            CASE WHEN $6 = 'price_desc' THEN sort_price END DESC,\n            name ASC, id ASC\n        LIMIT $7 OFFSET $8\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bpchar",
+        "Text",
+        "Bool",
+        "Text",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Bpchar",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "49ad1f2739f04bfdf6e5f32345f71a8d9a8a74a746e05759e0001890af6e9854"
+}

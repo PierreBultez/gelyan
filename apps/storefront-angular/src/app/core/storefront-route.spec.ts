@@ -76,3 +76,25 @@ describe('storefront route helpers', () => {
     expect(statusForResolveError(new Error('network'))).toBe(503);
   });
 });
+
+describe('category alias redirects (P14F-041)', () => {
+  const alias = {
+    kind: 'redirect',
+    redirect_to: 'vetements/pulls',
+    redirect_target_type: 'category',
+    http_status: 301,
+  } as unknown as Parameters<typeof redirectForResolvedRoute>[0];
+
+  it('keeps the listing query of an old category address', () => {
+    expect(redirectForResolvedRoute(alias, 'category', '?color=noir&prix=7000-&utm_source=a')).toEqual({
+      status: 301,
+      location: '/c/vetements/pulls?color=noir&prix=7000-&utm_source=a',
+    });
+  });
+
+  it('never forwards listing filters to a product page', () => {
+    const toProduct = { ...(alias as object), redirect_target_type: 'product', redirect_to: 'pull' } as typeof alias;
+    expect(redirectForResolvedRoute(toProduct, 'category', '?color=noir')).toEqual({ status: 301, location: '/p/pull' });
+  });
+});
+

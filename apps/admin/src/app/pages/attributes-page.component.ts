@@ -69,6 +69,9 @@ const EMPTY_SET = { name: '', code: '' };
 export const FILTERABLE_DATA_TYPES: readonly string[] = ['select', 'multiselect', 'boolean'];
 /** Storefront listing URL parameters: never an attribute filter code (spec §5). */
 export const RESERVED_FILTER_CODES: readonly string[] = ['q', 'prix', 'tri', 'page', 'stock', 'categorie'];
+/** Built-in facet codes of the listing API and campaign parameters (`utm_*` too). */
+export const RESERVED_FACET_CODES: readonly string[] = ['price', 'category', 'in_stock'];
+export const CAMPAIGN_CODES: readonly string[] = ['gclid', 'fbclid', 'msclkid', 'mc_cid', 'mc_eid'];
 
 /** Why the attribute cannot be a storefront filter, in French (`null` when it can). */
 export function filterBlocker(dataType: string, code: string): string | null {
@@ -77,6 +80,12 @@ export function filterBlocker(dataType: string, code: string): string | null {
   }
   if (RESERVED_FILTER_CODES.includes(code)) {
     return `Le code « ${code} » est réservé aux adresses de la boutique (${RESERVED_FILTER_CODES.join(', ')}) : choisissez un autre code pour en faire un filtre.`;
+  }
+  if (RESERVED_FACET_CODES.includes(code)) {
+    return `Le code « ${code} » est réservé aux filtres intégrés de la boutique (prix, catégorie, disponibilité) : choisissez un autre code pour en faire un filtre.`;
+  }
+  if (code.startsWith('utm_') || CAMPAIGN_CODES.includes(code)) {
+    return `Le code « ${code} » est réservé aux paramètres de campagne (utm_…, ${CAMPAIGN_CODES.join(', ')}) : choisissez un autre code pour en faire un filtre.`;
   }
   return null;
 }

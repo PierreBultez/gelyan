@@ -364,6 +364,74 @@ fn resolve_effective_catalog_price(
     }
 }
 
+/// Unit price of a simple product in listings, on the channel's display basis (`m18`, P1.4f):
+/// the base price and the promotion are both converted to `channel_tax_included` with the
+/// product's VAT rate, and the promotion wins when strictly lower — the comparison the cart
+/// makes, and the one configurable variants use. Listing cards, search documents (price
+/// filter, bounds and sort) and the SQL sort therefore compare amounts on one basis.
+/// Without a rate (no active tax rule) amounts on different bases cannot be compared: the
+/// price stays on its own basis, as [`resolve_effective_catalog_price`] gives it.
+pub(crate) fn simple_price_on_channel_basis(
+    base_price: Decimal,
+    base_tax_included: bool,
+    promo_price: Option<Decimal>,
+    promo_tax_included: Option<bool>,
+    channel_tax_included: bool,
+    vat_rate_percent: Option<Decimal>,
+    minor_units: u32,
+) -> (Decimal, bool) {
+    let to_channel = |amount: Decimal, tax_included: bool| {
+        if tax_included == channel_tax_included {
+            Some(amount)
+        } else {
+            vat_rate_percent
+                .map(|rate| convert_tax_basis(amount, channel_tax_included, rate, minor_units))
+        }
+    };
+    let Some(base) = to_channel(base_price, base_tax_included) else {
+        return resolve_effective_catalog_price(
+            base_price,
+            base_tax_included,
+            promo_price,
+            promo_tax_included,
+        );
+    };
+    let promo = promo_price
+        .zip(promo_tax_included)
+        .and_then(|(amount, tax_included)| to_channel(amount, tax_included));
+    match promo {
+        Some(promo) if promo < base => (promo, channel_tax_included),
+        _ => (base, channel_tax_included),
+    }
+}
+
+/// Which visibility a listing shows (`products.visibility`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardVisibility {
+    /// Category pages and `/resolve`: `catalog_search` or `catalog`.
+    Catalog,
+    /// Search page: `catalog_search` or `search`.
+    Search,
+}
+
+impl CardVisibility {
+    fn allowed(self) -> Vec<String> {
+        match self {
+            Self::Catalog => vec!["catalog_search".to_owned(), "catalog".to_owned()],
+            Self::Search => vec!["catalog_search".to_owned(), "search".to_owned()],
+        }
+    }
+}
+
+impl From<gelyan_ext::SearchScope> for CardVisibility {
+    fn from(scope: gelyan_ext::SearchScope) -> Self {
+        match scope {
+            gelyan_ext::SearchScope::Catalog => Self::Catalog,
+            gelyan_ext::SearchScope::Search => Self::Search,
+        }
+    }
+}
+
 /// Resolve an active store by optional code (falling back to the default active store).
 pub(crate) async fn resolve_active_store(
     pool: &PgPool,
@@ -517,6 +585,7 @@ pub async fn get_storefront_bootstrap(
             COALESCE(ra.path, pt.slug) AS "path!",
             pp.price AS "price?",
             pp.tax_included AS "tax_included?",
+            tax.rate AS "tax_rate?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -535,6 +604,17 @@ pub async fn get_storefront_bootstrap(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN $4::boolean THEN 0::numeric ELSE (
+                SELECT tr.rate
+                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'
+                  AND tr.country_code = $5 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                  AND tr.valid_period @> now()
+                ORDER BY tr.priority DESC, tr.id
+                LIMIT 1
+            ) END AS rate
+        ) tax ON TRUE
         LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
@@ -555,7 +635,7 @@ pub async fn get_storefront_bootstrap(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND valid_period @> now()
-            ORDER BY promotional_price ASC
+            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $6, COALESCE(tax.rate, 0)), id
             LIMIT 1
         ) promo ON p.product_type <> 'configurable'
         LEFT JOIN route_aliases ra
@@ -598,6 +678,9 @@ pub async fn get_storefront_bootstrap(
         store.channel_id,
         store.store_id,
         store.currency_code.trim(),
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
     )
     .fetch_all(pool)
     .await
@@ -660,11 +743,14 @@ pub async fn get_storefront_bootstrap(
         let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
             continue;
         };
-        let (effective_price, tax_included) = resolve_effective_catalog_price(
+        let (effective_price, tax_included) = simple_price_on_channel_basis(
             base_price,
             base_tax_included,
             row.promo_price,
             row.promo_tax_included,
+            store.default_tax_included,
+            row.tax_rate,
+            minor_units,
         );
         let rounded_price = round_currency(effective_price, minor_units);
         let money = Money::new(rounded_price, currency);
@@ -1156,7 +1242,15 @@ async fn resolve_storefront_category(
         });
     }
     let breadcrumbs = load_category_trail(pool, store.store_id, &cat.ltree_path, false).await?;
-    let products = load_storefront_cards(pool, store, currency, minor_units, &ids).await?;
+    let products = load_storefront_cards(
+        pool,
+        store,
+        currency,
+        minor_units,
+        &ids,
+        CardVisibility::Catalog,
+    )
+    .await?;
 
     Ok(ResolvedStorefrontRoute::Category {
         http_status: 200,
@@ -1185,7 +1279,8 @@ pub enum SqlListingSort {
     Position,
     /// `created_at` descending.
     Newest,
-    /// Lowest stored effective price (simple product, or cheapest active priced variant).
+    /// Displayed price on the channel's basis (simple product, or the configurable's starting
+    /// price: cheapest variant in stock, else cheapest variant).
     PriceAsc,
     PriceDesc,
 }
@@ -1232,53 +1327,85 @@ pub(crate) async fn category_listing_ids_sql(
               ON pc.product_id = p.id AND pc.channel_id = $1 AND pc.is_enabled = TRUE
             JOIN product_translations pt
               ON pt.product_id = p.id AND pt.store_id = $2
+            -- Prices are compared on the channel's display basis (`m18`): a price recorded
+            -- excluding VAT in a VAT-inclusive channel is converted with the product's rate,
+            -- and a promotion wins when lower on that basis (`simple_price_on_channel_basis`).
+            LEFT JOIN LATERAL (
+                SELECT CASE WHEN $9::boolean THEN 0::numeric ELSE (
+                    SELECT tr.rate
+                    FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                    WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'
+                      AND tr.country_code = $10 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                      AND tr.valid_period @> now()
+                    ORDER BY tr.priority DESC, tr.id
+                    LIMIT 1
+                ) END AS rate
+            ) tax ON p.product_type <> 'configurable'
             LEFT JOIN LATERAL (
                 SELECT
-                    CASE WHEN promo.promotional_price IS NOT NULL
-                              AND promo.tax_included = pp.tax_included
-                              AND promo.promotional_price < pp.price
-                         THEN promo.promotional_price ELSE pp.price END AS price,
+                    CASE WHEN promo.amount IS NOT NULL AND promo.amount < pp.amount
+                         THEN promo.amount ELSE pp.amount END AS price,
                     COALESCE(inv.manage_stock = FALSE OR inv.allow_backorder
                              OR inv.quantity - inv.reserved_qty > 0, FALSE) AS in_stock
                 FROM (
-                    SELECT price, tax_included FROM product_prices
+                    SELECT catalog_amount_on_tax_basis(price, tax_included, $11, COALESCE(tax.rate, 0)) AS amount
+                    FROM product_prices
                     WHERE product_id = p.id AND channel_id = $1 AND customer_group_id IS NULL
                       AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()
                     ORDER BY updated_at DESC LIMIT 1
                 ) pp
                 LEFT JOIN LATERAL (
-                    SELECT promotional_price, tax_included FROM product_promotions
+                    SELECT catalog_amount_on_tax_basis(promotional_price, tax_included, $11, COALESCE(tax.rate, 0)) AS amount
+                    FROM product_promotions
                     WHERE product_id = p.id AND channel_id = $1 AND customer_group_id IS NULL
                       AND currency_code = $3 AND valid_period @> now()
-                    ORDER BY promotional_price ASC LIMIT 1
+                    ORDER BY 1 ASC LIMIT 1
                 ) promo ON TRUE
                 LEFT JOIN inventory_items inv ON inv.product_id = p.id AND inv.source_code = 'default'
             ) eff ON p.product_type <> 'configurable'
+            -- A configurable sorts by its displayed starting price: the cheapest variant in
+            -- stock, or the cheapest of all when none is (`aggregate_configurable_price_pool`).
             LEFT JOIN LATERAL (
                 SELECT
-                    MIN(CASE WHEN ch_promo.promotional_price IS NOT NULL
-                                  AND ch_promo.tax_included = ch_pp.tax_included
-                                  AND ch_promo.promotional_price < ch_pp.price
-                             THEN ch_promo.promotional_price ELSE ch_pp.price END) AS min_price,
-                    BOOL_OR(COALESCE(ch_inv.manage_stock = FALSE OR ch_inv.allow_backorder
-                                     OR ch_inv.quantity - ch_inv.reserved_qty > 0, FALSE)) AS any_in_stock
-                FROM products ch
-                JOIN product_channels ch_pc
-                  ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
-                JOIN LATERAL (
-                    SELECT price, tax_included FROM product_prices
-                    WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL
-                      AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()
-                    ORDER BY updated_at DESC LIMIT 1
-                ) ch_pp ON TRUE
-                LEFT JOIN LATERAL (
-                    SELECT promotional_price, tax_included FROM product_promotions
-                    WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL
-                      AND currency_code = $3 AND valid_period @> now()
-                    ORDER BY promotional_price ASC LIMIT 1
-                ) ch_promo ON TRUE
-                LEFT JOIN inventory_items ch_inv ON ch_inv.product_id = ch.id AND ch_inv.source_code = 'default'
-                WHERE ch.parent_id = p.id AND ch.status = 'active'
+                    COALESCE(MIN(v.price) FILTER (WHERE v.in_stock), MIN(v.price)) AS min_price,
+                    BOOL_OR(v.in_stock) AS any_in_stock
+                FROM (
+                    SELECT
+                        CASE WHEN ch_promo.amount IS NOT NULL AND ch_promo.amount < ch_pp.amount
+                             THEN ch_promo.amount ELSE ch_pp.amount END AS price,
+                        COALESCE(ch_inv.manage_stock = FALSE OR ch_inv.allow_backorder
+                                 OR ch_inv.quantity - ch_inv.reserved_qty > 0, FALSE) AS in_stock
+                    FROM products ch
+                    JOIN product_channels ch_pc
+                      ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
+                    LEFT JOIN LATERAL (
+                        SELECT CASE WHEN $9::boolean THEN 0::numeric ELSE (
+                            SELECT tr.rate
+                            FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                            WHERE tr.product_tax_class_id = ch.tax_class_id AND tc.code = 'customer_retail'
+                              AND tr.country_code = $10 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                              AND tr.valid_period @> now()
+                            ORDER BY tr.priority DESC, tr.id
+                            LIMIT 1
+                        ) END AS rate
+                    ) ch_tax ON TRUE
+                    JOIN LATERAL (
+                        SELECT catalog_amount_on_tax_basis(price, tax_included, $11, COALESCE(ch_tax.rate, 0)) AS amount
+                        FROM product_prices
+                        WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL
+                          AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()
+                        ORDER BY updated_at DESC LIMIT 1
+                    ) ch_pp ON TRUE
+                    LEFT JOIN LATERAL (
+                        SELECT catalog_amount_on_tax_basis(promotional_price, tax_included, $11, COALESCE(ch_tax.rate, 0)) AS amount
+                        FROM product_promotions
+                        WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL
+                          AND currency_code = $3 AND valid_period @> now()
+                        ORDER BY 1 ASC LIMIT 1
+                    ) ch_promo ON TRUE
+                    LEFT JOIN inventory_items ch_inv ON ch_inv.product_id = ch.id AND ch_inv.source_code = 'default'
+                    WHERE ch.parent_id = p.id AND ch.status = 'active'
+                ) v
             ) cfg ON p.product_type = 'configurable'
             WHERE p.status = 'active'
               AND p.visibility IN ('catalog_search', 'catalog')
@@ -1303,6 +1430,9 @@ pub(crate) async fn category_listing_ids_sql(
         sort_code,
         limit,
         offset,
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
     )
     .fetch_all(pool)
     .await
@@ -1313,13 +1443,15 @@ pub(crate) async fn category_listing_ids_sql(
 
 /// Storefront cards of `ids`, in the same order, built exactly like the category cards (price,
 /// promotion and prior price, stock, image, swatches). Products that are no longer listable
-/// (inactive, `not_visible`, disabled in the channel, unpriced) are skipped.
+/// (inactive, outside `visibility` — the index may lag behind a visibility change —, disabled
+/// in the channel, unpriced) are skipped.
 pub(crate) async fn load_storefront_cards(
     pool: &PgPool,
     store: &ActiveStoreRow,
     currency: CurrencyCode,
     minor_units: u32,
     ids: &[Uuid],
+    visibility: CardVisibility,
 ) -> Result<Vec<StorefrontProductSummary>, GelyanError> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -1339,6 +1471,7 @@ pub(crate) async fn load_storefront_cards(
             COALESCE(ra.path, pt.slug) AS "path!",
             pp.price AS "price?",
             pp.tax_included AS "tax_included?",
+            tax.rate AS "tax_rate?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -1357,6 +1490,17 @@ pub(crate) async fn load_storefront_cards(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN $5::boolean THEN 0::numeric ELSE (
+                SELECT tr.rate
+                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'
+                  AND tr.country_code = $6 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                  AND tr.valid_period @> now()
+                ORDER BY tr.priority DESC, tr.id
+                LIMIT 1
+            ) END AS rate
+        ) tax ON TRUE
         LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
@@ -1377,7 +1521,7 @@ pub(crate) async fn load_storefront_cards(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND valid_period @> now()
-            ORDER BY promotional_price ASC
+            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $7, COALESCE(tax.rate, 0)), id
             LIMIT 1
         ) promo ON p.product_type <> 'configurable'
         LEFT JOIN route_aliases ra
@@ -1397,12 +1541,16 @@ pub(crate) async fn load_storefront_cards(
         ) media ON TRUE
         WHERE p.id = ANY($4::uuid[])
           AND p.status = 'active'
-          AND p.visibility <> 'not_visible'
+          AND p.visibility = ANY ($8::text[])
         "#,
         store.channel_id,
         store.store_id,
         store.currency_code.trim(),
         ids,
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
+        &visibility.allowed()[..],
     )
     .fetch_all(pool)
     .await
@@ -1469,11 +1617,14 @@ pub(crate) async fn load_storefront_cards(
         let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
             continue;
         };
-        let (effective_price, tax_included) = resolve_effective_catalog_price(
+        let (effective_price, tax_included) = simple_price_on_channel_basis(
             base_price,
             base_tax_included,
             row.promo_price,
             row.promo_tax_included,
+            store.default_tax_included,
+            row.tax_rate,
+            minor_units,
         );
         let rounded_price = round_currency(effective_price, minor_units);
         let money = Money::new(rounded_price, currency);

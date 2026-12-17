@@ -1,4 +1,5 @@
-import { Component, computed, effect, inject, linkedSignal } from '@angular/core';
+import { Location } from '@angular/common';
+import { Component, afterNextRender, computed, effect, inject, linkedSignal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
@@ -12,12 +13,12 @@ import { bindListingResponse, isSearchUnavailable } from '../core/listing-page';
 import {
   type ListingCacheMode,
   type ListingUrlState,
+  canonicalListingSearch,
   listingApiParams,
   listingQueryParams,
   listingSeo,
   parseListingParams,
 } from '../core/listing-url';
-import { MAIN_NAVIGATION } from '../core/navigation';
 import { SeoService } from '../core/seo.service';
 import { StoreContextService } from '../core/store-context.service';
 import { AlertComponent } from '../ui/alert.component';
@@ -53,8 +54,10 @@ import { ListingResultsComponent } from '../ui/listing-results.component';
       </kp-alert>
       <nav aria-label="Rayons" class="pt-6">
         <ul class="flex flex-wrap gap-2">
-          @for (link of navigation; track link.path) {
-            <li><a class="kp-btn kp-btn--secondary" [routerLink]="link.path">{{ link.label }}</a></li>
+          @for (category of store.mainCategories(); track category.id) {
+            <li><a class="kp-btn kp-btn--secondary" [routerLink]="'/c/' + category.path">{{ category.name }}</a></li>
+          } @empty {
+            <li><a class="kp-btn kp-btn--secondary" routerLink="/">Retour à l'accueil</a></li>
           }
         </ul>
       </nav>
@@ -127,12 +130,20 @@ export class SearchPageComponent {
   protected readonly mainCategories = computed<readonly ListingCategoryLinkDto[]>(
     () => this.listingValue()?.main_categories ?? [],
   );
-  /** Category links while search is down: the header navigation, never the search index. */
-  protected readonly navigation = MAIN_NAVIGATION;
   private readonly cacheMode = computed<ListingCacheMode | null>(() => (this.unavailable() ? 'no-store' : null));
 
   constructor() {
     bindListingResponse(this.search.error, this.cacheMode);
+    // The server never redirects a search with terms (its `Location` would carry them): the
+    // address is put in canonical order here, without a navigation nor a new request.
+    const location = inject(Location);
+    afterNextRender(() => {
+      const { pathname, search } = window.location;
+      const canonical = canonicalListingSearch(search);
+      if (canonical !== search && !(canonical === '' && search === '?')) {
+        location.replaceState(pathname, canonical.replace(/^\?/, ''));
+      }
+    });
     effect(() => {
       const state = this.state();
       const seo = listingSeo('search', '/recherche', state);

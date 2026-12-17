@@ -10,7 +10,10 @@ import type { ListingFacetOptionDto } from './listingFacetOptionDto';
 import type { ListingPriceFacetDto } from './listingPriceFacetDto';
 
 export interface ListingFacetDto {
-  /** Attribute code for `options` facets; `price`, `availability` or `category` otherwise. */
+  /**
+     * Attribute code for `options` facets; otherwise `price`, `in_stock` (kind
+     * `availability`) or `category`.
+     */
   code: string;
   kind: ListingFacetKindDto;
   label: string;

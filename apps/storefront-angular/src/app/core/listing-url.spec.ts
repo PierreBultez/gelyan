@@ -1,5 +1,10 @@
 import {
+  MAX_FILTER_GROUPS,
+  MAX_FILTER_VALUES,
+  canAddOption,
   canonicalListingSearch,
+  isMarketingParam,
+  isReservedFilterCode,
   hasRefinements,
   listingApiParams,
   listingQueryParams,
@@ -139,3 +144,63 @@ describe('listing URL state', () => {
     expect(cleared.sort).toBe('nom');
   });
 });
+
+describe('listing URL state, review P14F', () => {
+  it('reads an attribute named constructor without inherited values (P14F-008)', () => {
+    expect(() => parseListingParams({}, ['constructor', 'tostring'])).not.toThrow();
+    expect(parseListingParams({}, ['constructor']).filters).toEqual({});
+    const on = toggleOption(parseListingParams({}, ['constructor']), 'constructor', 'oui', true);
+    expect(on.filters).toEqual({ constructor: ['oui'] });
+    expect(withoutFilter(on, 'constructor', 'oui').filters).toEqual({});
+    expect(parseListingParams({ constructor: 'oui' }, ['constructor']).filters).toEqual({ constructor: ['oui'] });
+    // `tri=constructor` is not a sort.
+    expect(parseListingParams({ tri: 'constructor' }, []).sort).toBeNull();
+    expect(parseListingParams({ tri: 'toString' }, []).sort).toBeNull();
+  });
+
+  it('never reads built-in facet codes nor campaign parameters as filters (P14F-011, P14F-046)', () => {
+    for (const code of ['price', 'category', 'in_stock', 'utm_source', 'gclid', 'prix', 'tri']) {
+      expect(isReservedFilterCode(code)).toBe(true);
+    }
+    expect(isReservedFilterCode('color')).toBe(false);
+    expect(isMarketingParam('utm_campaign')).toBe(true);
+    const state = parseListingParams({ utm_source: 'newsletter', price: 'noir', color: 'noir' }, ['utm_source', 'price', 'color']);
+    expect(state.filters).toEqual({ color: ['noir'] });
+    expect(listingApiParams(state, { search: false })).toEqual({ 'f.color': 'noir' });
+  });
+
+  it('truncates the query by code points, never half an emoji (P14F-012)', () => {
+    const q = `${'a'.repeat(199)}😀`;
+    const state = parseListingParams({ q }, []);
+    expect(state.q).toBe(q);
+    expect(() => encodeURIComponent(state.q)).not.toThrow();
+    expect(Array.from(parseListingParams({ q: `${q}b` }, []).q)).toHaveLength(200);
+    expect(parseListingParams({ q: 'a'.repeat(201) }, []).q).toHaveLength(200);
+  });
+
+  it('keeps every occurrence of a repeated campaign parameter, in order (P14F-013)', () => {
+    const out = canonicalListingSearch('?q=pull+marin&utm_source=b&utm_source=a&utm_source=');
+    expect(out).toBe('?q=pull%20marin&utm_source=b&utm_source=a');
+    expect(canonicalListingSearch(out)).toBe(out);
+    const comma = canonicalListingSearch('?utm_term=a%2C%20b&utm_term=c');
+    expect(comma).toBe('?utm_term=a,%20b&utm_term=c');
+    expect(canonicalListingSearch(comma)).toBe(comma);
+  });
+
+  it('refuses a choice past the API bounds instead of dropping another one (P14F-033)', () => {
+    const values = Array.from({ length: MAX_FILTER_VALUES }, (_, i) => `b${String(i + 1).padStart(2, '0')}`);
+    const full = parseListingParams({ color: values.join(',') }, ['color']);
+    expect(full.filters['color']).toHaveLength(MAX_FILTER_VALUES);
+    expect(canAddOption(full, 'color')).toBe(false);
+    expect(toggleOption(full, 'color', 'a', true)).toBe(full);
+    expect(toggleOption(full, 'color', 'b01', false).filters['color']).toHaveLength(MAX_FILTER_VALUES - 1);
+
+    const codes = Array.from({ length: MAX_FILTER_GROUPS + 1 }, (_, i) => `f${String(i).padStart(2, '0')}`);
+    const groups = parseListingParams(Object.fromEntries(codes.map((c) => [c, 'x'])), codes);
+    expect(Object.keys(groups.filters)).toHaveLength(MAX_FILTER_GROUPS);
+    const sixteen = parseListingParams(Object.fromEntries(codes.slice(0, 16).map((c) => [c, 'x'])), codes);
+    expect(canAddOption(sixteen, 'f16')).toBe(false);
+    expect(canAddOption(sixteen, 'f00')).toBe(true);
+  });
+});
+

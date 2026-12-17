@@ -1,5 +1,5 @@
 import { Dialog, DialogRef, DIALOG_DATA } from '@angular/cdk/dialog';
-import { Component, ElementRef, type Signal, computed, inject, input, output, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, type Signal, computed, inject, input, output, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type {
   AppliedListingFilterDto,
@@ -74,6 +74,7 @@ interface FilterDialogData {
     <div class="kp-dialog__body overflow-y-auto">
       @if (data.listing(); as listing) {
         <kp-listing-filters
+          idPrefix="kp-filters-dialog"
           [facets]="listing.facets"
           [state]="data.state()"
           [currencySymbol]="data.currencySymbol()"
@@ -223,6 +224,15 @@ export class ListingFilterDialogComponent {
 })
 export class ListingResultsComponent {
   private readonly dialog = inject(Dialog);
+  /**
+   * The open « Filtrer » dialog. When the page swaps these results for an error message, the
+   * dialog must not stay open over it on stale filters and totals: it closes with them.
+   */
+  private dialogRef: DialogRef<unknown, ListingFilterDialogComponent> | null = null;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.dialogRef?.close());
+  }
   private readonly productCount = viewChild<ElementRef<HTMLElement>>('productCount');
 
   readonly listing = input<StorefrontListingDto | null>(null);
@@ -301,7 +311,7 @@ export class ListingResultsComponent {
   }
 
   protected openDialog(): void {
-    this.dialog.open(ListingFilterDialogComponent, {
+    const ref = this.dialog.open(ListingFilterDialogComponent, {
       data: {
         listing: this.listing,
         state: this.state,
@@ -314,6 +324,10 @@ export class ListingResultsComponent {
       backdropClass: 'kp-scrim',
       restoreFocus: true,
       autoFocus: 'first-tabbable',
+    });
+    this.dialogRef = ref;
+    ref.closed.subscribe(() => {
+      if (this.dialogRef === ref) this.dialogRef = null;
     });
   }
 }

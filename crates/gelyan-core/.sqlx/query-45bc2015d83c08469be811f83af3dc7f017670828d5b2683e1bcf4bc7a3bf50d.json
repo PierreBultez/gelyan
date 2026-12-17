@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT code, is_filterable, is_filterable_in_search\n        FROM attribute_definitions\n        WHERE (is_filterable OR is_filterable_in_search)\n          AND data_type IN ('select', 'multiselect', 'boolean')\n        ORDER BY facet_position ASC, code ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "is_filterable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_filterable"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "is_filterable_in_search",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_filterable_in_search"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "45bc2015d83c08469be811f83af3dc7f017670828d5b2683e1bcf4bc7a3bf50d"
+}

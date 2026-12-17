@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
 import { FormField, disabled, form, maxLength, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -37,12 +37,26 @@ export function splitTerms(raw: string): string[] {
   return [...new Set(terms)];
 }
 
+/**
+ * One term typed in a single-term field (searched word, stop word): trimmed, lower-cased,
+ * whitespace collapsed, never split (a comma there is refused, not silently cut).
+ */
+export function singleTerm(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/** French message when a single-term field holds a list. */
+export const SINGLE_TERM_COMMA = 'Un seul mot dans ce champ : retirez la virgule.';
+
 /** French validation message for a synonym draft, or `null` when the API will accept it. */
 export function synonymDraftProblem(kind: 'group' | 'one_way', source: string, termsRaw: string): string | null {
   const terms = splitTerms(termsRaw);
-  const src = splitTerms(source)[0] ?? '';
+  const src = singleTerm(source);
   if (kind === 'one_way' && !src) {
     return 'Indiquez le mot recherché.';
+  }
+  if (kind === 'one_way' && src.includes(',')) {
+    return SINGLE_TERM_COMMA;
   }
   const targets = kind === 'one_way' ? terms.filter((t) => t !== src) : terms;
   if (kind === 'group' && targets.length < 2) {
@@ -131,6 +145,24 @@ export class SearchSettingsPageComponent {
       onCleanup(() => clearInterval(timer));
     });
     inject(DestroyRef).onDestroy(() => this.snack.dismiss());
+    // The shell's store switch keeps this page: a draft, an edit or a message of the previous
+    // store must never be applied to the new one.
+    let previousStore = untracked(this.storeId);
+    effect(() => {
+      const id = this.storeId();
+      if (id === previousStore) return;
+      previousStore = id;
+      untracked(() => this.resetForStore());
+    });
+  }
+
+  private resetForStore(): void {
+    this.editing.set(null);
+    this.error.set('');
+    this.synonymError.set('');
+    this.stopWordError.set('');
+    this.synonymForm().reset({ ...EMPTY_SYNONYM });
+    this.stopWordForm().reset({ word: '' });
   }
 
   protected synonymText(synonym: AdminSearchSynonymDto): string {
@@ -173,7 +205,7 @@ export class SearchSettingsPageComponent {
       this.synonymError.set(problem);
       return;
     }
-    const source = draft.kind === 'one_way' ? (splitTerms(draft.source)[0] ?? null) : null;
+    const source = draft.kind === 'one_way' ? singleTerm(draft.source) : null;
     // A one-way synonym sends its targets only (the API stores the source apart).
     const body = { one_way_source: source, terms: splitTerms(draft.terms).filter((t) => t !== source) };
     const editing = this.editing();
@@ -209,7 +241,11 @@ export class SearchSettingsPageComponent {
     event.preventDefault();
     const storeId = this.storeId();
     if (!storeId || !this.canEdit() || this.busy()) return;
-    const word = splitTerms(this.stopWordModel().word)[0] ?? '';
+    const word = singleTerm(this.stopWordModel().word);
+    if (word.includes(',')) {
+      this.stopWordError.set(SINGLE_TERM_COMMA);
+      return;
+    }
     if (!word) {
       this.stopWordError.set('Indiquez un mot.');
       return;
@@ -265,10 +301,12 @@ export class SearchSettingsPageComponent {
     this.busy.set(true);
     this.error.set('');
     target.set('');
+    const storeAtStart = this.storeId();
     try {
       await action();
     } catch (err) {
-      target.set(translateAdminApiError(err, fallback));
+      // An answer about the previous store is never shown on the new one.
+      if (this.storeId() === storeAtStart) target.set(translateAdminApiError(err, fallback));
     } finally {
       this.busy.set(false);
     }

@@ -233,3 +233,86 @@ Round 4 verdict: clean. Polish applied: the worker reads the lease extension alo
 
 1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`.
 
+
+### Retest after fix — deep review P14F-001…047
+
+Covers only the scenarios these fixes touch; everything else is automated (`p1_4f_search_facets.rs`: 25 tests, live Meilisearch included; Vitest storefront 263, admin 331). Start from steps 1 and 2 above (`npm run dev -- --fresh` recreates `gelyan_p14f` with the amended migration 34), then:
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Playwright + axe 121/121).
+
+2. **New SQL guards: campaign code, store codes sharing an index, undeletable stop word (terminal 2).**
+
+   ```bash
+   DB=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14f
+   psql "$DB" -Atc "INSERT INTO attribute_definitions (code, label_i18n, data_type, is_filterable) VALUES ('utm_source', '{\"fr\":\"X\"}', 'select', TRUE)"
+   psql "$DB" -Atc "INSERT INTO stores (channel_id, code, name, base_url) SELECT channel_id, 'Default.FR', 'Twin', 'http://twin.test' FROM stores WHERE code = 'default_fr'"
+   psql "$DB" -Atc "INSERT INTO search_stop_words (store_id, word) SELECT id, '.' FROM stores WHERE code = 'default_fr'"
+   ```
+
+   ✅ Three errors, in order: `chk_attribute_definitions_filter_reserved_codes`, `duplicate key value violates unique constraint "uq_stores_search_index_suffix"` (`Key (search_index_suffix(code))=(default_fr)`), `chk_search_stop_words_word`.
+
+3. **A price sort beats relevance; the bootstrap lists the real top-level categories (terminal 2).**
+
+   ```bash
+   A=http://127.0.0.1:8090/api/store/v1
+   for s in price_asc price_desc; do curl -s "$A/search?q=pull&sort=$s" | python3 -c 'import json,sys; print([i["price"]["amount"] for i in json.load(sys.stdin)["items"]])'; done
+   curl -s "$A/bootstrap" | python3 -c 'import json,sys; print([c["name"] for c in json.load(sys.stdin)["main_categories"]])'
+   ```
+
+   ✅ `['49.00', '59.00', '69.00', '79.00']`, `['79.00', '69.00', '59.00', '49.00']`, then `['Vêtements', 'Éditions & Livres', 'Entretien textile']`.
+
+4. **A product hidden since its last indexing never shows, and the counts follow (terminal 2).** The SQL update enqueues no search job, like a change whose job has not run yet.
+
+   ```bash
+   psql "$DB" -qAtc "UPDATE products SET visibility = 'catalog' WHERE sku = 'KP-PULL-LEGER-SABLE'"
+   curl -s "$A/search?q=sable" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["total"], [i["name"] for i in d["items"]])'
+   curl -s "$A/search?q=sable&limit=5" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["estimated_total_hits"], [h["name"] for h in d["hits"]])'
+   psql "$DB" -qAtc "UPDATE products SET visibility = 'catalog_search' WHERE sku = 'KP-PULL-LEGER-SABLE'"
+   ```
+
+   ✅ Both print `1 ['Hoodie Essentiel Kopang']`: *Pull léger — Sable* is dropped from the list, the suggestions and both counts.
+
+5. **No search term in `Location`; campaign values kept; old category address keeps its filters; stable `ETag` (terminal 2).**
+
+   ```bash
+   H=http://127.0.0.1:4200
+   curl -s -o /dev/null -D - -H 'Accept: text/html' "$H/recherche?tri=nom&q=sonde+confidentielle" | grep -iE '^HTTP|^location'
+   curl -s -o /dev/null -D - -H 'Accept: text/html' "$H/recherche?tri=nom&page=1" | grep -iE '^HTTP|^location'
+   curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Accept: text/html' "$H/c/vetements/pulls?utm_source=b&color=noir&utm_source=a"
+   psql "$DB" -qAtc "INSERT INTO route_aliases (store_id, path, target_type, target_id, redirect_to, http_status, is_system_managed) SELECT store_id, 'anciens-pulls', target_type, target_id, 'vetements/pulls', 301, FALSE FROM route_aliases WHERE path = 'vetements/pulls' AND target_type = 'category'"
+   curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Accept: text/html' "$H/c/anciens-pulls?color=noir&prix=7000-&utm_source=a"
+   E=$(curl -s -o /dev/null -D - -H 'Accept: text/html' "$H/c/vetements/pulls" | grep -i '^etag' | tr -d '\r' | cut -d' ' -f2); curl -s -o /dev/null -H 'Accept: text/html' "$H/recherche?q=pull"; curl -s -o /dev/null -w '%{http_code}\n' -H 'Accept: text/html' -H "If-None-Match: $E" "$H/c/vetements/pulls"
+   ```
+
+   ✅ In order:
+   - `HTTP/1.1 200 OK` with no `location`: a search with terms is never redirected.
+   - `HTTP/1.1 301 Moved Permanently` with `location: /recherche?tri=nom`.
+   - `301 …/c/vetements/pulls?color=noir&utm_source=b&utm_source=a`: both campaign values are kept, in order.
+   - `301 …/c/vetements/pulls?color=noir&prix=7000-&utm_source=a`.
+   - `304`: same `ETag` after another render in between.
+
+6. **A crossed price range is refused (browser, 1280 px).** Open `http://127.0.0.1:4200/c/vetements/pulls?prix=7050-`, type `70` in **Maximum (€)** and press `Tab`.
+
+   ✅ The address stays `?prix=7050-`, the red message « Le prix maximum doit être supérieur ou égal au prix minimum. » shows under the fields, and they read `70` and `99` again.
+
+7. **Focus survives the stock switch (browser, 1280 px).** Open `http://127.0.0.1:4200/c/vetements/pulls?color=noir&prix=7900-7900&stock=1`, press `Tab` until **En stock uniquement** has focus and press `Space`.
+
+   ✅ The address becomes `?color=noir&prix=7900-7900`, the availability filter disappears (zero in stock), and focus is on the filter panel, never on the page body.
+
+8. **Search unavailable links to the store's categories (terminal 2).** Stop the stack's Meilisearch, then read the search page:
+
+   ```bash
+   kill $(ss -ltnp | grep ':7700 ' | grep -oP 'pid=\K[0-9]+')
+   curl -s -o /dev/null -D - -H 'Accept: text/html' "$H/recherche?q=pull" | grep -iE '^HTTP|^cache-control'
+   curl -s -H 'Accept: text/html' "$H/recherche?q=pull" | python3 -c 'import sys,re; m=re.search(r"<nav aria-label=\"Rayons\".*?</nav>", sys.stdin.read(), re.S); print(re.findall(r"href=\"([^\"]+)\"", m.group(0)))'
+   ```
+
+   ✅ `HTTP/1.1 200 OK`, `cache-control: no-store`, then `['/c/vetements', '/c/editions-livres', '/c/entretien']`: the store's own top-level categories (the former demo navigation also listed *Chaussures*).
+
+9. **Cleanup.** Press `Ctrl+C` in terminal 1, then run:
+
+   ```bash
+   psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -qc "DROP DATABASE IF EXISTS gelyan_p14f WITH (FORCE)" && rm -f .gelyan-dev/p14f.log
+   ```
+
+   ✅ No error; the database is gone.

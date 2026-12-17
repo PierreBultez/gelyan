@@ -136,7 +136,8 @@ pub struct ListingPriceFacetDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ListingFacetDto {
-    /// Attribute code for `options` facets; `price`, `availability` or `category` otherwise.
+    /// Attribute code for `options` facets; otherwise `price`, `in_stock` (kind
+    /// `availability`) or `category`.
     pub code: String,
     pub label: String,
     pub kind: ListingFacetKindDto,
@@ -151,7 +152,8 @@ pub struct ListingFacetDto {
 /// One removable chip.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AppliedListingFilterDto {
-    /// Facet code (attribute code, `price`, `availability`, `category`).
+    /// Facet code, as in `ListingFacetDto.code`: an attribute code, `price`, `in_stock` or
+    /// `category`.
     pub facet: String,
     pub facet_label: String,
     /// Value to remove (option code, category UUID, `true`, or `min-max` for the price).
@@ -303,7 +305,7 @@ fn applied_dto(applied: AppliedListingFilter) -> AppliedListingFilterDto {
     }
 }
 
-fn link_dto(link: ListingCategoryLink) -> ListingCategoryLinkDto {
+pub(crate) fn link_dto(link: ListingCategoryLink) -> ListingCategoryLinkDto {
     ListingCategoryLinkDto {
         id: link.id,
         name: link.name,

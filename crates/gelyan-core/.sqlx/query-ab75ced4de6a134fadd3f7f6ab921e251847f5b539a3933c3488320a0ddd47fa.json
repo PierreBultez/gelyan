@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO search_index_states\n            (store_id, document_schema, documents_indexed_at, populated_attributes)\n        VALUES ($1, $2, now(), '{}')\n        ON CONFLICT (store_id) DO UPDATE\n        SET document_schema = EXCLUDED.document_schema,\n            documents_indexed_at = EXCLUDED.documents_indexed_at,\n            populated_attributes = ARRAY(\n                SELECT field\n                FROM unnest($3::text[]) AS f(field)\n                WHERE field = ANY (search_index_states.filterable_attributes)\n                ORDER BY field\n            )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int2",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab75ced4de6a134fadd3f7f6ab921e251847f5b539a3933c3488320a0ddd47fa"
+}

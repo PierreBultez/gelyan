@@ -89,7 +89,26 @@ fn term_problem(term: &str) -> Option<String> {
     if term.chars().any(char::is_control) {
         return Some("a term cannot contain control characters".to_owned());
     }
+    // A stop word is removed through its URL path segment, where `.` and `..` are resolved
+    // away by every HTTP client: such a word could never be deleted.
+    if term == "." || term == ".." {
+        return Some("a term cannot be '.' or '..'".to_owned());
+    }
     None
+}
+
+/// Serialize vocabulary writes of one store, so the per-store limits hold under concurrent
+/// requests (a count followed by an insert is not atomic on its own).
+async fn lock_store_vocabulary(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    store_id: Uuid,
+) -> Result<(), GelyanError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("search.vocabulary:{store_id}"))
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    Ok(())
 }
 
 fn validation(field: &str, message: impl Into<String>) -> GelyanError {
@@ -258,6 +277,7 @@ pub async fn create_search_synonym(
     ensure_store(pool, store_id).await?;
     let (terms, source) = normalize_synonym_input(input)?;
     let mut tx = pool.begin().await.map_err(db_err)?;
+    lock_store_vocabulary(&mut tx, store_id).await?;
     let count: i64 = sqlx::query_scalar!(
         r#"SELECT COUNT(*) AS "n!" FROM search_synonyms WHERE store_id = $1"#,
         store_id
@@ -372,6 +392,7 @@ pub async fn add_search_stop_word(
         return Err(validation("word", problem));
     }
     let mut tx = pool.begin().await.map_err(db_err)?;
+    lock_store_vocabulary(&mut tx, store_id).await?;
     let count: i64 = sqlx::query_scalar!(
         r#"SELECT COUNT(*) AS "n!" FROM search_stop_words WHERE store_id = $1"#,
         store_id

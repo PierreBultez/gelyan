@@ -45,6 +45,7 @@ export function bootstrapFixture(overrides: Partial<StorefrontBootstrapDto> = {}
     terms_version: 'demo-v1.0-fr',
     featured_products: [],
     listing_filters: { category: ['color', 'size'], search: ['color', 'size'] },
+    main_categories: [{ id: 'cat-mobilier', name: 'Mobilier', path: 'mobilier' }],
     countries: [
       { code: 'FR', name_fr: 'France', name_en: 'France', is_eu_vat_territory: true },
       { code: 'DE', name_fr: 'Allemagne', name_en: 'Germany', is_eu_vat_territory: true },

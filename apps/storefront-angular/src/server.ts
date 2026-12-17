@@ -20,7 +20,7 @@ import {
   computeEtag,
   htmlCacheControl,
   ifNoneMatchSatisfied,
-  isListingPath,
+  normalizesByRedirect,
 } from './ssr-cache';
 
 // Only public configuration is stamped into the common HTML shell (including
@@ -325,8 +325,9 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
   }
 
   // P1.4f: one URL per listing state (parameters and values in canonical order), so the HTML
-  // cache never stores the same filtered page under several keys.
-  if ((req.method === 'GET' || req.method === 'HEAD') && isListingPath(normalizedPathname)) {
+  // cache never stores the same filtered page under several keys. A search with terms is never
+  // redirected (its `Location` would carry them): the browser normalizes that address.
+  if ((req.method === 'GET' || req.method === 'HEAD') && normalizesByRedirect(normalizedPathname, parsedUrl.search)) {
     const canonicalSearch = canonicalListingSearch(parsedUrl.search);
     if (canonicalSearch !== parsedUrl.search && !(canonicalSearch === '' && parsedUrl.search === '?')) {
       res.writeHead(301, {

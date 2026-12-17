@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT filterable_attributes, document_schema\n        FROM search_index_states\n        WHERE store_id = $1\n        ",
+  "query": "\n        SELECT filterable_attributes, populated_attributes, document_schema\n        FROM search_index_states\n        WHERE store_id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "populated_attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "search_index_states",
+            "name": "populated_attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "document_schema",
         "type_info": "Int2",
         "origin": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "070e756c669eff725df2b332a3500158d402a993993c52b608f32fa19fc9f443"
+  "hash": "973f66598ba31d4897fa156605734519a4243c59c8ff63b4cde691f365015a6f"
 }

@@ -167,15 +167,32 @@ async fn drain_worker(pool: &PgPool, engine: Arc<dyn SearchEngine>) {
         .with_search_engine(engine)
         .build()
         .expect("registry");
-    let worker = AsyncWorker::new(pool.clone(), WorkerConfig::default(), &registry);
+    // Both consumers of `gelyan-server`: the default queue and the reindex queue.
+    let workers = [
+        AsyncWorker::new(pool.clone(), WorkerConfig::default(), &registry),
+        AsyncWorker::new(pool.clone(), reindex_worker_config(), &registry),
+    ];
     for _ in 0..500 {
-        match worker.process_one().await.expect("worker step") {
-            WorkerStepOutcome::Idle => return,
-            WorkerStepOutcome::Completed { .. } => {}
-            other => panic!("unexpected worker outcome: {other:?}"),
+        let mut idle = true;
+        for worker in &workers {
+            match worker.process_one().await.expect("worker step") {
+                WorkerStepOutcome::Idle => {}
+                WorkerStepOutcome::Completed { .. } => idle = false,
+                other => panic!("unexpected worker outcome: {other:?}"),
+            }
+        }
+        if idle {
+            return;
         }
     }
     panic!("worker never went idle");
+}
+
+fn reindex_worker_config() -> WorkerConfig {
+    WorkerConfig {
+        queue: gelyan_core::SEARCH_REINDEX_QUEUE.to_owned(),
+        ..WorkerConfig::default()
+    }
 }
 
 async fn pending_reindex_jobs(pool: &PgPool, store_id: Uuid) -> i64 {
@@ -262,8 +279,12 @@ async fn sql_checks_refuse_invalid_filters_and_vocabulary(migrator: PgPool) {
     )
     .execute(&app)
     .await;
-    assert!(
-        text_filter.is_err(),
+    assert_eq!(
+        db_refusal(text_filter),
+        (
+            "23514".to_owned(),
+            "chk_attribute_definitions_filter_types".to_owned()
+        ),
         "a text attribute cannot be filterable"
     );
     let text_search_filter = sqlx::query(
@@ -272,29 +293,78 @@ async fn sql_checks_refuse_invalid_filters_and_vocabulary(migrator: PgPool) {
     )
     .execute(&app)
     .await;
-    assert!(text_search_filter.is_err());
+    assert_eq!(
+        db_refusal(text_search_filter),
+        (
+            "23514".to_owned(),
+            "chk_attribute_definitions_filter_types".to_owned()
+        )
+    );
     let reserved = sqlx::query(
         "INSERT INTO attribute_definitions (code, label_i18n, data_type, is_filterable)
          VALUES ('tri', '{\"fr\":\"Tri\"}', 'select', TRUE)",
     )
     .execute(&app)
     .await;
-    assert!(reserved.is_err(), "reserved URL parameter");
+    assert_eq!(
+        db_refusal(reserved),
+        (
+            "23514".to_owned(),
+            "chk_attribute_definitions_filter_reserved_codes".to_owned()
+        ),
+        "reserved URL parameter"
+    );
     let position = sqlx::query(
         "INSERT INTO attribute_definitions (code, label_i18n, data_type, facet_position)
          VALUES ('pos_x', '{\"fr\":\"P\"}', 'select', 10001)",
     )
     .execute(&app)
     .await;
-    assert!(position.is_err());
+    assert_eq!(
+        db_refusal(position),
+        (
+            "23514".to_owned(),
+            "chk_attribute_definitions_facet_position".to_owned()
+        )
+    );
 
-    for (terms, source) in [
-        (vec!["pull"], None::<&str>),
-        (vec!["Pull", "sweat"], None),
-        (vec![" pull", "sweat"], None),
-        (vec!["pull", "pull"], None),
-        (vec!["pull"], Some("pull")),
-        (vec!["pull"], Some("Maille")),
+    for (terms, source, constraint) in [
+        (vec!["pull"], None::<&str>, "chk_search_synonyms_group_size"),
+        (
+            vec!["Pull", "sweat"],
+            None,
+            "chk_search_synonyms_terms_valid",
+        ),
+        (
+            vec![" pull", "sweat"],
+            None,
+            "chk_search_synonyms_terms_valid",
+        ),
+        (
+            vec!["pull", "pull"],
+            None,
+            "chk_search_synonyms_terms_valid",
+        ),
+        (
+            vec!["pull"],
+            Some("pull"),
+            "chk_search_synonyms_one_way_source",
+        ),
+        (
+            vec!["pull"],
+            Some("Maille"),
+            "chk_search_synonyms_one_way_source",
+        ),
+        (
+            vec!["pull"],
+            Some("."),
+            "chk_search_synonyms_one_way_source",
+        ),
+        (
+            vec!["pull"],
+            Some("ma\u{7}ille"),
+            "chk_search_synonyms_one_way_source",
+        ),
     ] {
         let insert = sqlx::query(
             "INSERT INTO search_synonyms (store_id, terms, one_way_source) VALUES ($1, $2, $3)",
@@ -304,16 +374,28 @@ async fn sql_checks_refuse_invalid_filters_and_vocabulary(migrator: PgPool) {
         .bind(source)
         .execute(&app)
         .await;
-        assert!(insert.is_err(), "{terms:?} / {source:?}");
+        assert_eq!(
+            db_refusal(insert),
+            ("23514".to_owned(), constraint.to_owned()),
+            "{terms:?} / {source:?}"
+        );
     }
     let stop = sqlx::query("INSERT INTO search_stop_words (store_id, word) VALUES ($1, 'Le')")
         .bind(shop.store_id)
         .execute(&app)
         .await;
-    assert!(stop.is_err(), "stop words are stored lower-case");
+    assert_eq!(
+        db_refusal(stop),
+        ("23514".to_owned(), "chk_search_stop_words_word".to_owned()),
+        "stop words are stored lower-case"
+    );
 
     let truncate = sqlx::query("TRUNCATE search_synonyms").execute(&app).await;
-    assert!(truncate.is_err(), "gelyan_app cannot TRUNCATE");
+    assert_eq!(
+        db_refusal(truncate).0,
+        "42501",
+        "gelyan_app cannot TRUNCATE (insufficient privilege)"
+    );
 }
 
 // ============================================================================
@@ -1105,10 +1187,14 @@ async fn failed_reindex_retry_is_superseded_by_a_pending_twin(migrator: PgPool) 
     request_store_reindex(&app, shop.store_id)
         .await
         .expect("first reindex");
-    let claimed = gelyan_core::claim_next_job(&app, "default", std::time::Duration::from_secs(300))
-        .await
-        .expect("claim")
-        .expect("a job to claim");
+    let claimed = gelyan_core::claim_next_job(
+        &app,
+        gelyan_core::SEARCH_REINDEX_QUEUE,
+        std::time::Duration::from_secs(300),
+    )
+    .await
+    .expect("claim")
+    .expect("a job to claim");
     assert_eq!(claimed.job_type, "search.reindex_store");
     // A synonym change while the first reindex runs enqueues its pending twin.
     request_store_reindex(&app, shop.store_id)
@@ -1193,7 +1279,7 @@ async fn a_store_reindex_waits_while_another_holds_the_store_lock(migrator: PgPo
         .with_search_engine(Arc::new(stopped_engine()))
         .build()
         .expect("registry");
-    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &registry);
+    let worker = AsyncWorker::new(app.clone(), reindex_worker_config(), &registry);
     let outcome = worker.process_one().await.expect("worker step");
     assert!(
         matches!(outcome, WorkerStepOutcome::Completed { .. }),
@@ -1218,10 +1304,11 @@ async fn a_store_reindex_waits_while_another_holds_the_store_lock(migrator: PgPo
     .expect("release");
 }
 
-/// C3: a reindex reclaimed after its lease while its first run still holds the store lock is a
-/// duplicate: it completes without queueing a twin (no re-enqueue loop during a long run).
+/// C3 + P14F-027: a reindex reclaimed after its lease while its first run still holds the store
+/// lock never counts as the rebuild: it schedules one delayed catch-up (deduplicated), so a
+/// first run that then fails is always retried.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn a_reclaimed_copy_of_the_running_reindex_does_not_requeue(migrator: PgPool) {
+async fn a_reclaimed_copy_of_the_running_reindex_schedules_one_catch_up(migrator: PgPool) {
     let shop = demo_shop(&migrator).await;
     let app = connect_as_gelyan_app(&migrator).await;
     sqlx::query("DELETE FROM async_jobs WHERE job_type = 'search.reindex_store'")
@@ -1238,12 +1325,9 @@ async fn a_reclaimed_copy_of_the_running_reindex_does_not_requeue(migrator: PgPo
     .await
     .expect("job");
 
-    // The first run of this very job holds both locks (store and job id).
+    // The first run of this very job holds the store lock.
     let mut holder = migrator.acquire().await.expect("lock connection");
-    for key in [
-        format!("search.reindex_store:{}", shop.store_id),
-        format!("search.reindex_job:{job_id}"),
-    ] {
+    for key in [format!("search.reindex_store:{}", shop.store_id)] {
         let locked: bool =
             sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
                 .bind(&key)
@@ -1257,22 +1341,25 @@ async fn a_reclaimed_copy_of_the_running_reindex_does_not_requeue(migrator: PgPo
         .with_search_engine(Arc::new(stopped_engine()))
         .build()
         .expect("registry");
-    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &registry);
+    let worker = AsyncWorker::new(app.clone(), reindex_worker_config(), &registry);
     let outcome = worker.process_one().await.expect("worker step");
     assert!(
         matches!(outcome, WorkerStepOutcome::Completed { .. }),
         "{outcome:?}"
     );
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM async_jobs WHERE job_type = 'search.reindex_store' AND status = 'pending'",
+    let (pending, delayed, copy_status): (i64, bool, String) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE status = 'pending'),
+                COALESCE(bool_and(run_at > now()) FILTER (WHERE status = 'pending'), FALSE),
+                MAX(status) FILTER (WHERE id = $1)
+           FROM async_jobs WHERE job_type = 'search.reindex_store'",
     )
+    .bind(job_id)
     .fetch_one(&app)
     .await
     .expect("pending");
-    assert_eq!(
-        pending, 0,
-        "no twin queued by a duplicate of the running job"
-    );
+    assert_eq!(pending, 1, "one catch-up after the running reindex");
+    assert!(delayed, "the catch-up waits for the running reindex");
+    assert_eq!(copy_status, "completed");
 
     let _: bool = sqlx::query_scalar("SELECT pg_advisory_unlock_all() IS NULL")
         .fetch_one(&mut *holder)
@@ -1351,7 +1438,7 @@ async fn an_extended_lease_keeps_a_long_reindex_claimed(migrator: PgPool) {
         .await
         .expect("reindex");
     let visibility = std::time::Duration::from_secs(1);
-    let claimed = claim_next_job(&app, "default", visibility)
+    let claimed = claim_next_job(&app, gelyan_core::SEARCH_REINDEX_QUEUE, visibility)
         .await
         .expect("claim")
         .expect("a job");
@@ -1367,7 +1454,7 @@ async fn an_extended_lease_keeps_a_long_reindex_claimed(migrator: PgPool) {
         .await
         .expect("age the claim");
     assert!(
-        claim_next_job(&app, "default", visibility)
+        claim_next_job(&app, gelyan_core::SEARCH_REINDEX_QUEUE, visibility)
             .await
             .expect("claim")
             .is_none(),
@@ -1381,7 +1468,7 @@ async fn an_extended_lease_keeps_a_long_reindex_claimed(migrator: PgPool) {
     .execute(&migrator)
     .await
     .expect("lapse");
-    let reclaimed = claim_next_job(&app, "default", visibility)
+    let reclaimed = claim_next_job(&app, gelyan_core::SEARCH_REINDEX_QUEUE, visibility)
         .await
         .expect("claim")
         .expect("reclaimed");
@@ -1448,8 +1535,66 @@ async fn a_filter_enabled_before_its_settings_reach_the_engine_never_degrades_li
     delete_live_index(&shop.store_code).await;
 }
 
-/// R3: while a store index still holds documents from before P1.4f, category pages use the SQL
-/// fallback instead of an empty engine answer, and search keeps finding the old documents.
+/// Send one request to the live engine and wait for its task to succeed (panics otherwise).
+async fn meili_task(req: reqwest::RequestBuilder) {
+    let config = meili_config();
+    let auth = |req: reqwest::RequestBuilder| match &config.api_key {
+        Some(key) => req.bearer_auth(key),
+        None => req,
+    };
+    let task: serde_json::Value = auth(req)
+        .send()
+        .await
+        .expect("engine request")
+        .json()
+        .await
+        .expect("task json");
+    let uid = task["taskUid"].as_u64().expect("task uid");
+    for _ in 0..400 {
+        let status: serde_json::Value = auth(reqwest::Client::new().get(format!(
+            "{}/tasks/{uid}",
+            config.base_url.trim_end_matches('/')
+        )))
+        .send()
+        .await
+        .expect("task")
+        .json()
+        .await
+        .expect("task json");
+        match status["status"].as_str() {
+            Some("succeeded") => return,
+            Some("failed" | "canceled") => panic!("engine task {uid} did not succeed: {status}"),
+            _ => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    }
+    panic!("engine task {uid} never finished");
+}
+
+/// GET a JSON document of the live engine.
+async fn meili_get(path: &str) -> (reqwest::StatusCode, serde_json::Value) {
+    let config = meili_config();
+    let mut req =
+        reqwest::Client::new().get(format!("{}{path}", config.base_url.trim_end_matches('/')));
+    if let Some(key) = &config.api_key {
+        req = req.bearer_auth(key);
+    }
+    let resp = req.send().await.expect("engine GET");
+    let status = resp.status();
+    (status, resp.json().await.unwrap_or(serde_json::Value::Null))
+}
+
+fn meili_request(method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    let config = meili_config();
+    reqwest::Client::new().request(
+        method,
+        format!("{}{path}", config.base_url.trim_end_matches('/')),
+    )
+}
+
+/// R3 + P14F-001/002/003: an index that holds ONLY documents from before P1.4f (no document
+/// carries `visible_in_search`, `visible_in_catalog` nor `category_path_ids`) never empties a
+/// listing: neither while its settings are still those of Sprint 3 (no state row yet), nor once
+/// the P1.4f settings are applied and the first full reindex has not run.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn old_documents_never_empty_listings_before_the_first_current_reindex(migrator: PgPool) {
     let Some(engine) = live_engine().await else {
@@ -1460,73 +1605,84 @@ async fn old_documents_never_empty_listings_before_the_first_current_reindex(mig
     reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
         .await
         .expect("reindex");
-    let state = gelyan_core::load_search_index_state(&app, shop.store_id)
-        .await
-        .expect("state");
-    assert!(state.documents_current());
+    let index = format!("/indexes/gelyan_products_{}", shop.store_code);
 
-    // Rewrite one document in its pre-P1.4f shape and mark the index as not rebuilt yet.
-    let sable: Uuid =
-        sqlx::query_scalar("SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE'")
-            .fetch_one(&app)
-            .await
-            .expect("Sable");
-    let config = meili_config();
-    let base = format!(
-        "{}/indexes/gelyan_products_{}",
-        config.base_url.trim_end_matches('/'),
-        shop.store_code
-    );
-    let client = reqwest::Client::new();
-    let auth = |req: reqwest::RequestBuilder| match &config.api_key {
-        Some(key) => req.bearer_auth(key),
-        None => req,
-    };
-    let mut doc: serde_json::Value = auth(client.get(format!("{base}/documents/{sable}")))
-        .send()
-        .await
-        .expect("get document")
-        .json()
-        .await
-        .expect("document json");
-    for field in [
-        "visible_in_search",
-        "visible_in_catalog",
-        "category_path_ids",
-    ] {
-        doc.as_object_mut().expect("object").remove(field);
-    }
-    let task: serde_json::Value = auth(client.put(format!("{base}/documents")))
-        .json(&json!([doc]))
-        .send()
-        .await
-        .expect("replace document")
-        .json()
-        .await
-        .expect("task");
-    let uid = task["taskUid"].as_u64().expect("task uid");
-    for _ in 0..200 {
-        let status: serde_json::Value = auth(client.get(format!(
-            "{}/tasks/{uid}",
-            config.base_url.trim_end_matches('/')
-        )))
-        .send()
-        .await
-        .expect("task")
-        .json()
-        .await
-        .expect("task json");
-        if status["status"] == "succeeded" {
-            break;
+    // Rebuild the index from scratch with every document in its pre-P1.4f shape, and the
+    // Sprint 3 settings (the new fields are not filterable yet).
+    let (_, page) = meili_get(&format!("{index}/documents?limit=1000")).await;
+    let mut docs: Vec<serde_json::Value> = page["results"].as_array().expect("docs").clone();
+    assert!(docs.len() >= 5);
+    for doc in &mut docs {
+        let object = doc.as_object_mut().expect("object");
+        object.retain(|key, _| !key.starts_with("f_"));
+        for field in [
+            "visible_in_search",
+            "visible_in_catalog",
+            "category_path_ids",
+            "name_sort",
+            "created_at_ts",
+        ] {
+            object.remove(field);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    sqlx::query("UPDATE search_index_states SET document_schema = 0 WHERE store_id = $1")
+    delete_live_index(&shop.store_code).await;
+    meili_task(
+        meili_request(
+            reqwest::Method::POST,
+            &format!("{index}/documents?primaryKey=product_id"),
+        )
+        .json(&docs),
+    )
+    .await;
+    meili_task(
+        meili_request(reqwest::Method::PATCH, &format!("{index}/settings")).json(&json!({
+            "filterableAttributes": ["price_minor", "in_stock", "category_ids", "product_type"],
+            "searchableAttributes": ["name", "sku", "variant_skus", "short_description", "category_names"],
+        })),
+    )
+    .await;
+    let (_, sample) = meili_get(&format!("{index}/documents?limit=1000")).await;
+    assert!(
+        sample["results"]
+            .as_array()
+            .expect("docs")
+            .iter()
+            .all(|d| d.get("visible_in_search").is_none() && d.get("category_path_ids").is_none()),
+        "the index really holds old documents only"
+    );
+    sqlx::query("DELETE FROM search_index_states WHERE store_id = $1")
         .bind(shop.store_id)
         .execute(&migrator)
         .await
-        .expect("old schema");
+        .expect("no applied state yet");
 
+    let search_request = ListingRequest {
+        store_code: Some(shop.store_code.clone()),
+        query: Some("sable".to_owned()),
+        ..Default::default()
+    };
+    let assert_found = |page: &ListingPage, when: &str| {
+        assert!(
+            page.items.iter().any(|i| i.sku == "KP-PULL-LEGER-SABLE"),
+            "{when}: Sable found"
+        );
+    };
+    // Settings still those of Sprint 3: the search never asks for the new fields.
+    let search = run_listing(&app, Some(engine.as_ref()), &search_request)
+        .await
+        .expect("search before the P1.4f settings");
+    assert_found(&search, "old settings");
+    let instant = gelyan_core::search_storefront_products(
+        &app,
+        engine.as_ref(),
+        Some(&shop.store_code),
+        "sable",
+        8,
+        0,
+    )
+    .await
+    .expect("instant search before the P1.4f settings");
+    assert!(instant.hits.iter().any(|h| h.sku == "KP-PULL-LEGER-SABLE"));
     let category = run_listing(&app, Some(engine.as_ref()), &category_request(&shop, &[]))
         .await
         .expect("category");
@@ -1536,21 +1692,33 @@ async fn old_documents_never_empty_listings_before_the_first_current_reindex(mig
     );
     assert_eq!(category.total, 5);
 
-    let search = run_listing(
+    // P1.4f settings applied, documents still old: `NOT visible_in_search = false` keeps them.
+    gelyan_core::sync_search_settings_all_stores(&app, engine.as_ref())
+        .await
+        .expect("settings");
+    let state = gelyan_core::load_search_index_state(&app, shop.store_id)
+        .await
+        .expect("state");
+    assert!(state.can_filter("visible_in_search") && !state.documents_current());
+    let search = run_listing(&app, Some(engine.as_ref()), &search_request)
+        .await
+        .expect("search after the P1.4f settings");
+    assert_found(&search, "new settings");
+    let instant = gelyan_core::search_storefront_products(
         &app,
-        Some(engine.as_ref()),
-        &ListingRequest {
-            store_code: Some(shop.store_code.clone()),
-            query: Some("sable".to_owned()),
-            ..Default::default()
-        },
+        engine.as_ref(),
+        Some(&shop.store_code),
+        "sable",
+        8,
+        0,
     )
     .await
-    .expect("search");
-    assert!(
-        search.items.iter().any(|i| i.sku == "KP-PULL-LEGER-SABLE"),
-        "a document without visible_in_search is still searchable"
-    );
+    .expect("instant search after the P1.4f settings");
+    assert!(instant.hits.iter().any(|h| h.sku == "KP-PULL-LEGER-SABLE"));
+    let category = run_listing(&app, Some(engine.as_ref()), &category_request(&shop, &[]))
+        .await
+        .expect("category");
+    assert!(category.facets_unavailable);
 
     reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
         .await
@@ -1559,5 +1727,614 @@ async fn old_documents_never_empty_listings_before_the_first_current_reindex(mig
         .await
         .expect("category");
     assert!(!category.facets_unavailable, "engine once rebuilt");
+    delete_live_index(&shop.store_code).await;
+}
+
+// ============================================================================
+// Review P14F regressions
+// ============================================================================
+
+/// SQLSTATE and constraint name of a refused statement.
+#[track_caller]
+fn db_refusal<T: std::fmt::Debug>(result: Result<T, sqlx::Error>) -> (String, String) {
+    let err = result.expect_err("statement must be refused");
+    let db = err.as_database_error().expect("database error");
+    (
+        db.code().map(|c| c.into_owned()).unwrap_or_default(),
+        db.constraint().unwrap_or_default().to_owned(),
+    )
+}
+
+/// P14F-009/011/016/026/042: SQL invariants added by the review, with their SQLSTATE.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn review_sql_invariants_refuse_clashes_and_reserved_codes(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+
+    // P14F-009: two store codes that map to the same index uid are refused.
+    let clash = format!("{}.X", shop.store_code);
+    sqlx::query("UPDATE stores SET code = $2 WHERE id = $1")
+        .bind(shop.store_id)
+        .bind(&clash)
+        .execute(&migrator)
+        .await
+        .expect("a lone store may use any code");
+    let twin = sqlx::query(
+        "INSERT INTO stores (channel_id, code, name, base_url) VALUES ($1, $2, 'Twin', 'https://twin.example.test')",
+    )
+    .bind(shop.channel_id)
+    .bind(clash.to_lowercase().replace('.', "_"))
+    .execute(&migrator)
+    .await;
+    assert_eq!(
+        db_refusal(twin),
+        (
+            "23505".to_owned(),
+            "uq_stores_search_index_suffix".to_owned()
+        )
+    );
+
+    // P14F-011/042: built-in facet codes and campaign parameters are reserved.
+    for code in [
+        "price",
+        "in_stock",
+        "category",
+        "tri",
+        "gclid",
+        "utm_source",
+        "utm_custom",
+    ] {
+        let insert = sqlx::query(
+            "INSERT INTO attribute_definitions (code, label_i18n, data_type, is_filterable)
+             VALUES ($1, '{\"fr\":\"X\"}', 'select', TRUE)",
+        )
+        .bind(code)
+        .execute(&app)
+        .await;
+        assert_eq!(
+            db_refusal(insert),
+            (
+                "23514".to_owned(),
+                "chk_attribute_definitions_filter_reserved_codes".to_owned()
+            ),
+            "{code}"
+        );
+    }
+    sqlx::query(
+        "INSERT INTO attribute_definitions (code, label_i18n, data_type, is_filterable)
+         VALUES ('utmost', '{\"fr\":\"X\"}', 'select', TRUE)",
+    )
+    .execute(&app)
+    .await
+    .expect("only the utm_ prefix is reserved");
+
+    // P14F-016 and control characters: refused by SQL and by the service.
+    for terms in [
+        vec![".", "pull"],
+        vec!["..", "pull"],
+        vec!["pu\u{7}ll", "pull"],
+    ] {
+        let insert = sqlx::query("INSERT INTO search_synonyms (store_id, terms) VALUES ($1, $2)")
+            .bind(shop.store_id)
+            .bind(&terms)
+            .execute(&app)
+            .await;
+        assert_eq!(db_refusal(insert).0, "23514", "{terms:?}");
+    }
+    for word in [".", "..", "le\u{1f}"] {
+        let insert = sqlx::query("INSERT INTO search_stop_words (store_id, word) VALUES ($1, $2)")
+            .bind(shop.store_id)
+            .bind(word)
+            .execute(&app)
+            .await;
+        assert_eq!(
+            db_refusal(insert),
+            ("23514".to_owned(), "chk_search_stop_words_word".to_owned()),
+            "{word:?}"
+        );
+    }
+    let dot = create_search_synonym(
+        &app,
+        shop.store_id,
+        &SearchSynonymInput {
+            terms: vec![".".to_owned(), "pull".to_owned()],
+            one_way_source: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(dot, Err(GelyanError::Validation { .. })),
+        "{dot:?}"
+    );
+
+    // P14F-026: a group of 20 terms of 64 characters fits the unique index, a twin does not.
+    let big: Vec<String> = (0..20)
+        .map(|i| format!("{i:02}{}", "a".repeat(62)))
+        .collect();
+    sqlx::query("INSERT INTO search_synonyms (store_id, terms) VALUES ($1, $2)")
+        .bind(shop.store_id)
+        .bind(&big)
+        .execute(&app)
+        .await
+        .expect("the largest allowed group is indexable");
+    let twin_group = sqlx::query("INSERT INTO search_synonyms (store_id, terms) VALUES ($1, $2)")
+        .bind(shop.store_id)
+        .bind(&big)
+        .execute(&app)
+        .await;
+    assert_eq!(
+        db_refusal(twin_group),
+        (
+            "23505".to_owned(),
+            "uq_search_synonyms_group_terms".to_owned()
+        )
+    );
+}
+
+/// P14F-017: concurrent additions never exceed the stop-word quota.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn concurrent_stop_words_never_exceed_the_quota(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    let quota = gelyan_core::search_vocabulary::MAX_STOP_WORDS;
+    sqlx::query(
+        "INSERT INTO search_stop_words (store_id, word)
+         SELECT $1, 'mot' || g FROM generate_series(1, $2) g",
+    )
+    .bind(shop.store_id)
+    .bind(quota - 1)
+    .execute(&migrator)
+    .await
+    .expect("fill up to one below the quota");
+
+    let attempts = (0..6).map(|i| {
+        let app = app.clone();
+        let store_id = shop.store_id;
+        tokio::spawn(
+            async move { add_search_stop_word(&app, store_id, &format!("dernier{i}")).await },
+        )
+    });
+    let mut accepted = 0;
+    for handle in attempts {
+        if handle.await.expect("task").is_ok() {
+            accepted += 1;
+        }
+    }
+    assert_eq!(accepted, 1, "only one slot was left");
+    let total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM search_stop_words WHERE store_id = $1")
+            .bind(shop.store_id)
+            .fetch_one(&app)
+            .await
+            .expect("count");
+    assert_eq!(total, quota);
+}
+
+/// Sets the demo price of a product on the shop channel.
+async fn set_channel_price(
+    migrator: &PgPool,
+    shop: &DemoShop,
+    sku: &str,
+    price: &str,
+    tax_included: bool,
+) {
+    sqlx::query(
+        "UPDATE product_prices SET price = $3::numeric, tax_included = $4
+          WHERE channel_id = $2 AND product_id = (SELECT id FROM products WHERE sku = $1)",
+    )
+    .bind(sku)
+    .bind(shop.channel_id)
+    .bind(price)
+    .bind(tax_included)
+    .execute(migrator)
+    .await
+    .expect("price");
+}
+
+fn fallback_price_order(page: &ListingPage) -> Vec<(&str, String)> {
+    page.items
+        .iter()
+        .map(|i| (i.sku.as_str(), i.price.amount.to_string()))
+        .collect()
+}
+
+/// P14F-022/023: on a TTC channel, an HT price is shown and sorted on the TTC basis, and a
+/// configurable sorts by its cheapest in-stock variant (the SQL fallback ordering).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn sql_price_sort_uses_the_channel_basis_and_in_stock_variants(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    // 60.00 HT = 72.00 TTC: before the fix it sorted as 60 and showed 60.00.
+    set_channel_price(&migrator, &shop, "KP-PULL-LEGER-SABLE", "60.00", false).await;
+    // The black variants (69.00) are the cheapest but sold out once emptied.
+    for sku in ["KP-PULL-MARIN-NOIR-S", "KP-PULL-MARIN-NOIR-M"] {
+        set_channel_price(&migrator, &shop, sku, "50.00", true).await;
+        sqlx::query(
+            "UPDATE inventory_items SET quantity = 0, reserved_qty = 0
+              WHERE product_id = (SELECT id FROM products WHERE sku = $1)",
+        )
+        .bind(sku)
+        .execute(&migrator)
+        .await
+        .expect("sold out");
+    }
+    let stopped = stopped_engine();
+    let page = run_listing(
+        &app,
+        Some(&stopped),
+        &ListingRequest {
+            sort: Some("price_asc".to_owned()),
+            ..category_request(&shop, &[])
+        },
+    )
+    .await
+    .expect("SQL fallback");
+    assert!(page.facets_unavailable);
+    let order: Vec<&str> = page.items.iter().map(|i| i.sku.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "KP-PULL-COL-ROND-GRIS",
+            "KP-PULL-LEGER-SABLE",
+            "KP-PULL-MARIN",
+            "KP-PULL-EPAIS-NOIR",
+            "KP-PULL-SOIR-BLEU",
+        ],
+        "{:?}",
+        fallback_price_order(&page)
+    );
+    let sable = page
+        .items
+        .iter()
+        .find(|i| i.sku == "KP-PULL-LEGER-SABLE")
+        .expect("Sable");
+    assert_eq!(sable.price.amount.to_string(), "72.00");
+    assert!(sable.tax_included);
+}
+
+/// P14F-028/029: a dead job has a completion time, and a reindex job alone does not move the
+/// dashboard's « last synced » time: indexed documents do.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn dashboard_last_sync_follows_indexed_documents_and_dead_jobs_complete(migrator: PgPool) {
+    let _shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(&migrator)
+        .await
+        .expect("clean");
+
+    let id = gelyan_core::enqueue_async_job(&app, "p14f_test", "p14f.noop", &json!({}), 1)
+        .await
+        .expect("enqueue");
+    let claimed = claim_next_job(&app, "p14f_test", std::time::Duration::from_secs(60))
+        .await
+        .expect("claim")
+        .expect("job");
+    assert_eq!(claimed.id, id);
+    let outcome = gelyan_core::fail_job(&app, &claimed, "boom", 1, 60)
+        .await
+        .expect("fail");
+    assert!(matches!(outcome, WorkerStepOutcome::DeadLettered { .. }));
+    let completed: bool =
+        sqlx::query_scalar("SELECT completed_at IS NOT NULL FROM async_jobs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&app)
+            .await
+            .expect("dead job");
+    assert!(completed, "a dead job records when it stopped");
+
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(&migrator)
+        .await
+        .expect("clean");
+    sqlx::query("DELETE FROM search_index_states")
+        .execute(&migrator)
+        .await
+        .expect("clean");
+    sqlx::query(
+        "INSERT INTO async_jobs (queue, job_type, payload, status, completed_at)
+         VALUES ('search_reindex', 'search.reindex_store', '{}', 'completed', now())",
+    )
+    .execute(&migrator)
+    .await
+    .expect("a completed reindex job");
+    let ctx = DashboardContext {
+        demo_mode: true,
+        search_engine: Some(Arc::new(gelyan_ext::NoopSearchEngine)),
+        stripe_provider: None,
+        worker_heartbeat: None,
+    };
+    let dashboard = get_admin_dashboard(&app, &ctx).await.expect("dashboard");
+    assert_eq!(
+        dashboard.services.search.last_synced_at, None,
+        "a reindex job is not a sync until its documents are indexed"
+    );
+}
+
+/// An engine that refuses the settings of one store and accepts every other call.
+struct RefusingStoreEngine {
+    refused: String,
+}
+
+#[async_trait::async_trait]
+impl SearchEngine for RefusingStoreEngine {
+    async fn configure_index(
+        &self,
+        store_code: &str,
+        _settings: &gelyan_ext::SearchIndexSettings,
+    ) -> Result<(), GelyanError> {
+        if store_code == self.refused {
+            return Err(GelyanError::ServiceUnavailable {
+                message: "refused".to_owned(),
+            });
+        }
+        Ok(())
+    }
+    async fn upsert_documents(
+        &self,
+        _store_code: &str,
+        _documents: &[gelyan_ext::SearchDocument],
+    ) -> Result<(), GelyanError> {
+        Ok(())
+    }
+    async fn delete_documents(&self, _store_code: &str, _ids: &[Uuid]) -> Result<(), GelyanError> {
+        Ok(())
+    }
+    async fn search(
+        &self,
+        _query: &gelyan_ext::SearchQuery,
+    ) -> Result<gelyan_ext::SearchResults, GelyanError> {
+        Ok(gelyan_ext::SearchResults::default())
+    }
+}
+
+/// P14F-030: one store refusing its settings does not leave the others on stale ones.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn one_refused_store_does_not_block_the_settings_of_the_others(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, base_url, root_category_id)
+         SELECT channel_id, 'aaa_first', 'First', 'https://first.example.test', root_category_id
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&migrator)
+    .await
+    .expect("second store");
+    sqlx::query("DELETE FROM search_index_states")
+        .execute(&migrator)
+        .await
+        .expect("clean");
+
+    // Refuse the store that sorts first, so the other one is tried afterwards.
+    let engine = RefusingStoreEngine {
+        refused: "aaa_first".to_owned(),
+    };
+    let result = gelyan_core::sync_search_settings_all_stores(&app, &engine).await;
+    assert!(
+        result.is_err(),
+        "the refusal is reported so the job is retried"
+    );
+    let recorded: Vec<Uuid> = sqlx::query_scalar("SELECT store_id FROM search_index_states")
+        .fetch_all(&app)
+        .await
+        .expect("states");
+    assert!(recorded.contains(&shop.store_id), "{recorded:?}");
+    assert!(!recorded.contains(&other));
+}
+
+/// P14F-004/021/025: a price sort beats relevance, and search hits are checked against SQL
+/// (a product moved to « catalogue only » disappears before its reindex job runs).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn live_search_sorts_by_price_and_drops_hidden_hits(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+
+    let search = |sort: &str| ListingRequest {
+        store_code: Some(shop.store_code.clone()),
+        query: Some("pull".to_owned()),
+        sort: Some(sort.to_owned()),
+        ..Default::default()
+    };
+    for sort in ["price_asc", "price_desc"] {
+        let page = run_listing(&app, Some(engine.as_ref()), &search(sort))
+            .await
+            .expect("search");
+        assert!(page.items.len() >= 3, "{sort}: {:?}", skus(&page));
+        let prices: Vec<_> = page.items.iter().map(|i| i.price.amount).collect();
+        let mut sorted = prices.clone();
+        sorted.sort_unstable();
+        if sort == "price_desc" {
+            sorted.reverse();
+        }
+        assert_eq!(prices, sorted, "{sort} must not be overridden by relevance");
+    }
+
+    sqlx::query("UPDATE products SET visibility = 'catalog' WHERE sku = 'KP-PULL-LEGER-SABLE'")
+        .execute(&migrator)
+        .await
+        .expect("catalogue only");
+    let instant = gelyan_core::search_storefront_products(
+        &app,
+        engine.as_ref(),
+        Some(&shop.store_code),
+        "pull",
+        20,
+        0,
+    )
+    .await
+    .expect("instant search");
+    assert!(
+        instant.hits.iter().all(|h| h.sku != "KP-PULL-LEGER-SABLE"),
+        "instant search drops a hit that is no longer searchable"
+    );
+    let page = run_listing(&app, Some(engine.as_ref()), &search("relevance"))
+        .await
+        .expect("search page");
+    assert!(!skus(&page).contains(&"KP-PULL-LEGER-SABLE"));
+    assert_eq!(
+        page.total,
+        page.items.len() as u64,
+        "the count matches the cards once a hit is dropped"
+    );
+    delete_live_index(&shop.store_code).await;
+}
+
+/// P14F-005: an index lost by the engine is reported as unavailable, its recorded state is
+/// dropped and a rebuild is queued; listings fall back to SQL meanwhile.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_lost_index_is_unavailable_and_queues_its_rebuild(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(&migrator)
+        .await
+        .expect("clean");
+    delete_live_index(&shop.store_code).await;
+    // Wait for the deletion task.
+    for _ in 0..50 {
+        if !engine.index_exists(&shop.store_code).await.expect("probe") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    let instant = gelyan_core::search_storefront_products(
+        &app,
+        engine.as_ref(),
+        Some(&shop.store_code),
+        "pull",
+        20,
+        0,
+    )
+    .await;
+    assert!(
+        matches!(instant, Err(GelyanError::ServiceUnavailable { .. })),
+        "{instant:?}"
+    );
+    let filterable: Vec<String> = sqlx::query_scalar(
+        "SELECT filterable_attributes FROM search_index_states WHERE store_id = $1",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&app)
+    .await
+    .map(|v: Vec<String>| v)
+    .expect("state");
+    assert!(filterable.is_empty(), "{filterable:?}");
+    assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 1);
+
+    let page = run_listing(&app, Some(engine.as_ref()), &category_request(&shop, &[]))
+        .await
+        .expect("SQL fallback while the index is rebuilt");
+    assert!(page.facets_unavailable);
+    assert_eq!(page.total, 5);
+
+    drain_worker(&app, engine.clone()).await;
+    let page = run_listing(&app, Some(engine.as_ref()), &category_request(&shop, &[]))
+        .await
+        .expect("engine again");
+    assert!(!page.facets_unavailable);
+    delete_live_index(&shop.store_code).await;
+}
+
+/// An engine that archives a product while a full reindex sends its documents, like a write
+/// landing while the reindex runs.
+struct ConcurrentWriteEngine {
+    inner: Arc<MeilisearchEngine>,
+    pool: PgPool,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl SearchEngine for ConcurrentWriteEngine {
+    async fn configure_index(
+        &self,
+        store_code: &str,
+        settings: &gelyan_ext::SearchIndexSettings,
+    ) -> Result<(), GelyanError> {
+        self.inner.configure_index(store_code, settings).await
+    }
+    async fn upsert_documents(
+        &self,
+        store_code: &str,
+        documents: &[gelyan_ext::SearchDocument],
+    ) -> Result<(), GelyanError> {
+        self.inner.upsert_documents(store_code, documents).await?;
+        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let id: Uuid = sqlx::query_scalar(
+                "UPDATE products SET status = 'archived' WHERE sku = 'KP-PULL-LEGER-SABLE' RETURNING id",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .expect("archive");
+            gelyan_core::enqueue_async_job(
+                &self.pool,
+                "default",
+                "search.delete_product",
+                &json!({ "product_id": id }),
+                5,
+            )
+            .await
+            .expect("job");
+        }
+        Ok(())
+    }
+    async fn delete_documents(&self, store_code: &str, ids: &[Uuid]) -> Result<(), GelyanError> {
+        self.inner.delete_documents(store_code, ids).await
+    }
+    async fn search(
+        &self,
+        query: &gelyan_ext::SearchQuery,
+    ) -> Result<gelyan_ext::SearchResults, GelyanError> {
+        self.inner.search(query).await
+    }
+    async fn index_exists(&self, store_code: &str) -> Result<bool, GelyanError> {
+        self.inner.index_exists(store_code).await
+    }
+    async fn list_document_ids(&self, store_code: &str) -> Result<Vec<Uuid>, GelyanError> {
+        self.inner.list_document_ids(store_code).await
+    }
+}
+
+/// P14F-006: a change landing while a full reindex runs is replayed at its end, even before
+/// the change's own job is processed.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_change_during_a_full_reindex_is_replayed(migrator: PgPool) {
+    let Some(live) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    let engine = ConcurrentWriteEngine {
+        inner: live.clone(),
+        pool: app.clone(),
+        fired: std::sync::atomic::AtomicBool::new(false),
+    };
+    reindex_store(&app, &engine, shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    let sable: Uuid =
+        sqlx::query_scalar("SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE'")
+            .fetch_one(&app)
+            .await
+            .expect("Sable");
+    let ids = live.list_document_ids(&shop.store_code).await.expect("ids");
+    assert!(
+        !ids.contains(&sable),
+        "the archived product was replayed out"
+    );
     delete_live_index(&shop.store_code).await;
 }

@@ -896,6 +896,12 @@ pub trait SearchEngine: Send + Sync {
     /// Execute a storefront search query.
     async fn search(&self, query: &SearchQuery) -> Result<SearchResults, GelyanError>;
 
+    /// Whether the index of a store exists. A store index that disappeared (deleted by an
+    /// operator, engine data lost) must be rebuilt: its recorded state no longer holds.
+    async fn index_exists(&self, _store_code: &str) -> Result<bool, GelyanError> {
+        Ok(true)
+    }
+
     /// Product ids currently held by a store index (full reindex removes the ones that are no
     /// longer indexable without emptying the index first).
     async fn list_document_ids(&self, _store_code: &str) -> Result<Vec<Uuid>, GelyanError> {

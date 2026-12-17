@@ -8,7 +8,7 @@ import { provideRouter } from '@angular/router';
 import { AdminAuthService } from '../core/admin-auth.service';
 import { AdminScopeService } from '../core/admin-scope.service';
 import { ConfirmActionService } from '../core/confirm-action.service';
-import { SearchSettingsPageComponent, splitTerms, synonymDraftProblem } from './search-settings-page.component';
+import { SINGLE_TERM_COMMA, SearchSettingsPageComponent, singleTerm, splitTerms, synonymDraftProblem } from './search-settings-page.component';
 
 const STORE = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b02';
 const BASE = `/api/admin/v1/stores/${STORE}/search`;
@@ -37,6 +37,12 @@ describe('search vocabulary helpers', () => {
     expect(synonymDraftProblem('group', '', `pull, ${'x'.repeat(65)}`)).toContain('64 caractères');
     expect(synonymDraftProblem('one_way', 'laine', 'mérinos, alpaga')).toBeNull();
   });
+
+  it('never cuts a single-term field at a comma (P14F-015)', () => {
+    expect(singleTerm('  Laine   Mérinos ')).toBe('laine mérinos');
+    expect(singleTerm('laine, coton')).toBe('laine, coton');
+    expect(synonymDraftProblem('one_way', 'laine, coton', 'mérinos')).toBe(SINGLE_TERM_COMMA);
+  });
 });
 
 describe('SearchSettingsPageComponent', () => {
@@ -44,7 +50,10 @@ describe('SearchSettingsPageComponent', () => {
   const snack = { open: vi.fn(), dismiss: vi.fn() };
   const confirm = vi.fn(async () => true);
 
+  const workingStore = signal<{ id: string; name: string } | null>(null);
+
   async function render(role: 'admin' | 'operator' = 'admin', body: object | 'error' = vocabulary()) {
+    workingStore.set({ id: STORE, name: 'Boutique France' });
     snack.open.mockClear();
     confirm.mockClear();
     await TestBed.configureTestingModule({
@@ -52,7 +61,7 @@ describe('SearchSettingsPageComponent', () => {
       providers: [
         provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
         { provide: AdminAuthService, useValue: { canWriteCatalogSchema: () => role === 'admin' } },
-        { provide: AdminScopeService, useValue: { workingStore: signal({ id: STORE, name: 'Boutique France' }) } },
+        { provide: AdminScopeService, useValue: { workingStore } },
         { provide: MatSnackBar, useValue: snack },
         { provide: ConfirmActionService, useValue: { confirm } },
       ],
@@ -197,6 +206,36 @@ describe('SearchSettingsPageComponent', () => {
     http.expectOne(BASE).flush(vocabulary({ reindex: { state: 'running', updated_at: '2026-12-17T10:00:01Z' } }));
     await settle(fixture);
     expect(root.querySelector('[data-testid=reindex-status]')?.textContent).toContain('En cours');
+  });
+
+  it('refuses a comma in a stop word without calling the API (P14F-015)', async () => {
+    const { fixture, root } = await render();
+    type(root, 'stop-word-input', 'le, la');
+    fixture.detectChanges();
+    root.querySelector<HTMLFormElement>('[data-testid=stop-word-form]')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    http.expectNone(`${BASE}/stop-words`);
+    expect(root.querySelector('[data-testid=stop-word-error]')?.textContent).toContain('retirez la virgule');
+  });
+
+  it('drops the drafts and the edit of the previous store on a store switch (P14F-014)', async () => {
+    const { fixture, root } = await render();
+    type(root, 'stop-word-input', 'avec');
+    root.querySelector<HTMLButtonElement>('[data-testid=synonym-list] li button')!.click();
+    fixture.detectChanges();
+    expect(root.querySelector<HTMLInputElement>('[data-testid=synonym-terms]')?.value).not.toBe('');
+
+    const other = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b03';
+    workingStore.set({ id: other, name: 'Boutique Pro' });
+    await settle(fixture);
+    http.expectOne(`/api/admin/v1/stores/${other}/search`).flush(vocabulary({ store_id: other, synonyms: [], stop_words: [] }));
+    await settle(fixture);
+    expect(root.querySelector<HTMLInputElement>('[data-testid=stop-word-input]')?.value).toBe('');
+    expect(root.querySelector<HTMLInputElement>('[data-testid=synonym-terms]')?.value).toBe('');
+    // Nothing typed on the first store can be sent to the second one.
+    root.querySelector<HTMLFormElement>('[data-testid=stop-word-form]')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    http.expectNone(`/api/admin/v1/stores/${other}/search/stop-words`);
   });
 
   it('is read-only for an operator', async () => {

@@ -35,6 +35,10 @@ use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
 /// of settings changes enqueues a single reindex.
 pub const JOB_TYPE_SEARCH_REINDEX_STORE: &str = "search.reindex_store";
 
+/// Queue of full store reindexes. It has its own consumer, so a rebuild that lasts minutes never
+/// delays the `default` queue (mail, payments, product updates).
+pub const SEARCH_REINDEX_QUEUE: &str = "search_reindex";
+
 /// Summary returned by [`reindex_search`] (`gelyan-cli search reindex`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReindexReport {
@@ -325,6 +329,7 @@ async fn build_search_document_with(
             COALESCE(ra.path, pt.slug) AS "path!",
             pp.price AS "price?",
             pp.tax_included AS "tax_included?",
+            tax.rate AS "tax_rate?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -343,6 +348,17 @@ async fn build_search_document_with(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN $5::boolean THEN 0::numeric ELSE (
+                SELECT tr.rate
+                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'
+                  AND tr.country_code = $6 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                  AND tr.valid_period @> now()
+                ORDER BY tr.priority DESC, tr.id
+                LIMIT 1
+            ) END AS rate
+        ) tax ON TRUE
         LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
@@ -363,7 +379,7 @@ async fn build_search_document_with(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND valid_period @> now()
-            ORDER BY promotional_price ASC
+            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $7, COALESCE(tax.rate, 0)), id
             LIMIT 1
         ) promo ON p.product_type <> 'configurable'
         LEFT JOIN route_aliases ra
@@ -390,6 +406,9 @@ async fn build_search_document_with(
         store.id,
         store.base_currency.trim(),
         product_id,
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
     )
     .fetch_optional(pool)
     .await
@@ -471,10 +490,15 @@ async fn build_search_document_with(
             let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
                 return Ok(None);
             };
-            let effective_price = match (row.promo_price, row.promo_tax_included) {
-                (Some(p), Some(p_inc)) if p_inc == base_tax_included && p < base_price => p,
-                _ => base_price,
-            };
+            let (effective_price, _) = crate::catalog::simple_price_on_channel_basis(
+                base_price,
+                base_tax_included,
+                row.promo_price,
+                row.promo_tax_included,
+                store.default_tax_included,
+                row.tax_rate,
+                minor_units,
+            );
             let rounded = round_currency(effective_price, minor_units);
             let m = Money::new(rounded, currency);
             let stock = match (
@@ -726,20 +750,31 @@ pub async fn sync_search_settings_all_stores(
     pool: &PgPool,
     engine: &dyn SearchEngine,
 ) -> Result<(), GelyanError> {
+    // One store refusing its settings must not keep the others on stale ones: every store is
+    // tried, and the first error is returned afterwards so the job is retried.
+    let mut first_error = None;
     for (store_id, code) in active_stores(pool).await? {
-        apply_store_settings(pool, engine, store_id, &code).await?;
+        if let Err(err) = apply_store_settings(pool, engine, store_id, &code, true).await {
+            tracing::warn!(store = %code, error = %err, "search settings not applied to a store");
+            first_error.get_or_insert(err);
+        }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 /// Build, push and record the index settings of one store under a per-store lock, so that
 /// `search_index_states` is written in the same order as the engine applied the settings (a
 /// start-up push racing a reindex can never leave a filter recorded that the engine dropped).
+///
+/// When the store index did not exist (first start, or deleted since), pushing the settings
+/// creates it empty: its recorded state is reset and, with `rebuild_new_index`, a full reindex
+/// is enqueued so the empty index is never read as an empty catalogue.
 async fn apply_store_settings(
     pool: &PgPool,
     engine: &dyn SearchEngine,
     store_id: Uuid,
     store_code: &str,
+    rebuild_new_index: bool,
 ) -> Result<SearchIndexSettings, GelyanError> {
     let lock = AdvisoryLock::acquire(pool, &[format!("search.settings:{store_id}")], true)
         .await?
@@ -748,13 +783,47 @@ async fn apply_store_settings(
         })?;
     let result = async {
         let settings = build_search_index_settings(pool, store_id).await?;
+        let existed = engine.index_exists(store_code).await?;
         engine.configure_index(store_code, &settings).await?;
-        record_index_settings(pool, store_id, &settings).await?;
+        record_index_settings(pool, store_id, &settings, !existed).await?;
+        if !existed && rebuild_new_index {
+            enqueue_store_reindex(pool, store_id).await?;
+        }
         Ok(settings)
     }
     .await;
     lock.release().await;
     result
+}
+
+/// The engine answered that a store index does not exist: forget what it held (category pages
+/// fall back to SQL, no field is filtered) and enqueue its rebuild.
+pub(crate) async fn mark_store_index_lost(
+    pool: &PgPool,
+    store_id: Uuid,
+) -> Result<(), GelyanError> {
+    tracing::warn!(%store_id, "store search index missing; rebuild scheduled");
+    sqlx::query!(
+        r#"
+        UPDATE search_index_states
+        SET filterable_attributes = '{}',
+            populated_attributes = '{}',
+            document_schema = 0
+        WHERE store_id = $1
+        "#,
+        store_id,
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    enqueue_store_reindex(pool, store_id).await
+}
+
+/// [`enqueue_store_reindex_tx`] outside a transaction.
+async fn enqueue_store_reindex(pool: &PgPool, store_id: Uuid) -> Result<(), GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    enqueue_store_reindex_tx(&mut tx, store_id).await?;
+    tx.commit().await.map_err(db_err)
 }
 
 /// PostgreSQL session advisory locks held on a dedicated pool connection. Released by
@@ -872,6 +941,9 @@ pub const SEARCH_DOCUMENT_SCHEMA: i16 = 1;
 pub struct SearchIndexState {
     /// Engine field names the index settings last applied as filterable.
     pub filterable_attributes: BTreeSet<String>,
+    /// Attribute filter fields (`f_<code>`) every document carries (filled by a completed full
+    /// reindex and still filterable since).
+    pub populated_attributes: BTreeSet<String>,
     /// Schema of the documents written by the last completed full reindex (0 = none yet).
     pub document_schema: i16,
 }
@@ -883,10 +955,14 @@ impl SearchIndexState {
         self.document_schema >= SEARCH_DOCUMENT_SCHEMA
     }
 
-    /// Whether the engine can filter (and facet) on `field`.
+    /// Whether the engine can filter (and facet) on `field`. An attribute filter field also
+    /// needs a completed full reindex since it became filterable: before that, only part of the
+    /// documents carry it and a filter on it would hide or miscount products.
     #[must_use]
     pub fn can_filter(&self, field: &str) -> bool {
         self.filterable_attributes.contains(field)
+            && (!field.starts_with(gelyan_ext::FACET_FIELD_PREFIX)
+                || self.populated_attributes.contains(field))
     }
 }
 
@@ -897,7 +973,7 @@ pub async fn load_search_index_state(
 ) -> Result<SearchIndexState, GelyanError> {
     let row = sqlx::query!(
         r#"
-        SELECT filterable_attributes, document_schema
+        SELECT filterable_attributes, populated_attributes, document_schema
         FROM search_index_states
         WHERE store_id = $1
         "#,
@@ -909,16 +985,19 @@ pub async fn load_search_index_state(
     Ok(
         row.map_or_else(SearchIndexState::default, |r| SearchIndexState {
             filterable_attributes: r.filterable_attributes.into_iter().collect(),
+            populated_attributes: r.populated_attributes.into_iter().collect(),
             document_schema: r.document_schema,
         }),
     )
 }
 
-/// Record the filterable fields the engine just applied to a store index.
+/// Record the filterable fields the engine just applied to a store index (`new_index`: the
+/// index was just created empty, so it holds no document of any schema).
 async fn record_index_settings(
     pool: &PgPool,
     store_id: Uuid,
     settings: &SearchIndexSettings,
+    new_index: bool,
 ) -> Result<(), GelyanError> {
     sqlx::query!(
         r#"
@@ -926,10 +1005,19 @@ async fn record_index_settings(
         VALUES ($1, $2, now())
         ON CONFLICT (store_id) DO UPDATE
         SET filterable_attributes = EXCLUDED.filterable_attributes,
-            settings_applied_at = EXCLUDED.settings_applied_at
+            settings_applied_at = EXCLUDED.settings_applied_at,
+            -- A field dropped from the settings is no longer filled by later writes.
+            populated_attributes = CASE WHEN $3 THEN '{}'::text[] ELSE ARRAY(
+                SELECT field
+                FROM unnest(search_index_states.populated_attributes) AS f(field)
+                WHERE field = ANY (EXCLUDED.filterable_attributes)
+                ORDER BY field
+            ) END,
+            document_schema = CASE WHEN $3 THEN 0 ELSE search_index_states.document_schema END
         "#,
         store_id,
         &settings.filterable_attributes,
+        new_index,
     )
     .execute(pool)
     .await
@@ -937,18 +1025,32 @@ async fn record_index_settings(
     Ok(())
 }
 
-/// Record that every document of a store index now has [`SEARCH_DOCUMENT_SCHEMA`].
-async fn record_documents_indexed(pool: &PgPool, store_id: Uuid) -> Result<(), GelyanError> {
+/// Record that every document of a store index now has [`SEARCH_DOCUMENT_SCHEMA`] and carries
+/// the filter fields of `filled` (the settings the reindex started from), minus any field the
+/// settings dropped meanwhile.
+async fn record_documents_indexed(
+    pool: &PgPool,
+    store_id: Uuid,
+    filled: &[String],
+) -> Result<(), GelyanError> {
     sqlx::query!(
         r#"
-        INSERT INTO search_index_states (store_id, document_schema, documents_indexed_at)
-        VALUES ($1, $2, now())
+        INSERT INTO search_index_states
+            (store_id, document_schema, documents_indexed_at, populated_attributes)
+        VALUES ($1, $2, now(), '{}')
         ON CONFLICT (store_id) DO UPDATE
         SET document_schema = EXCLUDED.document_schema,
-            documents_indexed_at = EXCLUDED.documents_indexed_at
+            documents_indexed_at = EXCLUDED.documents_indexed_at,
+            populated_attributes = ARRAY(
+                SELECT field
+                FROM unnest($3::text[]) AS f(field)
+                WHERE field = ANY (search_index_states.filterable_attributes)
+                ORDER BY field
+            )
         "#,
         store_id,
         SEARCH_DOCUMENT_SCHEMA,
+        filled,
     )
     .execute(pool)
     .await
@@ -994,7 +1096,16 @@ async fn reindex_store_locked(
     store_id: Uuid,
     store_code: &str,
 ) -> Result<StoreReindexSummary, GelyanError> {
-    let settings = apply_store_settings(pool, engine, store_id, store_code).await?;
+    let settings = apply_store_settings(pool, engine, store_id, store_code, false).await?;
+    // Product writes (and their search jobs) from this instant on are replayed at the end: the
+    // scan below reads each product once, and a job that ran meanwhile may have written a newer
+    // state the scan would otherwise overwrite or delete. The margin covers a transaction that
+    // started (`now()`) before this one but committed after the product list was read.
+    let replay_from: OffsetDateTime =
+        sqlx::query_scalar!(r#"SELECT now() - interval '5 minutes' AS "at!""#)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
 
     let product_ids: Vec<Uuid> = sqlx::query_scalar!(
         r#"
@@ -1036,7 +1147,8 @@ async fn reindex_store_locked(
     for chunk in stale.chunks(500) {
         engine.delete_documents(store_code, chunk).await?;
     }
-    record_documents_indexed(pool, store_id).await?;
+    replay_product_changes(pool, engine, &context, store_id, store_code, replay_from).await?;
+    record_documents_indexed(pool, store_id, &settings.filterable_attributes).await?;
 
     Ok(StoreReindexSummary {
         store_code: store_code.to_owned(),
@@ -1044,6 +1156,59 @@ async fn reindex_store_locked(
         searchable_attributes: settings.searchable_attributes,
         filterable_attributes: settings.filterable_attributes,
     })
+}
+
+/// Rewrite, from their current state, the products whose search jobs were enqueued since
+/// `since` (and their configurable parents): the last write to the index is always the newest
+/// state, whatever ran during the scan.
+async fn replay_product_changes(
+    pool: &PgPool,
+    engine: &dyn SearchEngine,
+    context: &DocumentContext,
+    store_id: Uuid,
+    store_code: &str,
+    since: OffsetDateTime,
+) -> Result<(), GelyanError> {
+    let changed: Vec<Uuid> = sqlx::query_scalar!(
+        r#"
+        WITH touched AS (
+            SELECT DISTINCT (payload->>'product_id')::uuid AS id
+            FROM async_jobs
+            WHERE job_type = ANY ($1)
+              AND created_at >= $2
+              AND payload->>'product_id' ~ '^[0-9a-fA-F-]{36}$'
+        )
+        SELECT id AS "id!" FROM touched
+        UNION
+        SELECT p.parent_id AS "id!"
+        FROM products p
+        JOIN touched t ON t.id = p.id
+        WHERE p.parent_id IS NOT NULL
+        "#,
+        &[
+            JOB_TYPE_SEARCH_UPSERT_PRODUCT.to_owned(),
+            JOB_TYPE_SEARCH_DELETE_PRODUCT.to_owned(),
+        ][..],
+        since,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let mut upserts = Vec::new();
+    let mut deletes = Vec::new();
+    for pid in changed {
+        match build_search_document_with(pool, context, store_id, pid).await? {
+            Some(doc) => upserts.push(doc),
+            None => deletes.push(pid),
+        }
+    }
+    for chunk in upserts.chunks(REINDEX_CHUNK) {
+        engine.upsert_documents(store_code, chunk).await?;
+    }
+    for chunk in deletes.chunks(500) {
+        engine.delete_documents(store_code, chunk).await?;
+    }
+    Ok(())
 }
 
 /// Full reindex of one store (or all active stores when `store_code` is `None`).
@@ -1090,13 +1255,14 @@ pub async fn enqueue_store_reindex_tx(
     sqlx::query!(
         r#"
         INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
-        VALUES ('default', $1, jsonb_build_object('store_id', $2::uuid), 5)
+        VALUES ($3, $1, jsonb_build_object('store_id', $2::uuid), 5)
         ON CONFLICT ((payload->>'store_id'))
             WHERE job_type = 'search.reindex_store' AND status = 'pending'
         DO NOTHING
         "#,
         JOB_TYPE_SEARCH_REINDEX_STORE,
         store_id,
+        SEARCH_REINDEX_QUEUE,
     )
     .execute(&mut **tx)
     .await
@@ -1112,7 +1278,7 @@ pub async fn enqueue_all_stores_reindex_tx(
     sqlx::query!(
         r#"
         INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
-        SELECT 'default', $1, jsonb_build_object('store_id', s.id), 5
+        SELECT $2, $1, jsonb_build_object('store_id', s.id), 5
         FROM stores s
         JOIN channels c ON c.id = s.channel_id
         WHERE s.is_active = TRUE AND c.is_active = TRUE
@@ -1121,6 +1287,7 @@ pub async fn enqueue_all_stores_reindex_tx(
         DO NOTHING
         "#,
         JOB_TYPE_SEARCH_REINDEX_STORE,
+        SEARCH_REINDEX_QUEUE,
     )
     .execute(&mut **tx)
     .await
@@ -1128,7 +1295,11 @@ pub async fn enqueue_all_stores_reindex_tx(
     Ok(())
 }
 
-/// Execute a storefront search query against the active [`SearchEngine`] for the resolved store.
+/// Execute a storefront search query against the active [`SearchEngine`] for the resolved store
+/// (header suggestions). Same rules as the search page: products visible in search, and in
+/// stock only when the store hides sold-out products. The engine is only asked for fields its
+/// index settings filter; the hits are then checked against SQL, so a product whose visibility
+/// changed is never suggested while its index job waits.
 pub async fn search_storefront_products(
     pool: &PgPool,
     engine: &dyn SearchEngine,
@@ -1138,20 +1309,62 @@ pub async fn search_storefront_products(
     offset: usize,
 ) -> Result<SearchResults, GelyanError> {
     let store = resolve_active_store(pool, store_code).await?;
+    let settings =
+        crate::listing::load_store_listing_settings(pool, store.channel_id, store.store_id).await?;
+    let index_state = load_search_index_state(pool, store.store_id).await?;
+    let hide_sold_out = !settings.show_out_of_stock_products;
     let clamped_limit = limit.clamp(1, 50);
-    engine
+    let outcome = engine
         .search(&SearchQuery {
-            store_code: store.store_code,
+            store_code: store.store_code.clone(),
             query: query.trim().to_owned(),
             limit: clamped_limit,
             offset,
             filters: SearchFilters {
-                scope: Some(SearchScope::Search),
+                scope: index_state
+                    .can_filter("visible_in_search")
+                    .then_some(SearchScope::Search),
+                require_in_stock: hide_sold_out && index_state.can_filter("in_stock"),
                 ..SearchFilters::default()
             },
             ..SearchQuery::default()
         })
-        .await
+        .await;
+    let mut results = match outcome {
+        Ok(results) => results,
+        Err(GelyanError::NotFound { .. }) => {
+            mark_store_index_lost(pool, store.store_id).await?;
+            return Err(GelyanError::ServiceUnavailable {
+                message: "store search index missing".to_owned(),
+            });
+        }
+        Err(err) => return Err(err),
+    };
+    let ids: Vec<Uuid> = results.hits.iter().map(|hit| hit.product_id).collect();
+    let searchable: BTreeSet<Uuid> = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM products
+        WHERE id = ANY ($1)
+          AND status = 'active'
+          AND visibility IN ('catalog_search', 'search')
+        "#,
+        &ids[..],
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?
+    .into_iter()
+    .collect();
+    let before = results.hits.len();
+    results
+        .hits
+        .retain(|hit| searchable.contains(&hit.product_id) && (!hide_sold_out || hit.in_stock));
+    // « Voir tous les résultats (N) » must not count the hits dropped here.
+    let dropped = before - results.hits.len();
+    results.estimated_total_hits = results.estimated_total_hits.saturating_sub(dropped);
+    results.total_hits = results.total_hits.map(|t| t.saturating_sub(dropped));
+    Ok(results)
 }
 
 /// Built-in [`AsyncJobHandler`] dispatching `search.upsert_product`, `search.delete_product`,
@@ -1242,24 +1455,19 @@ impl SearchAsyncJobHandler {
                 fields: BTreeMap::new(),
             })?;
         // One reindex per store at a time, even when a job outlives its lease and is reclaimed
-        // under the same id: session advisory locks on a dedicated connection for the whole run,
-        // one per store and one per job id (freed on release, or when the session closes).
-        let store_key = store_reindex_key(store_id);
-        let job_key = format!("search.reindex_job:{}", job.id);
+        // under the same id: a session advisory lock on a dedicated connection for the whole
+        // run (freed on release, or when the session closes).
         let Some(lock) =
-            AdvisoryLock::acquire(&self.pool, &[store_key, job_key.clone()], false).await?
+            AdvisoryLock::acquire(&self.pool, &[store_reindex_key(store_id)], false).await?
         else {
-            // Busy. A copy of the running job (reclaimed after its lease) has nothing to add:
-            // its own run is still going. Any other job means settings changed meanwhile: run
-            // again once the current reindex is done (the pending slot is deduplicated).
-            match AdvisoryLock::acquire(&self.pool, &[job_key], false).await? {
-                None => return Ok(()),
-                Some(probe) => probe.release().await,
-            }
+            // Busy: another reindex of this store runs (settings changed meanwhile, or this row
+            // was reclaimed while its first run is still going). Never report this as the
+            // rebuild itself: a catch-up runs once the current reindex is done (the pending
+            // slot is deduplicated), so a run that then fails is always retried.
             sqlx::query!(
                 r#"
                 INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
-                VALUES ('default', $1, jsonb_build_object('store_id', $2::uuid), 5,
+                VALUES ($3, $1, jsonb_build_object('store_id', $2::uuid), 5,
                         now() + interval '60 seconds')
                 ON CONFLICT ((payload->>'store_id'))
                     WHERE job_type = 'search.reindex_store' AND status = 'pending'
@@ -1267,6 +1475,7 @@ impl SearchAsyncJobHandler {
                 "#,
                 JOB_TYPE_SEARCH_REINDEX_STORE,
                 store_id,
+                SEARCH_REINDEX_QUEUE,
             )
             .execute(&self.pool)
             .await

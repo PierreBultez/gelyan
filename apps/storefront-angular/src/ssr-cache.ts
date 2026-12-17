@@ -34,9 +34,20 @@ function isCatalog(pathname: string): boolean {
 /** Short public cache of a degraded listing (SQL fallback while search is down). */
 export const DEGRADED_LISTING_HTML_CACHE_CONTROL = 'public, max-age=15';
 
-/** `true` for the listing pages whose query string is normalized by a 301 (`/recherche`, `/c/…`). */
+/** `true` for the listing pages whose query string is normalized (`/recherche`, `/c/…`). */
 export function isListingPath(pathname: string): boolean {
   return pathname === '/recherche' || pathname.startsWith('/c/');
+}
+
+/**
+ * Whether a non-canonical listing query is normalized by a 301. Never for a search with terms:
+ * the `Location` header would echo them (no search term in any header, spec §9); the browser
+ * normalizes that address in place (`replaceState`) instead.
+ */
+export function normalizesByRedirect(pathname: string, search: string): boolean {
+  if (!isListingPath(pathname)) return false;
+  if (pathname !== '/recherche') return true;
+  return !new URLSearchParams(search).getAll('q').some((q) => q.trim() !== '');
 }
 
 /** `Cache-Control` for an SSR HTML response of `pathname` answered with `status`. */

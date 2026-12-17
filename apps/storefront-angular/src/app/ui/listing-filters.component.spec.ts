@@ -155,4 +155,80 @@ describe('ListingFiltersComponent', () => {
     expect(codes).toContain('g');
     expect(el.querySelector('fieldset[data-facet=color] button[aria-expanded]')?.textContent).toContain('Voir plus');
   });
+
+  it('refuses a maximum below a kept exact minimum instead of emitting a crossed range', () => {
+    const facets = (listingFixture()['facets'] as ListingFacetDto[]).map((f) =>
+      f.kind === 'price' && f.price
+        ? { ...f, price: { ...f.price, selected_min_minor: 7050, selected_min_whole: 70 } }
+        : f,
+    );
+    const { el, emitted, fixture } = render({ prix: '7050-' }, facets);
+    const max = el.querySelector<HTMLInputElement>('[data-testid=price-max]')!;
+    max.value = '70';
+    max.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    // Before: `prix=7050-7000` was emitted; now nothing, and the crossing is explained.
+    expect(emitted).toEqual([]);
+    // The fields show the valid range again (the URL kept it).
+    expect(max.value).toBe('99');
+    expect(el.querySelector<HTMLInputElement>('[data-testid=price-min]')!.value).toBe('70');
+    expect(el.querySelector('[data-testid=price-error]')?.getAttribute('role')).toBe('alert');
+    expect(max.getAttribute('aria-describedby')).toBe(el.querySelector('[data-testid=price-error]')?.id);
+    max.value = '80';
+    max.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(emitted.at(-1)).toEqual(expect.objectContaining({ price: { min: 7050, max: 8000 } }));
+    expect(el.querySelector('[data-testid=price-error]')).toBeNull();
+  });
+
+  it('keeps focus in the panel when the unticked stock switch disappears', async () => {
+    const facets = (listingFixture()['facets'] as ListingFacetDto[]).map((f) =>
+      f.kind === 'availability' ? { ...f, options: f.options.map((o) => ({ ...o, selected: true })) } : f,
+    );
+    const { el, fixture } = render({ stock: '1' }, facets);
+    const stock = el.querySelector<HTMLInputElement>('[data-testid=in-stock-switch]')!;
+    stock.focus();
+    stock.checked = false;
+    stock.dispatchEvent(new Event('change'));
+    // A zero count once unticked: the API drops the whole availability facet.
+    fixture.componentRef.setInput('facets', facets.filter((f) => f.kind !== 'availability'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(stock.isConnected).toBe(false);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(el.contains(document.activeElement)).toBe(true);
+  });
+
+  it('uses deterministic field ids, distinct in the mobile dialog', () => {
+    const first = render().el.querySelector('[data-testid=price-min]')!.id;
+    const second = render().el.querySelector('[data-testid=price-min]')!.id;
+    expect(first).toBe('kp-filters-min');
+    expect(second).toBe(first);
+    const fixture = TestBed.createComponent(ListingFiltersComponent);
+    fixture.componentRef.setInput('facets', listingFixture()['facets'] as ListingFacetDto[]);
+    fixture.componentRef.setInput('state', parseListingParams({}, ['color']));
+    fixture.componentRef.setInput('idPrefix', 'kp-filters-dialog');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('[data-testid=price-min]')!.id).toBe('kp-filters-dialog-min');
+  });
+
+  it('blocks a 33rd option of a filter, with a hint, and still allows unticking', () => {
+    const codes = Array.from({ length: 33 }, (_, i) => `o${String(i).padStart(2, '0')}`);
+    const facets = (listingFixture()['facets'] as ListingFacetDto[]).map((f) =>
+      f.code === 'color'
+        ? { ...f, options: codes.map((code, i) => ({ code, label: code, count: 1, selected: i < 32 })) }
+        : f,
+    );
+    const { el, emitted, fixture } = render({ color: codes.slice(0, 32).join(',') }, facets);
+    el.querySelector<HTMLButtonElement>('fieldset[data-facet=color] button[aria-expanded]')!.click();
+    fixture.detectChanges();
+    const last = el.querySelector<HTMLInputElement>('input[data-option="o32"]')!;
+    expect(last.disabled).toBe(true);
+    expect(el.querySelector('[data-testid=filter-limit]')?.textContent).toContain('32 choix au plus');
+    const first = el.querySelector<HTMLInputElement>('input[data-option="o00"]')!;
+    expect(first.disabled).toBe(false);
+    first.checked = false;
+    first.dispatchEvent(new Event('change'));
+    expect((emitted.at(-1) as { filters: Record<string, string[]> }).filters['color']).toHaveLength(31);
+  });
 });

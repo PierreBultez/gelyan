@@ -8,6 +8,7 @@ import {
   computeEtag,
   htmlCacheControl,
   ifNoneMatchSatisfied,
+  normalizesByRedirect,
 } from './ssr-cache';
 
 describe('SSR HTML cache policy', () => {
@@ -57,3 +58,14 @@ describe('SSR HTML cache policy', () => {
     expect(DEGRADED_LISTING_HTML_CACHE_CONTROL).toBe('public, max-age=15');
   });
 });
+
+describe('listing normalization by redirect (P14F-040)', () => {
+  it('never redirects a search with terms, so no header echoes them', () => {
+    expect(normalizesByRedirect('/recherche', '?q=sonde+confidentielle&tri=nom')).toBe(false);
+    expect(normalizesByRedirect('/recherche', '?q=%20&tri=nom')).toBe(true);
+    expect(normalizesByRedirect('/recherche', '')).toBe(true);
+    expect(normalizesByRedirect('/c/vetements/pulls', '?q=x')).toBe(true);
+    expect(normalizesByRedirect('/p/pull', '?a=1')).toBe(false);
+  });
+});
+

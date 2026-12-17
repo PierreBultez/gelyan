@@ -359,6 +359,7 @@ pub async fn fail_job(
             UPDATE async_jobs
             SET status = 'dead',
                 locked_at = NULL,
+                completed_at = clock_timestamp(),
                 last_error = $2
             WHERE id = $1
               AND status = 'processing'

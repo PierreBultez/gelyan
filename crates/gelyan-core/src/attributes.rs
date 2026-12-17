@@ -229,12 +229,14 @@ fn validate_filter_settings(
                 field.to_owned(),
                 vec!["only select, multiselect and boolean attributes can be filters".to_owned()],
             );
-        } else if crate::listing::RESERVED_LISTING_PARAMETERS.contains(&code) {
+        } else if crate::listing::is_reserved_filter_code(code) {
             fields.insert(
                 field.to_owned(),
                 vec![format!(
-                    "'{code}' is a reserved storefront parameter ({}) and cannot be a filter",
-                    crate::listing::RESERVED_LISTING_PARAMETERS.join(", ")
+                    "'{code}' is reserved (storefront parameters {}, built-in facets {}, campaign parameters utm_*, {}) and cannot be a filter",
+                    crate::listing::RESERVED_LISTING_PARAMETERS.join(", "),
+                    crate::listing::BUILT_IN_FACET_CODES.join(", "),
+                    crate::listing::CAMPAIGN_PARAMETERS.join(", ")
                 )],
             );
         }

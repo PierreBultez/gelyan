@@ -11,13 +11,34 @@
 --   - At most one pending `search.reindex_store` job per store (partial unique index), so many
 --     settings changes in a row enqueue a single full reindex.
 --   - `search_index_states`: what each store index really holds (the filterable fields its
---     settings last applied, and the document schema of its last full reindex). Listings only
---     ask the engine for fields it can filter, and category pages use the SQL fallback until the
---     first P1.4f reindex of their store has finished.
+--     settings last applied, the filter fields every document carries, and the document schema
+--     of its last full reindex). Listings only ask the engine for fields it can filter, and
+--     category pages use the SQL fallback until the first P1.4f reindex of their store has
+--     finished.
+--   - One search index per store: two store codes can no longer map to the same index name.
+--   - Full reindexes run on their own `search_reindex` queue, so a long rebuild never delays
+--     mail, payment or product-update jobs on the `default` queue.
 --
 -- Existing data: the migration first clears both filter flags on attributes of another type,
 -- or with a reserved code, and lists them in a NOTICE, so the new CHECK never fails on an
 -- existing database. It depends on no table created by P1.4e, P1.4g or P1.4h.
+
+-- ============================================================================
+-- 0. Codes an attribute filter can never use
+-- ============================================================================
+-- The storefront mirrors a filter as `?<attribute code>=...` and the API as `f.<code>`, so a
+-- filter code must not be a French listing parameter (`q`, `prix`, `tri`, `page`, `stock`,
+-- `categorie`), a built-in facet code of the API (`price`, `category`, `in_stock`), or a
+-- campaign / click-id parameter (`utm_*`, `gclid`, `fbclid`, `msclkid`, `mc_cid`, `mc_eid`).
+-- Mirrored by `listing::is_reserved_filter_code` and the storefront `isMarketingParam`.
+CREATE FUNCTION search_filter_code_is_reserved(code TEXT) RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp AS $$
+    SELECT code IN ('q', 'prix', 'tri', 'page', 'stock', 'categorie',
+                    'price', 'category', 'in_stock',
+                    'gclid', 'fbclid', 'msclkid', 'mc_cid', 'mc_eid')
+        OR starts_with(code, 'utm_');
+$$;
 
 -- ============================================================================
 -- 1. Clear filter flags the new CHECK would refuse, with a notice per attribute
@@ -31,7 +52,7 @@ BEGIN
         SET is_filterable = FALSE
         WHERE is_filterable
           AND (data_type NOT IN ('select', 'multiselect', 'boolean')
-               OR code IN ('q', 'prix', 'tri', 'page', 'stock', 'categorie'))
+               OR search_filter_code_is_reserved(code))
         RETURNING code, data_type
     LOOP
         RAISE NOTICE 'P1.4f: attribute "%" (%) is no longer a filter: only select, multiselect and boolean attributes with a non-reserved code can be filters',
@@ -64,7 +85,7 @@ ALTER TABLE attribute_definitions
     ADD CONSTRAINT chk_attribute_definitions_filter_reserved_codes
     CHECK (
         NOT (is_filterable OR is_filterable_in_search)
-        OR code NOT IN ('q', 'prix', 'tri', 'page', 'stock', 'categorie')
+        OR NOT search_filter_code_is_reserved(code)
     );
 
 -- ============================================================================
@@ -88,6 +109,8 @@ CREATE TABLE search_synonyms (
             one_way_source IS NULL
             OR (one_way_source = lower(btrim(one_way_source))
                 AND char_length(one_way_source) BETWEEN 1 AND 64
+                AND one_way_source !~ '[[:cntrl:]]'
+                AND one_way_source NOT IN ('.', '..')
                 AND NOT (one_way_source = ANY (terms)))
         )
 );
@@ -101,6 +124,9 @@ SET search_path = pg_catalog, pg_temp AS $$
         WHERE term IS NULL
            OR term <> lower(btrim(term))
            OR char_length(term) NOT BETWEEN 1 AND 64
+           OR term ~ '[[:cntrl:]]'
+           -- Resolved away in a URL path segment: such a term could never be deleted.
+           OR term IN ('.', '..')
     )
     AND (SELECT count(DISTINCT term) FROM unnest(terms) AS t(term)) = cardinality(terms);
 $$;
@@ -115,8 +141,15 @@ CREATE INDEX idx_search_synonyms_store ON search_synonyms (store_id, created_at)
 CREATE UNIQUE INDEX uq_search_synonyms_one_way_source
     ON search_synonyms (store_id, one_way_source)
     WHERE one_way_source IS NOT NULL;
+-- Keyed by a digest of the terms: a group of 20 terms of 64 characters can exceed the B-tree
+-- key size. Terms never hold control characters, so the U+001F separator is unambiguous.
+CREATE FUNCTION search_terms_key(terms TEXT[]) RETURNS TEXT
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp AS $$
+    SELECT md5(array_to_string(terms, chr(31)));
+$$;
 CREATE UNIQUE INDEX uq_search_synonyms_group_terms
-    ON search_synonyms (store_id, terms)
+    ON search_synonyms (store_id, search_terms_key(terms))
     WHERE one_way_source IS NULL;
 
 CREATE TABLE search_stop_words (
@@ -125,10 +158,13 @@ CREATE TABLE search_stop_words (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (store_id, word),
     CONSTRAINT chk_search_stop_words_word
-        CHECK (word = lower(btrim(word)) AND char_length(word) BETWEEN 1 AND 64)
+        CHECK (word = lower(btrim(word)) AND char_length(word) BETWEEN 1 AND 64
+               AND word !~ '[[:cntrl:]]' AND word NOT IN ('.', '..'))
 );
 
 REVOKE ALL ON FUNCTION search_terms_are_valid(TEXT[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION search_terms_key(TEXT[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION search_filter_code_is_reserved(TEXT) FROM PUBLIC;
 
 -- ============================================================================
 -- 4. One pending full reindex per store
@@ -145,6 +181,10 @@ CREATE TABLE search_index_states (
     -- Fields the index settings last applied as filterable (engine field names).
     filterable_attributes TEXT[] NOT NULL DEFAULT '{}',
     settings_applied_at   TIMESTAMPTZ,
+    -- Filter fields every document carries: those of the settings the last completed full
+    -- reindex started from, minus any field dropped from the settings since. A field the
+    -- merchant just turned into a filter is only used once a full reindex filled it.
+    populated_attributes  TEXT[] NOT NULL DEFAULT '{}',
     -- Schema version of the documents written by the last completed full reindex
     -- (0 = documents from before P1.4f, without `visible_in_*` / `category_path_ids`).
     document_schema       SMALLINT NOT NULL DEFAULT 0,
@@ -161,6 +201,37 @@ CREATE TABLE search_index_states (
 ALTER TABLE async_jobs ADD COLUMN lease_extended_until TIMESTAMPTZ NULL;
 
 -- ============================================================================
+-- 4d. One search index per store
+-- ============================================================================
+-- The engine index of a store is `gelyan_products_<suffix>`, the code lower-cased with every
+-- character outside `[A-Za-z0-9_-]` replaced by `_` (`MeilisearchEngine::index_name`). Two
+-- codes with the same suffix (`DEFAULT_FR` and `default_fr`) would share one index.
+CREATE FUNCTION search_index_suffix(code TEXT) RETURNS TEXT
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp AS $$
+    SELECT lower(regexp_replace(code, '[^A-Za-z0-9_-]', '_', 'g'));
+$$;
+REVOKE ALL ON FUNCTION search_index_suffix(TEXT) FROM PUBLIC;
+
+DO $$
+DECLARE
+    clash TEXT;
+BEGIN
+    SELECT string_agg(codes, '; ') INTO clash
+    FROM (
+        SELECT string_agg(code, ', ' ORDER BY code) AS codes
+        FROM stores
+        GROUP BY search_index_suffix(code)
+        HAVING count(*) > 1
+    ) AS dup;
+    IF clash IS NOT NULL THEN
+        RAISE EXCEPTION 'P1.4f: these store codes would share one search index, rename all but one of each group first: %', clash;
+    END IF;
+END $$;
+
+CREATE UNIQUE INDEX uq_stores_search_index_suffix ON stores (search_index_suffix(code));
+
+-- ============================================================================
 -- 5. Least privilege for the runtime login
 -- ============================================================================
 DO $$
@@ -169,6 +240,9 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE, DELETE ON search_synonyms, search_stop_words TO gelyan_app;
         REVOKE TRUNCATE, REFERENCES, TRIGGER ON search_synonyms, search_stop_words FROM gelyan_app;
         GRANT EXECUTE ON FUNCTION search_terms_are_valid(TEXT[]) TO gelyan_app;
+        GRANT EXECUTE ON FUNCTION search_terms_key(TEXT[]) TO gelyan_app;
+        GRANT EXECUTE ON FUNCTION search_filter_code_is_reserved(TEXT) TO gelyan_app;
+        GRANT EXECUTE ON FUNCTION search_index_suffix(TEXT) TO gelyan_app;
         GRANT SELECT, INSERT, UPDATE ON search_index_states TO gelyan_app;
         REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON search_index_states FROM gelyan_app;
     END IF;
@@ -179,7 +253,7 @@ END $$;
 --    `category_path_ids`, sortable fields) once the worker starts.
 -- ============================================================================
 INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
-SELECT 'default', 'search.reindex_store', jsonb_build_object('store_id', s.id), 5
+SELECT 'search_reindex', 'search.reindex_store', jsonb_build_object('store_id', s.id), 5
 FROM stores s
 JOIN channels c ON c.id = s.channel_id
 WHERE s.is_active = TRUE AND c.is_active = TRUE

@@ -403,7 +403,13 @@ impl MeilisearchEngine {
                         message: format!("Meilisearch task {task_uid} failed: {:?}", status.error),
                     });
                 }
-                _ => {
+                // Terminal: an operator cancelled the task, it can never succeed.
+                "canceled" => {
+                    return Err(GelyanError::ServiceUnavailable {
+                        message: format!("Meilisearch task {task_uid} was canceled"),
+                    });
+                }
+                "enqueued" | "processing" => {
                     let delay = task_poll_delay(attempt);
                     if tokio::time::Instant::now() + delay > deadline {
                         return Err(GelyanError::ServiceUnavailable {
@@ -412,6 +418,13 @@ impl MeilisearchEngine {
                     }
                     tokio::time::sleep(delay).await;
                     attempt = attempt.saturating_add(1);
+                }
+                other => {
+                    return Err(GelyanError::ServiceUnavailable {
+                        message: format!(
+                            "Meilisearch task {task_uid} has unknown status '{other}'"
+                        ),
+                    });
                 }
             }
         }
@@ -660,14 +673,17 @@ impl SearchEngine for MeilisearchEngine {
             })?;
         let status = resp.status();
         if !status.is_success() {
-            // A store index that does not exist yet simply has no results.
             let code = resp
                 .json::<MeiliError>()
                 .await
                 .map(|e| e.code)
                 .unwrap_or_default();
+            // A missing store index is never an empty catalogue: the core falls back to SQL (or
+            // answers `search_unavailable`) and schedules a rebuild.
             if code == "index_not_found" {
-                return Ok(SearchResults::default());
+                return Err(GelyanError::NotFound {
+                    resource: format!("search index '{index}'"),
+                });
             }
             return Err(GelyanError::ServiceUnavailable {
                 message: format!("Meilisearch search returned HTTP {status} ({code})"),
@@ -779,10 +795,45 @@ impl SearchEngine for MeilisearchEngine {
         }
     }
 
+    async fn index_exists(&self, store_code: &str) -> Result<bool, GelyanError> {
+        let index = Self::index_name(store_code);
+        let url = format!(
+            "{}/indexes/{index}",
+            self.config.base_url.trim_end_matches('/')
+        );
+        let resp = self
+            .apply_auth(self.http.get(url))
+            .send()
+            .await
+            .map_err(|err| GelyanError::ServiceUnavailable {
+                message: format!("Meilisearch index lookup failed: {err}"),
+            })?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        if !resp.status().is_success() {
+            return Err(GelyanError::ServiceUnavailable {
+                message: format!("Meilisearch index lookup returned HTTP {}", resp.status()),
+            });
+        }
+        Ok(true)
+    }
+
     async fn is_healthy(&self) -> bool {
         MeilisearchEngine::is_healthy(self).await
     }
 }
+
+/// Ranking rules of every store index: Meilisearch CE's default rules with `sort` first.
+const RANKING_RULES: [&str; 7] = [
+    "sort",
+    "words",
+    "typo",
+    "proximity",
+    "attributeRank",
+    "wordPosition",
+    "exactness",
+];
 
 /// Settings body of `PATCH /indexes/{uid}/settings`.
 fn index_settings_body(settings: &SearchIndexSettings) -> serde_json::Value {
@@ -792,8 +843,14 @@ fn index_settings_body(settings: &SearchIndexSettings) -> serde_json::Value {
         "sortableAttributes": settings.sortable_attributes,
         "synonyms": settings.synonyms,
         "stopWords": settings.stop_words,
+        // An explicit sort always wins over text relevance; without one the `sort` rule is
+        // skipped and the default relevance order applies (CE 1.59 default rules otherwise).
+        "rankingRules": RANKING_RULES,
         "pagination": { "maxTotalHits": settings.max_total_hits.max(1) },
-        "faceting": { "maxValuesPerFacet": settings.max_values_per_facet.max(1) },
+        "faceting": {
+            "maxValuesPerFacet": settings.max_values_per_facet.max(1),
+            "sortFacetValuesBy": { "*": "count" },
+        },
     })
 }
 
@@ -918,6 +975,13 @@ mod tests {
         assert_eq!(body["faceting"]["maxValuesPerFacet"], 500);
         assert_eq!(body["synonyms"]["pull"], serde_json::json!(["sweat"]));
         assert_eq!(body["stopWords"], serde_json::json!(["le"]));
+        assert_eq!(
+            body["faceting"]["sortFacetValuesBy"],
+            serde_json::json!({"*": "count"})
+        );
+        // An explicit sort outranks text relevance (P14F-004).
+        assert_eq!(body["rankingRules"][0], "sort");
+        assert_eq!(body["rankingRules"].as_array().map(Vec::len), Some(7));
     }
 
     #[test]

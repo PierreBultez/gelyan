@@ -240,6 +240,12 @@ pub async fn get_bootstrap(
         category: filter_codes.category,
         search: filter_codes.search,
     };
+    dto.main_categories = gelyan_core::listing::load_main_categories(&state.db, dto.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?
+        .into_iter()
+        .map(crate::listing::link_dto)
+        .collect();
     dto.native_withdrawal =
         state.native_withdrawal && state.withdrawal_url.is_none() && query.store.is_none();
     let (contact, office, siren): (String, Option<String>, Option<String>) = sqlx::query_as(

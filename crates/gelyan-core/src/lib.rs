@@ -236,8 +236,8 @@ pub use promotions::{
 };
 pub use routing::is_valid_slug;
 pub use search::{
-    JOB_TYPE_SEARCH_REINDEX_STORE, ReindexReport, SEARCH_DOCUMENT_SCHEMA, SearchAsyncJobHandler,
-    SearchIndexState, StoreReindexSummary, build_search_document_for_store,
+    JOB_TYPE_SEARCH_REINDEX_STORE, ReindexReport, SEARCH_DOCUMENT_SCHEMA, SEARCH_REINDEX_QUEUE,
+    SearchAsyncJobHandler, SearchIndexState, StoreReindexSummary, build_search_document_for_store,
     build_search_index_settings, delete_product_from_search, enqueue_all_stores_reindex_tx,
     enqueue_store_reindex_tx, load_search_index_state, reindex_search, reindex_store,
     search_storefront_products, sortable_name, sync_product_in_search,

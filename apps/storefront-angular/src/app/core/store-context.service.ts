@@ -1,5 +1,6 @@
 import { Service, computed } from '@angular/core';
 import {
+  type ListingCategoryLinkDto,
   type StorefrontBootstrapDto,
   type StorefrontPaymentMethodDto,
   type StorefrontSwatchConfigDto,
@@ -49,6 +50,8 @@ export class StoreContextService {
   /** Attribute codes usable as listing filters (P1.4f): the only URL parameters forwarded. */
   readonly categoryFilterCodes = computed<readonly string[]>(() => this.value()?.listing_filters?.category ?? []);
   readonly searchFilterCodes = computed<readonly string[]>(() => this.value()?.listing_filters?.search ?? []);
+  /** Top-level categories of the store, read without the search engine (P1.4f). */
+  readonly mainCategories = computed<readonly ListingCategoryLinkDto[]>(() => this.value()?.main_categories ?? []);
   readonly currencySymbol = computed(() => this.value()?.currency_symbol ?? '€');
   /** Store-wide swatch display behavior (`core_catalog_swatches`). */
   readonly swatchConfig = computed<StorefrontSwatchConfigDto>(
