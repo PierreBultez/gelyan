@@ -34,7 +34,8 @@ use gelyan_core::promotions::{
     create_sales_rule, customer_subject_key, deactivate_sales_rule, delete_sales_rule,
     enqueue_coupon_batch, export_coupon_batch_csv, format_coupon_batch_csv, get_coupon_batch,
     get_sales_rule, list_rule_coupons, lock_and_increment_usage_counters_tx,
-    run_coupon_batch_generation, simulate_cart_rules, update_sales_rule,
+    record_accessible_prices, refresh_accessible_prices, run_coupon_batch_generation,
+    simulate_cart_rules, update_sales_rule,
 };
 use gelyan_core::{
     AsyncWorker, ConfirmBankTransferInput, CreateAdminInput, CreateCreditMemoInput,
@@ -4625,22 +4626,18 @@ async fn p14e005_reference_is_anchored_and_includes_public_campaigns(migrator: P
         now - Duration::days(40),
     )
     .await;
-    let gone = Uuid::now_v7();
-    sqlx::query(
-        r#"
-        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
-            announcement, action_type, action_value, conditions, customer_group_ids)
-        VALUES ($1, $2, $3, TRUE, tstzrange('2020-01-01', $4, '[)'), 'public', 'percent', 20, '{}', $5)
-        "#,
+    // What the cart engine journaled while that campaign ran: 80 € for every group.
+    journal_rows(
+        &migrator,
+        channel_id,
+        campaigned,
+        &groups,
+        &[
+            (now - Duration::days(20), Some("80.00")),
+            (now - Duration::days(13), None),
+        ],
     )
-    .bind(gone)
-    .bind(channel_id)
-    .bind(now - Duration::days(20))
-    .bind(now - Duration::days(13))
-    .bind(&groups)
-    .execute(&migrator)
-    .await
-    .expect("past campaign");
+    .await;
     let mut second = base_rule_input(
         channel_id,
         groups.clone(),
@@ -5131,6 +5128,10 @@ async fn p14e041_rule_edit_committed_during_the_lock_wait_is_seen(migrator: PgPo
 
     // The Admin edit, as `update_sales_rule` does it: coupon locked first, rule rewritten, code kept.
     let mut admin = app.begin().await.expect("admin begin");
+    let admin_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *admin)
+        .await
+        .expect("admin pid");
     sqlx::query("SELECT id FROM sales_rule_coupons WHERE id = $1 FOR UPDATE")
         .bind(coupon_id)
         .execute(&mut *admin)
@@ -5150,8 +5151,14 @@ async fn p14e041_rule_edit_committed_during_the_lock_wait_is_seen(migrator: PgPo
         .expect("rewrite coupon");
 
     let checkout_pool = app.clone();
+    let (pid_tx, pid_rx) = tokio::sync::oneshot::channel::<i32>();
     let checkout = tokio::spawn(async move {
         let mut tx = checkout_pool.begin().await.expect("begin");
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .expect("checkout pid");
+        pid_tx.send(pid).expect("send pid");
         let res = lock_and_increment_usage_counters_tx(
             &mut tx,
             std::slice::from_ref(&priced),
@@ -5167,16 +5174,19 @@ async fn p14e041_rule_edit_committed_during_the_lock_wait_is_seen(migrator: PgPo
         res
     });
 
-    // Barrier: commit the edit only once the checkout is really waiting on the coupon lock.
+    // Barrier: commit the edit only once this checkout's backend is blocked by this Admin
+    // transaction. Both PIDs are checked, so a wait in another test database never opens it
+    // (review P14E-050).
+    let checkout_pid = pid_rx.await.expect("checkout pid");
     let mut waited = false;
     for _ in 0..200 {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%sales_rule_coupons%'",
-        )
-        .fetch_one(&migrator)
-        .await
-        .expect("activity");
-        if waiting > 0 {
+        let blocked: bool = sqlx::query_scalar("SELECT $1::int = ANY(pg_blocking_pids($2::int))")
+            .bind(admin_pid)
+            .bind(checkout_pid)
+            .fetch_one(&migrator)
+            .await
+            .expect("blocking pids");
+        if blocked {
             waited = true;
             break;
         }
@@ -5276,22 +5286,27 @@ async fn p14e043_campaign_history_is_rebuilt_per_product(migrator: PgPool) {
         now - Duration::days(34),
     )
     .await;
-    sqlx::query(
-        r#"
-        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
-            announcement, action_type, action_value, conditions, customer_group_ids)
-        VALUES ($1, $2, $3, TRUE, tstzrange('2020-01-01', $4, '[)'), 'public', 'percent', 20,
-                '{"include_skus":["P14E-CHAIN"]}', $5)
-        "#,
+    backdate_offer(&migrator, chained, channel_id, now - Duration::days(60)).await;
+    let first = public_code_rule(
+        channel_id,
+        groups.clone(),
+        "Chain -20",
+        1419,
+        "20",
+        "CHAINE20",
+        &["P14E-CHAIN"],
+    );
+    past_campaign(
+        &app,
+        &migrator,
+        channel_id,
+        chained,
+        &first,
+        now - Duration::days(20),
+        now - Duration::days(13),
+        dec("64.00"),
     )
-    .bind(Uuid::now_v7())
-    .bind(channel_id)
-    .bind(now - Duration::days(20))
-    .bind(now - Duration::days(13))
-    .bind(&groups)
-    .execute(&migrator)
-    .await
-    .expect("first campaign");
+    .await;
     create_sales_rule(
         &app,
         &public_code_rule(
@@ -5464,5 +5479,456 @@ async fn p14e043_campaign_history_is_rebuilt_per_product(migrator: PgPool) {
     assert_eq!(
         simulate_one(&app, channel_id, added, "ELARGI20").await,
         dec("40.00")
+    );
+}
+
+/// Journal rows written as the cart engine would have, for every group (test fixtures).
+async fn journal_rows(
+    migrator: &PgPool,
+    channel_id: Uuid,
+    product_id: Uuid,
+    groups: &[Uuid],
+    rows: &[(OffsetDateTime, Option<&str>)],
+) {
+    for group in groups {
+        for (at, price) in rows {
+            sqlx::query(
+                "INSERT INTO sales_rule_accessible_prices (channel_id, product_id, customer_group_id, tax_included, price, recorded_at) VALUES ($1, $2, $3, TRUE, $4, $5)",
+            )
+            .bind(channel_id)
+            .bind(product_id)
+            .bind(group)
+            .bind(price.map(dec))
+            .bind(at)
+            .execute(migrator)
+            .await
+            .expect("journal row");
+        }
+    }
+}
+
+/// Make the product's public price and publication start at `since`.
+async fn backdate_offer(
+    migrator: &PgPool,
+    product_id: Uuid,
+    channel_id: Uuid,
+    since: OffsetDateTime,
+) {
+    sqlx::query(
+        "UPDATE product_prices SET valid_period = tstzrange($3, upper(valid_period), '[)') WHERE product_id = $1 AND channel_id = $2 AND customer_group_id IS NULL",
+    )
+    .bind(product_id)
+    .bind(channel_id)
+    .bind(since)
+    .execute(migrator)
+    .await
+    .expect("backdate price");
+    sqlx::query(
+        "UPDATE product_publications SET offered = tstzrange($3, upper(offered), '[)') WHERE product_id = $1 AND channel_id = $2",
+    )
+    .bind(product_id)
+    .bind(channel_id)
+    .bind(since)
+    .execute(migrator)
+    .await
+    .expect("backdate publication");
+}
+
+/// Accessible price journaled for the first group at the latest row at or before `at`.
+async fn journaled(migrator: &PgPool, product_id: Uuid, at: OffsetDateTime) -> Option<Decimal> {
+    sqlx::query_scalar(
+        r#"
+        SELECT price FROM sales_rule_accessible_prices
+        WHERE product_id = $1 AND recorded_at <= $2
+          AND customer_group_id = (SELECT id FROM customer_groups WHERE code = 'guest')
+        ORDER BY recorded_at DESC, id DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(product_id)
+    .bind(at)
+    .fetch_optional(migrator)
+    .await
+    .expect("journal")
+    .flatten()
+}
+
+/// Run a public campaign from `from` to `to` in the past, journaling what the cart engine gave
+/// at its start (asserted to be `offered`) and at its end.
+#[allow(clippy::too_many_arguments)]
+async fn past_campaign(
+    app: &PgPool,
+    migrator: &PgPool,
+    channel_id: Uuid,
+    product_id: Uuid,
+    input: &UpsertSalesRuleInput,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+    offered: Decimal,
+) {
+    let rule = create_sales_rule(app, input, &[])
+        .await
+        .expect("past campaign");
+    sqlx::query("UPDATE sales_rules SET valid_period = tstzrange($2, $3, '[)') WHERE id = $1")
+        .bind(rule.id)
+        .bind(from)
+        .bind(to)
+        .execute(migrator)
+        .await
+        .expect("past validity");
+    // Its first committed state, as it would have been recorded at launch.
+    sqlx::query(
+        r#"
+        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
+            announcement, action_type, action_value, conditions, customer_group_ids)
+        SELECT rule_id, channel_id, $2, is_active, valid_period, announcement, action_type,
+               action_value, conditions, customer_group_ids
+        FROM sales_rule_revisions WHERE rule_id = $1
+        ORDER BY recorded_at DESC, id DESC LIMIT 1
+        "#,
+    )
+    .bind(rule.id)
+    .bind(from)
+    .execute(migrator)
+    .await
+    .expect("launch revision");
+    let launched = from + Duration::minutes(1);
+    record_accessible_prices(app, channel_id, Some(&[product_id]), launched)
+        .await
+        .expect("journal at launch");
+    assert_eq!(
+        journaled(migrator, product_id, launched).await,
+        Some(offered),
+        "price the campaign offered at launch"
+    );
+    let ended = to + Duration::minutes(1);
+    record_accessible_prices(app, channel_id, Some(&[product_id]), ended)
+        .await
+        .expect("journal at end");
+    assert_eq!(journaled(migrator, product_id, ended).await, None);
+}
+
+/// P14E-047/048/049: the 30-day reference uses what the cart engine actually made accessible —
+/// a code blocked by a stopping rule never lowers it, a long campaign keeps its launch price,
+/// and the price is the one the engine sold at, to the cent.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e047_reference_reads_the_accessible_price_journal(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let now = OffsetDateTime::now_utc();
+    let product = |sku: &'static str, price: &'static str| {
+        let migrator = migrator.clone();
+        async move {
+            create_priced_product(
+                &migrator,
+                channel_id,
+                sku,
+                sku,
+                dec(price),
+                true,
+                "product_standard",
+                dec("10"),
+                None,
+            )
+            .await
+        }
+    };
+    let journal_now = |product_id: Uuid| {
+        let app = app.clone();
+        async move {
+            record_accessible_prices(
+                &app,
+                channel_id,
+                Some(&[product_id]),
+                OffsetDateTime::now_utc(),
+            )
+            .await
+            .expect("journal");
+        }
+    };
+
+    // P14E-047: on 100 €, an automatic -10 % rule that stops later rules blocks BLOCK50 (-50 %):
+    // the accessible price is 90 €. Both rules deleted, a -20 % campaign gives 72 €, not 36 €.
+    let blocked = product("P14E-BLOCKED", "100.00").await;
+    let mut stopper = base_rule_input(
+        channel_id,
+        groups.clone(),
+        "Stopper -10",
+        "Stopper -10 %",
+        1430,
+        CouponMode::Automatic,
+        RuleActionType::Percent,
+        dec("10"),
+    );
+    stopper.announcement = Some(Announcement::Public);
+    stopper.stop_further_rules = true;
+    stopper.conditions.include_skus = vec!["P14E-BLOCKED".to_owned()];
+    let stopper = create_sales_rule(&app, &stopper, &[])
+        .await
+        .expect("stopper");
+    let block = create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "Block -50",
+            1431,
+            "50",
+            "BLOCK50",
+            &["P14E-BLOCKED"],
+        ),
+        &[],
+    )
+    .await
+    .expect("blocked code");
+    assert_eq!(
+        simulate_one(&app, channel_id, blocked, "BLOCK50").await,
+        dec("90.00")
+    );
+    journal_now(blocked).await;
+    assert_eq!(
+        journaled(&migrator, blocked, OffsetDateTime::now_utc()).await,
+        Some(dec("90.00"))
+    );
+    delete_sales_rule(&app, block.id)
+        .await
+        .expect("delete code");
+    delete_sales_rule(&app, stopper.id)
+        .await
+        .expect("delete stopper");
+    journal_now(blocked).await;
+    create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "After block -20",
+            1432,
+            "20",
+            "APRES20",
+            &["P14E-BLOCKED"],
+        ),
+        &[],
+    )
+    .await
+    .expect("next campaign");
+    assert_eq!(
+        simulate_one(&app, channel_id, blocked, "APRES20").await,
+        dec("72.00"),
+        "the blocked -50 % was never accessible"
+    );
+
+    // P14E-047: when the stop is lifted mid-campaign, the code counts from then on only.
+    let lifted = product("P14E-LIFTED", "100.00").await;
+    let mut lifting = base_rule_input(
+        channel_id,
+        groups.clone(),
+        "Lifting -10",
+        "Lifting -10 %",
+        1433,
+        CouponMode::Automatic,
+        RuleActionType::Percent,
+        dec("10"),
+    );
+    lifting.announcement = Some(Announcement::Public);
+    lifting.stop_further_rules = true;
+    lifting.conditions.include_skus = vec!["P14E-LIFTED".to_owned()];
+    let lifting = create_sales_rule(&app, &lifting, &[])
+        .await
+        .expect("lifting");
+    create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "Lifted -50",
+            1434,
+            "50",
+            "LEVEE50",
+            &["P14E-LIFTED"],
+        ),
+        &[],
+    )
+    .await
+    .expect("lifted code");
+    journal_now(lifted).await;
+    let before_lift = OffsetDateTime::now_utc();
+    delete_sales_rule(&app, lifting.id)
+        .await
+        .expect("lift the stop");
+    journal_now(lifted).await;
+    assert_eq!(
+        journaled(&migrator, lifted, before_lift).await,
+        Some(dec("90.00"))
+    );
+    assert_eq!(
+        journaled(&migrator, lifted, OffsetDateTime::now_utc()).await,
+        Some(dec("50.00"))
+    );
+
+    // P14E-048: published 550 days ago; 80 € at D-415, 100 € from D-414. A -20 % campaign from
+    // D-400 to D-13 offered 64 € throughout; a -10 % campaign launched now gives 57.60 €.
+    let long = product("P14E-LONG", "100.00").await;
+    backdate_offer(&migrator, long, channel_id, now - Duration::days(550)).await;
+    insert_history_point(
+        &migrator,
+        long,
+        channel_id,
+        dec("80.00"),
+        now - Duration::days(415),
+    )
+    .await;
+    insert_history_point(
+        &migrator,
+        long,
+        channel_id,
+        dec("100.00"),
+        now - Duration::days(414),
+    )
+    .await;
+    past_campaign(
+        &app,
+        &migrator,
+        channel_id,
+        long,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "Long -20",
+            1435,
+            "20",
+            "LONGUE20",
+            &["P14E-LONG"],
+        ),
+        now - Duration::days(400),
+        now - Duration::days(13),
+        dec("64.00"),
+    )
+    .await;
+    create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "After long -10",
+            1436,
+            "10",
+            "SUITE10",
+            &["P14E-LONG"],
+        ),
+        &[],
+    )
+    .await
+    .expect("next campaign");
+    assert_eq!(
+        simulate_one(&app, channel_id, long, "SUITE10").await,
+        dec("57.60"),
+        "the 64 € offered until 13 days ago is the reference"
+    );
+
+    // P14E-049: on 100.05 €, -10 % sold at 90.04 €. That is the reference of the next -20 %
+    // code: 72.03 €, not 72.04 € from a re-rounded 90.05 €.
+    let cents = product("P14E-CENTS", "100.05").await;
+    let first = create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "Cents -10",
+            1437,
+            "10",
+            "CENTIME10",
+            &["P14E-CENTS"],
+        ),
+        &[],
+    )
+    .await
+    .expect("first code");
+    let sold = simulate_one(&app, channel_id, cents, "CENTIME10").await;
+    assert_eq!(sold, dec("90.04"));
+    journal_now(cents).await;
+    assert_eq!(
+        journaled(&migrator, cents, OffsetDateTime::now_utc()).await,
+        Some(sold)
+    );
+    delete_sales_rule(&app, first.id)
+        .await
+        .expect("delete first");
+    journal_now(cents).await;
+    create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups,
+            "Cents -20",
+            1438,
+            "20",
+            "CENTIME20",
+            &["P14E-CENTS"],
+        ),
+        &[],
+    )
+    .await
+    .expect("second code");
+    assert_eq!(
+        simulate_one(&app, channel_id, cents, "CENTIME20").await,
+        dec("72.03")
+    );
+}
+
+/// The worker's refresh journals a rule change on the next tick and appends nothing when nothing
+/// changed.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e047_worker_refresh_journals_rule_changes(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let product = create_priced_product(
+        &migrator,
+        channel_id,
+        "P14E-TICK",
+        "P14E-TICK",
+        dec("100.00"),
+        true,
+        "product_standard",
+        dec("10"),
+        None,
+    )
+    .await;
+    refresh_accessible_prices(&app, OffsetDateTime::now_utc())
+        .await
+        .expect("first tick");
+    assert_eq!(
+        refresh_accessible_prices(&app, OffsetDateTime::now_utc())
+            .await
+            .expect("idle tick"),
+        0,
+        "nothing changed"
+    );
+    create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups,
+            "Tick -20",
+            1440,
+            "20",
+            "TIC20",
+            &["P14E-TICK"],
+        ),
+        &[],
+    )
+    .await
+    .expect("rule");
+    assert!(
+        refresh_accessible_prices(&app, OffsetDateTime::now_utc())
+            .await
+            .expect("tick after the rule")
+            > 0
+    );
+    assert_eq!(
+        journaled(&migrator, product, OffsetDateTime::now_utc()).await,
+        Some(dec("80.00"))
     );
 }

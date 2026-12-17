@@ -327,3 +327,53 @@ Only P14E-046 is visible in the browser; P14E-041 to P14E-045 are reproduced by 
    ```
 
    ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.
+
+## Retest after fix (third counter-review P14E-047 to P14E-050)
+
+> Migration `33` changed again (new `sales_rule_accessible_prices` and `sales_rule_price_refresh_state` tables): recreate any database that applied an earlier version of this branch (`npm run dev -- --fresh` does it). The dev worker refreshes the journal every 5 seconds (`GELYAN_DEV_SWEEP_SECS`).
+
+1. **Start the disposable stack (terminal 1).** Keep it open until step 6.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14e_retest4 GELYAN_DEV_LOG_FILE=.gelyan-dev/p14e-retest4.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The storefront answers on `http://127.0.0.1:4200/` and the Admin on `http://127.0.0.1:8090/admin/`.
+
+2. **A public campaign is journaled with the price the cart engine gives (browser, then terminal 2).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026`, open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`, type `Soldes -20` as name and `Soldes -20 %` as label, `KPG-HOODIE-001` in *SKU inclus*, `20` in *Pourcentage*, `SOLDES20` in *Code promo unique*, click **Créer la règle**, wait 10 seconds, then:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest4" -c "SELECT p.sku, g.code AS groupe, j.price FROM sales_rule_accessible_prices j JOIN products p ON p.id = j.product_id JOIN customer_groups g ON g.id = j.customer_group_id ORDER BY j.recorded_at, g.code;"
+   ```
+
+   ✅ One row per customer group (`b2b`, `general`, `guest`, `vip`) for `KPG-HOODIE-001` at `71.9200` (89,90 € − 20 %).
+
+3. **A deleted campaign still sets the next reference (browser).** On the rule page click **Supprimer**, then **Supprimer définitivement**. Create a second rule: `Suite -10` / `Suite -10 %`, `KPG-HOODIE-001` in *SKU inclus*, percentage `10`, code `SUITE10`, **Créer la règle**. Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, click **Ajouter au panier**, open `http://127.0.0.1:4200/cart`, type `suite10` in *Code promo* and press `Entrée`.
+
+   ✅ *Code actif : SUITE10*, *Prix de référence (le plus bas des 30 jours avant la réduction) : 71,92 € l’unité*, *Suite -10 % (SUITE10) −25,17 €*, total `64,73 €` — the price the deleted campaign really offered, minus 10 %.
+
+4. **The journal follows the changes (terminal 2).** Wait 10 seconds, then:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest4" -c "SELECT j.price, j.recorded_at FROM sales_rule_accessible_prices j JOIN customer_groups g ON g.id = j.customer_group_id WHERE g.code = 'guest' ORDER BY j.recorded_at;"
+   ```
+
+   ✅ Three rows: `71.9200`, then an empty price (deletion), then `64.7300` (the new campaign).
+
+5. **Automated counter-examples (terminal 2).**
+
+   ```bash
+   DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest4" cargo test -p gelyan-core --test p1_4e_coupons
+   ```
+
+   ✅ `29 passed`, including `p14e047_reference_reads_the_accessible_price_journal` (blocked code: `72,00 €`, not `36,00 €`; stop lifted mid-campaign: `90 €` then `50 €`; campaign from D-400 to D-13: `57,60 €`, not `72,00 €`; half-cent: `72,03 €`, not `72,04 €`), `p14e047_worker_refresh_journals_rule_changes`, and `p14e041_rule_edit_committed_during_the_lock_wait_is_seen` with its PID-based barrier (P14E-050).
+
+6. **Clean up (terminal 1, then terminal 2).** Press `Ctrl+C` in terminal 1, then:
+
+   ```bash
+   grep -E "SOLDES20|SUITE10|owner@gelyan" .gelyan-dev/p14e-retest4.log || echo "OK: zero leaked codes or emails"
+   rm -f .gelyan-dev/p14e-retest4.log
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14e_retest4 WITH (FORCE);"
+   ```
+
+   ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.

@@ -8,6 +8,7 @@
 //!   usage lifecycle live in [`service`].
 //! - Zero Axum dependencies.
 
+mod accessible;
 pub mod calc;
 pub mod coupons;
 mod reference;
@@ -62,6 +63,7 @@ pub fn customer_subject_key(customer_id: Uuid) -> [u8; 32] {
     out
 }
 
+pub use accessible::{record_accessible_prices, refresh_accessible_prices};
 pub use calc::{
     AppliedRuleUsageTarget, PromotionCalcInput, PromotionCalcOutput, PromotionLineInput,
     PromotionRuleInput, evaluate_cart_promotions, explain_announced_qualification,

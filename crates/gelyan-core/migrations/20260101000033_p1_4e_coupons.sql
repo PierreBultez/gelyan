@@ -222,6 +222,35 @@ CREATE CONSTRAINT TRIGGER trg_sales_rules_record_revision
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION record_sales_rule_revision();
 
+-- `sales_rule_accessible_prices`: append-only journal of the lowest unit price a shopper of each
+-- customer group could actually get for one unit of a product through the cart rules — with no
+-- code, or with any public code — as computed by the cart engine itself (review P14E-047 to 049).
+-- `price` is in the channel's tax basis at the origin, `NULL` when no cart rule lowered it. A row
+-- holds from `recorded_at` until the next row of the same product, channel and group. The 30-day
+-- reference of an announced reduction reads this journal instead of rebuilding past campaigns.
+CREATE TABLE sales_rule_accessible_prices (
+    id                UUID PRIMARY KEY DEFAULT uuidv7(),
+    channel_id        UUID NOT NULL REFERENCES channels(id) ON DELETE RESTRICT,
+    product_id        UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    customer_group_id UUID NOT NULL REFERENCES customer_groups(id) ON DELETE RESTRICT,
+    tax_included      BOOLEAN NOT NULL,
+    price             NUMERIC(19, 4) NULL CHECK (price IS NULL OR price >= 0),
+    recorded_at       TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX idx_sales_rule_accessible_prices_lookup
+    ON sales_rule_accessible_prices (channel_id, customer_group_id, product_id, recorded_at);
+
+REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON sales_rule_accessible_prices FROM gelyan_app;
+
+-- Up to when each channel's journal reflects every rule, catalogue and validity change.
+CREATE TABLE sales_rule_price_refresh_state (
+    channel_id      UUID PRIMARY KEY REFERENCES channels(id) ON DELETE RESTRICT,
+    refreshed_until TIMESTAMPTZ NOT NULL
+);
+
+REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON sales_rule_price_refresh_state FROM gelyan_app;
+
 -- ============================================================================
 -- 3. `sales_rule_coupon_batches` & `sales_rule_coupons`
 -- ============================================================================

@@ -752,9 +752,9 @@ async fn evaluate_cart_promotions_with_draft_in_tx(
 ///
 /// Each announced rule gets, per line, its own reference, taken over the 30 days before its
 /// campaign started **for that product and this audience** (reviews P14E-005, P14E-045) and
-/// including what earlier public campaigns offered the same audience (review P14E-006), each of
-/// them rebuilt from its own reference (review P14E-043). Only lines that match the rule are
-/// priced, and all their timelines load in three queries (review P14E-014).
+/// including what earlier cart rules actually made accessible to the same audience (reviews
+/// P14E-006, P14E-047 to P14E-049), read from the journal of accessible prices. Only lines that
+/// match the rule are priced; timelines and journal rows load in four queries (review P14E-014).
 #[allow(clippy::too_many_arguments)]
 async fn attach_announced_references_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -771,9 +771,9 @@ async fn attach_announced_references_tx(
     seller: &SellerTaxProfile,
     eval_now: OffsetDateTime,
 ) -> Result<(), GelyanError> {
+    use super::accessible::{load_accessible_prices_tx, lowest_accessible};
     use super::reference::{
-        CAMPAIGN_HISTORY_DAYS, CampaignPiece, ReferenceInputs, RuleRevision, campaign_pieces,
-        campaign_start, load_rule_revisions_tx, reference_at, window_before,
+        RuleRevision, campaign_pieces, campaign_start, load_rule_revisions_tx, window_before,
     };
 
     // The draft of a simulation keeps the campaign start of the rule it replaces.
@@ -831,9 +831,7 @@ async fn attach_announced_references_tx(
         return Ok(());
     };
     let until = plans.iter().map(|p| p.anchor).max().unwrap_or(eval_now);
-    // Earlier campaigns are rebuilt from their own windows, so history is read further back.
-    let history_from = window_before(earliest_anchor, legal_entity_timezone)?
-        - time::Duration::days(CAMPAIGN_HISTORY_DAYS);
+    let history_from = window_before(earliest_anchor, legal_entity_timezone)?;
 
     let products: BTreeMap<Uuid, Decimal> = plans
         .iter()
@@ -855,34 +853,34 @@ async fn attach_announced_references_tx(
         until,
     )
     .await?;
-    let public_revisions = load_rule_revisions_tx(tx, channel_id, &[], history_from, until).await?;
+    let product_ids: Vec<Uuid> = products.keys().copied().collect();
+    let journal = load_accessible_prices_tx(
+        tx,
+        channel_id,
+        customer_group_id,
+        &product_ids,
+        history_from,
+        until,
+    )
+    .await?;
 
-    // Public campaign stretches per line, and memoised references per line (one product, one
-    // audience): every rule on the same line shares them.
-    let mut line_pieces: BTreeMap<usize, Vec<CampaignPiece>> = BTreeMap::new();
-    let mut line_memo: BTreeMap<usize, BTreeMap<OffsetDateTime, Option<Decimal>>> = BTreeMap::new();
     for plan in &plans {
         let line = &promo_lines[plan.line_index];
-        let Some(timeline) = timelines.get(&line.product_id) else {
-            continue;
-        };
-        let pieces = line_pieces.entry(plan.line_index).or_insert_with(|| {
-            public_revisions
-                .values()
-                .flat_map(|revs| {
-                    let refs: Vec<&RuleRevision> = revs.iter().collect();
-                    campaign_pieces(&refs, |r| offers(r, line))
-                })
-                .collect()
+        let window_start = window_before(plan.anchor, legal_entity_timezone)?;
+        let catalogue = timelines
+            .get(&line.product_id)
+            .and_then(|t| t.lowest_between(window_start, plan.anchor, minor_units));
+        let carted = journal.get(&line.product_id).and_then(|rows| {
+            lowest_accessible(
+                rows,
+                window_start,
+                plan.anchor,
+                channel_tax_included,
+                lines[plan.line_index].origin_tax_rate,
+                minor_units,
+            )
         });
-        let inputs = ReferenceInputs {
-            timeline,
-            pieces,
-            timezone: legal_entity_timezone,
-            minor_units,
-        };
-        let memo = line_memo.entry(plan.line_index).or_default();
-        let Some(reference) = reference_at(&inputs, plan.anchor, memo)? else {
+        let Some(reference) = [catalogue, carted].into_iter().flatten().min() else {
             continue;
         };
         let meta = &lines[plan.line_index];
@@ -3192,10 +3190,10 @@ pub async fn simulate_cart_rules(
 ) -> Result<SimulationResult, GelyanError> {
     // Same Art. 59c decision as the cart (review P14E-031): priced at origin first, and again at
     // destination only when its net after discounts takes the year over the threshold.
-    match simulate_cart_rules_pass(pool, input, shipping_carriers, false).await? {
+    match simulate_cart_rules_pass(pool, input, shipping_carriers, false, None).await? {
         (result, false) => Ok(result),
         (_, true) => Ok(
-            simulate_cart_rules_pass(pool, input, shipping_carriers, true)
+            simulate_cart_rules_pass(pool, input, shipping_carriers, true, None)
                 .await?
                 .0,
         ),
@@ -3211,11 +3209,15 @@ const MAX_SIMULATION_LINES: usize = 100;
 const MAX_SIMULATION_SHIPPING: Decimal = Decimal::from_parts(1_000_000, 0, 0, false, 0);
 
 /// One simulation pass; the flag says whether the cart must be priced again at destination.
-async fn simulate_cart_rules_pass(
+///
+/// `eval_at` replaces the transaction's `now()` for the accessible-price journal, which prices a
+/// cart at the instant of a past change (review P14E-047).
+pub(crate) async fn simulate_cart_rules_pass(
     pool: &PgPool,
     input: &SimulationInput,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     force_destination: bool,
+    eval_at: Option<OffsetDateTime>,
 ) -> Result<(SimulationResult, bool), GelyanError> {
     if input.items.is_empty() {
         return Err(GelyanError::Validation {
@@ -3311,10 +3313,13 @@ async fn simulate_cart_rules_pass(
         )]),
     })?;
 
-    let eval_now: OffsetDateTime = sqlx::query_scalar("SELECT now()")
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
+    let eval_now: OffsetDateTime = match eval_at {
+        Some(at) => at,
+        None => sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?,
+    };
 
     let customer_group_id = match input.customer_group_id {
         Some(gid) => gid,
