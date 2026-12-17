@@ -398,3 +398,38 @@ Under French Code de la consommation **Art. L112-1-1** (transposing Directive 98
 - **Stacking**: a code placed after a rule with *Arrêter les règles suivantes* is shown as *« ne se cumule pas avec une offre déjà appliquée »*. Summaries always list discounts as already deducted from line totals, subtotal and shipping.
 - **Deactivating vs deleting**: once a rule has been referenced by any order (`sales_rule_usages`), it can no longer be deleted — only deactivated (`Désactiver`) to preserve accounting and audit history.
 - **Brute-force protection & privacy**: entering wrong codes is limited to **10 per cart per hour** and **30 per IP per hour** (`429 too_many_attempts`). Unknown, other-channel, inactive, future, and wrong-group codes return the exact same `422 coupon_invalid` response so callers cannot probe codes. Submitted codes, guest addresses, and HMACs are never written to logs. Customer GDPR exports (format `2.3`) include `coupon_code` and `applied_rules` (with `sales_rule_id`) on the person's orders, and `coupon_code` on their carts.
+
+## Search and filters (P1.4f)
+
+Storefront search and the filters of category pages run on Meilisearch Community Edition. Everything below is done in the Admin; changes reach the storefront after a reindex job that the Admin starts for you.
+
+### 1. Choose the filters
+
+1. Open **Catalogue › Attributs** and an attribute of type list, multi-select list or yes/no.
+2. Under **Filtres en boutique**, set **Filtre sur les pages catégorie** and **Filtre sur la page de recherche** (a new attribute's search filter follows the category one until you change it), and the **Position du filtre** (0–10 000, smallest first). Price, availability and, on the search page, category have fixed positions in the store settings (`core_catalog_listing`: category 0, price 10, availability 20 by default).
+3. Save. The codes `q`, `prix`, `tri`, `page`, `stock` and `categorie` are reserved for storefront addresses: an attribute with one of these codes cannot be a filter, and the form says so.
+
+The attribute **code** is the name of the filter in storefront addresses (`/c/vetements/pulls?color=noir`), so choose stable codes; renaming an option code breaks old bookmarks only for that option, which is then ignored.
+
+### 2. Synonyms and stop words
+
+Open **Catalogue › Recherche**. The page works on the store chosen in the sidebar.
+
+- **Groupe équivalent**: every term finds the others (*pull, sweat, chandail*).
+- **Sens unique**: the searched word also finds the listed terms, not the reverse (*laine → mérinos*).
+- **Mots vides**: words ignored in searches.
+
+Limits: 64 characters per term, 20 terms per synonym, 500 synonyms and 500 stop words per store. Deleting asks for confirmation. Only `super_admin` and `admin` can change this page; other roles read it.
+
+### 3. Reindex and status
+
+Every change to filters, positions, synonyms or stop words queues **one** reindex per store concerned (repeated changes are merged). **Mise à jour de la recherche** shows *En attente*, *En cours*, *Terminé* or *Échec*; **Réindexer maintenant** queues one by hand. The server also pushes the index settings to every store when it starts, and the P1.4f migration queues a first full reindex per store. After *Échec*, check that Meilisearch answers (`curl -s $MEILISEARCH_URL/health`) and click **Réindexer maintenant**.
+
+### 4. When Meilisearch is down
+
+Category pages still list their products, from the database, sorted by newest or price, without filters, with the message *Filtres momentanément indisponibles*; these pages are cached 15 seconds only. The search page shows *Recherche momentanément indisponible* with links to the main categories and is never cached; the API answers `503 search_unavailable` with `Retry-After: 30`. Nothing answers `500`. Restart Meilisearch: pages recover on the next request, and the queued jobs catch up.
+
+### 5. Search engines and privacy
+
+Filtered, sorted or `par-page` category addresses carry `noindex, follow` with a canonical link to the plain category; `?page=2` alone stays indexable. Search result pages are always `noindex, follow`. Search terms are never written to logs or metrics.
+

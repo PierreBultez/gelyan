@@ -58,7 +58,9 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
   and prefixes its logs with `[search]`. If missing, it prints a clear warning pointing here and
   falls back to `NoopSearchEngine`.
 - Logs from all services are interleaved with `[search]` / `[api]` / `[store]` prefixes; **Ctrl+C
-  stops everything** (including Meilisearch CE). Ports, database name and passwords are overridable
+  stops everything** (including Meilisearch CE). Any service that stops stops the stack, except
+  Meilisearch CE: you can stop it (`pkill -f 'meilisearch --http-addr 127.0.0.1:7700'`) to check the
+  search-down behaviour (P1.4f), and the script prints the command that restarts it. Ports, database name and passwords are overridable
   (`npm run dev -- --help`).
 - The Admin is served by `gelyan-server` itself at `http://127.0.0.1:8090/admin/`. The hot-reload
   dev servers (`npm run start:admin` on 4201, `npm run start:storefront`) proxy `/api` (and `/media`
