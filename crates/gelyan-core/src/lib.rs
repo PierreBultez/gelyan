@@ -137,7 +137,7 @@ pub use listing::{
     ListingFacetOption, ListingFilterCodes, ListingKind, ListingPage, ListingPriceFacet,
     ListingRequest, ListingSortOption, StoreListingSettings, core_catalog_listing_config_section,
     core_catalog_listing_config_section_with_metadata, load_listing_filter_codes,
-    load_store_listing_settings, run_listing,
+    load_store_listing_settings, run_listing, validate_search_terms,
 };
 pub use mail::{
     CONTRACT_INFO_VERSION, EmailOutboxDetail, EmailOutboxFilter, EmailOutboxListItem,
@@ -236,9 +236,10 @@ pub use promotions::{
 };
 pub use routing::is_valid_slug;
 pub use search::{
-    JOB_TYPE_SEARCH_REINDEX_STORE, ReindexReport, SearchAsyncJobHandler, StoreReindexSummary,
-    build_search_document_for_store, build_search_index_settings, delete_product_from_search,
-    enqueue_all_stores_reindex_tx, enqueue_store_reindex_tx, reindex_search, reindex_store,
+    JOB_TYPE_SEARCH_REINDEX_STORE, ReindexReport, SEARCH_DOCUMENT_SCHEMA, SearchAsyncJobHandler,
+    SearchIndexState, StoreReindexSummary, build_search_document_for_store,
+    build_search_index_settings, delete_product_from_search, enqueue_all_stores_reindex_tx,
+    enqueue_store_reindex_tx, load_search_index_state, reindex_search, reindex_store,
     search_storefront_products, sortable_name, sync_product_in_search,
     sync_search_settings_all_stores,
 };

@@ -1,4 +1,4 @@
-import { Component, computed, input, linkedSignal, output, signal } from '@angular/core';
+import { Component, ElementRef, afterRenderEffect, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
 import { MatSliderModule } from '@angular/material/slider';
 import type { ListingFacetDto, ListingPriceFacetDto } from '@gelyan/sdk-angular';
 
@@ -23,12 +23,12 @@ export function wholeToMinor(raw: string, minorPerUnit: number): number | null {
   return Number.parseInt(trimmed, 10) * minorPerUnit;
 }
 
-/** Selected bounds of the price facet in whole units (fields and slider), else the facet bounds. */
+/** Selected bounds of the price facet in whole units (fields and slider), else the facet bounds — all from the API. */
 export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; max: number } {
-  const per = price.minor_per_unit > 0 ? price.minor_per_unit : 1;
-  const min = price.selected_min_minor != null ? Math.floor(price.selected_min_minor / per) : price.min_whole;
-  const max = price.selected_max_minor != null ? Math.ceil(price.selected_max_minor / per) : price.max_whole;
-  return { min, max };
+  return {
+    min: price.selected_min_whole ?? price.min_whole,
+    max: price.selected_max_whole ?? price.max_whole,
+  };
 }
 
 /**
@@ -41,7 +41,7 @@ export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; ma
   selector: 'kp-listing-filters',
   imports: [MatSliderModule],
   template: `
-    <div class="kp-stack gap-5" data-testid="listing-filters">
+    <div class="kp-stack gap-5" tabindex="-1" data-testid="listing-filters">
       @for (facet of facets(); track facet.code) {
         <fieldset class="kp-stack gap-1 border-t border-border pt-4" [attr.data-facet]="facet.code">
           <legend class="kp-h4 pb-2">{{ facet.label }}</legend>
@@ -168,6 +168,25 @@ export class ListingFiltersComponent {
   readonly stateChange = output<ListingUrlState>();
 
   protected readonly uid = `kp-filters-${nextId++}`;
+  private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
+  /** Box the shopper just unticked: the next facets may no longer list it (count 0, or past « Voir plus »). */
+  private pendingFocus: { input: HTMLInputElement; facet: string } | null = null;
+
+  constructor() {
+    // Focus never falls back to <body>: when the unticked box disappears with the new facets,
+    // focus the first box of the same filter, else the panel itself.
+    afterRenderEffect(() => {
+      this.facets();
+      const pending = this.pendingFocus;
+      if (!pending || pending.input.isConnected) return;
+      this.pendingFocus = null;
+      const active = this.host.nativeElement.ownerDocument.activeElement;
+      if (active && active !== this.host.nativeElement.ownerDocument.body && active.isConnected) return;
+      const root = this.host.nativeElement.querySelector<HTMLElement>('[data-testid=listing-filters]');
+      const sameFacet = root?.querySelector<HTMLElement>(`fieldset[data-facet="${CSS.escape(pending.facet)}"] input`);
+      (sameFacet ?? root)?.focus({ preventScroll: true });
+    });
+  }
   protected readonly visibleCount = VISIBLE_OPTIONS;
   private readonly expanded = signal<ReadonlySet<string>>(new Set());
 
@@ -203,7 +222,9 @@ export class ListingFiltersComponent {
   }
 
   protected onOption(facet: ListingFacetDto, code: string, event: Event): void {
-    const on = (event.target as HTMLInputElement).checked;
+    const box = event.target as HTMLInputElement;
+    const on = box.checked;
+    this.pendingFocus = on ? null : { input: box, facet: facet.code };
     const state = this.state();
     if (facet.kind === 'category') {
       this.stateChange.emit({ ...state, category: on ? code : null, page: 1 });
@@ -233,19 +254,26 @@ export class ListingFiltersComponent {
 
   protected applyPrice(price: ListingPriceFacetDto): void {
     const per = price.minor_per_unit > 0 ? price.minor_per_unit : 1;
+    const shown = priceWholeBounds(price);
+    const current = this.state().price;
     let min = Math.max(this.priceMin(), price.min_whole);
     let max = Math.min(this.priceMax(), price.max_whole);
     if (min > max) [min, max] = [max, min];
-    const atMin = min <= price.min_whole;
-    const atMax = max >= price.max_whole;
-    const next =
-      atMin && atMax
-        ? null
-        : {
-            min: atMin ? null : (wholeToMinor(String(min), per) ?? null),
-            max: atMax ? null : (wholeToMinor(String(max), per) ?? null),
-          };
-    const current = this.state().price;
+    // A bound the shopper did not touch keeps its exact minor value from the URL (a shared
+    // `prix=-4917` stays 4917: it is never widened to the whole unit shown in the field).
+    const toMinor = (
+      whole: number,
+      shownWhole: number,
+      shownFrom: number | null | undefined,
+      kept: number | null | undefined,
+    ): number | null =>
+      kept != null && shownFrom === kept && whole === shownWhole ? kept : wholeToMinor(String(whole), per);
+    const minMinor = toMinor(min, shown.min, price.selected_min_minor, current?.min);
+    const maxMinor = toMinor(max, shown.max, price.selected_max_minor, current?.max);
+    // A bound at (or past) the facet edge is no filter at all; compared in exact minor units.
+    const atMin = minMinor == null || minMinor <= price.min_minor;
+    const atMax = maxMinor == null || maxMinor >= price.max_minor;
+    const next = atMin && atMax ? null : { min: atMin ? null : minMinor, max: atMax ? null : maxMinor };
     if (JSON.stringify(current) === JSON.stringify(next)) {
       return;
     }

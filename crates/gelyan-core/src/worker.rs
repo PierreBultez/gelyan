@@ -65,6 +65,14 @@ pub enum WorkerStepOutcome {
         job_id: Uuid,
         job_type: String,
     },
+    /// The job failed and could not be rescheduled because an equivalent job is already pending
+    /// (a deduplicated job type such as `search.reindex_store`): it was closed as `dead` with a
+    /// `superseded` error, and the pending job does the work.
+    Superseded {
+        job_id: Uuid,
+        job_type: String,
+        attempts: i32,
+    },
 }
 
 /// Summary of one periodic unpaid-order expiration sweep.
@@ -334,7 +342,7 @@ pub async fn fail_job(
     let backoff_seconds =
         compute_backoff_seconds(job.attempts, base_backoff_seconds, max_backoff_seconds);
 
-    let updated = sqlx::query!(
+    let rescheduled = sqlx::query!(
         r#"
         UPDATE async_jobs
         SET status = 'pending',
@@ -351,8 +359,17 @@ pub async fn fail_job(
         job.locked_at,
     )
     .execute(pool)
-    .await
-    .map_err(db_err)?;
+    .await;
+    let updated = match rescheduled {
+        Ok(updated) => updated,
+        // A deduplicated job type (partial unique index on its pending rows) already has a
+        // pending twin: that twin will do the work, so close this one instead of failing the
+        // whole worker tick and leaving the row `processing` until its lease expires.
+        Err(sqlx::Error::Database(info)) if info.code().as_deref() == Some("23505") => {
+            return supersede_job(pool, job, &truncated_error).await;
+        }
+        Err(err) => return Err(db_err(err)),
+    };
     if updated.rows_affected() == 0 {
         return Ok(lease_lost(job));
     }
@@ -372,6 +389,49 @@ pub async fn fail_job(
         job_type: job.job_type.clone(),
         attempts: job.attempts,
         backoff_seconds,
+    })
+}
+
+async fn supersede_job(
+    pool: &PgPool,
+    job: &ClaimedAsyncJob,
+    error: &str,
+) -> Result<WorkerStepOutcome, GelyanError> {
+    let message: String = format!("superseded by a pending job of the same kind: {error}")
+        .chars()
+        .take(4_000)
+        .collect();
+    let updated = sqlx::query!(
+        r#"
+        UPDATE async_jobs
+        SET status = 'dead',
+            locked_at = NULL,
+            last_error = $2
+        WHERE id = $1
+          AND status = 'processing'
+          AND locked_at = $3
+        "#,
+        job.id,
+        message.as_str(),
+        job.locked_at,
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    if updated.rows_affected() == 0 {
+        return Ok(lease_lost(job));
+    }
+    tracing::warn!(
+        job_id = %job.id,
+        job_type = %job.job_type,
+        attempts = job.attempts,
+        error = %error,
+        "async_jobs item failed while an equivalent job is pending; closed as superseded"
+    );
+    Ok(WorkerStepOutcome::Superseded {
+        job_id: job.id,
+        job_type: job.job_type.clone(),
+        attempts: job.attempts,
     })
 }
 

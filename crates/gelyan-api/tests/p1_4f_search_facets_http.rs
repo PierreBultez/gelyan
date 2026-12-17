@@ -334,6 +334,11 @@ async fn s5_stopped_engine_validation_admin_vocabulary_and_no_term_in_logs(owner
         format!("/api/store/v1/search?q={}", "a".repeat(201)),
         "/api/store/v1/search?q=pull&category=nope".to_owned(),
         "/api/store/v1/search?q=pull&limit=500".to_owned(),
+        // Header (instant) search: same terms checks as the page (R9).
+        format!("/api/store/v1/search?q={}&limit=8", "a".repeat(201)),
+        "/api/store/v1/search?q=pull%07&limit=8".to_owned(),
+        // A category that is not in this store's tree (R6).
+        "/api/store/v1/search?q=pull&category=00000000-0000-7000-8000-000000000000".to_owned(),
         format!("/api/store/v1/search?q={}", "x".repeat(5000)),
     ] {
         let r = get(app, &uri).await;

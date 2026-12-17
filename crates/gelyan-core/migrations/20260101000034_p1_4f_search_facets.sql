@@ -10,6 +10,10 @@
 --     store's Meilisearch index settings by `configure_index`.
 --   - At most one pending `search.reindex_store` job per store (partial unique index), so many
 --     settings changes in a row enqueue a single full reindex.
+--   - `search_index_states`: what each store index really holds (the filterable fields its
+--     settings last applied, and the document schema of its last full reindex). Listings only
+--     ask the engine for fields it can filter, and category pages use the SQL fallback until the
+--     first P1.4f reindex of their store has finished.
 --
 -- Existing data: the migration first clears both filter flags on attributes of another type,
 -- or with a reserved code, and lists them in a NOTICE, so the new CHECK never fails on an
@@ -134,6 +138,21 @@ CREATE UNIQUE INDEX uq_async_jobs_pending_search_reindex_store
     WHERE job_type = 'search.reindex_store' AND status = 'pending';
 
 -- ============================================================================
+-- 4b. Applied state of each store index
+-- ============================================================================
+CREATE TABLE search_index_states (
+    store_id              UUID PRIMARY KEY REFERENCES stores(id) ON DELETE CASCADE,
+    -- Fields the index settings last applied as filterable (engine field names).
+    filterable_attributes TEXT[] NOT NULL DEFAULT '{}',
+    settings_applied_at   TIMESTAMPTZ,
+    -- Schema version of the documents written by the last completed full reindex
+    -- (0 = documents from before P1.4f, without `visible_in_*` / `category_path_ids`).
+    document_schema       SMALLINT NOT NULL DEFAULT 0,
+    documents_indexed_at  TIMESTAMPTZ,
+    CONSTRAINT chk_search_index_states_document_schema CHECK (document_schema >= 0)
+);
+
+-- ============================================================================
 -- 5. Least privilege for the runtime login
 -- ============================================================================
 DO $$
@@ -142,6 +161,8 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE, DELETE ON search_synonyms, search_stop_words TO gelyan_app;
         REVOKE TRUNCATE, REFERENCES, TRIGGER ON search_synonyms, search_stop_words FROM gelyan_app;
         GRANT EXECUTE ON FUNCTION search_terms_are_valid(TEXT[]) TO gelyan_app;
+        GRANT SELECT, INSERT, UPDATE ON search_index_states TO gelyan_app;
+        REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON search_index_states FROM gelyan_app;
     END IF;
 END $$;
 

@@ -369,7 +369,9 @@ impl MeilisearchEngine {
             "{}/tasks/{task_uid}",
             self.config.base_url.trim_end_matches('/')
         );
-        for _ in 0..100 {
+        let deadline = tokio::time::Instant::now() + TASK_WAIT_LIMIT;
+        let mut attempt: u32 = 0;
+        loop {
             let resp = self
                 .apply_auth(self.http.get(&url))
                 .send()
@@ -402,14 +404,27 @@ impl MeilisearchEngine {
                     });
                 }
                 _ => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let delay = task_poll_delay(attempt);
+                    if tokio::time::Instant::now() + delay > deadline {
+                        return Err(GelyanError::ServiceUnavailable {
+                            message: format!("timed out waiting for Meilisearch task {task_uid}"),
+                        });
+                    }
+                    tokio::time::sleep(delay).await;
+                    attempt = attempt.saturating_add(1);
                 }
             }
         }
-        Err(GelyanError::ServiceUnavailable {
-            message: format!("timed out waiting for Meilisearch task {task_uid}"),
-        })
     }
+}
+
+/// How long a worker waits for one Meilisearch task (settings changes on a large index, or a
+/// task queued behind document batches, can take minutes). Storefront listings never wait.
+const TASK_WAIT_LIMIT: Duration = Duration::from_secs(600);
+
+/// Delay before the next task poll: 50 ms, doubled each time, at most 1 s.
+fn task_poll_delay(attempt: u32) -> Duration {
+    Duration::from_millis(50u64.saturating_mul(1u64 << attempt.min(5)).min(1_000))
 }
 
 impl GelyanModule for MeilisearchEngine {
@@ -791,6 +806,18 @@ mod tests {
 
     fn code(raw: &str) -> FacetAttributeCode {
         FacetAttributeCode::parse(raw).unwrap()
+    }
+
+    #[test]
+    fn task_polling_backs_off_to_one_second_and_lasts_well_beyond_five_seconds() {
+        assert_eq!(task_poll_delay(0), Duration::from_millis(50));
+        assert_eq!(task_poll_delay(1), Duration::from_millis(100));
+        assert_eq!(task_poll_delay(4), Duration::from_millis(800));
+        assert_eq!(task_poll_delay(5), Duration::from_secs(1));
+        assert_eq!(task_poll_delay(u32::MAX), Duration::from_secs(1));
+        // The old loop gave up after 100 polls of 50 ms (~5 s); a settings task on a large
+        // index must be allowed minutes.
+        assert!(TASK_WAIT_LIMIT >= Duration::from_secs(300));
     }
 
     #[test]

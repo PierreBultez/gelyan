@@ -9,7 +9,11 @@
 export type ListStorefrontCategoryProductsParams = {
   /** Optional store code override. */
   store?: string;
-  /** Attribute filter, repeated or comma-separated option codes: `f.size=m,l`. */
+  /**
+   * Attribute filter, repeated or comma-separated option codes: `f.size=m,l`.
+   * The name is a pattern, not a literal: send one `f.<attribute code>` parameter per
+   * attribute (`f.color`, `f.size`), never `f.{code}` itself.
+   */
   'f.{code}'?: string;
   /** Inclusive price range in minor units, either side open: `2000-6000`. */
   price?: string;

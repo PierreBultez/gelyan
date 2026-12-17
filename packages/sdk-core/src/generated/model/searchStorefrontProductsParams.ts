@@ -15,6 +15,8 @@ export type SearchStorefrontProductsParams = {
    * Attribute filter, repeated or comma-separated option codes: `f.color=noir,gris-granit`.
    * OR inside one attribute, AND between attributes. Unknown option codes are ignored; an
    * attribute that is not filterable on this page is `400 invalid_listing_query`.
+   * The name is a pattern, not a literal: send one `f.<attribute code>` parameter per
+   * attribute (`f.color`, `f.size`), never `f.{code}` itself.
    */
   'f.{code}'?: string;
   /** Inclusive price range in minor units, either side open: `2000-6000`, `2000-`, `-6000`. */

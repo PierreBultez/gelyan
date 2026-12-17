@@ -126,6 +126,12 @@ pub struct ListingPriceFacetDto {
     pub selected_min_minor: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_max_minor: Option<i64>,
+    /// `selected_min_minor` rounded down to a whole unit (number field and slider).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_min_whole: Option<i64>,
+    /// `selected_max_minor` rounded up to a whole unit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_max_whole: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -283,6 +289,8 @@ fn price_dto(price: ListingPriceFacet) -> ListingPriceFacetDto {
         minor_per_unit: price.minor_per_unit,
         selected_min_minor: price.selected_min_minor,
         selected_max_minor: price.selected_max_minor,
+        selected_min_whole: price.selected_min_whole,
+        selected_max_whole: price.selected_max_whole,
     }
 }
 
@@ -318,6 +326,8 @@ pub struct SearchListingParams {
     /// Attribute filter, repeated or comma-separated option codes: `f.color=noir,gris-granit`.
     /// OR inside one attribute, AND between attributes. Unknown option codes are ignored; an
     /// attribute that is not filterable on this page is `400 invalid_listing_query`.
+    /// The name is a pattern, not a literal: send one `f.<attribute code>` parameter per
+    /// attribute (`f.color`, `f.size`), never `f.{code}` itself.
     #[serde(rename = "f.{code}")]
     #[param(rename = "f.{code}")]
     pub filter: Option<String>,
@@ -347,6 +357,8 @@ pub struct CategoryListingParams {
     /// Optional store code override.
     pub store: Option<String>,
     /// Attribute filter, repeated or comma-separated option codes: `f.size=m,l`.
+    /// The name is a pattern, not a literal: send one `f.<attribute code>` parameter per
+    /// attribute (`f.color`, `f.size`), never `f.{code}` itself.
     #[serde(rename = "f.{code}")]
     #[param(rename = "f.{code}")]
     pub filter: Option<String>,
@@ -588,7 +600,8 @@ async fn search_products_inner(
                 "parameter 'limit' must be between 1 and {INSTANT_MAX_LIMIT}"
             )));
         }
-        let query = parsed.request.query.unwrap_or_default();
+        let query = gelyan_core::validate_search_terms(parsed.request.query.as_deref())
+            .map_err(|err| listing_error(err, INSTANCE))?;
         let noop = NoopSearchEngine;
         let engine_ref: &dyn SearchEngine = engine.as_deref().unwrap_or(&noop);
         let results = search_storefront_products(

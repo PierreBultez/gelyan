@@ -223,7 +223,8 @@ export class AttributesPageComponent {
     if (!this.filterableType() || !(draft.filterable || draft.searchFilterable)) return null;
     return filterBlocker(draft.dataType, draft.code.trim());
   });
-  protected readonly isFilterableType = (dataType: string) => FILTERABLE_DATA_TYPES.includes(dataType);
+  /** Quick toggle of the list: off for other types and for reserved codes (`filterBlocker`). */
+  protected readonly canBeFilter = (dataType: string, code: string) => filterBlocker(dataType, code) === null;
   protected readonly supportsOptions = computed(() => ['select', 'multiselect'].includes(this.attrModel().dataType));
 
   protected newItem(event: Event): void {

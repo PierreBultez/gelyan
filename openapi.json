@@ -23537,7 +23537,7 @@
           {
             "name": "f.{code}",
             "in": "query",
-            "description": "Attribute filter, repeated or comma-separated option codes: `f.size=m,l`.",
+            "description": "Attribute filter, repeated or comma-separated option codes: `f.size=m,l`.\nThe name is a pattern, not a literal: send one `f.<attribute code>` parameter per\nattribute (`f.color`, `f.size`), never `f.{code}` itself.",
             "required": false,
             "schema": {
               "type": "string"
@@ -25775,7 +25775,7 @@
           {
             "name": "f.{code}",
             "in": "query",
-            "description": "Attribute filter, repeated or comma-separated option codes: `f.color=noir,gris-granit`.\nOR inside one attribute, AND between attributes. Unknown option codes are ignored; an\nattribute that is not filterable on this page is `400 invalid_listing_query`.",
+            "description": "Attribute filter, repeated or comma-separated option codes: `f.color=noir,gris-granit`.\nOR inside one attribute, AND between attributes. Unknown option codes are ignored; an\nattribute that is not filterable on this page is `400 invalid_listing_query`.\nThe name is a pattern, not a literal: send one `f.<attribute code>` parameter per\nattribute (`f.color`, `f.size`), never `f.{code}` itself.",
             "required": false,
             "schema": {
               "type": "string"
@@ -36180,12 +36180,28 @@
             ],
             "format": "int64"
           },
+          "selected_max_whole": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`selected_max_minor` rounded up to a whole unit."
+          },
           "selected_min_minor": {
             "type": [
               "integer",
               "null"
             ],
             "format": "int64"
+          },
+          "selected_min_whole": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`selected_min_minor` rounded down to a whole unit (number field and slider)."
           }
         }
       },

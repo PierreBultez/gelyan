@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT filterable_attributes, document_schema\n        FROM search_index_states\n        WHERE store_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "filterable_attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "search_index_states",
+            "name": "filterable_attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "document_schema",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "search_index_states",
+            "name": "document_schema"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "070e756c669eff725df2b332a3500158d402a993993c52b608f32fa19fc9f443"
+}

@@ -17,7 +17,7 @@ describe('price conversions (no money arithmetic beyond the API factor)', () => 
   it('reads the selected bounds, else the facet bounds', () => {
     const price = { min_minor: 4900, max_minor: 9900, min_display: '', max_display: '', min_whole: 49, max_whole: 99, minor_per_unit: 100 };
     expect(priceWholeBounds(price)).toEqual({ min: 49, max: 99 });
-    expect(priceWholeBounds({ ...price, selected_max_minor: 5950 })).toEqual({ min: 49, max: 60 });
+    expect(priceWholeBounds({ ...price, selected_max_minor: 5950, selected_max_whole: 60 })).toEqual({ min: 49, max: 60 });
   });
 });
 
@@ -67,6 +67,22 @@ describe('ListingFiltersComponent', () => {
     expect(emitted.at(-1)).toEqual(expect.objectContaining({ price: null }));
   });
 
+  it('keeps an untouched bound exactly as shared in the URL', () => {
+    const facets = (listingFixture()['facets'] as ListingFacetDto[]).map((f) =>
+      f.kind === 'price' && f.price
+        ? { ...f, price: { ...f.price, selected_min_minor: 4917, selected_min_whole: 49 } }
+        : f,
+    );
+    const { el, emitted } = render({ prix: '4917-' }, facets);
+    const min = el.querySelector<HTMLInputElement>('[data-testid=price-min]')!;
+    const max = el.querySelector<HTMLInputElement>('[data-testid=price-max]')!;
+    expect(min.value).toBe('49');
+    max.value = '80';
+    max.dispatchEvent(new Event('change'));
+    // Before: the min was dropped (49 is the facet's whole minimum); now it stays 4917.
+    expect(emitted.at(-1)).toEqual(expect.objectContaining({ price: { min: 4917, max: 8000 } }));
+  });
+
   it('toggles an option and the availability switch, resetting the page', () => {
     const { el, emitted } = render({ page: '2' });
     const box = el.querySelector<HTMLInputElement>('input[data-option="gris-granit"]')!;
@@ -77,6 +93,37 @@ describe('ListingFiltersComponent', () => {
     stock.checked = true;
     stock.dispatchEvent(new Event('change'));
     expect(emitted.at(-1)).toEqual(expect.objectContaining({ inStock: true, page: 1 }));
+  });
+
+  it('moves focus to the same filter, then to the panel, when an unticked box disappears', async () => {
+    const facets = listingFixture()['facets'] as ListingFacetDto[];
+    const selected = facets.map((f) =>
+      f.code === 'color' ? { ...f, options: f.options.map((o) => (o.code === 'noir' ? { ...o, selected: true } : o)) } : f,
+    );
+    const { el, fixture } = render({ color: 'noir' }, selected);
+    const noir = el.querySelector<HTMLInputElement>('input[data-option="noir"]')!;
+    noir.focus();
+    noir.checked = false;
+    noir.dispatchEvent(new Event('change'));
+    // The next listing no longer lists « noir » (count 0 once unticked).
+    fixture.componentRef.setInput(
+      'facets',
+      facets.map((f) => (f.code === 'color' ? { ...f, options: f.options.filter((o) => o.code !== 'noir') } : f)),
+    );
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(noir.isConnected).toBe(false);
+    expect(document.activeElement).toBe(el.querySelector('fieldset[data-facet=color] input'));
+
+    // The whole filter disappears: focus lands on the panel, never on <body>.
+    const box = el.querySelector<HTMLInputElement>('fieldset[data-facet=color] input')!;
+    box.focus();
+    box.checked = false;
+    box.dispatchEvent(new Event('change'));
+    fixture.componentRef.setInput('facets', facets.filter((f) => f.code !== 'color'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(el.querySelector('[data-testid=listing-filters]'));
   });
 
   it('keeps a selected option visible beyond the first eight', () => {

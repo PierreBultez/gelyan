@@ -105,6 +105,12 @@ describe('listing URL state', () => {
     expect(canonicalListingSearch(canonicalListingSearch(utm))).toBe(canonicalListingSearch(utm));
     expect(canonicalListingSearch('?color=noir%22%20OR%201%3D1')).toBe('?color=noir%22%20OR%201%3D1');
     expect(canonicalListingSearch('')).toBe('');
+    // One cache key per page: `01` is 1, anything unreadable is page 1 (as the page reads it).
+    expect(canonicalListingSearch('?page=02')).toBe('?page=2');
+    expect(canonicalListingSearch('?page=01')).toBe('');
+    expect(canonicalListingSearch('?page=abc')).toBe('');
+    // Campaign values that look like option codes are not re-sorted.
+    expect(canonicalListingSearch('?utm_source=b,a&gclid=z,y')).toBe('?gclid=z,y&utm_source=b,a');
   });
 
   it('decides robots and canonical (spec §6)', () => {

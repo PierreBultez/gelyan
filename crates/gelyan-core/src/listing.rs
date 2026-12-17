@@ -9,6 +9,7 @@
 //!
 //! Privacy: search terms are never logged or stored here.
 
+use crate::search::load_search_index_state;
 use std::collections::{BTreeMap, BTreeSet};
 
 use gelyan_ext::{
@@ -520,6 +521,21 @@ impl From<GelyanError> for ListingError {
     }
 }
 
+/// Trimmed search terms, refused when longer than [`MAX_QUERY_CHARS`] or with control
+/// characters. Shared by the search page and the header (instant) search.
+pub fn validate_search_terms(raw: Option<&str>) -> Result<String, ListingError> {
+    let q = raw.unwrap_or("").trim().to_owned();
+    if q.chars().count() > MAX_QUERY_CHARS {
+        return Err(invalid(format!(
+            "the search query is longer than {MAX_QUERY_CHARS} characters"
+        )));
+    }
+    if q.chars().any(char::is_control) {
+        return Err(invalid("the search query contains control characters"));
+    }
+    Ok(q)
+}
+
 fn invalid(message: impl Into<String>) -> ListingError {
     ListingError::Invalid {
         message: message.into(),
@@ -565,6 +581,10 @@ pub struct ListingPriceFacet {
     pub minor_per_unit: i64,
     pub selected_min_minor: Option<i64>,
     pub selected_max_minor: Option<i64>,
+    /// Selected bounds in whole units for the fields (`floor(min)`, `ceil(max)`), so the
+    /// storefront never divides money.
+    pub selected_min_whole: Option<i64>,
+    pub selected_max_whole: Option<i64>,
 }
 
 /// One facet of the panel.
@@ -709,18 +729,7 @@ fn validate_request(
     settings: &StoreListingSettings,
 ) -> Result<ValidatedRequest, ListingError> {
     let query = match kind {
-        ListingKind::Search => {
-            let q = request.query.as_deref().unwrap_or("").trim().to_owned();
-            if q.chars().count() > MAX_QUERY_CHARS {
-                return Err(invalid(format!(
-                    "the search query is longer than {MAX_QUERY_CHARS} characters"
-                )));
-            }
-            if q.chars().any(char::is_control) {
-                return Err(invalid("the search query contains control characters"));
-            }
-            q
-        }
+        ListingKind::Search => validate_search_terms(request.query.as_deref())?,
         ListingKind::Category => String::new(),
     };
     if kind == ListingKind::Category && request.category.is_some() {
@@ -849,6 +858,29 @@ struct CategoryRow {
     ltree_path: String,
 }
 
+async fn load_filter_category_name(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    category_id: Uuid,
+) -> Result<Option<String>, ListingError> {
+    let name = sqlx::query_scalar!(
+        r#"
+        SELECT ct.name
+        FROM categories c
+        JOIN category_translations ct ON ct.category_id = c.id AND ct.store_id = $2
+        JOIN stores s ON s.id = $2
+        JOIN categories root ON root.id = s.root_category_id
+        WHERE c.id = $1 AND c.is_active = TRUE AND c.path <@ root.path AND c.id <> root.id
+        "#,
+        category_id,
+        store.store_id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(name)
+}
+
 async fn load_page_category(
     pool: &PgPool,
     store: &ActiveStoreRow,
@@ -939,7 +971,14 @@ pub async fn run_listing(
     let store = resolve_active_store(pool, request.store_code.as_deref()).await?;
     let settings = load_store_listing_settings(pool, store.channel_id, store.store_id).await?;
     let filter_attributes = load_filter_attributes(pool).await?;
-    let valid = validate_request(request, kind, &filter_attributes, &settings)?;
+    let mut valid = validate_request(request, kind, &filter_attributes, &settings)?;
+    // What the store index really holds: an attribute the merchant just made a filter is only
+    // asked for once its settings reached the engine (an unknown facet fails the whole
+    // multi-search), and category pages wait for documents of the current schema.
+    let index_state = load_search_index_state(pool, store.store_id).await?;
+    valid
+        .attributes
+        .retain(|(a, _)| index_state.can_filter(&a.code.field_name()));
     let currency = parse_currency(&store.currency_code)?;
     let minor_units = u32::try_from(store.currency_minor_units).unwrap_or(2);
 
@@ -952,10 +991,41 @@ pub async fn run_listing(
         None => Vec::new(),
     };
     let main_categories = load_child_categories(pool, &store, None).await?;
+    // The search page's category filter must be an active category of this store's tree (a
+    // sub-category is allowed and keeps its own name on the chip).
+    let filter_category_name = match valid.category {
+        Some(id) => Some(
+            load_filter_category_name(pool, &store, id)
+                .await?
+                .ok_or_else(|| invalid("unknown category for this store"))?,
+        ),
+        None => None,
+    };
+
+    if let Some(cat) = &category
+        && !index_state.documents_current()
+    {
+        tracing::info!(
+            store = %store.store_code,
+            "store index not rebuilt for the current document schema yet; category listed from SQL"
+        );
+        return sql_fallback(
+            pool,
+            &store,
+            currency,
+            minor_units,
+            cat,
+            &valid,
+            &settings,
+            subcategories,
+            main_categories,
+        )
+        .await;
+    }
 
     let context_attributes: Vec<&FilterAttribute> = filter_attributes
         .iter()
-        .filter(|a| a.applies_to(kind))
+        .filter(|a| a.applies_to(kind) && index_state.can_filter(&a.code.field_name()))
         .collect();
 
     let search_query = SearchQuery {
@@ -1064,11 +1134,7 @@ pub async fn run_listing(
                 })
             })
             .collect();
-        if let Some(selected) = valid.category {
-            let label = main_categories
-                .iter()
-                .find(|c| c.id == selected)
-                .map_or_else(|| "Catégorie".to_owned(), |c| c.name.clone());
+        if let (Some(selected), Some(label)) = (valid.category, filter_category_name.clone()) {
             applied.push(AppliedListingFilter {
                 facet: "category".to_owned(),
                 facet_label: "Catégorie".to_owned(),
@@ -1153,6 +1219,14 @@ pub async fn run_listing(
                 minor_per_unit: unit,
                 selected_min_minor: valid.price.and_then(|p| p.min_minor),
                 selected_max_minor: valid.price.and_then(|p| p.max_minor),
+                selected_min_whole: valid
+                    .price
+                    .and_then(|p| p.min_minor)
+                    .map(|m| m.div_euclid(unit)),
+                selected_max_whole: valid
+                    .price
+                    .and_then(|p| p.max_minor)
+                    .map(|m| m.div_euclid(unit) + i64::from(m.rem_euclid(unit) != 0)),
             }),
         });
     }

@@ -192,6 +192,11 @@ function encodeQuery(value: string): string {
  * dropped. Unknown parameters are kept (sorted) so nothing the shopper sent is lost.
  * Idempotent: `canonicalListingSearch(canonicalListingSearch(x)) === canonicalListingSearch(x)`.
  */
+/** Campaign and click-id parameters: never rewritten, even when they look like option codes. */
+function isMarketingParam(key: string): boolean {
+  return key.startsWith('utm_') || ['gclid', 'fbclid', 'msclkid', 'mc_cid', 'mc_eid'].includes(key);
+}
+
 export function canonicalListingSearch(search: string): string {
   const grouped = new Map<string, string[]>();
   for (const [key, value] of new URLSearchParams(search)) {
@@ -205,8 +210,13 @@ export function canonicalListingSearch(search: string): string {
     let value: string;
     if (reserved.has(key)) {
       value = (values.find((v) => v.trim() !== '') ?? '').trim();
-      if (key === 'page' && (value === '1' || value === '')) continue;
-    } else if (CODE.test(key) && isOptionCodeList(values)) {
+      if (key === 'page') {
+        // Same reading as `parseListingParams`: anything but 2..9999 is page 1 (dropped).
+        const page = /^\d{1,4}$/.test(value) ? Number.parseInt(value, 10) : 1;
+        if (page <= 1) continue;
+        value = String(page);
+      }
+    } else if (CODE.test(key) && !isMarketingParam(key) && isOptionCodeList(values)) {
       // A filter-like parameter: option codes sorted and de-duplicated.
       value = splitValues(values).join(',');
     } else {

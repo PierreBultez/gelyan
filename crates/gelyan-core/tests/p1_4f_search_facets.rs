@@ -765,6 +765,30 @@ async fn s1_pulls_colour_or_size_and_disjunctive_counts_with_configurable_once(m
     .await
     .expect("search in Pulls");
     assert_eq!(in_pulls.total, 4);
+    assert_eq!(
+        in_pulls
+            .applied
+            .iter()
+            .find(|a| a.facet == "category")
+            .map(|a| a.label.as_str()),
+        Some("Pulls"),
+        "a sub-category keeps its own name on the chip"
+    );
+    let foreign = run_listing(
+        &app,
+        Some(engine.as_ref()),
+        &ListingRequest {
+            store_code: Some(shop.store_code.clone()),
+            query: Some("pull".to_owned()),
+            category: Some(Uuid::now_v7()),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(
+        matches!(foreign, Err(ListingError::Invalid { .. })),
+        "a category outside the store tree is refused"
+    );
 
     // Page past the end.
     let past = run_listing(
@@ -1059,5 +1083,288 @@ async fn s7_hostile_filter_values_never_change_the_filter_meaning(migrator: PgPo
             .all(|i| i.sku != "KP-PULL-SOIR-BLEU")
     );
 
+    delete_live_index(&shop.store_code).await;
+}
+
+// ============================================================================
+// Review fixes: reindex robustness and index state (R1, R2, R3, R7)
+// ============================================================================
+
+/// R1: a reindex that fails while another reindex of the same store is already pending is
+/// closed as superseded instead of breaking the pending-job unique index.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn failed_reindex_retry_is_superseded_by_a_pending_twin(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    sqlx::query("DELETE FROM async_jobs WHERE job_type = 'search.reindex_store'")
+        .execute(&migrator)
+        .await
+        .expect("clean jobs");
+
+    request_store_reindex(&app, shop.store_id)
+        .await
+        .expect("first reindex");
+    let claimed = gelyan_core::claim_next_job(&app, "default", std::time::Duration::from_secs(300))
+        .await
+        .expect("claim")
+        .expect("a job to claim");
+    assert_eq!(claimed.job_type, "search.reindex_store");
+    // A synonym change while the first reindex runs enqueues its pending twin.
+    request_store_reindex(&app, shop.store_id)
+        .await
+        .expect("second reindex");
+    assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 1);
+
+    let outcome = gelyan_core::fail_job(&app, &claimed, "engine down", 1, 60)
+        .await
+        .expect("failure recorded, not a unique violation");
+    assert!(
+        matches!(outcome, WorkerStepOutcome::Superseded { job_id, .. } if job_id == claimed.id),
+        "{outcome:?}"
+    );
+    assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 1);
+    let (status, error): (String, Option<String>) =
+        sqlx::query_as("SELECT status, last_error FROM async_jobs WHERE id = $1")
+            .bind(claimed.id)
+            .fetch_one(&app)
+            .await
+            .expect("failed job");
+    assert_eq!(status, "dead");
+    assert!(error.unwrap_or_default().starts_with("superseded"));
+    assert_eq!(
+        get_store_reindex_status(&app, shop.store_id)
+            .await
+            .expect("status")
+            .state,
+        SearchReindexState::Pending,
+        "the Admin shows the pending twin, not a failure"
+    );
+}
+
+/// R7: two reindexes of one store never run at the same time, even when a job outlives its
+/// lease and is reclaimed under the same id: the second one re-enqueues itself.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_store_reindex_waits_while_another_holds_the_store_lock(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    sqlx::query("DELETE FROM async_jobs WHERE job_type = 'search.reindex_store'")
+        .execute(&migrator)
+        .await
+        .expect("clean jobs");
+    request_store_reindex(&app, shop.store_id)
+        .await
+        .expect("reindex");
+
+    let mut holder = migrator.acquire().await.expect("lock connection");
+    let locked: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_lock(hashtextextended('search.reindex_store:' || $1::text, 0))",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&mut *holder)
+    .await
+    .expect("take the store lock");
+    assert!(locked);
+
+    // A stopped engine: had the reindex run, the job would fail and be retried.
+    let registry = GelyanBuilder::new()
+        .with_search_engine(Arc::new(stopped_engine()))
+        .build()
+        .expect("registry");
+    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &registry);
+    let outcome = worker.process_one().await.expect("worker step");
+    assert!(
+        matches!(outcome, WorkerStepOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    let delayed: bool = sqlx::query_scalar(
+        "SELECT run_at > now() FROM async_jobs WHERE job_type = 'search.reindex_store'
+           AND status = 'pending' AND payload->>'store_id' = $1::text",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&app)
+    .await
+    .expect("re-enqueued job");
+    assert!(delayed, "runs again once the other reindex is done");
+
+    let _: bool = sqlx::query_scalar(
+        "SELECT pg_advisory_unlock(hashtextextended('search.reindex_store:' || $1::text, 0))",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&mut *holder)
+    .await
+    .expect("release");
+}
+
+/// R2: a filter the merchant just enabled is not asked from the engine before its settings
+/// reached it (an unknown facet would fail the whole multi-search and degrade every listing).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_filter_enabled_before_its_settings_reach_the_engine_never_degrades_listings(
+    migrator: PgPool,
+) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+
+    create_attribute_definition(
+        &app,
+        &CreateAttributeDefinitionInput {
+            code: "fabric".to_owned(),
+            label_i18n: json!({"fr": "Matière"}),
+            data_type: "select".to_owned(),
+            is_filterable: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("new filter, reindex only enqueued");
+
+    let page = run_listing(
+        &app,
+        Some(engine.as_ref()),
+        &category_request(&shop, &[("fabric", &["lin"]), ("color", &["noir"])]),
+    )
+    .await
+    .expect("category still served by the engine");
+    assert!(!page.facets_unavailable, "no fallback");
+    assert_eq!(count(&page, "color", "noir"), Some(2));
+    assert!(page.facets.iter().all(|f| f.code != "fabric"));
+    assert!(page.applied.iter().all(|a| a.facet != "fabric"));
+    let search = run_listing(
+        &app,
+        Some(engine.as_ref()),
+        &ListingRequest {
+            store_code: Some(shop.store_code.clone()),
+            query: Some("pull".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("search still served");
+    assert!(search.total > 0);
+
+    drain_worker(&app, engine.clone()).await;
+    let state = gelyan_core::load_search_index_state(&app, shop.store_id)
+        .await
+        .expect("state");
+    assert!(state.can_filter("f_fabric"), "applied by the reindex job");
+    delete_live_index(&shop.store_code).await;
+}
+
+/// R3: while a store index still holds documents from before P1.4f, category pages use the SQL
+/// fallback instead of an empty engine answer, and search keeps finding the old documents.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn old_documents_never_empty_listings_before_the_first_current_reindex(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    let state = gelyan_core::load_search_index_state(&app, shop.store_id)
+        .await
+        .expect("state");
+    assert!(state.documents_current());
+
+    // Rewrite one document in its pre-P1.4f shape and mark the index as not rebuilt yet.
+    let sable: Uuid =
+        sqlx::query_scalar("SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE'")
+            .fetch_one(&app)
+            .await
+            .expect("Sable");
+    let config = meili_config();
+    let base = format!(
+        "{}/indexes/gelyan_products_{}",
+        config.base_url.trim_end_matches('/'),
+        shop.store_code
+    );
+    let client = reqwest::Client::new();
+    let auth = |req: reqwest::RequestBuilder| match &config.api_key {
+        Some(key) => req.bearer_auth(key),
+        None => req,
+    };
+    let mut doc: serde_json::Value = auth(client.get(format!("{base}/documents/{sable}")))
+        .send()
+        .await
+        .expect("get document")
+        .json()
+        .await
+        .expect("document json");
+    for field in [
+        "visible_in_search",
+        "visible_in_catalog",
+        "category_path_ids",
+    ] {
+        doc.as_object_mut().expect("object").remove(field);
+    }
+    let task: serde_json::Value = auth(client.put(format!("{base}/documents")))
+        .json(&json!([doc]))
+        .send()
+        .await
+        .expect("replace document")
+        .json()
+        .await
+        .expect("task");
+    let uid = task["taskUid"].as_u64().expect("task uid");
+    for _ in 0..200 {
+        let status: serde_json::Value = auth(client.get(format!(
+            "{}/tasks/{uid}",
+            config.base_url.trim_end_matches('/')
+        )))
+        .send()
+        .await
+        .expect("task")
+        .json()
+        .await
+        .expect("task json");
+        if status["status"] == "succeeded" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    sqlx::query("UPDATE search_index_states SET document_schema = 0 WHERE store_id = $1")
+        .bind(shop.store_id)
+        .execute(&migrator)
+        .await
+        .expect("old schema");
+
+    let category = run_listing(&app, Some(engine.as_ref()), &category_request(&shop, &[]))
+        .await
+        .expect("category");
+    assert!(
+        category.facets_unavailable,
+        "SQL fallback, not an empty page"
+    );
+    assert_eq!(category.total, 5);
+
+    let search = run_listing(
+        &app,
+        Some(engine.as_ref()),
+        &ListingRequest {
+            store_code: Some(shop.store_code.clone()),
+            query: Some("sable".to_owned()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("search");
+    assert!(
+        search.items.iter().any(|i| i.sku == "KP-PULL-LEGER-SABLE"),
+        "a document without visible_in_search is still searchable"
+    );
+
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    let category = run_listing(&app, Some(engine.as_ref()), &category_request(&shop, &[]))
+        .await
+        .expect("category");
+    assert!(!category.facets_unavailable, "engine once rebuilt");
     delete_live_index(&shop.store_code).await;
 }

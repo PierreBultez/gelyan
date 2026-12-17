@@ -370,7 +370,7 @@
                 <th mat-header-cell *matHeaderCellDef scope="col">Filtre catégorie</th>
                 <td mat-cell *matCellDef="let row">
                   <mat-slide-toggle [aria-label]="'Filtre sur les pages catégorie · ' + label(row.label_i18n, row.code)"
-                    [checked]="toggleValue(row, 'is_filterable')" [disabled]="!canEditSchema() || !isFilterableType(row.data_type) || pendingToggle(row, 'is_filterable')"
+                    [checked]="toggleValue(row, 'is_filterable')" [disabled]="!canEditSchema() || !canBeFilter(row.data_type, row.code) || pendingToggle(row, 'is_filterable')"
                     (click)="$event.stopPropagation()" (change)="toggleAttribute(row, 'is_filterable', $event)" />
                 </td>
               </ng-container>

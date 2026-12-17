@@ -281,6 +281,8 @@ describe('AttributesPageComponent', () => {
   it('refuses a filter on a reserved storefront code with an accessible error (P1.4f)', async () => {
     const reserved = { ...attribute, code: 'prix', is_filterable_in_search: true, facet_position: 30 };
     const { fixture, root } = await render('super_admin', reserved);
+    // The list's quick toggle is off too (the API would answer 422).
+    expect(root.querySelector<HTMLButtonElement>('table button[aria-label^="Filtre"]')?.disabled).toBe(true);
     root.querySelector<HTMLButtonElement>('td button')!.click();
     fixture.detectChanges();
     const drawer = root.querySelector('mat-sidenav')!;

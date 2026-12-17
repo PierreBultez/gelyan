@@ -387,3 +387,81 @@ async fn delete_index(store: &str) {
     }
     let _ = req.send().await;
 }
+
+/// S7 against the real filter parser: values made of quotes, backslashes, filter keywords,
+/// brackets and Unicode are indexed as facet values, and a typed filter on each one matches
+/// exactly that document — never more (no injected `OR`), never fewer (no broken quoting).
+#[tokio::test]
+async fn p1_4f_live_hostile_facet_values_round_trip_exactly() {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let store = format!("test_p14f_esc_{}", Uuid::now_v7().simple());
+    engine
+        .configure_index(&store, &settings())
+        .await
+        .expect("settings");
+    const HOSTILE: [&str; 9] = [
+        r#"noir" OR f_color = "sable"#,
+        r#"back\slash"#,
+        r#"ends with \"#,
+        r#"\" OR 1=1"#,
+        "noir OR sable",
+        "[a, b] TO IN NOT EXISTS",
+        "(gris) AND (bleu)",
+        "été 🧶 «maille»",
+        "sable",
+    ];
+    let docs: Vec<SearchDocument> = HOSTILE
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let mut doc = document(Doc {
+                name: "Pull",
+                price_minor: 1000,
+                in_stock: true,
+                search: true,
+                catalog: true,
+                created: i64::try_from(i).expect("small"),
+                categories: Vec::new(),
+                colors: &[],
+                size: &[],
+            });
+            doc.facet_fields.0.insert(
+                code("color"),
+                FacetFieldValue::Many(vec![(*value).to_owned()]),
+            );
+            doc
+        })
+        .collect();
+    engine
+        .upsert_documents(&store, &docs)
+        .await
+        .expect("documents");
+
+    for (i, value) in HOSTILE.iter().enumerate() {
+        let filters = SearchFilters {
+            scope: Some(SearchScope::Search),
+            attributes: vec![color_filter(&[value])],
+            ..Default::default()
+        };
+        let mut query = listing(&store, "", filters);
+        query.sort = SearchSort::Newest;
+        let res = engine.search(&query).await.expect("typed filter");
+        assert_eq!(res.total_hits, Some(1), "{value:?}");
+        assert_eq!(res.hit_ids, vec![docs[i].product_id], "{value:?}");
+    }
+
+    let both = SearchFilters {
+        scope: Some(SearchScope::Search),
+        attributes: vec![color_filter(&[HOSTILE[0], HOSTILE[3]])],
+        ..Default::default()
+    };
+    let res = engine
+        .search(&listing(&store, "", both))
+        .await
+        .expect("two hostile values");
+    assert_eq!(res.total_hits, Some(2), "OR of exactly those two values");
+
+    delete_index(&store).await;
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO search_index_states (store_id, filterable_attributes, settings_applied_at)\n        VALUES ($1, $2, now())\n        ON CONFLICT (store_id) DO UPDATE\n        SET filterable_attributes = EXCLUDED.filterable_attributes,\n            settings_applied_at = EXCLUDED.settings_applied_at\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "173ee09552c8fb67dedc1dd1b46773d32aaa93637af167edb609f155609ee31a"
+}

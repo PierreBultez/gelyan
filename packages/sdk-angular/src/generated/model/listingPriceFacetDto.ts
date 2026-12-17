@@ -23,6 +23,16 @@ export interface ListingPriceFacetDto {
   minor_per_unit: number;
   /** @nullable */
   selected_max_minor?: number | null;
+  /**
+     * `selected_max_minor` rounded up to a whole unit.
+     * @nullable
+     */
+  selected_max_whole?: number | null;
   /** @nullable */
   selected_min_minor?: number | null;
+  /**
+     * `selected_min_minor` rounded down to a whole unit (number field and slider).
+     * @nullable
+     */
+  selected_min_whole?: number | null;
 }
