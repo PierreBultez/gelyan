@@ -227,3 +227,9 @@ Automated only.
 
 1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. Changes: `a_cancelled_reindex_wait_never_leaks_the_store_lock` now probes the lock from another pool, and fails with the round-1 guard (E1, E2: D1's cancelled-wait leak was real and is fixed); the worker follows a running job's lease extension for the dashboard heartbeat, unit test `an_extended_lease_keeps_the_worker_healthy` (E4); a lost reindex lease is logged once (E5); `claim_next_job` has its doc comment back (E3); E6 is documented in spec §9.
 
+### Retest after fix — counter-review round 4 (F1–F2)
+
+Round 4 verdict: clean. Polish applied: the worker reads the lease extension alongside the running job instead of pausing it (F1); spec §9 says the worker is shown healthy while the reindex keeps its lease (F2). F3 (database vs application clock for the heartbeat window) is noted, no change.
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`.
+
