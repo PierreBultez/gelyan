@@ -252,8 +252,8 @@ describe('SalesRulesListPageComponent (P1.4e)', () => {
           status: 'active',
           valid_from: '2026-01-01T00:00:00Z',
           coupon_mode: 'single_code',
-          announcement: 'public',
-          is_announced_reduction: true,
+          announcement: 'personal',
+          is_announced_reduction: false,
           priority: 10,
           stop_further_rules: false,
           action_type: 'percent',
@@ -300,7 +300,7 @@ describe('SalesRulesListPageComponent (P1.4e)', () => {
     const el = fixture.nativeElement as HTMLElement;
     expect(el.textContent).toContain('Active');
     expect(el.textContent).toContain('Inactive');
-    expect(el.textContent).toContain('Réduction annoncée');
+    expect(el.textContent).not.toContain('Réduction annoncée');
     expect(el.textContent).toContain('5,00\u202F€');
     expect(el.textContent).not.toContain('5 EUR');
     // Only the unused rule offers deletion (rule-used has has_orders=true).
@@ -372,9 +372,19 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
     comp.model.update((m) => ({ ...m, couponMode: 'single_code' }));
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="announced-qualification-callout"]')?.textContent).toContain(
-      'Réduction annoncée',
+      'Réduction annoncée : pas encore disponible',
     );
 
+    // Announced reductions are deferred to P1.4i: the form refuses to send one.
+    await comp.save();
+    fixture.detectChanges();
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain(
+      'ne sont pas encore disponibles',
+    );
+
+    comp.model.update((m) => ({ ...m, announcement: 'personal' }));
+    fixture.detectChanges();
     const savePromise = comp.save();
     fixture.detectChanges();
     const postReq = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });

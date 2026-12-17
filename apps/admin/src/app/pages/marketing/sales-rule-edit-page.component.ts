@@ -362,6 +362,13 @@ function formatFreeShippingMethods(list: readonly AdminFreeShippingMethodDto[]):
 }
 
 /**
+ * Why an announced reduction cannot be saved yet: its 30-day prior price (Art. L112-1-1) is
+ * deferred to P1.4i, and the server refuses the rule (`docs/specs/cart-price-rules-and-coupons.md §4`).
+ */
+export const ANNOUNCED_REDUCTION_UNAVAILABLE =
+  'Les réductions annoncées au public (pourcentage ou montant par article, sans seuil) ne sont pas encore disponibles pour les règles panier : leur prix de référence sur 30 jours n’est pas encore géré. Utilisez une promotion catalogue sur le produit, ajoutez un seuil (montant ou quantité minimum), ou choisissez une offre personnelle (codes générés envoyés à des clients choisis).';
+
+/**
  * Pure French Omnibus announced-reduction qualification preview matching the server's exact rule
  * (`docs/specs/cart-price-rules-and-coupons.md §4`).
  */
@@ -400,8 +407,7 @@ export function evaluateAnnouncedNotice(input: {
   }
   return {
     isAnnounced: true,
-    explanation:
-      'Réduction annoncée (art. L112-1-1 / directive Omnibus) : la remise est calculée sur le plus bas entre le prix courant et le prix de référence, le plus bas des 30 jours précédant le début de la campagne. Le panier affiche ce prix de référence pour chaque article remisé. Aucun prix barré dérivé du code n’est affiché sur les fiches produit.',
+    explanation: ANNOUNCED_REDUCTION_UNAVAILABLE,
   };
 }
 
@@ -866,6 +872,10 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     }
     if (this.model().customerGroupIds.length === 0) {
       this.saveError.set('Sélectionnez au moins un groupe de clients.');
+      return;
+    }
+    if (this.announcedNotice().isAnnounced) {
+      this.saveError.set(ANNOUNCED_REDUCTION_UNAVAILABLE);
       return;
     }
 

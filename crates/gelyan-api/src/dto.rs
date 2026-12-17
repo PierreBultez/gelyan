@@ -833,14 +833,6 @@ pub struct CartItemDto {
     /// EU Omnibus 30-day reference of the product (available lines only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omnibus: Option<OmnibusReferenceDto>,
-    /// 30-day reference unit price of the announced cart reduction applied to this line, in the
-    /// same price basis as the unit price (Art. L112-1-1). Absent when no announced reduction
-    /// applies. Render `cart_reference_unit_price_display` verbatim.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cart_reference_unit_price: Option<Money>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(example = "80,00\u{202F}€")]
-    pub cart_reference_unit_price_display: Option<String>,
 }
 
 impl From<CartItemView> for CartItemDto {
@@ -876,8 +868,6 @@ impl From<CartItemView> for CartItemDto {
             requires_shipping: v.requires_shipping,
             image_url: v.image_url,
             omnibus: v.omnibus.map(Into::into),
-            cart_reference_unit_price: v.cart_reference_unit_price,
-            cart_reference_unit_price_display: v.cart_reference_unit_price_display,
         }
     }
 }

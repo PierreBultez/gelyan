@@ -89,11 +89,6 @@ pub struct CartItemView {
     /// EU Omnibus 30-day reference of the product (same evaluation as the product page), filled for
     /// available lines by the `*_with_services` entry points; `None` otherwise.
     pub omnibus: Option<OmnibusReferenceView>,
-    /// 30-day reference unit price of the announced cart reduction that discounts this line (same
-    /// price basis as the unit price shown), so the shopper can check the reduction (review
-    /// P14E-007). `None` when no announced reduction applies to the line.
-    pub cart_reference_unit_price: Option<Money>,
-    pub cart_reference_unit_price_display: Option<String>,
 }
 
 /// Complete recalculated cart returned on every cart read and mutation.
@@ -3166,7 +3161,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
     // the threshold (review P14E-030). Nothing is written before the final pass.
     let mut force_destination = false;
     let (
-        promo_line_metas,
         promo_eval,
         calc_output,
         persisted_carrier,
@@ -3375,7 +3369,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             tx,
             header.channel_id,
             &header.store_locale,
-            &header.timezone,
             currency,
             minor_units,
             header.default_tax_included,
@@ -3423,7 +3416,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             continue;
         }
         break (
-            promo_line_metas,
             promo_eval,
             calc_output,
             persisted_carrier,
@@ -3588,11 +3580,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
     .await
     .map_err(db_err)?;
 
-    let reference_by_item_id: HashMap<Uuid, Decimal> = promo_line_metas
-        .iter()
-        .zip(&promo_eval.calc.line_reference_prices)
-        .filter_map(|(meta, reference)| reference.map(|r| (meta.item_id, r)))
-        .collect();
     let calc_by_item_id: HashMap<Uuid, &crate::tax::CalculatedLine> = calc_output
         .lines
         .iter()
@@ -3613,10 +3600,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 let row_tax = Money::rounded(line.row_tax_amount, currency, minor_units);
                 let row_excl = Money::rounded(line.row_total_excl_tax, currency, minor_units);
                 let row_incl = Money::rounded(line.row_total_incl_tax, currency, minor_units);
-                let reference = reference_by_item_id.get(&meta.cart_item_id).map(|amount| {
-                    let money = Money::rounded(*amount, currency, minor_units);
-                    (money, fmt(money))
-                });
                 CartItemView {
                     id: meta.cart_item_id,
                     product_id: meta.product_id,
@@ -3648,8 +3631,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                     requires_shipping: product_requires_shipping(&meta.product_type),
                     image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                     omnibus: None,
-                    cart_reference_unit_price: reference.as_ref().map(|r| r.0),
-                    cart_reference_unit_price_display: reference.map(|r| r.1),
                 }
             }
             None => CartItemView {
@@ -3683,8 +3664,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 requires_shipping: product_requires_shipping(&meta.product_type),
                 image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                 omnibus: None,
-                cart_reference_unit_price: None,
-                cart_reference_unit_price_display: None,
             },
         })
         .collect();

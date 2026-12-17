@@ -32137,24 +32137,6 @@
           "requires_shipping"
         ],
         "properties": {
-          "cart_reference_unit_price": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/Money",
-                "description": "30-day reference unit price of the announced cart reduction applied to this line, in the\nsame price basis as the unit price (Art. L112-1-1). Absent when no announced reduction\napplies. Render `cart_reference_unit_price_display` verbatim."
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "cart_reference_unit_price_display": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "example": "80,00 €"
-          },
           "custom_options": {
             "type": "object"
           },

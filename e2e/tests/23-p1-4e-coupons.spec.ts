@@ -76,19 +76,31 @@ adminTest(
     await expect(page).toHaveURL(/\/admin\/marketing\/sales-rules$/);
     await expect(page.getByRole('heading', { level: 1, name: 'Règles panier' })).toBeVisible();
 
-    // 1. Create a public announced -10 % single-code rule via the Admin form
+    // 1. Create a public single-code rule via the Admin form
     await page.getByTestId('new-sales-rule-btn').click();
     await expect(page).toHaveURL(/\/admin\/marketing\/sales-rules\/new$/);
 
-    await page.getByTestId('rule-name-input').fill('E2E Bienvenue -10 %');
-    await page.getByTestId('rule-label-input').fill('Offre bienvenue -10 %');
+    await page.getByTestId('rule-name-input').fill('E2E Bienvenue -10 €');
+    await page.getByTestId('rule-label-input').fill('Offre bienvenue -10 €');
     await page.getByTestId('rule-priority-input').fill('410');
     await page.getByTestId('action-value-input').fill('10');
     await page.getByTestId('single-coupon-code-input').fill(CODE_WELCOME);
 
-    // Verify Omnibus announced-reduction callout is active for public percent without threshold
+    // A public -10 % without threshold is an announced reduction, deferred to P1.4i: the form warns
+    // and refuses to save it.
     await expect(page.getByTestId('announced-qualification-callout')).toContainText(
-      'Réduction annoncée',
+      'Réduction annoncée : pas encore disponible',
+    );
+    await page.getByTestId('save-sales-rule-btn').click();
+    await expect(page.getByTestId('rule-save-error')).toContainText('ne sont pas encore disponibles');
+    await expect(page).toHaveURL(/\/admin\/marketing\/sales-rules\/new$/);
+
+    // A whole-cart amount is not an announced per-item reduction.
+    await page.getByTestId('action-type-select').click();
+    await page.getByRole('option', { name: 'Montant fixe sur le panier' }).click();
+    await page.getByTestId('action-value-input').fill('10');
+    await expect(page.getByTestId('announced-qualification-callout')).toContainText(
+      'Calcul sur le prix courant',
     );
 
     // Verify guest-email weak-check notice appears when a guest-email limit is entered, then clear it
@@ -103,7 +115,7 @@ adminTest(
     await page.getByTestId('sim-coupon-input').fill(CODE_WELCOME);
     await page.getByTestId('run-simulation-btn').click();
     await expect(page.getByTestId('sim-result')).toBeVisible();
-    await expect(page.getByTestId('sim-applied-rule').first()).toContainText('Offre bienvenue -10 %');
+    await expect(page.getByTestId('sim-applied-rule').first()).toContainText('Offre bienvenue -10 €');
     await expect(page.getByTestId('sim-grand-total')).toContainText('€');
 
     // Return to Configuration tab and save
@@ -199,7 +211,7 @@ test('P5 + P2: storefront coupon apply, replace (not_applicable reason), remove,
   await couponInput.fill(CODE_WELCOME.toLowerCase());
   await page.keyboard.press('Enter');
 
-  await expect(page.getByTestId('cart-discount-line')).toContainText('Offre bienvenue -10 %');
+  await expect(page.getByTestId('cart-discount-line')).toContainText('Offre bienvenue -10 €');
   await expect(page.getByTestId('cart-discount-line')).toContainText(CODE_WELCOME);
   await expect(page.getByTestId('cart-discount-line')).toContainText('−');
   // Review CR-01: line totals and the subtotal are already net, so discounts are listed as
@@ -231,11 +243,11 @@ test('P5 + P2: storefront coupon apply, replace (not_applicable reason), remove,
   // 4. Re-apply CODE_WELCOME and complete Bank Transfer checkout
   await couponInput.fill(CODE_WELCOME);
   await page.getByTestId('coupon-apply-btn').click();
-  await expect(page.getByTestId('cart-discount-line')).toContainText('Offre bienvenue -10 %');
+  await expect(page.getByTestId('cart-discount-line')).toContainText('Offre bienvenue -10 €');
 
   await page.getByRole('link', { name: /Passer la commande/ }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Commande' })).toBeVisible();
-  await expect(page.getByTestId('checkout-discount-line')).toContainText('Offre bienvenue -10 %');
+  await expect(page.getByTestId('checkout-discount-line')).toContainText('Offre bienvenue -10 €');
   await expect(page.getByTestId('checkout-discount-line')).toContainText(CODE_WELCOME);
   await expect(page.getByTestId('checkout-discounts')).toContainText('Remises déjà déduites');
 
@@ -247,7 +259,7 @@ test('P5 + P2: storefront coupon apply, replace (not_applicable reason), remove,
 
   await expect(page).toHaveURL(/\/order-confirmation\?order=ORD-\d{4}-\d{6}$/);
   placedOrderNumber = (await page.getByTestId('order-number').textContent())!.trim();
-  await expect(page.getByTestId('summary-discount-line')).toContainText('Offre bienvenue -10 %');
+  await expect(page.getByTestId('summary-discount-line')).toContainText('Offre bienvenue -10 €');
 });
 
 adminTest(
@@ -262,13 +274,13 @@ adminTest(
     await expect(orderRow).toBeVisible();
     await orderRow.getByRole('link', { name: placedOrderNumber }).click();
     await expect(page.getByTestId('admin-order-discount-line')).toContainText(
-      'Offre bienvenue -10 %',
+      'Offre bienvenue -10 €',
     );
     await expect(page.getByTestId('admin-order-discount-line')).toContainText(CODE_WELCOME);
 
     // Used rule in Marketing list shows 1 use and hides Delete button (only Deactivate offered)
     await page.goto(`${E2E.apiUrl}/admin/marketing/sales-rules`);
-    const usedRow = page.getByRole('row', { name: /E2E Bienvenue -10 %/ });
+    const usedRow = page.getByRole('row', { name: /E2E Bienvenue -10 €/ });
     await expect(usedRow).toBeVisible();
     await expect(usedRow.getByTestId('delete-rule-btn')).toHaveCount(0);
     await expect(usedRow.getByTestId('deactivate-rule-btn')).toBeVisible();

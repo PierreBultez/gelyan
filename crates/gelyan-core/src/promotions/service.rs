@@ -395,7 +395,6 @@ pub async fn evaluate_cart_promotions_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     channel_id: Uuid,
     store_locale: &str,
-    legal_entity_timezone: &str,
     currency: CurrencyCode,
     minor_units: u32,
     channel_tax_included: bool,
@@ -415,7 +414,6 @@ pub async fn evaluate_cart_promotions_in_tx(
         tx,
         channel_id,
         store_locale,
-        legal_entity_timezone,
         currency,
         minor_units,
         channel_tax_included,
@@ -440,7 +438,6 @@ async fn evaluate_cart_promotions_with_draft_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     channel_id: Uuid,
     store_locale: &str,
-    legal_entity_timezone: &str,
     currency: CurrencyCode,
     minor_units: u32,
     channel_tax_included: bool,
@@ -633,7 +630,6 @@ async fn evaluate_cart_promotions_with_draft_in_tx(
         return Ok(EvaluatedCartPromotions {
             calc: PromotionCalcOutput {
                 line_discounts: vec![zero; lines.len()],
-                line_reference_prices: vec![None; lines.len()],
                 shipping_discount: zero,
                 applied_rules: Vec::new(),
                 usage_targets: Vec::new(),
@@ -644,10 +640,6 @@ async fn evaluate_cart_promotions_with_draft_in_tx(
             coupon_exhausted,
         });
     }
-
-    let needs_omnibus = candidate_rules
-        .iter()
-        .any(|r| is_announced_reduction(r.announcement, r.action.action_type(), &r.conditions));
 
     let (cats_by_product, attrs_by_product) =
         load_product_categories_and_attributes_tx(tx, lines).await?;
@@ -695,31 +687,10 @@ async fn evaluate_cart_promotions_with_draft_in_tx(
             qty: l.qty,
             eff_unit_price: eff_unit,
             raw_line_total,
-            lowest_30d_unit_price: None,
-            reference_by_rule: BTreeMap::new(),
             is_on_sale: l.is_on_sale,
             category_ids,
             attribute_options,
         });
-    }
-
-    if needs_omnibus {
-        attach_announced_references_tx(
-            tx,
-            &mut promo_lines,
-            lines,
-            &candidate_rules,
-            in_memory_draft.map(|d| (d.rule.rule_id, d.replaces_rule_id)),
-            channel_id,
-            customer_group_id,
-            currency,
-            channel_tax_included,
-            minor_units,
-            legal_entity_timezone,
-            seller,
-            eval_now,
-        )
-        .await?;
     }
 
     let mut calc = evaluate_cart_promotions(&PromotionCalcInput {
@@ -746,158 +717,6 @@ async fn evaluate_cart_promotions_with_draft_in_tx(
         coupon_auto_removed,
         coupon_exhausted,
     })
-}
-
-/// Fill `reference_by_rule` on every line an announced rule may discount (`§4`).
-///
-/// Each announced rule gets, per line, its own reference, taken over the 30 days before its
-/// campaign started **for that product and this audience** (reviews P14E-005, P14E-045) and
-/// including what earlier cart rules actually made accessible to the same audience (reviews
-/// P14E-006, P14E-047 to P14E-049), read from the journal of accessible prices. Only lines that
-/// match the rule are priced; timelines and journal rows load in four queries (review P14E-014).
-#[allow(clippy::too_many_arguments)]
-async fn attach_announced_references_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    promo_lines: &mut [PromotionLineInput],
-    lines: &[PromotionsLineMeta],
-    candidate_rules: &[PromotionRuleInput],
-    draft: Option<(Uuid, Option<Uuid>)>,
-    channel_id: Uuid,
-    customer_group_id: Uuid,
-    currency: CurrencyCode,
-    channel_tax_included: bool,
-    minor_units: u32,
-    legal_entity_timezone: &str,
-    seller: &SellerTaxProfile,
-    eval_now: OffsetDateTime,
-) -> Result<(), GelyanError> {
-    use super::accessible::{load_accessible_prices_tx, lowest_accessible};
-    use super::reference::{
-        RuleRevision, campaign_pieces, campaign_start, load_rule_revisions_tx, window_before,
-    };
-
-    // The draft of a simulation keeps the campaign start of the rule it replaces.
-    let revisions_id = |rule_id: Uuid| -> Option<Uuid> {
-        match draft {
-            Some((draft_id, replaces)) if draft_id == rule_id => replaces,
-            _ => Some(rule_id),
-        }
-    };
-    let announced: Vec<&PromotionRuleInput> = candidate_rules
-        .iter()
-        .filter(|r| is_announced_reduction(r.announcement, r.action.action_type(), &r.conditions))
-        .collect();
-    let own_ids: Vec<Uuid> = announced
-        .iter()
-        .filter_map(|r| revisions_id(r.rule_id))
-        .collect();
-    let own_revisions =
-        load_rule_revisions_tx(tx, channel_id, &own_ids, eval_now, eval_now).await?;
-
-    // A revision offered `line` to this audience as an announced reduction.
-    let offers = |rev: &RuleRevision, line: &PromotionLineInput| {
-        rev.is_active
-            && rev.announced
-            && rev.customer_group_ids.contains(&customer_group_id)
-            && super::calc::line_matches_conditions(line, &rev.conditions)
-    };
-
-    // Campaign start of every (announced rule, matching line) pair.
-    struct Plan {
-        rule_id: Uuid,
-        line_index: usize,
-        anchor: OffsetDateTime,
-    }
-    let mut plans: Vec<Plan> = Vec::new();
-    for rule in announced {
-        for (line_index, line) in promo_lines.iter().enumerate() {
-            if !super::calc::line_matches_conditions(line, &rule.conditions) {
-                continue;
-            }
-            let anchor = revisions_id(rule.rule_id)
-                .and_then(|id| own_revisions.get(&id))
-                .map_or(eval_now, |revs| {
-                    let refs: Vec<&RuleRevision> = revs.iter().collect();
-                    campaign_start(&campaign_pieces(&refs, |r| offers(r, line)), eval_now)
-                });
-            plans.push(Plan {
-                rule_id: rule.rule_id,
-                line_index,
-                anchor,
-            });
-        }
-    }
-    let Some(earliest_anchor) = plans.iter().map(|p| p.anchor).min() else {
-        return Ok(());
-    };
-    let until = plans.iter().map(|p| p.anchor).max().unwrap_or(eval_now);
-    let history_from = window_before(earliest_anchor, legal_entity_timezone)?;
-
-    let products: BTreeMap<Uuid, Decimal> = plans
-        .iter()
-        .map(|p| {
-            (
-                lines[p.line_index].product_id,
-                lines[p.line_index].origin_tax_rate,
-            )
-        })
-        .collect();
-    let timelines = crate::pricing::load_offered_price_timelines_tx(
-        tx,
-        &products,
-        channel_id,
-        currency,
-        channel_tax_included,
-        minor_units,
-        history_from,
-        until,
-    )
-    .await?;
-    let product_ids: Vec<Uuid> = products.keys().copied().collect();
-    let journal = load_accessible_prices_tx(
-        tx,
-        channel_id,
-        customer_group_id,
-        &product_ids,
-        history_from,
-        until,
-    )
-    .await?;
-
-    for plan in &plans {
-        let line = &promo_lines[plan.line_index];
-        let window_start = window_before(plan.anchor, legal_entity_timezone)?;
-        let catalogue = timelines
-            .get(&line.product_id)
-            .and_then(|t| t.lowest_between(window_start, plan.anchor, minor_units));
-        let carted = journal.get(&line.product_id).and_then(|rows| {
-            lowest_accessible(
-                rows,
-                window_start,
-                plan.anchor,
-                channel_tax_included,
-                lines[plan.line_index].origin_tax_rate,
-                minor_units,
-            )
-        });
-        let Some(reference) = [catalogue, carted].into_iter().flatten().min() else {
-            continue;
-        };
-        let meta = &lines[plan.line_index];
-        let reference = effective_unit_price(
-            reference,
-            channel_tax_included,
-            channel_tax_included,
-            meta.origin_tax_rate,
-            &meta.dest_tax,
-            seller,
-            minor_units,
-        );
-        promo_lines[plan.line_index]
-            .reference_by_rule
-            .insert(plan.rule_id, reference);
-    }
-    Ok(())
 }
 
 fn db_rule_from_row(r: &sqlx::postgres::PgRow) -> Result<DbRuleRow, GelyanError> {
@@ -1965,6 +1784,19 @@ async fn validate_upsert_input_tx(
         );
     }
 
+    // An announced price reduction needs the 30-day prior price of Art. L112-1-1 taken from what
+    // cart rules made accessible. That is deferred to P1.4i (spec §4, decision 44): until then the
+    // rule is refused here and by `chk_sales_rules_no_announced_reduction`.
+    let announcement = input
+        .announcement
+        .unwrap_or_else(|| input.coupon_mode.default_announcement());
+    if is_announced_reduction(announcement, input.action_type, &input.conditions) {
+        fields.insert(
+            "announcement".to_owned(),
+            vec![ANNOUNCED_REDUCTION_UNAVAILABLE_FR.to_owned()],
+        );
+    }
+
     if !fields.is_empty() {
         return Err(GelyanError::Validation {
             code: "validation_failed".to_owned(),
@@ -1976,9 +1808,6 @@ async fn validate_upsert_input_tx(
     let valid_from = valid_from.ok_or_else(|| GelyanError::Internal {
         message: "validated valid_from missing".to_owned(),
     })?;
-    let announcement = input
-        .announcement
-        .unwrap_or_else(|| input.coupon_mode.default_announcement());
 
     Ok(ValidatedRulePayload {
         channel_id: input.channel_id,
@@ -3190,10 +3019,10 @@ pub async fn simulate_cart_rules(
 ) -> Result<SimulationResult, GelyanError> {
     // Same Art. 59c decision as the cart (review P14E-031): priced at origin first, and again at
     // destination only when its net after discounts takes the year over the threshold.
-    match simulate_cart_rules_pass(pool, input, shipping_carriers, false, None).await? {
+    match simulate_cart_rules_pass(pool, input, shipping_carriers, false).await? {
         (result, false) => Ok(result),
         (_, true) => Ok(
-            simulate_cart_rules_pass(pool, input, shipping_carriers, true, None)
+            simulate_cart_rules_pass(pool, input, shipping_carriers, true)
                 .await?
                 .0,
         ),
@@ -3204,20 +3033,19 @@ pub async fn simulate_cart_rules(
 pub const SIMULATED_GENERATED_CODE: &str = "SIMU-CODE";
 
 /// Most lines one simulation may hold (review P14E-012).
+/// Shown when a rule would be an announced price reduction (spec §4, decision 44).
+pub(crate) const ANNOUNCED_REDUCTION_UNAVAILABLE_FR: &str = "Les réductions annoncées au public (pourcentage ou montant par article, sans seuil) ne sont pas encore disponibles pour les règles panier : leur prix de référence sur 30 jours n’est pas encore géré. Utilisez une promotion catalogue sur le produit, ajoutez un seuil (montant ou quantité minimum), ou choisissez une offre personnelle (codes générés envoyés à des clients choisis).";
+
 const MAX_SIMULATION_LINES: usize = 100;
 /// Highest simulated shipping amount (review P14E-012).
 const MAX_SIMULATION_SHIPPING: Decimal = Decimal::from_parts(1_000_000, 0, 0, false, 0);
 
 /// One simulation pass; the flag says whether the cart must be priced again at destination.
-///
-/// `eval_at` replaces the transaction's `now()` for the accessible-price journal, which prices a
-/// cart at the instant of a past change (review P14E-047).
-pub(crate) async fn simulate_cart_rules_pass(
+async fn simulate_cart_rules_pass(
     pool: &PgPool,
     input: &SimulationInput,
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     force_destination: bool,
-    eval_at: Option<OffsetDateTime>,
 ) -> Result<(SimulationResult, bool), GelyanError> {
     if input.items.is_empty() {
         return Err(GelyanError::Validation {
@@ -3313,13 +3141,10 @@ pub(crate) async fn simulate_cart_rules_pass(
         )]),
     })?;
 
-    let eval_now: OffsetDateTime = match eval_at {
-        Some(at) => at,
-        None => sqlx::query_scalar("SELECT now()")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db_err)?,
-    };
+    let eval_now: OffsetDateTime = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
 
     let customer_group_id = match input.customer_group_id {
         Some(gid) => gid,
@@ -3825,7 +3650,6 @@ pub(crate) async fn simulate_cart_rules_pass(
         &mut tx,
         input.channel_id,
         &store_locale,
-        &timezone,
         currency,
         minor_units,
         channel_tax_included,

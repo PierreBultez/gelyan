@@ -948,20 +948,6 @@ impl AsyncWorker {
                 }
             }
 
-            // Journal of the prices cart rules made accessible (30-day references, P14E-047).
-            match crate::promotions::refresh_accessible_prices(
-                &self.pool,
-                OffsetDateTime::now_utc(),
-            )
-            .await
-            {
-                Ok(appended) if appended > 0 => {
-                    tracing::info!(appended, "accessible cart prices journaled");
-                }
-                Ok(_) => {}
-                Err(err) => tracing::error!(error = %err, "accessible cart price refresh failed"),
-            }
-
             // Expired privacy exports leave storage on the next tick.
             if let Some(pool) = &self.privacy_pool {
                 let mut report = crate::privacy::disposal::DisposalReport::default();

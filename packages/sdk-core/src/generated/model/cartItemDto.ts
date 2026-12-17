@@ -11,9 +11,6 @@ import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 import type { SelectedVariantOptionDto } from './selectedVariantOptionDto';
 
 export interface CartItemDto {
-  cart_reference_unit_price?: Money | null;
-  /** @nullable */
-  cart_reference_unit_price_display?: string | null;
   custom_options: CartItemDtoCustomOptions;
   id: string;
   /**

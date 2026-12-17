@@ -588,9 +588,6 @@ const NOTHING_LEFT =
                             }
                           </span>
                         }
-                        @if (item.cart_reference_unit_price_display; as reference) {
-                          <span class="block kp-xs kp-muted" data-testid="checkout-line-reference-price">Prix de référence (30 jours) : {{ reference }} l’unité</span>
-                        }
                       </span>
                       <span>{{ item.row_total_incl_tax_display }}</span>
                     </li>

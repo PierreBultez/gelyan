@@ -40,23 +40,12 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    - Raising quantity to `2` (`179,80 €`) automatically activates `SEUIL150` (`−20,00 €`, total `159,80 €`) without re-entering the code.
    - Clicking **Retirer** removes the code and restores the undiscounted total (`179,80 €`), returning focus cleanly.
 
-6. **Compare an announced public reduction with a conditional reduction (Omnibus 30-day rule — terminal 2 + browser).** Insert a past 5-day promotion at `70,00 €` on `KPG-HOODIE-001` (currently `89,90 €`) inside the last 30 days so its 30-day lowest price is `70,00 €`:
-
-   ```bash
-   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e" -c \
-     "INSERT INTO product_promotions (product_id, channel_id, customer_group_id, currency_code, tax_included, promotional_price, valid_period) SELECT id, (SELECT id FROM channels LIMIT 1), NULL, 'EUR', TRUE, 70.00, tstzrange(now() - interval '15 days', now() - interval '10 days', '[)') FROM products WHERE sku = 'KPG-HOODIE-001';"
-   ```
-
-   In Admin **Marketing › Règles panier**, create two active `percent` (`20`) rules on `Default Channel` (all groups, scope **Publique**):
-   - Priority `50`, label `Offre publique -20 %`, no min subtotal / no min qty, code `NOEL20` → the editor banner states **Réduction annoncée (prix de référence 30 jours)**.
-   - Priority `60`, label `-20 % dès 2 articles`, **Quantité minimum éligible** `2`, code `LOT20` → the editor banner states **Calcul sur le prix courant** (« Offre conditionnelle (sous-total ou quantité minimum) »).
-
-   Simulate `2 × KPG-HOODIE-001` in the **Simulation** tab with `NOEL20`, then with `LOT20`. Also reload `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`.
+6. **An announced public reduction is refused; a conditional one applies (browser).** Announced cart reductions are deferred to P1.4i (spec §4, §11 decision 44). Open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`: name and label `Offre publique -20 %`, priority `50`, *Pourcentage* `20`, *Code promo unique* `NOEL20`, then **Créer la règle**. Change name and label to `-20 % dès 2 articles`, priority `60`, *Quantité minimum éligible* `2`, code `LOT20`, then **Créer la règle** again. Add two `KPG-HOODIE-001` to the storefront cart and apply `lot20`.
 
    ✅
-   - With `NOEL20` (announced), the 20 % cut applies to the 30-day reference `70,00 € × 2 = 140,00 €`: discount `−67,80 €`, grand total **`112,00 €`** (`56,00 €` per hoodie).
-   - With `LOT20` (conditional), the 20 % cut applies to the current `89,90 € × 2 = 179,80 €`: discount `−35,96 €`, grand total **`143,84 €`** (`71,92 €` per hoodie).
-   - The product page `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir` never shows any crossed-out price or percentage derived from `NOEL20`.
+   - The first attempt shows *Réduction annoncée : pas encore disponible* under the action and *Les réductions annoncées au public (pourcentage ou montant par article, sans seuil) ne sont pas encore disponibles…* at the top; the page stays on `/new`.
+   - With the minimum quantity, the notice reads *Calcul sur le prix courant* and the rule saves with *Règle panier créée.*
+   - The cart shows *-20 % dès 2 articles (LOT20) −35,96 €* and total **`143,84 €`**, with no *Prix de référence*. The product page shows no crossed-out price.
 
 7. **Verify coupon usage exhaustion (browser).** In Admin, create a `fixed_cart` rule (`10.00`, priority `70`, label `Bon unique -10 €`, scope **Personnelle**, single code `UNIQUE10`, **Nombre total d’utilisations du code** `1`).
    - In browser window A (storefront `http://127.0.0.1:4200/`), add `1 × KPG-HOODIE-001` (`89,90 €`) and `1 × KPG-BOOK-003` (`18,00 €`), apply `UNIQUE10`, go to `/checkout`, enter `recette-p14e-exp@example.test`, French address (`10 rue de Rivoli, 75001 Paris`), choose **Livraison standard** (`6,90 €`) and **Virement bancaire**, accept terms, and click **Commande avec obligation de paiement**.
@@ -330,6 +319,8 @@ Only P14E-046 is visible in the browser; P14E-041 to P14E-045 are reproduced by 
 
 ## Retest after fix (third counter-review P14E-047 to P14E-050)
 
+> **Superseded** by the next section: the journal checked here was removed (owner decision after the fourth counter-review). Kept as history.
+
 > Migration `33` changed again (new `sales_rule_accessible_prices` and `sales_rule_price_refresh_state` tables): recreate any database that applied an earlier version of this branch (`npm run dev -- --fresh` does it). The dev worker refreshes the journal every 5 seconds (`GELYAN_DEV_SWEEP_SECS`).
 
 1. **Start the disposable stack (terminal 1).** Keep it open until step 6.
@@ -374,6 +365,53 @@ Only P14E-046 is visible in the browser; P14E-041 to P14E-045 are reproduced by 
    grep -E "SOLDES20|SUITE10|owner@gelyan" .gelyan-dev/p14e-retest4.log || echo "OK: zero leaked codes or emails"
    rm -f .gelyan-dev/p14e-retest4.log
    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14e_retest4 WITH (FORCE);"
+   ```
+
+   ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.
+
+## Retest after fix (fourth counter-review P14E-051 to P14E-057: announced reductions deferred to P1.4i)
+
+> Owner decision: P1.4e ships without announced public cart reductions. Migration `33` changed again (no `sales_rule_revisions`, `sales_rule_accessible_prices` or `sales_rule_price_refresh_state`; new `CHECK chk_sales_rules_no_announced_reduction`): recreate any database that applied an earlier version of this branch. This replaces main step 6 as it was, step 5 of the second-review retest (*Prix de référence*) and the whole third-counter-review retest.
+
+1. **Start the disposable stack (terminal 1).** Keep it open until step 6.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14e_retest5 GELYAN_DEV_LOG_FILE=.gelyan-dev/p14e-retest5.log npm run dev -- --fresh
+   ```
+
+   ✅ The storefront answers on `http://127.0.0.1:4200/` and the Admin on `http://127.0.0.1:8090/admin/`.
+
+2. **The Admin refuses an announced reduction (browser).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026` and open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Name and label `Offre publique -20 %`, *Priorité* `50`, *Pourcentage* `20`, *Code promo unique* `NOEL20`, then **Créer la règle**.
+
+   ✅ The notice under the action reads *Réduction annoncée : pas encore disponible* and suggests a catalogue promotion, a threshold or a personal offer; the error at the top starts with *Les réductions annoncées au public (pourcentage ou montant par article, sans seuil) ne sont pas encore disponibles*; the page stays on `/new`.
+
+3. **A threshold makes it a conditional offer (browser).** On the same form, change name and label to `-20 % dès 2 articles`, *Priorité* `60`, *Quantité minimum éligible* `2`, code `LOT20`, then **Créer la règle**. Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, click **Ajouter au panier** twice (going back to the product page in between), then on `http://127.0.0.1:4200/cart` type `lot20` and press `Entrée`.
+
+   ✅ *Calcul sur le prix courant* before saving, then *Règle panier créée.* The product page shows no crossed-out price. The cart shows *Code actif : LOT20*, *-20 % dès 2 articles (LOT20) −35,96 €*, total `143,84 €`, and no *Prix de référence*.
+
+4. **The database refuses it whatever the writer (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest5" -c "INSERT INTO sales_rules (channel_id, name, label_i18n, valid_period, coupon_mode, announcement, priority, action_type, action_value) SELECT id, 'Soldes', '{}'::jsonb, tstzrange(now(), NULL, '[)'), 'automatic', 'public', 990, 'percent', 20 FROM channels LIMIT 1;"
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest5" -Atc "SELECT to_regclass('sales_rule_revisions'), to_regclass('sales_rule_accessible_prices'), to_regclass('sales_rule_price_refresh_state');"
+   ```
+
+   ✅ `ERROR: new row for relation "sales_rules" violates check constraint "chk_sales_rules_no_announced_reduction"`, then `||` (the three removed tables do not exist).
+
+5. **Automated tests (terminal 2).**
+
+   ```bash
+   DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest5" cargo test -p gelyan-core --test p1_4e_coupons
+   ```
+
+   ✅ `25 passed`, including `p2_announced_reductions_are_refused_until_p1_4i` (service on create and update, active or not, and `CHECK`) and `p14e041_rule_edit_committed_during_the_lock_wait_is_seen` with its PID-based barrier (P14E-050).
+
+6. **Clean up (terminal 1, then terminal 2).** Press `Ctrl+C` in terminal 1, then:
+
+   ```bash
+   grep -E "NOEL20|LOT20|owner@gelyan" .gelyan-dev/p14e-retest5.log || echo "OK: zero leaked codes or emails"
+   rm -f .gelyan-dev/p14e-retest5.log
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14e_retest5 WITH (FORCE);"
    ```
 
    ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.

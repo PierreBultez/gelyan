@@ -93,31 +93,12 @@ pub struct PromotionLineInput {
     pub eff_unit_price: Decimal,
     /// Raw pre-cart-discount line total (`round_currency(eff_unit_price * qty, minor_units)`).
     pub raw_line_total: Decimal,
-    /// Optional 30-day lowest effective unit price in the same tax basis (`§4`, `vat-and-rounding.md §6`),
-    /// used by any announced rule without its own entry in `reference_by_rule`.
-    pub lowest_30d_unit_price: Option<Decimal>,
-    /// 30-day reference unit price per announced rule, taken before that rule's campaign started
-    /// (review P14E-005), in the same tax basis as `eff_unit_price`.
-    pub reference_by_rule: BTreeMap<Uuid, Decimal>,
     /// Whether the line currently uses an active `product_promotions` price (`§2`).
     pub is_on_sale: bool,
     /// Category IDs assigned to this product (or its configurable parent), including all ancestor IDs.
     pub category_ids: BTreeSet<Uuid>,
     /// Product/variant attribute option codes keyed by `attribute_code` (lowercased/trimmed).
     pub attribute_options: BTreeMap<String, Vec<String>>,
-}
-
-impl PromotionLineInput {
-    /// Unit price an announced `rule_id` discounts from: the lower of the current price and the
-    /// rule's 30-day reference (`§4`).
-    #[must_use]
-    pub fn announced_basis(&self, rule_id: Uuid) -> Decimal {
-        self.reference_by_rule
-            .get(&rule_id)
-            .copied()
-            .or(self.lowest_30d_unit_price)
-            .map_or(self.eff_unit_price, |low| self.eff_unit_price.min(low))
-    }
 }
 
 /// Candidate rule ready for pure calculation.
@@ -182,9 +163,6 @@ pub struct PromotionCalcOutput {
     pub shipping_discount: Decimal,
     /// Ordered list of applied rules for `applied_rules_snapshot` & UI rendering.
     pub applied_rules: Vec<AppliedRuleSnapshot>,
-    /// Per line (aligned with `input.lines`): the 30-day reference unit price of the announced
-    /// reduction that discounted it, shown to the shopper next to the line (review P14E-007).
-    pub line_reference_prices: Vec<Option<Decimal>>,
     /// Usage targets for `PlaceOrder` Phase 1 locking & counter enforcement.
     pub usage_targets: Vec<AppliedRuleUsageTarget>,
     /// Coupon status (`applied` or `not_applicable` with typed reason) when the cart carries a valid coupon.
@@ -432,7 +410,6 @@ pub fn evaluate_cart_promotions(
         .map(|l| round_currency(l.raw_line_total.max(Decimal::ZERO), d))
         .collect();
     let mut total_line_discounts = vec![zero; n];
-    let mut line_reference_prices: Vec<Option<Decimal>> = vec![None; n];
     let mut remaining_shipping = round_currency(input.raw_shipping_amount.max(Decimal::ZERO), d);
     let mut total_shipping_discount = zero;
 
@@ -467,11 +444,6 @@ pub fn evaluate_cart_promotions(
             }
         };
 
-        let announced = is_announced_reduction(
-            rule.announcement,
-            rule.action.action_type(),
-            &rule.conditions,
-        );
         let mut rule_line_shares: Vec<(usize, Decimal)> = Vec::new();
         let mut rule_ship_disc = zero;
         let mut free_shipping_pending_selection = false;
@@ -485,31 +457,14 @@ pub fn evaluate_cart_promotions(
                 let rate = *value / Decimal::ONE_HUNDRED;
                 let sum_m: Decimal = eligible.iter().map(|&idx| remaining_lines[idx]).sum();
                 if sum_m > Decimal::ZERO {
-                    let (target, exact_items) = if announced {
-                        let mut exact_sum = Decimal::ZERO;
-                        let mut items = Vec::with_capacity(eligible.len());
-                        for &idx in &eligible {
-                            let line = &input.lines[idx];
+                    let target = round_currency(sum_m * rate, d).min(sum_m);
+                    let exact_items: Vec<(usize, Uuid, Decimal, Decimal)> = eligible
+                        .iter()
+                        .map(|&idx| {
                             let m_i = remaining_lines[idx];
-                            let b_unit = line.announced_basis(rule.rule_id);
-                            let b_i = b_unit * line.qty;
-                            let target_after = b_i * (Decimal::ONE - rate);
-                            let share = (m_i - target_after).max(Decimal::ZERO).min(m_i);
-                            exact_sum += share;
-                            items.push((idx, line.item_id, share, m_i));
-                        }
-                        (round_currency(exact_sum, d).min(sum_m), items)
-                    } else {
-                        let target = round_currency(sum_m * rate, d).min(sum_m);
-                        let items: Vec<(usize, Uuid, Decimal, Decimal)> = eligible
-                            .iter()
-                            .map(|&idx| {
-                                let m_i = remaining_lines[idx];
-                                (idx, input.lines[idx].item_id, m_i * rate, m_i)
-                            })
-                            .collect();
-                        (target, items)
-                    };
+                            (idx, input.lines[idx].item_id, m_i * rate, m_i)
+                        })
+                        .collect();
                     rule_line_shares = allocate_largest_remainder_capped(target, &exact_items, d)?;
                 }
 
@@ -559,14 +514,7 @@ pub fn evaluate_cart_promotions(
                         } else {
                             m_i * q_disc / line.qty
                         };
-                        let share = if announced {
-                            let b_unit = line.announced_basis(rule.rule_id);
-                            let b_disc = b_unit * q_disc;
-                            let after = (b_disc - *value * q_disc).max(Decimal::ZERO);
-                            (m_disc - after).max(Decimal::ZERO).min(m_disc)
-                        } else {
-                            (*value * q_disc).min(m_disc)
-                        };
+                        let share = (*value * q_disc).min(m_disc);
                         exact_sum += share;
                         exact_items.push((idx, line.item_id, share, m_i));
                     }
@@ -663,11 +611,6 @@ pub fn evaluate_cart_promotions(
         for (idx, share) in rule_line_shares {
             remaining_lines[idx] -= share;
             total_line_discounts[idx] += share;
-            if announced && share > Decimal::ZERO {
-                let basis = round_currency(input.lines[idx].announced_basis(rule.rule_id), d);
-                let slot = &mut line_reference_prices[idx];
-                *slot = Some(slot.map_or(basis, |current| current.min(basis)));
-            }
         }
         remaining_shipping -= rule_ship_disc;
         total_shipping_discount += rule_ship_disc;
@@ -742,7 +685,6 @@ pub fn evaluate_cart_promotions(
 
     Ok(PromotionCalcOutput {
         line_discounts: total_line_discounts,
-        line_reference_prices,
         shipping_discount: total_shipping_discount,
         applied_rules,
         usage_targets,
@@ -773,7 +715,7 @@ mod tests {
 
     use super::*;
 
-    fn mk_line(price: Decimal, qty: Decimal, lowest_30d: Option<Decimal>) -> PromotionLineInput {
+    fn mk_line(price: Decimal, qty: Decimal) -> PromotionLineInput {
         PromotionLineInput {
             item_id: Uuid::now_v7(),
             product_id: Uuid::now_v7(),
@@ -781,8 +723,6 @@ mod tests {
             qty,
             eff_unit_price: price,
             raw_line_total: round_currency(price * qty, 2),
-            lowest_30d_unit_price: lowest_30d,
-            reference_by_rule: BTreeMap::new(),
             is_on_sale: false,
             category_ids: BTreeSet::new(),
             attribute_options: BTreeMap::new(),
@@ -826,112 +766,6 @@ mod tests {
     }
 
     #[test]
-    fn p2_announced_percent_uses_30d_prior_price_while_conditional_uses_current() {
-        let base_ts = datetime!(2026-06-01 10:00:00 UTC);
-        // 1. Announced -20% on 100 € product with 80 € 30-day lowest -> discount 36 € -> pays 64 €.
-        let announced_rule = PromotionRuleInput {
-            rule_id: Uuid::now_v7(),
-            label: "-20 % NOEL".to_owned(),
-            priority: 10,
-            created_at: base_ts,
-            updated_at: base_ts,
-            stop_further_rules: false,
-            announcement: Announcement::Public,
-            action: RuleAction::Percent {
-                value: dec!(20),
-                applies_to_shipping: false,
-            },
-            conditions: RuleConditions::default(),
-            coupon_id: Some(Uuid::now_v7()),
-            coupon_code: Some("NOEL".to_owned()),
-            uses_per_customer: None,
-            uses_per_guest_email: None,
-        };
-
-        let out_100 = evaluate_cart_promotions(&PromotionCalcInput {
-            currency: CurrencyCode::EUR,
-            minor_units: 2,
-            locale: "fr-FR".to_owned(),
-            requires_shipping: false,
-            has_explicit_destination: true,
-            destination_country: "FR".to_owned(),
-            selected_shipping: None,
-            raw_shipping_amount: Decimal::ZERO,
-            lines: vec![mk_line(dec!(100.00), dec!(1), Some(dec!(80.00)))],
-            rules: vec![announced_rule.clone()],
-            cart_coupon_rule_id: Some(announced_rule.rule_id),
-            cart_coupon_code: Some("NOEL".to_owned()),
-        })
-        .unwrap();
-        assert_eq!(out_100.line_discounts, vec![dec!(36.00)]);
-        assert_eq!(dec!(100.00) - out_100.line_discounts[0], dec!(64.00));
-
-        // 2. Same announced -20% on 80 € product with 80 € 30-day lowest -> discount 16 € -> pays 64 €.
-        let out_80 = evaluate_cart_promotions(&PromotionCalcInput {
-            currency: CurrencyCode::EUR,
-            minor_units: 2,
-            locale: "fr-FR".to_owned(),
-            requires_shipping: false,
-            has_explicit_destination: true,
-            destination_country: "FR".to_owned(),
-            selected_shipping: None,
-            raw_shipping_amount: Decimal::ZERO,
-            lines: vec![mk_line(dec!(80.00), dec!(1), Some(dec!(80.00)))],
-            rules: vec![announced_rule],
-            cart_coupon_rule_id: None,
-            cart_coupon_code: None,
-        })
-        .unwrap();
-        assert_eq!(out_80.line_discounts, vec![dec!(16.00)]);
-        assert_eq!(dec!(80.00) - out_80.line_discounts[0], dec!(64.00));
-
-        // 3. Conditional -20% from 3 items on 100 € product with 80 € lowest -> NOT announced -> pays 80 € each (240 € total, 60 € discount).
-        let cond_rule = PromotionRuleInput {
-            rule_id: Uuid::now_v7(),
-            label: "-20 % dès 3 articles".to_owned(),
-            priority: 10,
-            created_at: base_ts,
-            updated_at: base_ts,
-            stop_further_rules: false,
-            announcement: Announcement::Public,
-            action: RuleAction::Percent {
-                value: dec!(20),
-                applies_to_shipping: false,
-            },
-            conditions: RuleConditions {
-                min_qty: Some(3),
-                ..RuleConditions::default()
-            },
-            coupon_id: None,
-            coupon_code: None,
-            uses_per_customer: None,
-            uses_per_guest_email: None,
-        };
-        assert!(!is_announced_reduction(
-            cond_rule.announcement,
-            cond_rule.action.action_type(),
-            &cond_rule.conditions
-        ));
-        let out_cond = evaluate_cart_promotions(&PromotionCalcInput {
-            currency: CurrencyCode::EUR,
-            minor_units: 2,
-            locale: "fr-FR".to_owned(),
-            requires_shipping: false,
-            has_explicit_destination: true,
-            destination_country: "FR".to_owned(),
-            selected_shipping: None,
-            raw_shipping_amount: Decimal::ZERO,
-            lines: vec![mk_line(dec!(100.00), dec!(3), Some(dec!(80.00)))],
-            rules: vec![cond_rule],
-            cart_coupon_rule_id: None,
-            cart_coupon_code: None,
-        })
-        .unwrap();
-        assert_eq!(out_cond.line_discounts, vec![dec!(60.00)]);
-        assert_eq!(dec!(300.00) - out_cond.line_discounts[0], dec!(240.00));
-    }
-
-    #[test]
     fn p1_stacked_rules_stop_further_rules_and_caps() {
         let mut r1 = mk_rule(
             10,
@@ -962,10 +796,7 @@ mod tests {
             destination_country: "FR".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![
-                mk_line(dec!(50.00), dec!(1), None),
-                mk_line(dec!(50.00), dec!(1), None),
-            ],
+            lines: vec![mk_line(dec!(50.00), dec!(1)), mk_line(dec!(50.00), dec!(1))],
             rules: vec![r3, r1, r2],
             cart_coupon_rule_id: None,
             cart_coupon_code: None,
@@ -996,10 +827,7 @@ mod tests {
             destination_country: "FR".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![
-                mk_line(dec!(20.00), dec!(1), None),
-                mk_line(dec!(20.00), dec!(3), None),
-            ],
+            lines: vec![mk_line(dec!(20.00), dec!(1)), mk_line(dec!(20.00), dec!(3))],
             rules: vec![r_cap],
             cart_coupon_rule_id: None,
             cart_coupon_code: None,
@@ -1024,10 +852,7 @@ mod tests {
             destination_country: "FR".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![
-                mk_line(dec!(19.99), dec!(1), None),
-                mk_line(dec!(9.50), dec!(2), None),
-            ],
+            lines: vec![mk_line(dec!(19.99), dec!(1)), mk_line(dec!(9.50), dec!(2))],
             rules: vec![r_big],
             cart_coupon_rule_id: None,
             cart_coupon_code: None,
@@ -1057,7 +882,7 @@ mod tests {
             destination_country: "FR".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![mk_line(dec!(50.00), dec!(1), None)],
+            lines: vec![mk_line(dec!(50.00), dec!(1))],
             rules: vec![r.clone()],
             cart_coupon_rule_id: Some(r.rule_id),
             cart_coupon_code: Some("FRANCE10".to_owned()),
@@ -1080,7 +905,7 @@ mod tests {
             destination_country: "DE".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![mk_line(dec!(50.00), dec!(1), None)],
+            lines: vec![mk_line(dec!(50.00), dec!(1))],
             rules: vec![r.clone()],
             cart_coupon_rule_id: Some(r.rule_id),
             cart_coupon_code: Some("FRANCE10".to_owned()),
@@ -1113,7 +938,7 @@ mod tests {
             destination_country: "FR".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![mk_line(dec!(20.00), dec!(2.5), None)],
+            lines: vec![mk_line(dec!(20.00), dec!(2.5))],
             rules: vec![r.clone()],
             cart_coupon_rule_id: Some(r.rule_id),
             cart_coupon_code: Some("MIN3".to_owned()),
@@ -1151,7 +976,7 @@ mod tests {
             destination_country: "FR".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![mk_line(dec!(30.00), dec!(1), None)],
+            lines: vec![mk_line(dec!(30.00), dec!(1))],
             rules: vec![r.clone()],
             cart_coupon_rule_id: Some(r.rule_id),
             cart_coupon_code: Some("FRANCO60".to_owned()),
@@ -1173,7 +998,7 @@ mod tests {
             destination_country: "FR".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![mk_line(dec!(60.00), dec!(1), None)],
+            lines: vec![mk_line(dec!(60.00), dec!(1))],
             rules: vec![r.clone()],
             cart_coupon_rule_id: Some(r.rule_id),
             cart_coupon_code: Some("FRANCO60".to_owned()),
@@ -1209,10 +1034,7 @@ mod tests {
             destination_country: "FR".to_owned(),
             selected_shipping: None,
             raw_shipping_amount: Decimal::ZERO,
-            lines: vec![
-                mk_line(dec!(19.92), dec!(1), None),
-                mk_line(dec!(0.04), dec!(1), None),
-            ],
+            lines: vec![mk_line(dec!(19.92), dec!(1)), mk_line(dec!(0.04), dec!(1))],
             rules: vec![rule],
             cart_coupon_rule_id: None,
             cart_coupon_code: None,
@@ -1249,7 +1071,7 @@ mod tests {
         stopper.stop_further_rules = true;
         let coupon = mk_rule(20, RuleAction::FixedCart { value: dec!(5) });
         let mut input = calc_input(
-            vec![mk_line(dec!(50.00), dec!(1), None)],
+            vec![mk_line(dec!(50.00), dec!(1))],
             vec![stopper, coupon.clone()],
         );
         input.cart_coupon_rule_id = Some(coupon.rule_id);
@@ -1267,10 +1089,7 @@ mod tests {
     fn free_shipping_coupon_on_a_free_method_is_applied() {
         // Review CR-10: an eligible method that already costs 0 € grants the coupon (0 € off).
         let coupon = mk_rule(10, RuleAction::FreeShipping { methods: vec![] });
-        let mut input = calc_input(
-            vec![mk_line(dec!(50.00), dec!(1), None)],
-            vec![coupon.clone()],
-        );
+        let mut input = calc_input(vec![mk_line(dec!(50.00), dec!(1))], vec![coupon.clone()]);
         input.requires_shipping = true;
         input.selected_shipping = Some(("standard".to_owned(), "free".to_owned()));
         input.cart_coupon_rule_id = Some(coupon.rule_id);
@@ -1296,7 +1115,7 @@ mod tests {
             },
         );
         let mut input = calc_input(
-            vec![mk_line(dec!(50.00), dec!(1), None)],
+            vec![mk_line(dec!(50.00), dec!(1))],
             vec![automatic.clone(), coupon.clone()],
         );
         input.requires_shipping = true;
@@ -1326,7 +1145,7 @@ mod tests {
             },
         );
         let mut input = calc_input(
-            vec![mk_line(dec!(50.00), dec!(1), None)],
+            vec![mk_line(dec!(50.00), dec!(1))],
             vec![automatic.clone(), coupon.clone()],
         );
         input.requires_shipping = true;
@@ -1349,7 +1168,7 @@ mod tests {
             },
         );
         let mut input = calc_input(
-            vec![mk_line(dec!(50.00), dec!(1), None)],
+            vec![mk_line(dec!(50.00), dec!(1))],
             vec![free_code.clone(), automatic_pct],
         );
         input.requires_shipping = true;
@@ -1369,23 +1188,18 @@ mod tests {
     #[test]
     fn fixed_per_item_unit_cap_never_discounts_more_than_the_capped_units() {
         // Review CR-04: "-15 € per item, max 2 units" on 5 × 10 € must give 20 € (two units worth
-        // 10 € each), not 30 € — and the personal and announced branches must agree.
-        for announcement in [Announcement::Personal, Announcement::Public] {
-            let mut rule = mk_rule(
-                10,
-                RuleAction::FixedPerItem {
-                    value: dec!(15),
-                    max_discounted_units: Some(2),
-                },
-            );
-            rule.announcement = announcement;
-            let out = evaluate_cart_promotions(&calc_input(
-                vec![mk_line(dec!(10.00), dec!(5), None)],
-                vec![rule],
-            ))
-            .unwrap();
-            assert_eq!(out.line_discounts, vec![dec!(20.00)], "{announcement:?}");
-        }
+        // 10 € each), not 30 €.
+        let rule = mk_rule(
+            10,
+            RuleAction::FixedPerItem {
+                value: dec!(15),
+                max_discounted_units: Some(2),
+            },
+        );
+        let out =
+            evaluate_cart_promotions(&calc_input(vec![mk_line(dec!(10.00), dec!(5))], vec![rule]))
+                .unwrap();
+        assert_eq!(out.line_discounts, vec![dec!(20.00)]);
     }
 
     proptest! {
@@ -1395,38 +1209,25 @@ mod tests {
         fn prop_single_rule_totals_match_spec_formula(
             prices in prop::collection::vec(1_i64..=50_000_i64, 1..=6),
             qtys in prop::collection::vec(1_i64..=5_i64, 1..=6),
-            lows in prop::collection::vec(50_i64..=110_i64, 1..=6),
             pct in 1_i64..=100_i64,
             value_cents in 1_i64..=30_000_i64,
             cap in prop::option::of(1_i32..=8_i32),
-            announced in any::<bool>(),
         ) {
-            let len = prices.len().min(qtys.len()).min(lows.len());
+            let len = prices.len().min(qtys.len());
             let lines: Vec<PromotionLineInput> = (0..len)
                 .map(|i| {
                     let unit = Decimal::new(prices[i], 2);
-                    // 30-day lowest price between 50 % and 110 % of the current price.
-                    let low = round_currency(unit * Decimal::new(lows[i], 2), 2);
-                    mk_line(unit, Decimal::from(qtys[i]), Some(low))
+                    mk_line(unit, Decimal::from(qtys[i]))
                 })
                 .collect();
             let sum_raw: Decimal = lines.iter().map(|l| l.raw_line_total).sum();
             let value = Decimal::new(value_cents, 2);
             let p = Decimal::from(pct) / Decimal::from(100);
-            let announcement = if announced { Announcement::Public } else { Announcement::Personal };
 
-            // Percent: round(Σ M_i·p) (personal) or round(Σ max(0, M_i − B_i·(1−p))) (announced).
-            let mut rule = mk_rule(10, RuleAction::Percent { value: Decimal::from(pct), applies_to_shipping: false });
-            rule.announcement = announcement;
+            // Percent: round(Σ M_i·p).
+            let rule = mk_rule(10, RuleAction::Percent { value: Decimal::from(pct), applies_to_shipping: false });
             let out = evaluate_cart_promotions(&calc_input(lines.clone(), vec![rule])).unwrap();
-            let exact: Decimal = lines.iter().map(|l| {
-                if announced {
-                    let b = l.lowest_30d_unit_price.map_or(l.eff_unit_price, |low| l.eff_unit_price.min(low));
-                    (l.raw_line_total - b * l.qty * (Decimal::ONE - p)).max(Decimal::ZERO).min(l.raw_line_total)
-                } else {
-                    l.raw_line_total * p
-                }
-            }).sum();
+            let exact: Decimal = lines.iter().map(|l| l.raw_line_total * p).sum();
             let total: Decimal = out.line_discounts.iter().copied().sum();
             prop_assert_eq!(total, round_currency(exact, 2).min(sum_raw));
             for (l, d) in lines.iter().zip(&out.line_discounts) {
@@ -1438,7 +1239,7 @@ mod tests {
             let total: Decimal = out.line_discounts.iter().copied().sum();
             prop_assert_eq!(total, round_currency(value.min(sum_raw), 2));
 
-            // Fixed per item (personal) with a unit cap: never more than the value of the capped units.
+            // Fixed per item with a unit cap: never more than the value of the capped units.
             let out = evaluate_cart_promotions(&calc_input(
                 lines.clone(),
                 vec![mk_rule(10, RuleAction::FixedPerItem { value, max_discounted_units: cap })],
@@ -1502,8 +1303,6 @@ mod tests {
                     qty,
                     eff_unit_price: unit,
                     raw_line_total: round_currency(unit * qty, 2),
-                    lowest_30d_unit_price: Some(round_currency(unit * dec!(0.9), 2)),
-                    reference_by_rule: BTreeMap::new(),
                     is_on_sale: false,
                     category_ids: BTreeSet::new(),
                     attribute_options: BTreeMap::new(),

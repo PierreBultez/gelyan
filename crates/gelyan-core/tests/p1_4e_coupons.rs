@@ -28,24 +28,22 @@ use gelyan_core::accounts::{
 };
 use gelyan_core::orders::{CheckoutAccount, place_order_for_storefront};
 use gelyan_core::promotions::{
-    Announcement, AppliedRuleUsageTarget, CartCouponStatus, CouponBatchStatus, CouponFormat,
-    CouponMode, CouponNotApplicableReason, CouponSubjectKey, GenerateCouponsInput, RuleActionType,
-    RuleConditions, SalesRuleStatus, SimulationInput, SimulationLineInput, UpsertSalesRuleInput,
-    create_sales_rule, customer_subject_key, deactivate_sales_rule, delete_sales_rule,
-    enqueue_coupon_batch, export_coupon_batch_csv, format_coupon_batch_csv, get_coupon_batch,
-    get_sales_rule, list_rule_coupons, lock_and_increment_usage_counters_tx,
-    record_accessible_prices, refresh_accessible_prices, run_coupon_batch_generation,
+    Announcement, AppliedRuleUsageTarget, CouponBatchStatus, CouponFormat, CouponMode,
+    CouponSubjectKey, GenerateCouponsInput, RuleActionType, RuleConditions, SalesRuleStatus,
+    SimulationInput, SimulationLineInput, UpsertSalesRuleInput, create_sales_rule,
+    customer_subject_key, deactivate_sales_rule, delete_sales_rule, enqueue_coupon_batch,
+    export_coupon_batch_csv, format_coupon_batch_csv, get_coupon_batch, get_sales_rule,
+    list_rule_coupons, lock_and_increment_usage_counters_tx, run_coupon_batch_generation,
     simulate_cart_rules, update_sales_rule,
 };
 use gelyan_core::{
     AsyncWorker, ConfirmBankTransferInput, CreateAdminInput, CreateCreditMemoInput,
     CreditMemoItemInput, ExpireOrderOutcome, LocalMediaStorage, PlaceOrderInput, RefundMode,
-    ResolvedStorefrontRoute, WorkerConfig, WorkerStepOutcome, add_cart_item_for_customer,
-    apply_cart_coupon_with_services, cancel_order, confirm_bank_transfer, create_admin_user,
-    create_credit_memo, expire_unpaid_order, get_admin_order_detail, get_guest_cart_with_services,
-    install_demo_data, list_order_invoices, remove_cart_coupon_with_services,
-    resolve_storefront_path, select_cart_shipping_method_with_pickup_for_customer,
-    update_cart_destination,
+    WorkerConfig, WorkerStepOutcome, add_cart_item_for_customer, apply_cart_coupon_with_services,
+    cancel_order, confirm_bank_transfer, create_admin_user, create_credit_memo,
+    expire_unpaid_order, get_admin_order_detail, get_guest_cart_with_services, install_demo_data,
+    list_order_invoices, remove_cart_coupon_with_services,
+    select_cart_shipping_method_with_pickup_for_customer, update_cart_destination,
 };
 use gelyan_ext::{
     AccountingDocumentKind, GelyanBuilder, MediaStorage, ShippingCarrier, ShippingRateQuote,
@@ -390,7 +388,9 @@ fn base_rule_input(
         valid_from: "2020-01-01T00:00:00Z".to_owned(),
         valid_to: None,
         coupon_mode,
-        announcement: None,
+        // Personal by default so a plain percentage stays valid in tests that are not about
+        // announced reductions (refused until P1.4i, see `p2_announced_reductions_are_refused_until_p1_4i`).
+        announcement: Some(Announcement::Personal),
         priority,
         stop_further_rules: false,
         action_type,
@@ -1244,54 +1244,18 @@ async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: 
 }
 
 // ============================================================================
-// P2 — Omnibus Announced Reduction vs Conditional / Personal Rule
+// P2 — Announced reductions are deferred to P1.4i (spec §4, decision 44)
 // ============================================================================
 
 #[sqlx::test(migrations = "./migrations")]
-async fn p2_announced_reduction_uses_30d_prior_price_vs_conditional_rule(migrator: PgPool) {
+async fn p2_announced_reductions_are_refused_until_p1_4i(migrator: PgPool) {
     install_demo_data(&migrator).await.expect("demo");
-    let app = connect_as_gelyan_app(&migrator, 8).await;
+    let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
 
-    let p_100 = create_priced_product(
-        &migrator,
-        channel_id,
-        "P2-A-100",
-        "Veste 100 €",
-        dec("100.00"),
-        true,
-        "product_standard",
-        dec("50"),
-        Some(dec("80.00")),
-    )
-    .await;
-    let p_80 = create_priced_product(
-        &migrator,
-        channel_id,
-        "P2-B-80",
-        "Pull 80 €",
-        dec("80.00"),
-        true,
-        "product_standard",
-        dec("50"),
-        Some(dec("80.00")),
-    )
-    .await;
-    let p_no_hist = create_priced_product(
-        &migrator,
-        channel_id,
-        "P2-C-NOHIST",
-        "Nouveauté 100 €",
-        dec("100.00"),
-        true,
-        "product_standard",
-        dec("50"),
-        None,
-    )
-    .await;
-
-    // 1. Public announced rule "-20%" (no min_subtotal, no min_qty)
-    let mut announced_in = base_rule_input(
+    // A public -20 % code without threshold is an announced reduction: refused on the
+    // `announcement` field, with or without a product filter, active or not.
+    let mut announced = base_rule_input(
         channel_id,
         groups.clone(),
         "Soldes -20%",
@@ -1301,168 +1265,106 @@ async fn p2_announced_reduction_uses_30d_prior_price_vs_conditional_rule(migrato
         RuleActionType::Percent,
         dec("20"),
     );
-    announced_in.announcement = Some(Announcement::Public);
-    announced_in.single_coupon_code = Some("SOLDES20".to_owned());
-    let announced = create_sales_rule(&app, &announced_in, &[])
-        .await
-        .expect("announced rule");
-    assert!(announced.announced_qualification.is_announced);
-
-    let sim_announced = simulate_cart_rules(
-        &app,
-        &SimulationInput {
-            channel_id,
-            customer_group_id: None,
-            destination_country: Some("FR".to_owned()),
-            shipping_carrier_code: None,
-            shipping_method_code: None,
-            shipping_amount: None,
-            coupon_code: Some("SOLDES20".to_owned()),
-            items: vec![
-                SimulationLineInput {
-                    product_id: p_100,
-                    qty: dec("1"),
-                },
-                SimulationLineInput {
-                    product_id: p_80,
-                    qty: dec("1"),
-                },
-                SimulationLineInput {
-                    product_id: p_no_hist,
-                    qty: dec("1"),
-                },
-            ],
-            draft_rule_id: None,
-            draft_rule: None,
-        },
-        &[],
-    )
-    .await
-    .expect("sim announced");
-
-    // Product A (100 € current, 80 € ref) -> costs 64.00 € (discount 36.00 €)
-    assert_eq!(
-        sim_announced.lines[0].row_total_incl_tax.amount,
-        dec("64.00")
-    );
-    assert_eq!(
-        sim_announced.lines[0].row_discount_amount.amount,
-        dec("36.00")
-    );
-    // Product B (80 € current, 80 € ref) -> costs 64.00 € (discount 16.00 €)
-    assert_eq!(
-        sim_announced.lines[1].row_total_incl_tax.amount,
-        dec("64.00")
-    );
-    assert_eq!(
-        sim_announced.lines[1].row_discount_amount.amount,
-        dec("16.00")
-    );
-    // Product C (100 € current, no history) -> falls back to current price -> 80.00 €
-    assert_eq!(
-        sim_announced.lines[2].row_total_incl_tax.amount,
-        dec("80.00")
-    );
-    assert_eq!(
-        sim_announced.lines[2].row_discount_amount.amount,
-        dec("20.00")
-    );
-
-    // 2. Conditional rule "-20% dès 3 articles" -> NOT announced -> 80 € per item at 100 €
-    let mut cond_in = base_rule_input(
-        channel_id,
-        groups.clone(),
-        "Conditionnelle 3 articles",
-        "-20 % dès 3 articles",
-        20,
-        CouponMode::SingleCode,
-        RuleActionType::Percent,
-        dec("20"),
-    );
-    cond_in.announcement = Some(Announcement::Public);
-    cond_in.conditions.min_qty = Some(3);
-    cond_in.single_coupon_code = Some("LOT3X20".to_owned());
-    let cond = create_sales_rule(&app, &cond_in, &[])
-        .await
-        .expect("cond rule");
-    assert!(!cond.announced_qualification.is_announced);
-
-    let sim_cond = simulate_cart_rules(
-        &app,
-        &SimulationInput {
-            channel_id,
-            customer_group_id: None,
-            destination_country: Some("FR".to_owned()),
-            shipping_carrier_code: None,
-            shipping_method_code: None,
-            shipping_amount: None,
-            coupon_code: Some("LOT3X20".to_owned()),
-            items: vec![SimulationLineInput {
-                product_id: p_100,
-                qty: dec("3"),
-            }],
-            draft_rule_id: None,
-            draft_rule: None,
-        },
-        &[],
-    )
-    .await
-    .expect("sim cond");
-    assert_eq!(sim_cond.lines[0].row_total_incl_tax.amount, dec("240.00"));
-    assert_eq!(sim_cond.lines[0].row_discount_amount.amount, dec("60.00"));
-
-    let sim_cond_not_met = simulate_cart_rules(
-        &app,
-        &SimulationInput {
-            channel_id,
-            customer_group_id: None,
-            destination_country: Some("FR".to_owned()),
-            shipping_carrier_code: None,
-            shipping_method_code: None,
-            shipping_amount: None,
-            coupon_code: Some("LOT3X20".to_owned()),
-            items: vec![SimulationLineInput {
-                product_id: p_100,
-                qty: dec("2"),
-            }],
-            draft_rule_id: None,
-            draft_rule: None,
-        },
-        &[],
-    )
-    .await
-    .expect("sim not met");
-    assert_eq!(
-        sim_cond_not_met.coupon_status,
-        Some(CartCouponStatus {
-            status: "not_applicable".to_owned(),
-            code: "LOT3X20".to_owned(),
-            reason: Some(CouponNotApplicableReason::MinimumQuantity {
-                min_qty: 3,
-                current_qty: 2,
-            }),
-        })
-    );
-
-    // 3. No product page displays a strikethrough / prior price derived from the coupon code!
-    let resolved = resolve_storefront_path(&app, "p2-a-100", None)
-        .await
-        .expect("resolve product");
-    match resolved {
-        ResolvedStorefrontRoute::Product { product, .. } => {
-            assert_eq!(product.price.amount, dec("100.00"));
-            if let Some(omnibus) = &product.omnibus {
-                assert!(
-                    !omnibus.is_on_sale
-                        && !omnibus.show_discount_badge
-                        && omnibus.reference_price.is_none()
-                        && omnibus.discount_percent.is_none(),
-                    "cart coupon must never trigger strikethrough prior_price or discount badge on a product page (got {omnibus:?})"
-                );
+    announced.announcement = Some(Announcement::Public);
+    announced.single_coupon_code = Some("SOLDES20".to_owned());
+    let refused = |input: UpsertSalesRuleInput| {
+        let app = app.clone();
+        async move {
+            match create_sales_rule(&app, &input, &[]).await {
+                Err(GelyanError::Validation { fields, .. }) => {
+                    assert!(fields.contains_key("announcement"), "{fields:?}");
+                }
+                other => panic!("expected an announced-reduction refusal, got {other:?}"),
             }
         }
-        other => panic!("expected Product route, got {other:?}"),
+    };
+    refused(announced.clone()).await;
+    let mut inactive = announced.clone();
+    inactive.is_active = false;
+    refused(inactive).await;
+    let mut per_item = announced.clone();
+    per_item.action_type = RuleActionType::FixedPerItem;
+    per_item.action_value = dec("5");
+    refused(per_item).await;
+    let mut one_item = announced.clone();
+    one_item.conditions.min_qty = Some(1);
+    one_item.conditions.include_skus = vec!["KPG-HOODIE-001".to_owned()];
+    refused(one_item).await;
+    // The default announcement of an automatic rule is public.
+    let mut automatic = announced.clone();
+    automatic.announcement = None;
+    automatic.coupon_mode = CouponMode::Automatic;
+    automatic.single_coupon_code = None;
+    refused(automatic).await;
+
+    // Conditional, personal and whole-cart offers keep working.
+    let mut conditional = announced.clone();
+    conditional.conditions.min_qty = Some(3);
+    let conditional_rule = create_sales_rule(&app, &conditional, &[])
+        .await
+        .expect("conditional offer");
+    let mut personal = announced.clone();
+    personal.priority = 11;
+    personal.announcement = Some(Announcement::Personal);
+    personal.single_coupon_code = Some("MERCI20".to_owned());
+    create_sales_rule(&app, &personal, &[])
+        .await
+        .expect("personal offer");
+    let mut whole_cart = announced.clone();
+    whole_cart.priority = 12;
+    whole_cart.action_type = RuleActionType::FixedCart;
+    whole_cart.action_value = dec("10");
+    whole_cart.single_coupon_code = Some("PANIER10".to_owned());
+    create_sales_rule(&app, &whole_cart, &[])
+        .await
+        .expect("whole-cart offer");
+
+    // Removing the threshold of a saved rule is refused as well.
+    let mut lifted = conditional.clone();
+    lifted.conditions.min_qty = None;
+    lifted.expected_updated_at = Some(conditional_rule.updated_at);
+    match update_sales_rule(&app, conditional_rule.id, &lifted, &[]).await {
+        Err(GelyanError::Validation { fields, .. }) => {
+            assert!(fields.contains_key("announcement"), "{fields:?}");
+        }
+        other => panic!("expected an announced-reduction refusal, got {other:?}"),
     }
+
+    // The database refuses it too, whatever the writer.
+    for conditions in [r#"{}"#, r#"{"min_qty": 1}"#, r#"{"min_subtotal": "0"}"#] {
+        let err = sqlx::query(
+            r#"
+            INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period,
+                                     coupon_mode, announcement, priority, action_type,
+                                     action_value, conditions)
+            VALUES ($1, 'x', '{}'::jsonb, FALSE, tstzrange(now(), NULL, '[)'), 'automatic',
+                    'public', 952, 'percent', 10, $2::jsonb)
+            "#,
+        )
+        .bind(channel_id)
+        .bind(conditions)
+        .execute(&app)
+        .await
+        .expect_err("CHECK must refuse an announced reduction");
+        assert!(
+            err.to_string()
+                .contains("chk_sales_rules_no_announced_reduction"),
+            "{conditions}: {err}"
+        );
+    }
+    sqlx::query(
+        r#"
+        INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period,
+                                 coupon_mode, announcement, priority, action_type,
+                                 action_value, conditions)
+        VALUES ($1, 'x', '{}'::jsonb, FALSE, tstzrange(now(), NULL, '[)'), 'automatic',
+                'public', 953, 'percent', 10, '{"min_subtotal": "50"}'::jsonb)
+        "#,
+    )
+    .bind(channel_id)
+    .execute(&app)
+    .await
+    .expect("a threshold keeps the offer conditional");
 }
 
 // ============================================================================
@@ -4480,243 +4382,6 @@ async fn p14e002_control_characters_are_refused_in_labels(migrator: PgPool) {
         .expect("accents, angle brackets and ampersands are fine");
 }
 
-async fn insert_history_point(
-    migrator: &PgPool,
-    product_id: Uuid,
-    channel_id: Uuid,
-    price: Decimal,
-    at: OffsetDateTime,
-) {
-    sqlx::query(
-        "INSERT INTO price_history (product_id, channel_id, currency_code, tax_included, effective_price, recorded_at) VALUES ($1, $2, 'EUR', TRUE, $3, $4)",
-    )
-    .bind(product_id)
-    .bind(channel_id)
-    .bind(price)
-    .bind(at)
-    .execute(migrator)
-    .await
-    .expect("history point");
-}
-
-async fn simulate_one(app: &PgPool, channel_id: Uuid, product_id: Uuid, code: &str) -> Decimal {
-    let sim = simulate_cart_rules(
-        app,
-        &SimulationInput {
-            channel_id,
-            customer_group_id: None,
-            destination_country: Some("FR".to_owned()),
-            shipping_carrier_code: None,
-            shipping_method_code: None,
-            shipping_amount: None,
-            coupon_code: Some(code.to_owned()),
-            items: vec![SimulationLineInput {
-                product_id,
-                qty: dec("1"),
-            }],
-            draft_rule_id: None,
-            draft_rule: None,
-        },
-        &[],
-    )
-    .await
-    .expect("simulation");
-    sim.lines[0].row_total_incl_tax.amount
-}
-
-/// P14E-004/005/006/032: the 30-day reference of an announced reduction is taken before the
-/// campaign started, includes earlier public campaigns, ignores group prices the cart never sells
-/// at, and a minimum quantity of one does not make the offer conditional.
-#[sqlx::test(migrations = "./migrations")]
-async fn p14e005_reference_is_anchored_and_includes_public_campaigns(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
-    let app = connect_as_gelyan_app(&migrator, 4).await;
-    let (channel_id, groups, guest_id, _) = default_channel_and_groups(&app).await;
-    let now = OffsetDateTime::now_utc();
-
-    // P14E-005: 80 € 36 days ago, 100 € since 35 days ago; the campaign started 8 days ago.
-    let anchored = create_priced_product(
-        &migrator,
-        channel_id,
-        "P14E-ANCHOR",
-        "Veste ancrée",
-        dec("100.00"),
-        true,
-        "product_standard",
-        dec("10"),
-        None,
-    )
-    .await;
-    insert_history_point(
-        &migrator,
-        anchored,
-        channel_id,
-        dec("80.00"),
-        now - Duration::days(36),
-    )
-    .await;
-    insert_history_point(
-        &migrator,
-        anchored,
-        channel_id,
-        dec("100.00"),
-        now - Duration::days(35),
-    )
-    .await;
-    let mut launch = base_rule_input(
-        channel_id,
-        groups.clone(),
-        "Anchored -20",
-        "Soldes -20 %",
-        1400,
-        CouponMode::SingleCode,
-        RuleActionType::Percent,
-        dec("20"),
-    );
-    launch.announcement = Some(Announcement::Public);
-    launch.single_coupon_code = Some("ANCRE20".to_owned());
-    launch.conditions = RuleConditions {
-        include_skus: vec!["P14E-ANCHOR".to_owned()],
-        ..RuleConditions::default()
-    };
-    let rule = create_sales_rule(&app, &launch, &[]).await.expect("rule");
-    assert_eq!(
-        simulate_one(&app, channel_id, anchored, "ANCRE20").await,
-        dec("80.00"),
-        "a campaign that starts now only sees 100 € in its window"
-    );
-    sqlx::query(
-        r#"
-        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
-            announcement, action_type, action_value, conditions, customer_group_ids)
-        SELECT rule_id, channel_id, $2, is_active, valid_period, announcement, action_type,
-               action_value, conditions, customer_group_ids
-        FROM sales_rule_revisions WHERE rule_id = $1
-        "#,
-    )
-    .bind(rule.id)
-    .bind(now - Duration::days(8))
-    .execute(&migrator)
-    .await
-    .expect("backdated launch");
-    assert_eq!(
-        simulate_one(&app, channel_id, anchored, "ANCRE20").await,
-        dec("64.00"),
-        "launched 8 days ago, the 80 € price of day -36 is still in its window"
-    );
-
-    // P14E-006: a public -20 % campaign (since deleted) ran from day -20 to day -13.
-    let campaigned = create_priced_product(
-        &migrator,
-        channel_id,
-        "P14E-PAST",
-        "Pull campagne",
-        dec("100.00"),
-        true,
-        "product_standard",
-        dec("10"),
-        None,
-    )
-    .await;
-    insert_history_point(
-        &migrator,
-        campaigned,
-        channel_id,
-        dec("100.00"),
-        now - Duration::days(40),
-    )
-    .await;
-    // What the cart engine journaled while that campaign ran: 80 € for every group.
-    journal_rows(
-        &migrator,
-        channel_id,
-        campaigned,
-        &groups,
-        &[
-            (now - Duration::days(20), Some("80.00")),
-            (now - Duration::days(13), None),
-        ],
-    )
-    .await;
-    let mut second = base_rule_input(
-        channel_id,
-        groups.clone(),
-        "Second campaign",
-        "Promo -10 %",
-        1401,
-        CouponMode::SingleCode,
-        RuleActionType::Percent,
-        dec("10"),
-    );
-    second.announcement = Some(Announcement::Public);
-    second.single_coupon_code = Some("ENCORE10".to_owned());
-    second.conditions = RuleConditions {
-        include_skus: vec!["P14E-PAST".to_owned()],
-        ..RuleConditions::default()
-    };
-    create_sales_rule(&app, &second, &[])
-        .await
-        .expect("second rule");
-    assert_eq!(
-        simulate_one(&app, channel_id, campaigned, "ENCORE10").await,
-        dec("72.00"),
-        "-10 % applies to the 80 € everyone could pay during the first campaign"
-    );
-
-    // P14E-032: a guest group price the cart never sells at stays out of the reference, and
-    // P14E-004: a minimum quantity of one keeps the offer announced.
-    let grouped = create_priced_product(
-        &migrator,
-        channel_id,
-        "P14E-GROUP",
-        "Bonnet groupe",
-        dec("100.00"),
-        true,
-        "product_standard",
-        dec("10"),
-        Some(dec("80.00")),
-    )
-    .await;
-    sqlx::query(
-        "INSERT INTO product_prices (product_id, channel_id, currency_code, price, tax_included, customer_group_id) VALUES ($1, $2, 'EUR', 40, TRUE, $3)",
-    )
-    .bind(grouped)
-    .bind(channel_id)
-    .bind(guest_id)
-    .execute(&migrator)
-    .await
-    .expect("group price");
-    let mut group_rule = base_rule_input(
-        channel_id,
-        groups,
-        "Group check",
-        "Bonnets -20 %",
-        1402,
-        CouponMode::SingleCode,
-        RuleActionType::Percent,
-        dec("20"),
-    );
-    group_rule.announcement = Some(Announcement::Public);
-    group_rule.single_coupon_code = Some("BONNET20".to_owned());
-    group_rule.conditions = RuleConditions {
-        include_skus: vec!["P14E-GROUP".to_owned()],
-        min_qty: Some(1),
-        ..RuleConditions::default()
-    };
-    let created = create_sales_rule(&app, &group_rule, &[])
-        .await
-        .expect("group rule");
-    assert!(
-        created.announced_qualification.is_announced,
-        "min_qty = 1 restricts nothing"
-    );
-    assert_eq!(
-        simulate_one(&app, channel_id, grouped, "BONNET20").await,
-        dec("64.00"),
-        "the 40 € guest price never offered by the cart is not a reference"
-    );
-}
-
 /// P14E-030/031: when only this cart could cross the EUR 10,000 Art. 59c threshold, the decision is
 /// taken on its net after discounts, in the cart and in the simulator alike.
 #[sqlx::test(migrations = "./migrations")]
@@ -5209,726 +4874,4 @@ async fn p14e041_rule_edit_committed_during_the_lock_wait_is_seen(migrator: PgPo
         .await
         .expect("times_used");
     assert_eq!(used, 0, "nothing is debited for a stale price");
-}
-
-/// Public single-code rule on one SKU, for the Omnibus history tests.
-fn public_code_rule(
-    channel_id: Uuid,
-    groups: Vec<Uuid>,
-    name: &str,
-    priority: i32,
-    percent: &str,
-    code: &str,
-    skus: &[&str],
-) -> UpsertSalesRuleInput {
-    let mut input = base_rule_input(
-        channel_id,
-        groups,
-        name,
-        name,
-        priority,
-        CouponMode::SingleCode,
-        RuleActionType::Percent,
-        dec(percent),
-    );
-    input.announcement = Some(Announcement::Public);
-    input.single_coupon_code = Some(code.to_owned());
-    input.conditions = RuleConditions {
-        include_skus: skus.iter().map(|s| (*s).to_owned()).collect(),
-        ..RuleConditions::default()
-    };
-    input
-}
-
-/// P14E-043/044/045: the history of earlier campaigns is rebuilt faithfully — an earlier campaign
-/// offered its own reference price, a deleted campaign stops at its deletion, and a product added
-/// to a running campaign starts its own 30-day window when it is added.
-#[sqlx::test(migrations = "./migrations")]
-async fn p14e043_campaign_history_is_rebuilt_per_product(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
-    let app = connect_as_gelyan_app(&migrator, 4).await;
-    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
-    let now = OffsetDateTime::now_utc();
-    let product = |sku: &'static str| {
-        let migrator = migrator.clone();
-        async move {
-            create_priced_product(
-                &migrator,
-                channel_id,
-                sku,
-                sku,
-                dec("100.00"),
-                true,
-                "product_standard",
-                dec("10"),
-                None,
-            )
-            .await
-        }
-    };
-
-    // P14E-043: 80 € at D-35, 100 € from D-34; a public -20 % campaign from D-20 to D-13 offered
-    // 64 € (its own reference was 80 €), so -10 % launched now applies to 64 €.
-    let chained = product("P14E-CHAIN").await;
-    insert_history_point(
-        &migrator,
-        chained,
-        channel_id,
-        dec("80.00"),
-        now - Duration::days(35),
-    )
-    .await;
-    insert_history_point(
-        &migrator,
-        chained,
-        channel_id,
-        dec("100.00"),
-        now - Duration::days(34),
-    )
-    .await;
-    backdate_offer(&migrator, chained, channel_id, now - Duration::days(60)).await;
-    let first = public_code_rule(
-        channel_id,
-        groups.clone(),
-        "Chain -20",
-        1419,
-        "20",
-        "CHAINE20",
-        &["P14E-CHAIN"],
-    );
-    past_campaign(
-        &app,
-        &migrator,
-        channel_id,
-        chained,
-        &first,
-        now - Duration::days(20),
-        now - Duration::days(13),
-        dec("64.00"),
-    )
-    .await;
-    create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "Chain -10",
-            1420,
-            "10",
-            "CHAINE10",
-            &["P14E-CHAIN"],
-        ),
-        &[],
-    )
-    .await
-    .expect("second campaign");
-    assert_eq!(
-        simulate_one(&app, channel_id, chained, "CHAINE10").await,
-        dec("57.60"),
-        "-10 % of the 64 € the first campaign offered"
-    );
-
-    // P14E-044: a public -20 % campaign on a 100 € item is deleted, then the price drops to 50 €.
-    // The deleted campaign offered 80 € while it existed, never 40 €: -10 % gives 45 €.
-    let dropped = product("P14E-DELETED").await;
-    insert_history_point(
-        &migrator,
-        dropped,
-        channel_id,
-        dec("100.00"),
-        now - Duration::days(40),
-    )
-    .await;
-    let deleted = create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "Deleted -20",
-            1421,
-            "20",
-            "SUPPR20",
-            &["P14E-DELETED"],
-        ),
-        &[],
-    )
-    .await
-    .expect("campaign to delete");
-    delete_sales_rule(&app, deleted.id).await.expect("delete");
-    let closing: (bool, i64) = sqlx::query_as(
-        "SELECT bool_or(NOT is_active), count(*) FROM sales_rule_revisions WHERE rule_id = $1",
-    )
-    .bind(deleted.id)
-    .fetch_one(&migrator)
-    .await
-    .expect("revisions");
-    assert_eq!(closing, (true, 2), "creation kept, deletion closes it");
-    // The 100 € price ends and a 50 € price starts after the deletion, as a price change does.
-    let drop_at = OffsetDateTime::now_utc();
-    sqlx::query(
-        "UPDATE product_prices SET valid_period = tstzrange(lower(valid_period), $2, '[)') WHERE product_id = $1 AND customer_group_id IS NULL",
-    )
-    .bind(dropped)
-    .bind(drop_at)
-    .execute(&migrator)
-    .await
-    .expect("close 100 €");
-    sqlx::query(
-        "INSERT INTO product_prices (product_id, channel_id, currency_code, price, tax_included, valid_period) VALUES ($1, $2, 'EUR', 50, TRUE, tstzrange($3, NULL, '[)'))",
-    )
-    .bind(dropped)
-    .bind(channel_id)
-    .bind(drop_at)
-    .execute(&migrator)
-    .await
-    .expect("open 50 €");
-    insert_history_point(&migrator, dropped, channel_id, dec("50.00"), drop_at).await;
-    create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "After delete -10",
-            1422,
-            "10",
-            "APRES10",
-            &["P14E-DELETED"],
-        ),
-        &[],
-    )
-    .await
-    .expect("next campaign");
-    assert_eq!(
-        simulate_one(&app, channel_id, dropped, "APRES10").await,
-        dec("45.00"),
-        "the deleted campaign no longer lowers prices recorded after its deletion"
-    );
-
-    // P14E-045: a public -20 % campaign on another SKU started 40 days ago. The target was at
-    // 50 € 20 days ago, 100 € since 10 days ago. Added to the campaign now, its window is the 30
-    // days before now (50 €): -20 % gives 40 €, not the 80 € of a window 40 days back.
-    let added = product("P14E-ADDED").await;
-    insert_history_point(
-        &migrator,
-        added,
-        channel_id,
-        dec("100.00"),
-        now - Duration::days(60),
-    )
-    .await;
-    insert_history_point(
-        &migrator,
-        added,
-        channel_id,
-        dec("50.00"),
-        now - Duration::days(20),
-    )
-    .await;
-    insert_history_point(
-        &migrator,
-        added,
-        channel_id,
-        dec("100.00"),
-        now - Duration::days(10),
-    )
-    .await;
-    let input = public_code_rule(
-        channel_id,
-        groups.clone(),
-        "Widened -20",
-        1423,
-        "20",
-        "ELARGI20",
-        &["P14E-OTHER"],
-    );
-    let rule = create_sales_rule(&app, &input, &[])
-        .await
-        .expect("campaign");
-    sqlx::query(
-        r#"
-        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
-            announcement, action_type, action_value, conditions, customer_group_ids)
-        SELECT rule_id, channel_id, $2, is_active, valid_period, announcement, action_type,
-               action_value, conditions, customer_group_ids
-        FROM sales_rule_revisions WHERE rule_id = $1
-        "#,
-    )
-    .bind(rule.id)
-    .bind(now - Duration::days(40))
-    .execute(&migrator)
-    .await
-    .expect("backdated launch");
-    let mut widened = input.clone();
-    widened.conditions.include_skus = vec!["P14E-OTHER".to_owned(), "P14E-ADDED".to_owned()];
-    widened.expected_updated_at = Some(rule.updated_at);
-    let after = update_sales_rule(&app, rule.id, &widened, &[])
-        .await
-        .expect("widen");
-    assert_eq!(
-        simulate_one(&app, channel_id, added, "ELARGI20").await,
-        dec("40.00"),
-        "the product's own campaign start is when it was added"
-    );
-    // A purely editorial change afterwards keeps that start.
-    let mut renamed = widened.clone();
-    renamed.name = "Widened -20 (renamed)".to_owned();
-    renamed.expected_updated_at = Some(after.updated_at);
-    update_sales_rule(&app, rule.id, &renamed, &[])
-        .await
-        .expect("rename");
-    assert_eq!(
-        simulate_one(&app, channel_id, added, "ELARGI20").await,
-        dec("40.00")
-    );
-}
-
-/// Journal rows written as the cart engine would have, for every group (test fixtures).
-async fn journal_rows(
-    migrator: &PgPool,
-    channel_id: Uuid,
-    product_id: Uuid,
-    groups: &[Uuid],
-    rows: &[(OffsetDateTime, Option<&str>)],
-) {
-    for group in groups {
-        for (at, price) in rows {
-            sqlx::query(
-                "INSERT INTO sales_rule_accessible_prices (channel_id, product_id, customer_group_id, tax_included, price, recorded_at) VALUES ($1, $2, $3, TRUE, $4, $5)",
-            )
-            .bind(channel_id)
-            .bind(product_id)
-            .bind(group)
-            .bind(price.map(dec))
-            .bind(at)
-            .execute(migrator)
-            .await
-            .expect("journal row");
-        }
-    }
-}
-
-/// Make the product's public price and publication start at `since`.
-async fn backdate_offer(
-    migrator: &PgPool,
-    product_id: Uuid,
-    channel_id: Uuid,
-    since: OffsetDateTime,
-) {
-    sqlx::query(
-        "UPDATE product_prices SET valid_period = tstzrange($3, upper(valid_period), '[)') WHERE product_id = $1 AND channel_id = $2 AND customer_group_id IS NULL",
-    )
-    .bind(product_id)
-    .bind(channel_id)
-    .bind(since)
-    .execute(migrator)
-    .await
-    .expect("backdate price");
-    sqlx::query(
-        "UPDATE product_publications SET offered = tstzrange($3, upper(offered), '[)') WHERE product_id = $1 AND channel_id = $2",
-    )
-    .bind(product_id)
-    .bind(channel_id)
-    .bind(since)
-    .execute(migrator)
-    .await
-    .expect("backdate publication");
-}
-
-/// Accessible price journaled for the first group at the latest row at or before `at`.
-async fn journaled(migrator: &PgPool, product_id: Uuid, at: OffsetDateTime) -> Option<Decimal> {
-    sqlx::query_scalar(
-        r#"
-        SELECT price FROM sales_rule_accessible_prices
-        WHERE product_id = $1 AND recorded_at <= $2
-          AND customer_group_id = (SELECT id FROM customer_groups WHERE code = 'guest')
-        ORDER BY recorded_at DESC, id DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(product_id)
-    .bind(at)
-    .fetch_optional(migrator)
-    .await
-    .expect("journal")
-    .flatten()
-}
-
-/// Run a public campaign from `from` to `to` in the past, journaling what the cart engine gave
-/// at its start (asserted to be `offered`) and at its end.
-#[allow(clippy::too_many_arguments)]
-async fn past_campaign(
-    app: &PgPool,
-    migrator: &PgPool,
-    channel_id: Uuid,
-    product_id: Uuid,
-    input: &UpsertSalesRuleInput,
-    from: OffsetDateTime,
-    to: OffsetDateTime,
-    offered: Decimal,
-) {
-    let rule = create_sales_rule(app, input, &[])
-        .await
-        .expect("past campaign");
-    sqlx::query("UPDATE sales_rules SET valid_period = tstzrange($2, $3, '[)') WHERE id = $1")
-        .bind(rule.id)
-        .bind(from)
-        .bind(to)
-        .execute(migrator)
-        .await
-        .expect("past validity");
-    // Its first committed state, as it would have been recorded at launch.
-    sqlx::query(
-        r#"
-        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
-            announcement, action_type, action_value, conditions, customer_group_ids)
-        SELECT rule_id, channel_id, $2, is_active, valid_period, announcement, action_type,
-               action_value, conditions, customer_group_ids
-        FROM sales_rule_revisions WHERE rule_id = $1
-        ORDER BY recorded_at DESC, id DESC LIMIT 1
-        "#,
-    )
-    .bind(rule.id)
-    .bind(from)
-    .execute(migrator)
-    .await
-    .expect("launch revision");
-    let launched = from + Duration::minutes(1);
-    record_accessible_prices(app, channel_id, Some(&[product_id]), launched)
-        .await
-        .expect("journal at launch");
-    assert_eq!(
-        journaled(migrator, product_id, launched).await,
-        Some(offered),
-        "price the campaign offered at launch"
-    );
-    let ended = to + Duration::minutes(1);
-    record_accessible_prices(app, channel_id, Some(&[product_id]), ended)
-        .await
-        .expect("journal at end");
-    assert_eq!(journaled(migrator, product_id, ended).await, None);
-}
-
-/// P14E-047/048/049: the 30-day reference uses what the cart engine actually made accessible —
-/// a code blocked by a stopping rule never lowers it, a long campaign keeps its launch price,
-/// and the price is the one the engine sold at, to the cent.
-#[sqlx::test(migrations = "./migrations")]
-async fn p14e047_reference_reads_the_accessible_price_journal(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
-    let app = connect_as_gelyan_app(&migrator, 4).await;
-    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
-    let now = OffsetDateTime::now_utc();
-    let product = |sku: &'static str, price: &'static str| {
-        let migrator = migrator.clone();
-        async move {
-            create_priced_product(
-                &migrator,
-                channel_id,
-                sku,
-                sku,
-                dec(price),
-                true,
-                "product_standard",
-                dec("10"),
-                None,
-            )
-            .await
-        }
-    };
-    let journal_now = |product_id: Uuid| {
-        let app = app.clone();
-        async move {
-            record_accessible_prices(
-                &app,
-                channel_id,
-                Some(&[product_id]),
-                OffsetDateTime::now_utc(),
-            )
-            .await
-            .expect("journal");
-        }
-    };
-
-    // P14E-047: on 100 €, an automatic -10 % rule that stops later rules blocks BLOCK50 (-50 %):
-    // the accessible price is 90 €. Both rules deleted, a -20 % campaign gives 72 €, not 36 €.
-    let blocked = product("P14E-BLOCKED", "100.00").await;
-    let mut stopper = base_rule_input(
-        channel_id,
-        groups.clone(),
-        "Stopper -10",
-        "Stopper -10 %",
-        1430,
-        CouponMode::Automatic,
-        RuleActionType::Percent,
-        dec("10"),
-    );
-    stopper.announcement = Some(Announcement::Public);
-    stopper.stop_further_rules = true;
-    stopper.conditions.include_skus = vec!["P14E-BLOCKED".to_owned()];
-    let stopper = create_sales_rule(&app, &stopper, &[])
-        .await
-        .expect("stopper");
-    let block = create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "Block -50",
-            1431,
-            "50",
-            "BLOCK50",
-            &["P14E-BLOCKED"],
-        ),
-        &[],
-    )
-    .await
-    .expect("blocked code");
-    assert_eq!(
-        simulate_one(&app, channel_id, blocked, "BLOCK50").await,
-        dec("90.00")
-    );
-    journal_now(blocked).await;
-    assert_eq!(
-        journaled(&migrator, blocked, OffsetDateTime::now_utc()).await,
-        Some(dec("90.00"))
-    );
-    delete_sales_rule(&app, block.id)
-        .await
-        .expect("delete code");
-    delete_sales_rule(&app, stopper.id)
-        .await
-        .expect("delete stopper");
-    journal_now(blocked).await;
-    create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "After block -20",
-            1432,
-            "20",
-            "APRES20",
-            &["P14E-BLOCKED"],
-        ),
-        &[],
-    )
-    .await
-    .expect("next campaign");
-    assert_eq!(
-        simulate_one(&app, channel_id, blocked, "APRES20").await,
-        dec("72.00"),
-        "the blocked -50 % was never accessible"
-    );
-
-    // P14E-047: when the stop is lifted mid-campaign, the code counts from then on only.
-    let lifted = product("P14E-LIFTED", "100.00").await;
-    let mut lifting = base_rule_input(
-        channel_id,
-        groups.clone(),
-        "Lifting -10",
-        "Lifting -10 %",
-        1433,
-        CouponMode::Automatic,
-        RuleActionType::Percent,
-        dec("10"),
-    );
-    lifting.announcement = Some(Announcement::Public);
-    lifting.stop_further_rules = true;
-    lifting.conditions.include_skus = vec!["P14E-LIFTED".to_owned()];
-    let lifting = create_sales_rule(&app, &lifting, &[])
-        .await
-        .expect("lifting");
-    create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "Lifted -50",
-            1434,
-            "50",
-            "LEVEE50",
-            &["P14E-LIFTED"],
-        ),
-        &[],
-    )
-    .await
-    .expect("lifted code");
-    journal_now(lifted).await;
-    let before_lift = OffsetDateTime::now_utc();
-    delete_sales_rule(&app, lifting.id)
-        .await
-        .expect("lift the stop");
-    journal_now(lifted).await;
-    assert_eq!(
-        journaled(&migrator, lifted, before_lift).await,
-        Some(dec("90.00"))
-    );
-    assert_eq!(
-        journaled(&migrator, lifted, OffsetDateTime::now_utc()).await,
-        Some(dec("50.00"))
-    );
-
-    // P14E-048: published 550 days ago; 80 € at D-415, 100 € from D-414. A -20 % campaign from
-    // D-400 to D-13 offered 64 € throughout; a -10 % campaign launched now gives 57.60 €.
-    let long = product("P14E-LONG", "100.00").await;
-    backdate_offer(&migrator, long, channel_id, now - Duration::days(550)).await;
-    insert_history_point(
-        &migrator,
-        long,
-        channel_id,
-        dec("80.00"),
-        now - Duration::days(415),
-    )
-    .await;
-    insert_history_point(
-        &migrator,
-        long,
-        channel_id,
-        dec("100.00"),
-        now - Duration::days(414),
-    )
-    .await;
-    past_campaign(
-        &app,
-        &migrator,
-        channel_id,
-        long,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "Long -20",
-            1435,
-            "20",
-            "LONGUE20",
-            &["P14E-LONG"],
-        ),
-        now - Duration::days(400),
-        now - Duration::days(13),
-        dec("64.00"),
-    )
-    .await;
-    create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "After long -10",
-            1436,
-            "10",
-            "SUITE10",
-            &["P14E-LONG"],
-        ),
-        &[],
-    )
-    .await
-    .expect("next campaign");
-    assert_eq!(
-        simulate_one(&app, channel_id, long, "SUITE10").await,
-        dec("57.60"),
-        "the 64 € offered until 13 days ago is the reference"
-    );
-
-    // P14E-049: on 100.05 €, -10 % sold at 90.04 €. That is the reference of the next -20 %
-    // code: 72.03 €, not 72.04 € from a re-rounded 90.05 €.
-    let cents = product("P14E-CENTS", "100.05").await;
-    let first = create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups.clone(),
-            "Cents -10",
-            1437,
-            "10",
-            "CENTIME10",
-            &["P14E-CENTS"],
-        ),
-        &[],
-    )
-    .await
-    .expect("first code");
-    let sold = simulate_one(&app, channel_id, cents, "CENTIME10").await;
-    assert_eq!(sold, dec("90.04"));
-    journal_now(cents).await;
-    assert_eq!(
-        journaled(&migrator, cents, OffsetDateTime::now_utc()).await,
-        Some(sold)
-    );
-    delete_sales_rule(&app, first.id)
-        .await
-        .expect("delete first");
-    journal_now(cents).await;
-    create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups,
-            "Cents -20",
-            1438,
-            "20",
-            "CENTIME20",
-            &["P14E-CENTS"],
-        ),
-        &[],
-    )
-    .await
-    .expect("second code");
-    assert_eq!(
-        simulate_one(&app, channel_id, cents, "CENTIME20").await,
-        dec("72.03")
-    );
-}
-
-/// The worker's refresh journals a rule change on the next tick and appends nothing when nothing
-/// changed.
-#[sqlx::test(migrations = "./migrations")]
-async fn p14e047_worker_refresh_journals_rule_changes(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
-    let app = connect_as_gelyan_app(&migrator, 4).await;
-    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
-    let product = create_priced_product(
-        &migrator,
-        channel_id,
-        "P14E-TICK",
-        "P14E-TICK",
-        dec("100.00"),
-        true,
-        "product_standard",
-        dec("10"),
-        None,
-    )
-    .await;
-    refresh_accessible_prices(&app, OffsetDateTime::now_utc())
-        .await
-        .expect("first tick");
-    assert_eq!(
-        refresh_accessible_prices(&app, OffsetDateTime::now_utc())
-            .await
-            .expect("idle tick"),
-        0,
-        "nothing changed"
-    );
-    create_sales_rule(
-        &app,
-        &public_code_rule(
-            channel_id,
-            groups,
-            "Tick -20",
-            1440,
-            "20",
-            "TIC20",
-            &["P14E-TICK"],
-        ),
-        &[],
-    )
-    .await
-    .expect("rule");
-    assert!(
-        refresh_accessible_prices(&app, OffsetDateTime::now_utc())
-            .await
-            .expect("tick after the rule")
-            > 0
-    );
-    assert_eq!(
-        journaled(&migrator, product, OffsetDateTime::now_utc()).await,
-        Some(dec("80.00"))
-    );
 }

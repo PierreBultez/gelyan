@@ -153,9 +153,6 @@ export function customOptionsLabel(options: unknown): string | null {
                       @if (hasRowDiscount(item.row_discount_amount.amount)) {
                         <p class="kp-xs text-sale" data-testid="line-discount">dont remise −{{ item.row_discount_amount_display }}</p>
                       }
-                      @if (item.cart_reference_unit_price_display; as reference) {
-                        <p class="kp-xs kp-muted" data-testid="line-reference-price">Prix de référence (le plus bas des 30 jours avant la réduction) : {{ reference }} l’unité</p>
-                      }
                     }
                     <button
                       type="button"

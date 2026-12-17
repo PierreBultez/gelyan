@@ -117,6 +117,15 @@ CREATE TABLE sales_rules (
     -- rule with a guest-email limit would show a discount the order then refuses (review CR-02).
     CONSTRAINT chk_sales_rules_guest_limit_needs_code CHECK (
         uses_per_guest_email IS NULL OR coupon_mode <> 'automatic'
+    ),
+    -- Announced price reductions (public, per-item, unconditional) need the 30-day prior price of
+    -- Art. L112-1-1 computed from what cart rules made accessible. That design is deferred to
+    -- P1.4i (`docs/specs/cart-price-rules-and-coupons.md` §4): until then no such rule can exist.
+    CONSTRAINT chk_sales_rules_no_announced_reduction CHECK (
+        announcement <> 'public'
+        OR action_type NOT IN ('percent', 'fixed_per_item')
+        OR COALESCE((conditions ->> 'min_subtotal')::numeric, 0) > 0
+        OR COALESCE((conditions ->> 'min_qty')::numeric, 0) > 1
     )
 );
 
@@ -144,112 +153,6 @@ CREATE INDEX idx_sales_rule_customer_groups_group
     ON sales_rule_customer_groups (customer_group_id, rule_id);
 
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON sales_rule_customer_groups FROM gelyan_app;
-
--- `sales_rule_revisions`: append-only log of every committed state of a rule (review P14E-005/006).
--- The 30-day prior price of an announced reduction is taken over the 30 days before the campaign
--- started, and must include the prices other public campaigns offered to everyone in that window.
--- Both need the rule's past states, which `sales_rules` overwrites. No foreign key to the rule, so
--- the history of a deleted (never used) public campaign survives it. A deferred trigger records the
--- state at commit, after the customer groups of the same transaction are written.
-CREATE TABLE sales_rule_revisions (
-    id                 UUID PRIMARY KEY DEFAULT uuidv7(),
-    rule_id            UUID NOT NULL,
-    channel_id         UUID NOT NULL REFERENCES channels(id) ON DELETE RESTRICT,
-    recorded_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    is_active          BOOLEAN NOT NULL,
-    valid_period       TSTZRANGE NOT NULL,
-    announcement       TEXT NOT NULL CHECK (announcement IN ('public', 'personal')),
-    action_type        TEXT NOT NULL CHECK (action_type IN ('percent', 'fixed_per_item', 'fixed_cart', 'free_shipping')),
-    action_value       NUMERIC(19, 4) NOT NULL,
-    conditions         JSONB NOT NULL,
-    customer_group_ids UUID[] NOT NULL
-);
-
-CREATE INDEX idx_sales_rule_revisions_lookup
-    ON sales_rule_revisions (channel_id, rule_id, recorded_at);
-
-REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON sales_rule_revisions FROM gelyan_app;
-
-CREATE FUNCTION record_sales_rule_revision() RETURNS TRIGGER
-LANGUAGE plpgsql
-SET search_path = public, pg_temp
-AS $$
-DECLARE
-    current_rule sales_rules%ROWTYPE;
-BEGIN
-    IF TG_OP = 'DELETE' THEN
-        -- A deleted campaign stops at the commit of its deletion: record a closing, inactive
-        -- state so its last period ends instead of running on forever (review P14E-044). Nothing
-        -- to close when the rule never reached a committed state (created and deleted together).
-        IF EXISTS (SELECT 1 FROM sales_rule_revisions WHERE rule_id = OLD.id) THEN
-            INSERT INTO sales_rule_revisions (
-                rule_id, channel_id, recorded_at, is_active, valid_period, announcement,
-                action_type, action_value, conditions, customer_group_ids
-            )
-            VALUES (
-                OLD.id, OLD.channel_id, now(), FALSE, OLD.valid_period, OLD.announcement,
-                OLD.action_type, OLD.action_value, OLD.conditions, '{}'::uuid[]
-            );
-        END IF;
-        RETURN NULL;
-    END IF;
-    SELECT * INTO current_rule FROM sales_rules WHERE id = NEW.id;
-    IF NOT FOUND THEN
-        RETURN NULL; -- deleted later in the same transaction: the DELETE event closes it.
-    END IF;
-    INSERT INTO sales_rule_revisions (
-        rule_id, channel_id, recorded_at, is_active, valid_period, announcement,
-        action_type, action_value, conditions, customer_group_ids
-    )
-    VALUES (
-        current_rule.id, current_rule.channel_id, now(), current_rule.is_active,
-        current_rule.valid_period, current_rule.announcement, current_rule.action_type,
-        current_rule.action_value, current_rule.conditions,
-        COALESCE(
-            (SELECT array_agg(g.customer_group_id ORDER BY g.customer_group_id)
-             FROM sales_rule_customer_groups g WHERE g.rule_id = current_rule.id),
-            '{}'::uuid[]
-        )
-    );
-    RETURN NULL;
-END;
-$$;
-
-REVOKE ALL ON FUNCTION record_sales_rule_revision() FROM PUBLIC;
-
-CREATE CONSTRAINT TRIGGER trg_sales_rules_record_revision
-    AFTER INSERT OR UPDATE OR DELETE ON sales_rules
-    DEFERRABLE INITIALLY DEFERRED
-    FOR EACH ROW EXECUTE FUNCTION record_sales_rule_revision();
-
--- `sales_rule_accessible_prices`: append-only journal of the lowest unit price a shopper of each
--- customer group could actually get for one unit of a product through the cart rules — with no
--- code, or with any public code — as computed by the cart engine itself (review P14E-047 to 049).
--- `price` is in the channel's tax basis at the origin, `NULL` when no cart rule lowered it. A row
--- holds from `recorded_at` until the next row of the same product, channel and group. The 30-day
--- reference of an announced reduction reads this journal instead of rebuilding past campaigns.
-CREATE TABLE sales_rule_accessible_prices (
-    id                UUID PRIMARY KEY DEFAULT uuidv7(),
-    channel_id        UUID NOT NULL REFERENCES channels(id) ON DELETE RESTRICT,
-    product_id        UUID NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
-    customer_group_id UUID NOT NULL REFERENCES customer_groups(id) ON DELETE RESTRICT,
-    tax_included      BOOLEAN NOT NULL,
-    price             NUMERIC(19, 4) NULL CHECK (price IS NULL OR price >= 0),
-    recorded_at       TIMESTAMPTZ NOT NULL
-);
-
-CREATE INDEX idx_sales_rule_accessible_prices_lookup
-    ON sales_rule_accessible_prices (channel_id, customer_group_id, product_id, recorded_at);
-
-REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON sales_rule_accessible_prices FROM gelyan_app;
-
--- Up to when each channel's journal reflects every rule, catalogue and validity change.
-CREATE TABLE sales_rule_price_refresh_state (
-    channel_id      UUID PRIMARY KEY REFERENCES channels(id) ON DELETE RESTRICT,
-    refreshed_until TIMESTAMPTZ NOT NULL
-);
-
-REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON sales_rule_price_refresh_state FROM gelyan_app;
 
 -- ============================================================================
 -- 3. `sales_rule_coupon_batches` & `sales_rule_coupons`

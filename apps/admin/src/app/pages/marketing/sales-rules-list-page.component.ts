@@ -223,11 +223,6 @@ const SORT_OPTIONS = [
                         ({{ rule.action_value_display }})
                       }
                     </div>
-                    @if (rule.is_announced_reduction) {
-                      <span class="mt-1 inline-block rounded bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-text-muted">
-                        Réduction annoncée (Omnibus 30 j.)
-                      </span>
-                    }
                   </div>
                 </td>
               </ng-container>

@@ -434,8 +434,8 @@
             </div>
 
             <gelyan-admin-alert
-              [family]="announcedNotice().isAnnounced ? 'info' : 'neutral'"
-              [title]="announcedNotice().isAnnounced ? 'Réduction annoncée (prix de référence 30 jours)' : 'Calcul sur le prix courant'"
+              [family]="announcedNotice().isAnnounced ? 'warn' : 'neutral'"
+              [title]="announcedNotice().isAnnounced ? 'Réduction annoncée : pas encore disponible' : 'Calcul sur le prix courant'"
               data-testid="announced-qualification-callout"
             >
               {{ announcedNotice().explanation }}
