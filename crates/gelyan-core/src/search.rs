@@ -811,30 +811,34 @@ impl AdvisoryLock {
     }
 
     async fn release(mut self) {
-        let Some(mut conn) = self.conn.take() else {
-            return;
-        };
+        // The connection stays in `self` until every unlock succeeded: if this future is
+        // cancelled midway, `Drop` closes the session instead of pooling a locked one.
         let mut released = true;
-        for key in self.keys.iter().rev() {
-            let unlocked =
-                sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
-                    .bind(key)
-                    .fetch_one(&mut *conn)
-                    .await;
-            released &= matches!(unlocked, Ok(true));
+        if let Some(conn) = self.conn.as_mut() {
+            for key in self.keys.iter().rev() {
+                let unlocked = sqlx::query_scalar::<_, bool>(
+                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+                )
+                .bind(key)
+                .fetch_one(&mut **conn)
+                .await;
+                released &= matches!(unlocked, Ok(true));
+            }
         }
-        if !released {
-            drop(conn.detach());
+        if released {
+            // Every lock is free: the connection may go back to the pool.
+            drop(self.conn.take());
         }
+        // Otherwise `Drop` detaches it.
     }
 }
 
 impl Drop for AdvisoryLock {
     fn drop(&mut self) {
-        // Not released (panic, cancelled future): close the session, which frees its locks.
-        if let Some(conn) = self.conn.take()
-            && !self.keys.is_empty()
-        {
+        // Still holding the connection means a lock may be held or about to be granted (panic,
+        // cancelled while waiting for a lock or while unlocking): close the session, which frees
+        // every advisory lock it holds, instead of handing it back to the pool.
+        if let Some(conn) = self.conn.take() {
             drop(conn.detach());
         }
     }
@@ -958,7 +962,33 @@ const REINDEX_CHUNK: usize = 200;
 /// Full reindex of one store without emptying its index first: push the settings, upsert every
 /// indexable product, then delete the documents of products that are no longer indexable.
 /// Idempotent: running it twice gives the same index.
+/// Waits for any other reindex of the store to finish (per-store lock shared with the job).
 pub async fn reindex_store(
+    pool: &PgPool,
+    engine: &dyn SearchEngine,
+    store_id: Uuid,
+    store_code: &str,
+) -> Result<StoreReindexSummary, GelyanError> {
+    let lock = AdvisoryLock::acquire(pool, &[store_reindex_key(store_id)], true)
+        .await?
+        .ok_or_else(|| GelyanError::Internal {
+            message: "store reindex lock not granted".to_owned(),
+        })?;
+    let result = reindex_store_locked(pool, engine, store_id, store_code).await;
+    lock.release().await;
+    result
+}
+
+fn store_reindex_key(store_id: Uuid) -> String {
+    format!("search.reindex_store:{store_id}")
+}
+
+/// Lease extension pushed while a store reindex runs, and how often it is renewed.
+const REINDEX_LEASE_EXTENSION: std::time::Duration = std::time::Duration::from_secs(600);
+const REINDEX_LEASE_RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// [`reindex_store`] body, for a caller that already holds the store reindex lock.
+async fn reindex_store_locked(
     pool: &PgPool,
     engine: &dyn SearchEngine,
     store_id: Uuid,
@@ -1214,7 +1244,7 @@ impl SearchAsyncJobHandler {
         // One reindex per store at a time, even when a job outlives its lease and is reclaimed
         // under the same id: session advisory locks on a dedicated connection for the whole run,
         // one per store and one per job id (freed on release, or when the session closes).
-        let store_key = format!("search.reindex_store:{store_id}");
+        let store_key = store_reindex_key(store_id);
         let job_key = format!("search.reindex_job:{}", job.id);
         let Some(lock) =
             AdvisoryLock::acquire(&self.pool, &[store_key, job_key.clone()], false).await?
@@ -1243,7 +1273,22 @@ impl SearchAsyncJobHandler {
             .map_err(db_err)?;
             return Ok(());
         };
-        let result = self.reindex_locked_store(store_id).await;
+        // Keep the claim while the run lasts, so another worker never reclaims it (and never
+        // marks the row completed) after the visibility timeout.
+        let heartbeat = async {
+            loop {
+                if let Err(err) =
+                    crate::worker::extend_job_lease(&self.pool, job, REINDEX_LEASE_EXTENSION).await
+                {
+                    tracing::warn!(error = %err, "could not extend the reindex job lease");
+                }
+                tokio::time::sleep(REINDEX_LEASE_RENEW_EVERY).await;
+            }
+        };
+        let result = tokio::select! {
+            result = self.reindex_locked_store(store_id) => result,
+            () = heartbeat => Ok(()),
+        };
         lock.release().await;
         result
     }
@@ -1265,7 +1310,7 @@ impl SearchAsyncJobHandler {
         let Some(store_code) = store_code else {
             return Ok(());
         };
-        reindex_store(&self.pool, self.engine.as_ref(), store_id, &store_code).await?;
+        reindex_store_locked(&self.pool, self.engine.as_ref(), store_id, &store_code).await?;
         Ok(())
     }
 }

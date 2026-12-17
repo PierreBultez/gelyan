@@ -153,6 +153,14 @@ CREATE TABLE search_index_states (
 );
 
 -- ============================================================================
+-- 4c. Lease extension for long jobs
+-- ============================================================================
+-- A full store reindex can outlast the worker's visibility timeout. While it runs, the worker
+-- pushes this deadline forward; a processing job is only reclaimed once both its lease and
+-- this extension have expired. Cleared on every claim.
+ALTER TABLE async_jobs ADD COLUMN lease_extended_until TIMESTAMPTZ NULL;
+
+-- ============================================================================
 -- 5. Least privilege for the runtime login
 -- ============================================================================
 DO $$

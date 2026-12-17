@@ -17,8 +17,9 @@ use gelyan_core::search_vocabulary::{
 use gelyan_core::{
     AsyncWorker, CreateAttributeDefinitionInput, DashboardContext, ListingError, ListingFacet,
     ListingKind, ListingPage, ListingRequest, SearchServiceStatus, UpdateAttributeDefinitionInput,
-    WorkerConfig, WorkerStepOutcome, create_attribute_definition, get_admin_dashboard,
-    install_demo_data, reindex_store, run_listing, update_attribute_definition,
+    WorkerConfig, WorkerStepOutcome, claim_next_job, create_attribute_definition, extend_job_lease,
+    get_admin_dashboard, install_demo_data, reindex_store, run_listing,
+    update_attribute_definition,
 };
 use gelyan_ext::{GelyanBuilder, PriceRange, SearchEngine, SearchSort};
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
@@ -1277,6 +1278,111 @@ async fn a_reclaimed_copy_of_the_running_reindex_does_not_requeue(migrator: PgPo
         .fetch_one(&mut *holder)
         .await
         .expect("release");
+}
+
+/// D1 + D3: a direct reindex (CLI) waits for the store lock, and a caller cancelled while
+/// waiting never leaves the lock behind on a pooled session.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_cancelled_reindex_wait_never_leaks_the_store_lock(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    let key = format!("search.reindex_store:{}", shop.store_id);
+    let mut holder = migrator.acquire().await.expect("lock connection");
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+        .bind(&key)
+        .fetch_one(&mut *holder)
+        .await
+        .expect("take the store lock");
+    assert!(locked);
+
+    // Another reindex of the store is running: the direct call waits (and is cancelled).
+    let engine = stopped_engine();
+    let waited = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        reindex_store(&app, &engine, shop.store_id, &shop.store_code),
+    )
+    .await;
+    assert!(
+        waited.is_err(),
+        "the direct reindex waits for the running one"
+    );
+
+    let _: bool = sqlx::query_scalar("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+        .bind(&key)
+        .fetch_one(&mut *holder)
+        .await
+        .expect("release");
+    // The cancelled waiter's session was closed, not pooled: nobody holds the lock afterwards.
+    let mut free = false;
+    for _ in 0..20 {
+        let mut probe = app.acquire().await.expect("probe connection");
+        free = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+            .bind(&key)
+            .fetch_one(&mut *probe)
+            .await
+            .expect("probe");
+        if free {
+            let _: bool = sqlx::query_scalar("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+                .bind(&key)
+                .fetch_one(&mut *probe)
+                .await
+                .expect("probe release");
+            break;
+        }
+        drop(probe);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(free, "no pooled session kept the store lock");
+}
+
+/// D2: a reindex that extends its lease is not reclaimed after the visibility timeout.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn an_extended_lease_keeps_a_long_reindex_claimed(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(&migrator)
+        .await
+        .expect("clean jobs");
+    request_store_reindex(&app, shop.store_id)
+        .await
+        .expect("reindex");
+    let visibility = std::time::Duration::from_secs(1);
+    let claimed = claim_next_job(&app, "default", visibility)
+        .await
+        .expect("claim")
+        .expect("a job");
+    assert!(
+        extend_job_lease(&app, &claimed, std::time::Duration::from_secs(600))
+            .await
+            .expect("extend")
+    );
+    // Long past the visibility timeout.
+    sqlx::query("UPDATE async_jobs SET locked_at = locked_at - interval '1 hour' WHERE id = $1")
+        .bind(claimed.id)
+        .execute(&migrator)
+        .await
+        .expect("age the claim");
+    assert!(
+        claim_next_job(&app, "default", visibility)
+            .await
+            .expect("claim")
+            .is_none(),
+        "the extended claim is kept"
+    );
+    // Once the extension lapses (the worker died), the job is reclaimed as before.
+    sqlx::query(
+        "UPDATE async_jobs SET lease_extended_until = now() - interval '1 second' WHERE id = $1",
+    )
+    .bind(claimed.id)
+    .execute(&migrator)
+    .await
+    .expect("lapse");
+    let reclaimed = claim_next_job(&app, "default", visibility)
+        .await
+        .expect("claim")
+        .expect("reclaimed");
+    assert_eq!(reclaimed.id, claimed.id);
 }
 
 /// R2: a filter the merchant just enabled is not asked from the engine before its settings

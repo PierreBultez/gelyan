@@ -286,6 +286,6 @@ pub use variants::{
 pub use worker::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ExpireSweepReport, HousekeepingReport,
     JOB_TYPE_EXPIRE_UNPAID_SWEEP, WorkerConfig, WorkerHeartbeat, WorkerStepOutcome, claim_next_job,
-    complete_job, compute_backoff_seconds, enqueue_async_job, fail_job, purge_housekeeping,
-    sweep_expired_unpaid_orders,
+    complete_job, compute_backoff_seconds, enqueue_async_job, extend_job_lease, fail_job,
+    purge_housekeeping, sweep_expired_unpaid_orders,
 };

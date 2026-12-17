@@ -202,6 +202,32 @@ pub async fn enqueue_async_job_on(
 /// Guarantees that concurrent workers NEVER process the same job simultaneously. Jobs stuck in
 /// `processing` for longer than `visibility_timeout` (worker crashed or was killed mid-job) are
 /// reclaimed, giving at-least-once delivery instead of silently losing outbox events.
+/// Keep a long job's claim: it cannot be reclaimed before `now() + extension`, even past the
+/// visibility timeout. `false` when this claim no longer owns the job.
+pub async fn extend_job_lease(
+    pool: &PgPool,
+    job: &ClaimedAsyncJob,
+    extension: StdDuration,
+) -> Result<bool, GelyanError> {
+    let secs = i64::try_from(extension.as_secs()).unwrap_or(i64::MAX);
+    let updated = sqlx::query!(
+        r#"
+        UPDATE async_jobs
+        SET lease_extended_until = now() + ($3::bigint * interval '1 second')
+        WHERE id = $1 AND locked_at = $2 AND status = 'processing'
+        "#,
+        job.id,
+        job.locked_at,
+        secs,
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| GelyanError::Internal {
+        message: format!("database error: {e}"),
+    })?;
+    Ok(updated.rows_affected() == 1)
+}
+
 pub async fn claim_next_job(
     pool: &PgPool,
     queue: &str,
@@ -219,7 +245,8 @@ pub async fn claim_next_job(
               AND (
                   (status = 'pending' AND run_at <= now())
                   OR (status = 'processing'
-                      AND locked_at < now() - ($2::bigint * interval '1 second'))
+                      AND locked_at < now() - ($2::bigint * interval '1 second')
+                      AND (lease_extended_until IS NULL OR lease_extended_until < now()))
               )
             ORDER BY priority DESC, run_at ASC, id ASC
             FOR UPDATE SKIP LOCKED
@@ -228,7 +255,8 @@ pub async fn claim_next_job(
         UPDATE async_jobs j
         SET status = 'processing',
             attempts = j.attempts + 1,
-            locked_at = now()
+            locked_at = now(),
+            lease_extended_until = NULL
         FROM next_job
         WHERE j.id = next_job.id
         RETURNING j.id, j.queue, j.job_type, j.payload, j.attempts, j.max_attempts,
