@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  DEGRADED_LISTING_HTML_CACHE_CONTROL,
+  isListingPath,
   CATALOG_HTML_CACHE_CONTROL,
   acceptsHtml,
   computeEtag,
@@ -44,5 +46,14 @@ describe('SSR HTML cache policy', () => {
     expect(acceptsHtml('text/html,application/xhtml+xml')).toBe(true);
     expect(acceptsHtml('application/json')).toBe(false);
     expect(acceptsHtml(undefined)).toBe(false);
+  });
+
+  it('caches the search page like the catalog and knows the listing paths (P1.4f)', () => {
+    expect(htmlCacheControl('/recherche', 200)).toBe(htmlCacheControl('/c/pulls', 200));
+    expect(isListingPath('/recherche')).toBe(true);
+    expect(isListingPath('/c/vetements/pulls')).toBe(true);
+    expect(isListingPath('/p/pull')).toBe(false);
+    expect(isListingPath('/rechercher')).toBe(false);
+    expect(DEGRADED_LISTING_HTML_CACHE_CONTROL).toBe('public, max-age=15');
   });
 });

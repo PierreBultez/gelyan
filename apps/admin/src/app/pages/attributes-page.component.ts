@@ -1,7 +1,7 @@
 import { InteractivityChecker } from '@angular/cdk/a11y';
 import { CdkDrag, CdkDragHandle, CdkDropList, type CdkDragDrop, moveItemInArray } from '@angular/cdk/drag-drop';
-import { Component, computed, DestroyRef, DOCUMENT, inject, signal, viewChild, type ElementRef } from '@angular/core';
-import { FormField, applyEach, form, disabled, maxLength, pattern, required } from '@angular/forms/signals';
+import { Component, computed, DestroyRef, DOCUMENT, effect, inject, signal, untracked, viewChild, type ElementRef } from '@angular/core';
+import { FormField, applyEach, form, disabled, max, maxLength, min, pattern, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -57,11 +57,29 @@ const EMPTY_ATTRIBUTE = {
   useProductImageForSwatch: false,
   showInProductList: false,
   filterable: true,
+  searchFilterable: true,
+  facetPosition: 100,
   searchable: true,
   required: false,
   translatable: false,
 };
 const EMPTY_SET = { name: '', code: '' };
+
+/** Data types a storefront filter supports (`chk_attribute_definitions_filter_types`). */
+export const FILTERABLE_DATA_TYPES: readonly string[] = ['select', 'multiselect', 'boolean'];
+/** Storefront listing URL parameters: never an attribute filter code (spec §5). */
+export const RESERVED_FILTER_CODES: readonly string[] = ['q', 'prix', 'tri', 'page', 'stock', 'categorie'];
+
+/** Why the attribute cannot be a storefront filter, in French (`null` when it can). */
+export function filterBlocker(dataType: string, code: string): string | null {
+  if (!FILTERABLE_DATA_TYPES.includes(dataType)) {
+    return 'Seuls les attributs de type liste, liste multiple ou oui/non peuvent servir de filtre.';
+  }
+  if (RESERVED_FILTER_CODES.includes(code)) {
+    return `Le code « ${code} » est réservé aux adresses de la boutique (${RESERVED_FILTER_CODES.join(', ')}) : choisissez un autre code pour en faire un filtre.`;
+  }
+  return null;
+}
 const EMPTY_OPTION = { code: '', label: '', swatchHex: '#111111', swatchText: '' };
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -146,11 +164,19 @@ export class AttributesPageComponent {
     disabled(path.dataType, () => !!this.selectedAttribute() || !this.canEditSchema());
     disabled(path.label, () => !this.canEditSchema());
     for (const setting of [
-      path.filterable, path.searchable, path.required,
+      path.searchable, path.required,
       path.updatePreviewImage, path.useProductImageForSwatch, path.showInProductList,
     ]) {
       disabled(setting, () => !this.canEditSchema());
     }
+    // Filters: select, multi-select and yes/no attributes only (the hint explains why).
+    const notFilterable = () => !this.canEditSchema() || !FILTERABLE_DATA_TYPES.includes(this.attrModel().dataType);
+    disabled(path.filterable, notFilterable);
+    disabled(path.searchFilterable, notFilterable);
+    disabled(path.facetPosition, notFilterable);
+    required(path.facetPosition);
+    min(path.facetPosition, 0);
+    max(path.facetPosition, 10000);
     disabled(path.isVariantAxis, () => !this.canEditSchema() || this.attrModel().dataType !== 'select' || this.attrModel().translatable);
     disabled(path.translatable, () => !this.canEditSchema() || !!this.selectedAttribute() || this.attrModel().isVariantAxis);
   });
@@ -168,6 +194,16 @@ export class AttributesPageComponent {
 
   constructor() {
     this.destroyRef.onDestroy(() => this.revokePendingObjectUrls());
+    // A new attribute's search-page filter follows the category filter until set by hand (spec §2).
+    effect(() => {
+      const filterable = this.attrModel().filterable;
+      untracked(() => {
+        if (!this.selectedAttribute() && !this.attrForm.searchFilterable().dirty()
+          && this.attrModel().searchFilterable !== filterable) {
+          this.attrModel.update((model) => ({ ...model, searchFilterable: filterable }));
+        }
+      });
+    });
   }
 
   protected typeLabel(type: string): string {
@@ -180,6 +216,14 @@ export class AttributesPageComponent {
   protected readonly label = frenchCatalogLabel;
   protected readonly columns = ['attribute', 'type', 'values', 'axis', 'filter', 'search', 'products'];
   protected readonly isSelectType = computed(() => this.attrModel().dataType === 'select');
+  protected readonly filterableType = computed(() => FILTERABLE_DATA_TYPES.includes(this.attrModel().dataType));
+  /** Accessible error shown under the filter settings while a filter is on for a reserved code. */
+  protected readonly filterError = computed(() => {
+    const draft = this.attrModel();
+    if (!this.filterableType() || !(draft.filterable || draft.searchFilterable)) return null;
+    return filterBlocker(draft.dataType, draft.code.trim());
+  });
+  protected readonly isFilterableType = (dataType: string) => FILTERABLE_DATA_TYPES.includes(dataType);
   protected readonly supportsOptions = computed(() => ['select', 'multiselect'].includes(this.attrModel().dataType));
 
   protected newItem(event: Event): void {
@@ -204,6 +248,8 @@ export class AttributesPageComponent {
       useProductImageForSwatch: !!attribute.use_product_image_for_swatch,
       showInProductList: !!attribute.show_in_product_list,
       filterable: this.toggleValue(attribute, 'is_filterable'),
+      searchFilterable: !!attribute.is_filterable_in_search,
+      facetPosition: attribute.facet_position ?? 100,
       searchable: this.toggleValue(attribute, 'is_searchable'),
       required: !!attribute.is_required,
       translatable: !!attribute.is_translatable,
@@ -577,6 +623,11 @@ export class AttributesPageComponent {
     event.preventDefault();
     if (!this.canEditSchema() || this.busy() || this.anyOptionUploading() || this.attrForm().invalid()) return;
     const draft = this.attrModel();
+    const filterError = this.filterError();
+    if (filterError) {
+      this.editorError.set(filterError);
+      return;
+    }
     if (!draft.label.trim() || this.options().some(({ label }) => !label.trim())) {
       this.editorError.set('Renseignez le libellé et le nom de chaque valeur.');
       return;
@@ -603,9 +654,12 @@ export class AttributesPageComponent {
     try {
       const selected = this.selectedAttribute();
       const selectOnly = draft.dataType === 'select';
+      const filterable = FILTERABLE_DATA_TYPES.includes(draft.dataType);
       const common = {
         label_i18n: { ...selected?.label_i18n, fr: draft.label.trim(), 'fr-FR': draft.label.trim() },
-        is_filterable: draft.filterable,
+        is_filterable: filterable && draft.filterable,
+        is_filterable_in_search: filterable && draft.searchFilterable,
+        ...(filterable ? { facet_position: Math.trunc(draft.facetPosition) } : {}),
         is_searchable: draft.searchable,
         is_required: draft.required,
         is_variant_axis: selectOnly && !draft.translatable ? draft.isVariantAxis : false,

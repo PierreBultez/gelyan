@@ -74,6 +74,7 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
       { id: 'products', label: 'Produits', path: '/products', icon: 'products' },
       { id: 'categories', label: 'Catégories', path: '/categories', icon: 'categories' },
       { id: 'attributes', label: 'Attributs', path: '/attributes', icon: 'attributes' },
+      { id: 'catalog-search', label: 'Recherche', path: '/catalog/search', icon: 'search' },
       {
         id: 'catalog-import',
         label: 'Import CSV',

@@ -46,6 +46,10 @@ export class StoreContextService {
   readonly withdrawalUrl = computed(() => this.value()?.withdrawal_url ?? null);
   readonly nativeWithdrawal = computed(() => this.value()?.native_withdrawal === true);
   readonly withdrawalContact = computed(() => this.value()?.withdrawal_contact_email ?? null);
+  /** Attribute codes usable as listing filters (P1.4f): the only URL parameters forwarded. */
+  readonly categoryFilterCodes = computed<readonly string[]>(() => this.value()?.listing_filters?.category ?? []);
+  readonly searchFilterCodes = computed<readonly string[]>(() => this.value()?.listing_filters?.search ?? []);
+  readonly currencySymbol = computed(() => this.value()?.currency_symbol ?? '€');
   /** Store-wide swatch display behavior (`core_catalog_swatches`). */
   readonly swatchConfig = computed<StorefrontSwatchConfigDto>(
     () => this.value()?.swatch_config ?? DEFAULT_SWATCH_CONFIG,

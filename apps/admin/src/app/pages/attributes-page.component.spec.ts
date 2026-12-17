@@ -241,4 +241,66 @@ describe('AttributesPageComponent', () => {
     expect(shortInputs.some((i) => i.value === '#ff0000')).toBe(false);
   });
 
+
+  it('saves both filter flags and the filter position (P1.4f)', async () => {
+    const source = { ...attribute, is_filterable_in_search: false, facet_position: 30 };
+    const { fixture, root } = await render('super_admin', source);
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+    expect(drawer.querySelector('fieldset[aria-describedby=attr-filter-hint] legend')?.textContent).toContain('Filtres en boutique');
+    const search = drawer.querySelector<HTMLButtonElement>('[data-testid=attr-filterable-search] button[role=switch]')!;
+    expect(search.getAttribute('aria-checked')).toBe('false');
+    search.click();
+    const position = drawer.querySelector<HTMLInputElement>('[data-testid=attr-facet-position]')!;
+    expect(position.value).toBe('30');
+    position.value = '45';
+    position.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    button(drawer, 'Enregistrer').click();
+    const req = http.expectOne('/api/admin/v1/attributes/color');
+    expect(req.request.body).toEqual(expect.objectContaining({
+      is_filterable: true,
+      is_filterable_in_search: true,
+      facet_position: 45,
+    }));
+    req.flush({ ...source, is_filterable_in_search: true, facet_position: 45 });
+    // Answer the option writes and list reloads that follow, without waiting on an open request.
+    for (let i = 0; i < 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      fixture.detectChanges();
+      for (const request of http.match(() => true)) {
+        const url = request.request.url;
+        if (url.endsWith('/attributes')) request.flush({ items: [source] });
+        else if (request.request.method === 'GET') request.flush({ items: [] });
+        else request.flush(source.options.find((option) => url.endsWith(option.id)) ?? {});
+      }
+    }
+  });
+
+  it('refuses a filter on a reserved storefront code with an accessible error (P1.4f)', async () => {
+    const reserved = { ...attribute, code: 'prix', is_filterable_in_search: true, facet_position: 30 };
+    const { fixture, root } = await render('super_admin', reserved);
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+    const error = drawer.querySelector('[data-testid=attr-filter-error]')!;
+    expect(error.getAttribute('role')).toBe('alert');
+    expect(error.textContent).toContain('« prix » est réservé');
+    const toggle = drawer.querySelector<HTMLButtonElement>('[data-testid=attr-filterable] button[role=switch]')!;
+    expect(toggle.getAttribute('aria-describedby')).toContain('attr-filter-error');
+    button(drawer, 'Enregistrer').click();
+    http.expectNone('/api/admin/v1/attributes/color');
+  });
+
+  it('disables the filter settings for a text attribute', async () => {
+    const text = { ...attribute, data_type: 'text', is_filterable: false, is_filterable_in_search: false, facet_position: 100, options: [] };
+    const { fixture, root } = await render('super_admin', text);
+    expect(root.querySelector<HTMLButtonElement>('table button[aria-label^="Filtre"]')?.disabled).toBe(true);
+    root.querySelector<HTMLButtonElement>('td button')!.click();
+    fixture.detectChanges();
+    const drawer = root.querySelector('mat-sidenav')!;
+    expect(drawer.querySelector('#attr-filter-hint')?.textContent).toContain('Seuls les attributs de type liste');
+    expect(drawer.querySelector<HTMLButtonElement>('[data-testid=attr-filterable] button[role=switch]')?.disabled).toBe(true);
+  });
 });

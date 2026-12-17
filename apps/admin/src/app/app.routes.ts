@@ -157,6 +157,13 @@ export const routes: Routes = [
       import('./pages/catalog-import-page.component').then((m) => m.CatalogImportPageComponent),
   },
   {
+    path: 'catalog/search',
+    title: 'Recherche · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/search-settings-page.component').then((m) => m.SearchSettingsPageComponent),
+  },
+  {
     path: 'attributes',
     title: 'Attributs · Gelyan Admin',
     canActivate: [adminAuthGuard],

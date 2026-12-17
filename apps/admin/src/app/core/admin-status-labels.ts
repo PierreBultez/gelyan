@@ -1,4 +1,5 @@
 import type {
+  AdminSearchReindexStateDto,
   AdminProductStockStateDto,
   CatalogImportSeverityDto,
   CatalogImportStatusDto,
@@ -1079,3 +1080,18 @@ export const CATALOG_IMPORT_SEVERITY_LABELS: Readonly<Record<CatalogImportSeveri
   warning: { label: 'Avertissement', family: 'warn' },
   info: { label: 'Information', family: 'info' },
 };
+
+/** P1.4f — storefront search reindex of one store. */
+export const SEARCH_REINDEX_STATUS_LABELS: Readonly<Record<AdminSearchReindexStateDto, AdminStatusLabel>> = {
+  idle: { label: 'Aucune réindexation', family: 'neutral' },
+  pending: { label: 'En attente', family: 'todo' },
+  running: { label: 'En cours', family: 'info' },
+  completed: { label: 'Terminé', family: 'done' },
+  failed: { label: 'Échec', family: 'danger' },
+};
+
+export function searchReindexStatusLabel(code: string): AdminStatusLabel {
+  return (
+    SEARCH_REINDEX_STATUS_LABELS[code as AdminSearchReindexStateDto] ?? { label: 'Statut inconnu', family: 'neutral' }
+  );
+}

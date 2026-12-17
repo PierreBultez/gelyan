@@ -28,7 +28,15 @@ function isClientShell(pathname: string): boolean {
 }
 
 function isCatalog(pathname: string): boolean {
-  return pathname === '/' || pathname.startsWith('/p/') || pathname.startsWith('/c/');
+  return pathname === '/' || pathname === '/recherche' || pathname.startsWith('/p/') || pathname.startsWith('/c/');
+}
+
+/** Short public cache of a degraded listing (SQL fallback while search is down). */
+export const DEGRADED_LISTING_HTML_CACHE_CONTROL = 'public, max-age=15';
+
+/** `true` for the listing pages whose query string is normalized by a 301 (`/recherche`, `/c/…`). */
+export function isListingPath(pathname: string): boolean {
+  return pathname === '/recherche' || pathname.startsWith('/c/');
 }
 
 /** `Cache-Control` for an SSR HTML response of `pathname` answered with `status`. */

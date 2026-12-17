@@ -103,6 +103,15 @@ const DEBOUNCE_MS = 200;
                 </li>
               }
             </ul>
+            <a
+              class="kp-option kp-strong no-underline"
+              [routerLink]="['/recherche']"
+              [queryParams]="{ q: query().trim() }"
+              (click)="close()"
+              data-testid="search-see-all"
+            >
+              Voir tous les résultats<span class="num">&nbsp;({{ estimatedTotal() }})</span>
+            </a>
           }
         </div>
       }
@@ -242,10 +251,11 @@ export class SearchBarComponent {
       this.goTo(active);
       return;
     }
-    // P0 has no results page yet (faceted search arrives in P1.4): show the suggestions.
+    // P1.4f: Enter without a highlighted suggestion opens the full results page.
     this.cancelTimer();
-    this.isOpen.set(true);
-    void this.executeSearch(trimmed);
+    this.isOpen.set(false);
+    this.activeIndex.set(-1);
+    void this.router.navigate(['/recherche'], { queryParams: { q: trimmed } });
   }
 
   protected clear(): void {

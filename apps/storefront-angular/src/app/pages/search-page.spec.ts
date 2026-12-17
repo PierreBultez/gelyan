@@ -1,0 +1,151 @@
+import { DOCUMENT } from '@angular/common';
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { PLATFORM_ID, RESPONSE_INIT } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { ActivatedRoute, provideRouter } from '@angular/router';
+import { of } from 'rxjs';
+
+import { provideGelyanImageLoader } from '../core/media-image';
+import { flushBootstrap, listingFixture, nextRequest, settle } from '../testing/fixtures';
+import { SearchPageComponent } from './search-page.component';
+
+describe('SearchPageComponent', () => {
+  afterEach(() => TestBed.inject(HttpTestingController).verify());
+
+  async function renderSearch(
+    query: Record<string, string>,
+    answer: object | 'unavailable' | null,
+    providers: unknown[] = [],
+  ) {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideGelyanImageLoader(),
+        { provide: ActivatedRoute, useValue: { queryParams: of(query) } },
+        ...(providers as []),
+      ],
+    });
+    const httpMock = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SearchPageComponent);
+    fixture.detectChanges();
+    flushBootstrap(httpMock);
+    let req = null;
+    if (answer !== null) {
+      req = await nextRequest(fixture, httpMock, (r) => r.url === '/api/store/v1/search');
+      if (answer === 'unavailable') {
+        req.flush(
+          { type: 'urn:gelyan:error:search_unavailable', status: 503 },
+          { status: 503, statusText: 'Service Unavailable' },
+        );
+      } else {
+        req.flush(answer);
+      }
+    }
+    await settle(fixture);
+    return { fixture, el: fixture.nativeElement as HTMLElement, req };
+  }
+
+  it('renders the results with facets, is always noindex, follow and never sends limit', async () => {
+    const { el, req } = await renderSearch(
+      { q: 'pull', color: 'noir', tri: 'prix-croissant' },
+      { ...listingFixture({ kind: 'search' }), query: 'pull', hits: [], estimated_total_hits: 2 },
+    );
+    expect(req!.request.params.get('q')).toBe('pull');
+    expect(req!.request.params.get('f.color')).toBe('noir');
+    expect(req!.request.params.get('sort')).toBe('price_asc');
+    expect(req!.request.params.has('limit')).toBe(false);
+    expect(el.querySelector('[data-testid=search-title]')?.textContent).toContain('Résultats pour « pull »');
+    expect(el.querySelectorAll('kp-product-card')).toHaveLength(2);
+    const doc = TestBed.inject(DOCUMENT);
+    expect(doc.querySelector('meta[name=robots]')?.getAttribute('content')).toBe('noindex, follow');
+    expect(doc.querySelector('link[rel=canonical]')?.getAttribute('href')).toBe('https://boutique.example.test/recherche');
+  });
+
+  it('asks for terms when the query is empty (no API call)', async () => {
+    const { el } = await renderSearch({}, null);
+    expect(el.querySelector('[data-testid=search-empty-query]')).not.toBeNull();
+  });
+
+  it('shows the terms, spelling advice and the main categories when nothing matches', async () => {
+    const { el } = await renderSearch(
+      { q: 'zzz' },
+      {
+        ...listingFixture({
+          kind: 'search',
+          items: [],
+          total: 0,
+          page_count: 0,
+          facets: [],
+          main_categories: [{ id: 'c1', name: 'Vêtements', path: 'vetements' }],
+        }),
+        query: 'zzz',
+        hits: [],
+        estimated_total_hits: 0,
+      },
+    );
+    const empty = el.querySelector('[data-testid=search-no-results]')!;
+    expect(empty.textContent).toContain('« zzz »');
+    expect(empty.textContent).toContain("Vérifiez l'orthographe");
+    expect(empty.querySelector('a')?.getAttribute('href')).toBe('/c/vetements');
+  });
+
+  it('offers to remove the last filter when filters leave nothing', async () => {
+    const { el } = await renderSearch(
+      { q: 'pull', size: 'xl' },
+      {
+        ...listingFixture({
+          kind: 'search',
+          items: [],
+          total: 0,
+          applied: [{ facet: 'size', facet_label: 'Taille', value: 'xl', label: 'XL' }],
+        }),
+        query: 'pull',
+        hits: [],
+        estimated_total_hits: 0,
+      },
+    );
+    const empty = el.querySelector('[data-testid=empty-filtered]')!;
+    expect(empty.textContent).toContain('Retirer le filtre « XL »');
+  });
+
+  it('shows the unavailable message with category links, never cached, status kept at 200', async () => {
+    const responseInit: { status?: number; headers?: Record<string, string> } = {};
+    const { el } = await renderSearch({ q: 'pull' }, 'unavailable', [
+      { provide: PLATFORM_ID, useValue: 'server' },
+      { provide: RESPONSE_INIT, useValue: responseInit },
+    ]);
+    expect(el.querySelector('[data-testid=search-unavailable]')?.textContent).toContain(
+      'Recherche momentanément indisponible',
+    );
+    expect(el.querySelector('nav[aria-label=Rayons] a')?.getAttribute('href')).toBe('/c/vetements');
+    expect(responseInit.status).toBeUndefined();
+    expect(responseInit.headers?.['x-gelyan-listing-cache']).toBe('no-store');
+  });
+
+  it('opens the mobile filter dialog and returns focus to « Filtrer » on close', async () => {
+    const { el, fixture } = await renderSearch(
+      { q: 'pull' },
+      { ...listingFixture({ kind: 'search' }), query: 'pull', hits: [], estimated_total_hits: 2 },
+    );
+    const open = el.querySelector<HTMLButtonElement>('[data-testid=open-filters]')!;
+    open.focus();
+    open.click();
+    await settle(fixture);
+    const dialog = document.querySelector('[role=dialog]')!;
+    expect(dialog.getAttribute('aria-labelledby')).toBe('kp-filter-dialog-title');
+    const show = dialog.querySelector<HTMLButtonElement>('[data-testid=dialog-show-results]')!;
+    expect(show.textContent).toContain('Afficher 2 produits');
+    // The page's live region is hidden while the dialog is open: the dialog has its own.
+    const live = dialog.querySelector('[data-testid=dialog-announcement]')!;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.textContent).toBe('2 produits trouvés');
+    show.click();
+    await settle(fixture);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+    expect(document.activeElement).toBe(open);
+  });
+});

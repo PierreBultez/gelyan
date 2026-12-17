@@ -29,6 +29,10 @@ export const routes: Routes = [
     ],
   },
   {
+    path: 'recherche',
+    loadComponent: () => import('./pages/search-page.component').then((m) => m.SearchPageComponent),
+  },
+  {
     path: 'cart',
     loadComponent: () => import('./pages/cart-page.component').then((m) => m.CartPageComponent),
   },

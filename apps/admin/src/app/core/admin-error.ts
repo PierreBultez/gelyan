@@ -100,6 +100,10 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   invalid_media: 'Image non prise en charge ou trop volumineuse (JPEG, PNG ou WebP, 10 Mo max).',
   media_too_large: 'Image trop volumineuse (10 Mo maximum).',
   insufficient_role: 'Votre rôle ne permet pas cette action.',
+  search_synonym_exists: 'Ce synonyme existe déjà pour cette boutique.',
+  search_stop_word_exists: 'Ce mot vide existe déjà pour cette boutique.',
+  invalid_search_vocabulary:
+    'Vérifiez les termes : 64 caractères au plus chacun, 20 termes par synonyme, 500 synonymes et 500 mots vides par boutique.',
   unknown_action: 'Action inconnue.',
 };
 

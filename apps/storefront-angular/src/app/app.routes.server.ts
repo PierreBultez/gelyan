@@ -9,6 +9,8 @@ export const serverRoutes: ServerRoute[] = [
   { path: '', renderMode: RenderMode.Server },
   { path: 'p/:path', renderMode: RenderMode.Server },
   { path: 'c/**', renderMode: RenderMode.Server },
+  // P1.4f: search results are server-rendered (shared URLs), always `noindex, follow`.
+  { path: 'recherche', renderMode: RenderMode.Server },
   { path: 'cart', renderMode: RenderMode.Client },
   { path: 'checkout', renderMode: RenderMode.Client },
   { path: 'order-confirmation', renderMode: RenderMode.Client },

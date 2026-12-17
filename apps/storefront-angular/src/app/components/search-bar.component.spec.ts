@@ -1,7 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 
 import { SearchBarComponent } from './search-bar.component';
 
@@ -20,7 +20,7 @@ describe('SearchBarComponent', () => {
     httpMock.verify();
   });
 
-  it('submits search query and displays instant hits with string price_display', async () => {
+  it('shows instant hits with string price_display and a « Voir tous les résultats » link', async () => {
     const fixture = TestBed.createComponent(SearchBarComponent);
     fixture.detectChanges();
 
@@ -29,12 +29,12 @@ describe('SearchBarComponent', () => {
     );
     input.value = 'chausure';
     input.dispatchEvent(new Event('input'));
-    const form: HTMLFormElement = fixture.nativeElement.querySelector('form');
-    form.dispatchEvent(new Event('submit'));
+    await new Promise((resolve) => setTimeout(resolve, 260));
     fixture.detectChanges();
 
     const req = httpMock.expectOne((r) => r.url === '/api/store/v1/search');
     expect(req.request.params.get('q')).toBe('chausure');
+    expect(req.request.params.get('limit')).toBe('8');
     req.flush({
       query: 'chausure',
       hits: [
@@ -52,7 +52,6 @@ describe('SearchBarComponent', () => {
         },
       ],
       estimated_total_hits: 1,
-      processing_time_ms: 2,
     });
 
     await fixture.whenStable();
@@ -63,6 +62,21 @@ describe('SearchBarComponent', () => {
     expect(text).toContain('59,90\u202F€');
     expect(text).not.toContain('EUR');
     expect(text).toContain('1 produit suggéré.');
+    const seeAll: HTMLAnchorElement = fixture.nativeElement.querySelector('[data-testid=search-see-all]');
+    expect(seeAll.getAttribute('href')).toBe('/recherche?q=chausure');
+    expect(seeAll.closest('[role=listbox]')).toBeNull();
+  });
+
+  it('opens the results page on Enter without a highlighted suggestion', () => {
+    const fixture = TestBed.createComponent(SearchBarComponent);
+    fixture.detectChanges();
+    const router = TestBed.inject(Router);
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    const input: HTMLInputElement = fixture.nativeElement.querySelector('#storefront-search-input');
+    input.value = '  pull marin ';
+    input.dispatchEvent(new Event('input'));
+    fixture.nativeElement.querySelector('form').dispatchEvent(new Event('submit'));
+    expect(navigate).toHaveBeenCalledWith(['/recherche'], { queryParams: { q: 'pull marin' } });
   });
 
   it('clears query and closes results listbox when clicking clear', () => {

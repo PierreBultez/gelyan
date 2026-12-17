@@ -16,7 +16,7 @@ const dialogData: AttachVariantDialogData = {
   allAttributes: [
     {
       id: 'attr-color', code: 'color', data_type: 'select', display_mode: 'visual_swatch',
-      is_filterable: true, is_required: false, is_searchable: true, is_translatable: false,
+      is_filterable: true, is_filterable_in_search: true, facet_position: 30, is_required: false, is_searchable: true, is_translatable: false,
       is_variant_axis: true, show_in_product_list: true, update_preview_image: true,
       use_product_image_for_swatch: false, sort_order: 10, created_at: '2026-01-01T00:00:00Z',
       label_i18n: { 'fr-FR': 'Couleur' },
@@ -24,7 +24,7 @@ const dialogData: AttachVariantDialogData = {
     },
     {
       id: 'attr-size', code: 'size', data_type: 'select', display_mode: 'text_swatch',
-      is_filterable: true, is_required: false, is_searchable: false, is_translatable: false,
+      is_filterable: true, is_filterable_in_search: true, facet_position: 30, is_required: false, is_searchable: false, is_translatable: false,
       is_variant_axis: true, show_in_product_list: false, update_preview_image: false,
       use_product_image_for_swatch: false, sort_order: 20, created_at: '2026-01-01T00:00:00Z',
       label_i18n: { 'fr-FR': 'Taille' },
