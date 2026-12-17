@@ -394,4 +394,71 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
     expect(el.querySelector('[data-testid="rule-priority-conflict-error"]')?.textContent).toContain('priorité');
     expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain('priorité');
   });
+
+  it('P14E-046: shows a refused carrier under its field, focuses it, and clears it once edited', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SalesRuleEditPageComponent);
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/customer-groups').flush({
+      items: [{ id: GROUP_GUEST_ID, code: 'guest', name: 'Guest' }],
+    });
+    http.expectOne((r) => r.url === '/api/admin/v1/categories/tree').flush({ roots: [] });
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/products')
+      .flush({ items: [], total: 0, page: 1, per_page: 100 });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance as unknown as {
+      model: { update: (fn: (m: Record<string, unknown>) => Record<string, unknown>) => void };
+      save: () => Promise<void>;
+    };
+    comp.model.update((m) => ({
+      ...m,
+      name: 'Livraison offerte',
+      labelFr: 'Livraison offerte',
+      singleCouponCode: 'LIVRAISON',
+      actionType: 'free_shipping',
+      freeShippingMethodsText: 'inconnu:standard',
+    }));
+    fixture.detectChanges();
+
+    const savePromise = comp.save();
+    fixture.detectChanges();
+    http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' }).flush(
+      {
+        type: 'urn:gelyan:error:validation_failed',
+        title: 'Unprocessable Entity',
+        status: 422,
+        errors: {
+          free_shipping_methods: ['Transporteur inconnu « inconnu » : choisissez un transporteur activé.'],
+        },
+      },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await savePromise;
+    fixture.detectChanges();
+    vi.runAllTimers();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const textarea = el.querySelector<HTMLTextAreaElement>('[data-testid="action-free-shipping-methods"]');
+    expect(textarea?.getAttribute('aria-invalid')).toBe('true');
+    expect(textarea?.closest('mat-form-field')?.textContent).toContain('Transporteur inconnu « inconnu »');
+    expect(document.activeElement).toBe(textarea);
+
+    comp.model.update((m) => ({ ...m, freeShippingMethodsText: 'standard:flat_rate' }));
+    fixture.detectChanges();
+    expect(textarea?.closest('mat-form-field')?.textContent).not.toContain('Transporteur inconnu');
+    vi.useRealTimers();
+  });
 });

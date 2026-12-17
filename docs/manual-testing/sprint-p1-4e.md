@@ -285,3 +285,45 @@ Only the scenarios changed by this review are listed. They use a fresh disposabl
    ```
 
    ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.
+
+## Retest after fix (counter-review P14E-041 to P14E-046)
+
+> Migration `33` changed again (the revision trigger now also records deletions): recreate any database that applied an earlier version of this branch (`npm run dev -- --fresh` does it).
+
+Only P14E-046 is visible in the browser; P14E-041 to P14E-045 are reproduced by the automated counter-examples of step 3, each first checked to fail without its fix.
+
+1. **Start the disposable stack (terminal 1).** Keep it open until step 4.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14e_retest3 GELYAN_DEV_LOG_FILE=.gelyan-dev/p14e-retest3.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The Admin answers on `http://127.0.0.1:8090/admin/`.
+
+2. **A refused carrier is shown under its field (browser).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026` and open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Type `Livraison offerte` as name and label, set **Type de remise** to **Livraison offerte**, type `inconnu:standard` in *Méthodes de livraison ciblées*, `LIVRAISON` in *Code promo unique*, and click **Créer la règle**. Then replace the methods with `standard:flat_rate` and click **Créer la règle** again.
+
+   ✅ First save: under the methods field, *« Transporteur inconnu « inconnu » : choisissez un transporteur activé. »*, the cursor is in that field, and the top alert reads *Corrigez les champs signalés avant d’enregistrer.* As soon as the value changes the field error disappears; the second save shows *Règle panier créée.* (P14E-046).
+
+3. **Automated counter-examples (terminal 2).**
+
+   ```bash
+   DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest3" cargo test -p gelyan-core --test p1_4e_coupons
+   cargo test -p gelyan-core --lib -- promotions::reference facturx::document
+   npx ng test admin --watch=false --include='apps/admin/src/app/pages/marketing/sales-rules.spec.ts'
+   ```
+
+   ✅ `27 passed`, `10 passed` and `13 passed`. They include:
+   - `p14e041_rule_edit_committed_during_the_lock_wait_is_seen`: an Admin edit committed while the checkout waits on the coupon lock gives `cart_changed` and `times_used = 0` (was `Ok` and `1`);
+   - `p14e043_campaign_history_is_rebuilt_per_product`: `57,60 €` after an earlier campaign that offered its own reference (was `72,00 €`), `45,00 €` after a deleted campaign (was `36,00 €`), `40,00 €` for a product added to a running campaign, kept after a rename (was `80,00 €`);
+   - `three_rules_and_three_memos_add_up_to_the_invoice` and `every_partition_adds_up_per_rule`: credit memos of 3, 1 and 3 cents on an A/B/C = 1/3/3 invoice credit 1/3/3 (was 2/3/2), and no rule ever exceeds its invoice share;
+   - `P14E-046` in the Admin spec.
+
+4. **Clean up (terminal 1, then terminal 2).** Press `Ctrl+C` in terminal 1, then:
+
+   ```bash
+   grep -E "LIVRAISON|owner@gelyan" .gelyan-dev/p14e-retest3.log || echo "OK: zero leaked codes or emails"
+   rm -f .gelyan-dev/p14e-retest3.log
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14e_retest3 WITH (FORCE);"
+   ```
+
+   ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.

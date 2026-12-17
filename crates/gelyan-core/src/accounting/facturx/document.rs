@@ -194,7 +194,7 @@ pub(super) async fn load_document(
                     line.unit_price_excl_tax,
                     line.row_total_excl_tax,
                     line.row_discount_amount,
-                    Decimal::ZERO,
+                    AllowanceHistory::default(),
                     rule_shares_by_item
                         .get(&line.order_item_id)
                         .map_or(&[][..], Vec::as_slice),
@@ -229,7 +229,7 @@ pub(super) async fn load_document(
     } else {
         let row = get_credit_memo_conn(conn, id).await?;
         let minor_units = row.currency_minor_units;
-        let credited_before = earlier_credited_allowances(conn, id, minor_units).await?;
+        let histories = allowance_histories(conn, id, minor_units).await?;
         let lines = row
             .items
             .into_iter()
@@ -241,10 +241,10 @@ pub(super) async fn load_document(
                     line.unit_price_excl_tax,
                     line.row_total_excl_tax,
                     line.row_discount_amount,
-                    credited_before
+                    histories
                         .get(&line.order_item_id)
-                        .copied()
-                        .unwrap_or(Decimal::ZERO),
+                        .cloned()
+                        .unwrap_or_default(),
                     rule_shares_by_item
                         .get(&line.order_item_id)
                         .map_or(&[][..], Vec::as_slice),
@@ -593,14 +593,44 @@ fn vat(category: &str, rate: Decimal) -> Result<Vat, GelyanError> {
     Ok(Vat { category, rate })
 }
 
-/// HT line allowance already credited per order item by the credit memos of the same invoice
-/// issued before `credit_memo_id` (same formula as [`make_line`]), for the cumulative split.
-async fn earlier_credited_allowances(
+/// What a line allowance was before this document, per order item: the invoice's HT allowance
+/// and, in issue order, the HT allowance of every earlier credit memo of that invoice.
+#[derive(Debug, Clone, Default)]
+struct AllowanceHistory {
+    /// The invoice line's HT allowance (`None` for the invoice itself, or if the line is missing).
+    invoice: Option<Decimal>,
+    /// HT allowances of the earlier credit memos, oldest first.
+    earlier: Vec<Decimal>,
+}
+
+/// HT line allowances of the invoice and of the credit memos issued before `credit_memo_id` (same
+/// formula as [`make_line`]), so the per-rule split of every memo can be replayed (P14E-042).
+async fn allowance_histories(
     conn: &mut PgConnection,
     credit_memo_id: Uuid,
     minor_units: u32,
-) -> Result<BTreeMap<Uuid, Decimal>, GelyanError> {
-    let rows: Vec<(Uuid, Decimal, Decimal, Decimal, Decimal)> = sqlx::query_as(
+) -> Result<BTreeMap<Uuid, AllowanceHistory>, GelyanError> {
+    type ItemRow = (Uuid, Decimal, Decimal, Decimal, Decimal);
+    let allowance = |(_, qty, unit_price, net, row_discount): &ItemRow| {
+        if *row_discount <= Decimal::ZERO {
+            return Decimal::ZERO;
+        }
+        (round_currency(*unit_price * *qty, minor_units) - *net).max(Decimal::ZERO)
+    };
+    let invoice_rows: Vec<ItemRow> = sqlx::query_as(
+        r#"
+        SELECT item.order_item_id, item.qty, item.unit_price_excl_tax, item.row_total_excl_tax,
+               item.row_discount_amount
+        FROM credit_memos current
+        JOIN invoice_items item ON item.invoice_id = current.invoice_id
+        WHERE current.id = $1
+        "#,
+    )
+    .bind(credit_memo_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let memo_rows: Vec<ItemRow> = sqlx::query_as(
         r#"
         SELECT item.order_item_id, item.qty, item.unit_price_excl_tax, item.row_total_excl_tax,
                item.row_discount_amount
@@ -610,23 +640,28 @@ async fn earlier_credited_allowances(
          AND (earlier.issued_at, earlier.id) < (current.issued_at, current.id)
         JOIN credit_memo_items item ON item.credit_memo_id = earlier.id
         WHERE current.id = $1
+        ORDER BY earlier.issued_at, earlier.id, item.id
         "#,
     )
     .bind(credit_memo_id)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
-    let mut credited = BTreeMap::new();
-    for (order_item_id, qty, unit_price, net, row_discount) in rows {
-        if row_discount <= Decimal::ZERO {
-            continue;
-        }
-        let allowance = round_currency(unit_price * qty, minor_units) - net;
-        if allowance > Decimal::ZERO {
-            *credited.entry(order_item_id).or_insert(Decimal::ZERO) += allowance;
+    let mut histories: BTreeMap<Uuid, AllowanceHistory> = BTreeMap::new();
+    for row in &invoice_rows {
+        *histories
+            .entry(row.0)
+            .or_default()
+            .invoice
+            .get_or_insert(Decimal::ZERO) += allowance(row);
+    }
+    for row in &memo_rows {
+        let amount = allowance(row);
+        if amount > Decimal::ZERO {
+            histories.entry(row.0).or_default().earlier.push(amount);
         }
     }
-    Ok(credited)
+    Ok(histories)
 }
 
 /// Replace every control character by a space and collapse the runs, so a frozen rule label is
@@ -647,7 +682,7 @@ fn make_line(
     unit_price: Decimal,
     net: Decimal,
     row_discount_amount: Decimal,
-    credited_before: Decimal,
+    history: AllowanceHistory,
     rule_shares: &[(String, Decimal)],
     allowance_label: &str,
     minor_units: u32,
@@ -666,7 +701,7 @@ fn make_line(
         if ht_allowance > Decimal::ZERO {
             allowances = split_line_allowance(
                 ht_allowance,
-                credited_before,
+                &history,
                 rule_shares,
                 allowance_label,
                 minor_units,
@@ -689,13 +724,13 @@ fn make_line(
 /// so the entries always add up to the line's allowance to the cent. Without frozen shares (orders
 /// placed before line shares existed) a single entry with the combined label is kept.
 ///
-/// `credited_before` is the HT allowance of the same order item already carried by earlier credit
-/// memos of the invoice (zero for the invoice itself). The split is then taken on the cumulative
-/// amount and the earlier split is subtracted, so successive credit memos add up per rule to what
-/// the invoice carried instead of re-crediting the rule that wins every tie (review P14E-003).
+/// A credit memo never re-splits on its own: each rule's rounded share on the invoice is its
+/// budget, the earlier memos of the invoice are replayed in issue order, and this memo is split on
+/// the budgets still open. The memo that credits the rest gets exactly the remainder of every
+/// rule, so the memos add up per rule to what the invoice carried (reviews P14E-003, P14E-042).
 fn split_line_allowance(
     ht_allowance: Decimal,
-    credited_before: Decimal,
+    history: &AllowanceHistory,
     rule_shares: &[(String, Decimal)],
     fallback_label: &str,
     minor_units: u32,
@@ -711,33 +746,37 @@ fn split_line_allowance(
             label: label.to_owned(),
         }]);
     }
-    let split = |amount: Decimal| -> Result<Vec<Decimal>, GelyanError> {
-        if amount <= Decimal::ZERO {
-            return Ok(vec![Decimal::ZERO; rule_shares.len()]);
-        }
-        let entries: Vec<crate::tax::AllocationEntry> = rule_shares
-            .iter()
-            .enumerate()
-            .map(|(index, (_, share))| crate::tax::AllocationEntry {
-                entry_kind_rank: 0,
-                line_index: index,
-                item_id: Uuid::nil(),
-                exact_share: amount * *share / total_share,
-            })
-            .collect();
-        crate::tax::allocate_largest_remainder(amount, &entries, minor_units)
-    };
-    let cumulative = split(credited_before + ht_allowance)?;
-    let before = split(credited_before)?;
-    let mut amounts: Vec<Decimal> = cumulative
+    let weights: Vec<Decimal> = rule_shares.iter().map(|(_, share)| *share).collect();
+    let invoice_allowance = history
+        .invoice
+        .unwrap_or_else(|| history.earlier.iter().copied().sum::<Decimal>() + ht_allowance);
+    let budgets = allocate_by_weight(invoice_allowance, &weights, minor_units)?;
+    let mut credited = vec![Decimal::ZERO; budgets.len()];
+    let mut amounts = Vec::new();
+    for (step, amount) in history
+        .earlier
         .iter()
-        .zip(&before)
-        .map(|(total, earlier)| *total - *earlier)
-        .collect();
-    if amounts.iter().any(|amount| *amount < Decimal::ZERO) {
-        // A largest-remainder step can move one cent back between rules; never print a negative
-        // allowance, split this document's amount on its own instead.
-        amounts = split(ht_allowance)?;
+        .copied()
+        .chain(std::iter::once(ht_allowance))
+        .enumerate()
+    {
+        let open: Vec<Decimal> = budgets
+            .iter()
+            .zip(&credited)
+            .map(|(budget, done)| (*budget - *done).max(Decimal::ZERO))
+            .collect();
+        // Budgets exhausted (a memo larger than the invoice line): fall back to the frozen shares.
+        let parts = if open.iter().any(|o| *o > Decimal::ZERO) {
+            allocate_by_weight(amount, &open, minor_units)?
+        } else {
+            allocate_by_weight(amount, &weights, minor_units)?
+        };
+        for (done, part) in credited.iter_mut().zip(&parts) {
+            *done += *part;
+        }
+        if step == history.earlier.len() {
+            amounts = parts;
+        }
     }
     Ok(rule_shares
         .iter()
@@ -749,6 +788,30 @@ fn split_line_allowance(
             label: label.clone(),
         })
         .collect())
+}
+
+/// Largest-remainder split of `amount` proportional to `weights` (all `>= 0`, sum `> 0`). With
+/// `amount <= sum(weights)` in whole minor units, no part exceeds its weight.
+fn allocate_by_weight(
+    amount: Decimal,
+    weights: &[Decimal],
+    minor_units: u32,
+) -> Result<Vec<Decimal>, GelyanError> {
+    let total: Decimal = weights.iter().copied().sum();
+    if amount <= Decimal::ZERO || total <= Decimal::ZERO {
+        return Ok(vec![Decimal::ZERO; weights.len()]);
+    }
+    let entries: Vec<crate::tax::AllocationEntry> = weights
+        .iter()
+        .enumerate()
+        .map(|(index, weight)| crate::tax::AllocationEntry {
+            entry_kind_rank: 0,
+            line_index: index,
+            item_id: Uuid::nil(),
+            exact_share: amount * *weight / total,
+        })
+        .collect();
+    crate::tax::allocate_largest_remainder(amount, &entries, minor_units)
 }
 
 #[cfg(test)]
@@ -770,20 +833,86 @@ mod tests {
             .collect()
     }
 
+    fn memo_history(invoice: &str, earlier: &[&str]) -> AllowanceHistory {
+        AllowanceHistory {
+            invoice: Some(d(invoice)),
+            earlier: earlier.iter().map(|e| d(e)).collect(),
+        }
+    }
+
+    /// Per-rule totals of the invoice and of `parts` credited one memo after the other.
+    fn invoice_and_memos(
+        weights: &[(String, Decimal)],
+        invoice: &str,
+        parts: &[&str],
+    ) -> (BTreeMap<String, Decimal>, BTreeMap<String, Decimal>) {
+        let on_invoice: BTreeMap<String, Decimal> = split_line_allowance(
+            d(invoice),
+            &AllowanceHistory::default(),
+            weights,
+            "Remise",
+            2,
+        )
+        .expect("invoice")
+        .into_iter()
+        .map(|a| (a.label, a.amount))
+        .collect();
+        let mut credited: BTreeMap<String, Decimal> = BTreeMap::new();
+        for (index, part) in parts.iter().enumerate() {
+            let memo = split_line_allowance(
+                d(part),
+                &memo_history(invoice, &parts[..index]),
+                weights,
+                "Remise",
+                2,
+            )
+            .expect("memo");
+            for a in memo {
+                assert!(a.amount > Decimal::ZERO);
+                let total = credited.entry(a.label.clone()).or_default();
+                *total += a.amount;
+                assert!(
+                    *total <= on_invoice.get(&a.label).copied().unwrap_or_default(),
+                    "rule {} over-credited after memo {index}",
+                    a.label
+                );
+            }
+        }
+        (on_invoice, credited)
+    }
+
     /// P14E-003: two credit memos of one cent each on a line the invoice split A + B must credit A
     /// then B, never A twice.
     #[test]
     fn successive_credit_memos_add_up_per_rule() {
-        let invoice = split_line_allowance(d("0.02"), Decimal::ZERO, &shares(), "Remise", 2)
-            .expect("invoice");
+        let invoice = split_line_allowance(
+            d("0.02"),
+            &AllowanceHistory::default(),
+            &shares(),
+            "Remise",
+            2,
+        )
+        .expect("invoice");
         assert_eq!(
             by_label(&invoice),
             vec![("A".to_owned(), d("0.01")), ("B".to_owned(), d("0.01"))]
         );
-        let first = split_line_allowance(d("0.01"), Decimal::ZERO, &shares(), "Remise", 2)
-            .expect("first memo");
-        let second = split_line_allowance(d("0.01"), d("0.01"), &shares(), "Remise", 2)
-            .expect("second memo");
+        let first = split_line_allowance(
+            d("0.01"),
+            &memo_history("0.02", &[]),
+            &shares(),
+            "Remise",
+            2,
+        )
+        .expect("first memo");
+        let second = split_line_allowance(
+            d("0.01"),
+            &memo_history("0.02", &["0.01"]),
+            &shares(),
+            "Remise",
+            2,
+        )
+        .expect("second memo");
         assert_eq!(by_label(&first), vec![("A".to_owned(), d("0.01"))]);
         assert_eq!(by_label(&second), vec![("B".to_owned(), d("0.01"))]);
     }
@@ -791,18 +920,65 @@ mod tests {
     #[test]
     fn cumulative_split_matches_the_invoice_for_uneven_parts() {
         let weights = vec![("A".to_owned(), d("3")), ("B".to_owned(), d("7"))];
-        let invoice =
-            split_line_allowance(d("9.99"), Decimal::ZERO, &weights, "Remise", 2).expect("invoice");
-        let mut credited: BTreeMap<String, Decimal> = BTreeMap::new();
-        let mut before = Decimal::ZERO;
-        for part in ["3.33", "3.33", "3.33"] {
-            for a in split_line_allowance(d(part), before, &weights, "Remise", 2).expect("memo") {
-                *credited.entry(a.label).or_default() += a.amount;
+        let (invoice, credited) = invoice_and_memos(&weights, "9.99", &["3.33", "3.33", "3.33"]);
+        assert_eq!(invoice, credited);
+    }
+
+    /// P14E-042: invoice A/B/C = 1/3/3 cents, credit memos of 3, 1 then 3 cents. The memos must
+    /// add up to 1/3/3, not 2/3/2.
+    #[test]
+    fn three_rules_and_three_memos_add_up_to_the_invoice() {
+        let weights = vec![
+            ("A".to_owned(), d("1")),
+            ("B".to_owned(), d("3")),
+            ("C".to_owned(), d("3")),
+        ];
+        let (invoice, credited) = invoice_and_memos(&weights, "0.07", &["0.03", "0.01", "0.03"]);
+        assert_eq!(
+            invoice.values().copied().collect::<Vec<_>>(),
+            vec![d("0.01"), d("0.03"), d("0.03")]
+        );
+        assert_eq!(invoice, credited);
+    }
+
+    /// Every partition of a line into 1 to 7 memos, with 3 to 5 rules, adds up per rule to the
+    /// invoice and never exceeds a rule's invoice share after any memo.
+    #[test]
+    fn every_partition_adds_up_per_rule() {
+        let rule_sets: [&[&str]; 3] = [
+            &["1", "3", "3"],
+            &["2", "5", "1", "7"],
+            &["1", "1", "1", "1", "3"],
+        ];
+        for raw in rule_sets {
+            let weights: Vec<(String, Decimal)> = raw
+                .iter()
+                .enumerate()
+                .map(|(i, w)| (format!("R{i}"), d(w)))
+                .collect();
+            for cents in [7_i64, 11, 13] {
+                // All compositions of `cents` into parts, enumerated by bit masks (cut points).
+                for mask in 0_u32..(1 << (cents - 1)) {
+                    if mask.count_ones() > 6 {
+                        continue;
+                    }
+                    let mut parts: Vec<String> = Vec::new();
+                    let mut run = 1_i64;
+                    for bit in 0..(cents - 1) {
+                        if mask & (1 << bit) != 0 {
+                            parts.push(Decimal::new(run, 2).to_string());
+                            run = 1;
+                        } else {
+                            run += 1;
+                        }
+                    }
+                    parts.push(Decimal::new(run, 2).to_string());
+                    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+                    let total = Decimal::new(cents, 2).to_string();
+                    let (invoice, credited) = invoice_and_memos(&weights, &total, &refs);
+                    assert_eq!(invoice, credited, "{raw:?} {parts:?}");
+                }
             }
-            before += d(part);
-        }
-        for a in invoice {
-            assert_eq!(credited.get(&a.label), Some(&a.amount), "rule {}", a.label);
         }
     }
 

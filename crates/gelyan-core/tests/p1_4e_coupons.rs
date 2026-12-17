@@ -5093,3 +5093,376 @@ async fn p14e035_unedited_bounds_keep_their_instant(migrator: PgPool) {
         time::macros::datetime!(2026-10-25 02:15 UTC)
     );
 }
+
+/// P14E-041: a checkout that waits on the coupon lock while an Admin edit is in flight must read
+/// the rule as committed by that edit, not as it was when its statement started.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e041_rule_edit_committed_during_the_lock_wait_is_seen(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let mut input = base_rule_input(
+        channel_id,
+        groups,
+        "Concurrent edit",
+        "Ancien -5 %",
+        1410,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec("5"),
+    );
+    input.single_coupon_code = Some("ANCIEN5".to_owned());
+    input.single_coupon_usage_limit = Some(3);
+    let rule = create_sales_rule(&app, &input, &[]).await.expect("rule");
+    let coupon_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM sales_rule_coupons WHERE rule_id = $1")
+            .bind(rule.id)
+            .fetch_one(&app)
+            .await
+            .expect("coupon");
+    let priced = AppliedRuleUsageTarget {
+        rule_id: rule.id,
+        coupon_id: Some(coupon_id),
+        coupon_code: Some("ANCIEN5".to_owned()),
+        rule_updated_at: rule.updated_at,
+        uses_per_customer: None,
+        uses_per_guest_email: None,
+    };
+
+    // The Admin edit, as `update_sales_rule` does it: coupon locked first, rule rewritten, code kept.
+    let mut admin = app.begin().await.expect("admin begin");
+    sqlx::query("SELECT id FROM sales_rule_coupons WHERE id = $1 FOR UPDATE")
+        .bind(coupon_id)
+        .execute(&mut *admin)
+        .await
+        .expect("lock coupon");
+    sqlx::query(
+        "UPDATE sales_rules SET action_value = 1, updated_at = clock_timestamp() WHERE id = $1",
+    )
+    .bind(rule.id)
+    .execute(&mut *admin)
+    .await
+    .expect("edit rule");
+    sqlx::query("UPDATE sales_rule_coupons SET code = code WHERE id = $1")
+        .bind(coupon_id)
+        .execute(&mut *admin)
+        .await
+        .expect("rewrite coupon");
+
+    let checkout_pool = app.clone();
+    let checkout = tokio::spawn(async move {
+        let mut tx = checkout_pool.begin().await.expect("begin");
+        let res = lock_and_increment_usage_counters_tx(
+            &mut tx,
+            std::slice::from_ref(&priced),
+            None,
+            "",
+            None,
+            OffsetDateTime::now_utc(),
+        )
+        .await;
+        if res.is_ok() {
+            tx.commit().await.expect("commit");
+        }
+        res
+    });
+
+    // Barrier: commit the edit only once the checkout is really waiting on the coupon lock.
+    let mut waited = false;
+    for _ in 0..200 {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%sales_rule_coupons%'",
+        )
+        .fetch_one(&migrator)
+        .await
+        .expect("activity");
+        if waiting > 0 {
+            waited = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(waited, "the checkout must wait on the coupon lock");
+    admin.commit().await.expect("admin commit");
+
+    let err = checkout
+        .await
+        .expect("join")
+        .expect_err("pricing older than the committed edit is refused");
+    assert!(
+        matches!(err, GelyanError::Conflict { ref code, .. } if code == "cart_changed"),
+        "{err:?}"
+    );
+    let used: i32 = sqlx::query_scalar("SELECT times_used FROM sales_rule_coupons WHERE id = $1")
+        .bind(coupon_id)
+        .fetch_one(&app)
+        .await
+        .expect("times_used");
+    assert_eq!(used, 0, "nothing is debited for a stale price");
+}
+
+/// Public single-code rule on one SKU, for the Omnibus history tests.
+fn public_code_rule(
+    channel_id: Uuid,
+    groups: Vec<Uuid>,
+    name: &str,
+    priority: i32,
+    percent: &str,
+    code: &str,
+    skus: &[&str],
+) -> UpsertSalesRuleInput {
+    let mut input = base_rule_input(
+        channel_id,
+        groups,
+        name,
+        name,
+        priority,
+        CouponMode::SingleCode,
+        RuleActionType::Percent,
+        dec(percent),
+    );
+    input.announcement = Some(Announcement::Public);
+    input.single_coupon_code = Some(code.to_owned());
+    input.conditions = RuleConditions {
+        include_skus: skus.iter().map(|s| (*s).to_owned()).collect(),
+        ..RuleConditions::default()
+    };
+    input
+}
+
+/// P14E-043/044/045: the history of earlier campaigns is rebuilt faithfully — an earlier campaign
+/// offered its own reference price, a deleted campaign stops at its deletion, and a product added
+/// to a running campaign starts its own 30-day window when it is added.
+#[sqlx::test(migrations = "./migrations")]
+async fn p14e043_campaign_history_is_rebuilt_per_product(migrator: PgPool) {
+    install_demo_data(&migrator).await.expect("demo");
+    let app = connect_as_gelyan_app(&migrator, 4).await;
+    let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
+    let now = OffsetDateTime::now_utc();
+    let product = |sku: &'static str| {
+        let migrator = migrator.clone();
+        async move {
+            create_priced_product(
+                &migrator,
+                channel_id,
+                sku,
+                sku,
+                dec("100.00"),
+                true,
+                "product_standard",
+                dec("10"),
+                None,
+            )
+            .await
+        }
+    };
+
+    // P14E-043: 80 € at D-35, 100 € from D-34; a public -20 % campaign from D-20 to D-13 offered
+    // 64 € (its own reference was 80 €), so -10 % launched now applies to 64 €.
+    let chained = product("P14E-CHAIN").await;
+    insert_history_point(
+        &migrator,
+        chained,
+        channel_id,
+        dec("80.00"),
+        now - Duration::days(35),
+    )
+    .await;
+    insert_history_point(
+        &migrator,
+        chained,
+        channel_id,
+        dec("100.00"),
+        now - Duration::days(34),
+    )
+    .await;
+    sqlx::query(
+        r#"
+        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
+            announcement, action_type, action_value, conditions, customer_group_ids)
+        VALUES ($1, $2, $3, TRUE, tstzrange('2020-01-01', $4, '[)'), 'public', 'percent', 20,
+                '{"include_skus":["P14E-CHAIN"]}', $5)
+        "#,
+    )
+    .bind(Uuid::now_v7())
+    .bind(channel_id)
+    .bind(now - Duration::days(20))
+    .bind(now - Duration::days(13))
+    .bind(&groups)
+    .execute(&migrator)
+    .await
+    .expect("first campaign");
+    create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "Chain -10",
+            1420,
+            "10",
+            "CHAINE10",
+            &["P14E-CHAIN"],
+        ),
+        &[],
+    )
+    .await
+    .expect("second campaign");
+    assert_eq!(
+        simulate_one(&app, channel_id, chained, "CHAINE10").await,
+        dec("57.60"),
+        "-10 % of the 64 € the first campaign offered"
+    );
+
+    // P14E-044: a public -20 % campaign on a 100 € item is deleted, then the price drops to 50 €.
+    // The deleted campaign offered 80 € while it existed, never 40 €: -10 % gives 45 €.
+    let dropped = product("P14E-DELETED").await;
+    insert_history_point(
+        &migrator,
+        dropped,
+        channel_id,
+        dec("100.00"),
+        now - Duration::days(40),
+    )
+    .await;
+    let deleted = create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "Deleted -20",
+            1421,
+            "20",
+            "SUPPR20",
+            &["P14E-DELETED"],
+        ),
+        &[],
+    )
+    .await
+    .expect("campaign to delete");
+    delete_sales_rule(&app, deleted.id).await.expect("delete");
+    let closing: (bool, i64) = sqlx::query_as(
+        "SELECT bool_or(NOT is_active), count(*) FROM sales_rule_revisions WHERE rule_id = $1",
+    )
+    .bind(deleted.id)
+    .fetch_one(&migrator)
+    .await
+    .expect("revisions");
+    assert_eq!(closing, (true, 2), "creation kept, deletion closes it");
+    // The 100 € price ends and a 50 € price starts after the deletion, as a price change does.
+    let drop_at = OffsetDateTime::now_utc();
+    sqlx::query(
+        "UPDATE product_prices SET valid_period = tstzrange(lower(valid_period), $2, '[)') WHERE product_id = $1 AND customer_group_id IS NULL",
+    )
+    .bind(dropped)
+    .bind(drop_at)
+    .execute(&migrator)
+    .await
+    .expect("close 100 €");
+    sqlx::query(
+        "INSERT INTO product_prices (product_id, channel_id, currency_code, price, tax_included, valid_period) VALUES ($1, $2, 'EUR', 50, TRUE, tstzrange($3, NULL, '[)'))",
+    )
+    .bind(dropped)
+    .bind(channel_id)
+    .bind(drop_at)
+    .execute(&migrator)
+    .await
+    .expect("open 50 €");
+    insert_history_point(&migrator, dropped, channel_id, dec("50.00"), drop_at).await;
+    create_sales_rule(
+        &app,
+        &public_code_rule(
+            channel_id,
+            groups.clone(),
+            "After delete -10",
+            1422,
+            "10",
+            "APRES10",
+            &["P14E-DELETED"],
+        ),
+        &[],
+    )
+    .await
+    .expect("next campaign");
+    assert_eq!(
+        simulate_one(&app, channel_id, dropped, "APRES10").await,
+        dec("45.00"),
+        "the deleted campaign no longer lowers prices recorded after its deletion"
+    );
+
+    // P14E-045: a public -20 % campaign on another SKU started 40 days ago. The target was at
+    // 50 € 20 days ago, 100 € since 10 days ago. Added to the campaign now, its window is the 30
+    // days before now (50 €): -20 % gives 40 €, not the 80 € of a window 40 days back.
+    let added = product("P14E-ADDED").await;
+    insert_history_point(
+        &migrator,
+        added,
+        channel_id,
+        dec("100.00"),
+        now - Duration::days(60),
+    )
+    .await;
+    insert_history_point(
+        &migrator,
+        added,
+        channel_id,
+        dec("50.00"),
+        now - Duration::days(20),
+    )
+    .await;
+    insert_history_point(
+        &migrator,
+        added,
+        channel_id,
+        dec("100.00"),
+        now - Duration::days(10),
+    )
+    .await;
+    let input = public_code_rule(
+        channel_id,
+        groups.clone(),
+        "Widened -20",
+        1423,
+        "20",
+        "ELARGI20",
+        &["P14E-OTHER"],
+    );
+    let rule = create_sales_rule(&app, &input, &[])
+        .await
+        .expect("campaign");
+    sqlx::query(
+        r#"
+        INSERT INTO sales_rule_revisions (rule_id, channel_id, recorded_at, is_active, valid_period,
+            announcement, action_type, action_value, conditions, customer_group_ids)
+        SELECT rule_id, channel_id, $2, is_active, valid_period, announcement, action_type,
+               action_value, conditions, customer_group_ids
+        FROM sales_rule_revisions WHERE rule_id = $1
+        "#,
+    )
+    .bind(rule.id)
+    .bind(now - Duration::days(40))
+    .execute(&migrator)
+    .await
+    .expect("backdated launch");
+    let mut widened = input.clone();
+    widened.conditions.include_skus = vec!["P14E-OTHER".to_owned(), "P14E-ADDED".to_owned()];
+    widened.expected_updated_at = Some(rule.updated_at);
+    let after = update_sales_rule(&app, rule.id, &widened, &[])
+        .await
+        .expect("widen");
+    assert_eq!(
+        simulate_one(&app, channel_id, added, "ELARGI20").await,
+        dec("40.00"),
+        "the product's own campaign start is when it was added"
+    );
+    // A purely editorial change afterwards keeps that start.
+    let mut renamed = widened.clone();
+    renamed.name = "Widened -20 (renamed)".to_owned();
+    renamed.expected_updated_at = Some(after.updated_at);
+    update_sales_rule(&app, rule.id, &renamed, &[])
+        .await
+        .expect("rename");
+    assert_eq!(
+        simulate_one(&app, channel_id, added, "ELARGI20").await,
+        dec("40.00")
+    );
+}

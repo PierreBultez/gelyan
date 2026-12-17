@@ -750,10 +750,11 @@ async fn evaluate_cart_promotions_with_draft_in_tx(
 
 /// Fill `reference_by_rule` on every line an announced rule may discount (`§4`).
 ///
-/// Each announced rule gets its own reference, taken over the 30 days before its campaign started
-/// (review P14E-005) and including what earlier public campaigns offered the same audience
-/// (review P14E-006). Only lines that match the rule are priced, and all their timelines load in
-/// three queries (review P14E-014).
+/// Each announced rule gets, per line, its own reference, taken over the 30 days before its
+/// campaign started **for that product and this audience** (reviews P14E-005, P14E-045) and
+/// including what earlier public campaigns offered the same audience (review P14E-006), each of
+/// them rebuilt from its own reference (review P14E-043). Only lines that match the rule are
+/// priced, and all their timelines load in three queries (review P14E-014).
 #[allow(clippy::too_many_arguments)]
 async fn attach_announced_references_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -771,8 +772,8 @@ async fn attach_announced_references_tx(
     eval_now: OffsetDateTime,
 ) -> Result<(), GelyanError> {
     use super::reference::{
-        PastCampaign, Run, campaign_start, load_rule_revisions_tx, reference_price, runs,
-        window_before,
+        CAMPAIGN_HISTORY_DAYS, CampaignPiece, ReferenceInputs, RuleRevision, campaign_pieces,
+        campaign_start, load_rule_revisions_tx, reference_at, window_before,
     };
 
     // The draft of a simulation keeps the campaign start of the rule it replaces.
@@ -793,48 +794,55 @@ async fn attach_announced_references_tx(
     let own_revisions =
         load_rule_revisions_tx(tx, channel_id, &own_ids, eval_now, eval_now).await?;
 
-    // Campaign start and window of every announced rule, and the lines it may discount.
-    struct Plan<'a> {
-        rule: &'a PromotionRuleInput,
-        window_start: OffsetDateTime,
+    // A revision offered `line` to this audience as an announced reduction.
+    let offers = |rev: &RuleRevision, line: &PromotionLineInput| {
+        rev.is_active
+            && rev.announced
+            && rev.customer_group_ids.contains(&customer_group_id)
+            && super::calc::line_matches_conditions(line, &rev.conditions)
+    };
+
+    // Campaign start of every (announced rule, matching line) pair.
+    struct Plan {
+        rule_id: Uuid,
+        line_index: usize,
         anchor: OffsetDateTime,
-        line_indexes: Vec<usize>,
     }
-    let mut plans: Vec<Plan<'_>> = Vec::with_capacity(announced.len());
+    let mut plans: Vec<Plan> = Vec::new();
     for rule in announced {
-        let anchor = revisions_id(rule.rule_id)
-            .and_then(|id| own_revisions.get(&id))
-            .map_or(eval_now, |revs| {
-                let refs: Vec<_> = revs.iter().collect();
-                campaign_start(&runs(&refs, |r| r.is_active && r.announced), eval_now)
+        for (line_index, line) in promo_lines.iter().enumerate() {
+            if !super::calc::line_matches_conditions(line, &rule.conditions) {
+                continue;
+            }
+            let anchor = revisions_id(rule.rule_id)
+                .and_then(|id| own_revisions.get(&id))
+                .map_or(eval_now, |revs| {
+                    let refs: Vec<&RuleRevision> = revs.iter().collect();
+                    campaign_start(&campaign_pieces(&refs, |r| offers(r, line)), eval_now)
+                });
+            plans.push(Plan {
+                rule_id: rule.rule_id,
+                line_index,
+                anchor,
             });
-        let line_indexes: Vec<usize> = promo_lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| super::calc::line_matches_conditions(line, &rule.conditions))
-            .map(|(idx, _)| idx)
-            .collect();
-        if line_indexes.is_empty() {
-            continue;
         }
-        plans.push(Plan {
-            rule,
-            window_start: window_before(anchor, legal_entity_timezone)?,
-            anchor,
-            line_indexes,
-        });
     }
-    let (Some(history_from), Some(until)) = (
-        plans.iter().map(|p| p.window_start).min(),
-        plans.iter().map(|p| p.anchor).max(),
-    ) else {
+    let Some(earliest_anchor) = plans.iter().map(|p| p.anchor).min() else {
         return Ok(());
     };
+    let until = plans.iter().map(|p| p.anchor).max().unwrap_or(eval_now);
+    // Earlier campaigns are rebuilt from their own windows, so history is read further back.
+    let history_from = window_before(earliest_anchor, legal_entity_timezone)?
+        - time::Duration::days(CAMPAIGN_HISTORY_DAYS);
 
     let products: BTreeMap<Uuid, Decimal> = plans
         .iter()
-        .flat_map(|p| p.line_indexes.iter())
-        .map(|&idx| (lines[idx].product_id, lines[idx].origin_tax_rate))
+        .map(|p| {
+            (
+                lines[p.line_index].product_id,
+                lines[p.line_index].origin_tax_rate,
+            )
+        })
         .collect();
     let timelines = crate::pricing::load_offered_price_timelines_tx(
         tx,
@@ -849,60 +857,47 @@ async fn attach_announced_references_tx(
     .await?;
     let public_revisions = load_rule_revisions_tx(tx, channel_id, &[], history_from, until).await?;
 
+    // Public campaign stretches per line, and memoised references per line (one product, one
+    // audience): every rule on the same line shares them.
+    let mut line_pieces: BTreeMap<usize, Vec<CampaignPiece>> = BTreeMap::new();
+    let mut line_memo: BTreeMap<usize, BTreeMap<OffsetDateTime, Option<Decimal>>> = BTreeMap::new();
     for plan in &plans {
-        for &idx in &plan.line_indexes {
-            let line = &promo_lines[idx];
-            let Some(timeline) = timelines.get(&line.product_id) else {
-                continue;
-            };
-            // Earlier public campaigns this shopper's audience could use on this product.
-            let mut campaigns: Vec<PastCampaign> = Vec::new();
-            for revs in public_revisions.values() {
-                for (k, rev) in revs.iter().enumerate() {
-                    if !(rev.is_active
-                        && rev.announced
-                        && rev.customer_group_ids.contains(&customer_group_id)
-                        && super::calc::line_matches_conditions(line, &rev.conditions))
-                    {
-                        continue;
-                    }
-                    let next = revs.get(k + 1).map(|n| n.recorded_at);
-                    let start = rev.recorded_at.max(rev.valid_from);
-                    let end = match (next, rev.valid_to) {
-                        (Some(a), Some(b)) => Some(a.min(b)),
-                        (Some(a), None) => Some(a),
-                        (None, b) => b,
-                    };
-                    campaigns.push(PastCampaign {
-                        run: Run { start, end },
-                        action_type: rev.action_type,
-                        action_value: rev.action_value,
-                    });
-                }
-            }
-            let Some(reference) = reference_price(
-                timeline,
-                plan.window_start,
-                plan.anchor,
-                &campaigns,
-                minor_units,
-            ) else {
-                continue;
-            };
-            let meta = &lines[idx];
-            let reference = effective_unit_price(
-                reference,
-                channel_tax_included,
-                channel_tax_included,
-                meta.origin_tax_rate,
-                &meta.dest_tax,
-                seller,
-                minor_units,
-            );
-            promo_lines[idx]
-                .reference_by_rule
-                .insert(plan.rule.rule_id, reference);
-        }
+        let line = &promo_lines[plan.line_index];
+        let Some(timeline) = timelines.get(&line.product_id) else {
+            continue;
+        };
+        let pieces = line_pieces.entry(plan.line_index).or_insert_with(|| {
+            public_revisions
+                .values()
+                .flat_map(|revs| {
+                    let refs: Vec<&RuleRevision> = revs.iter().collect();
+                    campaign_pieces(&refs, |r| offers(r, line))
+                })
+                .collect()
+        });
+        let inputs = ReferenceInputs {
+            timeline,
+            pieces,
+            timezone: legal_entity_timezone,
+            minor_units,
+        };
+        let memo = line_memo.entry(plan.line_index).or_default();
+        let Some(reference) = reference_at(&inputs, plan.anchor, memo)? else {
+            continue;
+        };
+        let meta = &lines[plan.line_index];
+        let reference = effective_unit_price(
+            reference,
+            channel_tax_included,
+            channel_tax_included,
+            meta.origin_tax_rate,
+            &meta.dest_tax,
+            seller,
+            minor_units,
+        );
+        promo_lines[plan.line_index]
+            .reference_by_rule
+            .insert(plan.rule_id, reference);
     }
     Ok(())
 }
@@ -1125,8 +1120,9 @@ pub struct ReservedUsageRecord {
 ///
 /// Global lock order enforced everywhere:
 ///   1. `sales_rule_coupons` rows sorted by `id ASC` (`FOR UPDATE`)
-///   2. `sales_rule_usage_counters` rows sorted by `(rule_id ASC, subject_key ASC)` (`FOR UPDATE`)
-///   3. (Caller proceeds to `inventory_items` sorted by `(product_id ASC, source_code ASC)`)
+///   2. applied `sales_rules` rows sorted by `id ASC` (`FOR SHARE`, version re-check)
+///   3. `sales_rule_usage_counters` rows sorted by `(rule_id ASC, subject_key ASC)` (`FOR UPDATE`)
+///   4. (Caller proceeds to `inventory_items` sorted by `(product_id ASC, source_code ASC)`)
 pub async fn lock_and_increment_usage_counters_tx(
     tx: &mut Transaction<'_, Postgres>,
     targets: &[AppliedRuleUsageTarget],
@@ -1139,28 +1135,29 @@ pub async fn lock_and_increment_usage_counters_tx(
         return Ok(Vec::new());
     }
 
-    // 1. Lock all coupon rows in ascending `coupon_id` order, re-check active/window & `usage_limit`, increment `times_used`.
+    // 1. Lock all coupon rows in ascending `coupon_id` order and read their current code and usage.
     let mut coupon_targets: Vec<&AppliedRuleUsageTarget> =
         targets.iter().filter(|t| t.coupon_id.is_some()).collect();
     coupon_targets.sort_by_key(|t| t.coupon_id);
     coupon_targets.dedup_by_key(|t| t.coupon_id);
 
+    let changed = || GelyanError::Conflict {
+        code: "cart_changed".to_owned(),
+        message: "the coupon or its rule changed while the order was placed; reload the cart"
+            .to_owned(),
+    };
+    let mut coupon_usage: Vec<(Uuid, Option<i32>, i32)> = Vec::with_capacity(coupon_targets.len());
     for target in &coupon_targets {
         let Some(coupon_id) = target.coupon_id.as_ref() else {
             continue;
         };
+        // Only the coupon row is read here. After waiting for a lock, PostgreSQL re-reads the
+        // locked row but keeps the joined rows of the statement's first snapshot, so the rule is
+        // read by a separate statement below (review P14E-041).
         let row = sqlx::query(
-            r#"
-            SELECT c.code, r.updated_at, c.usage_limit, c.times_used, r.is_active,
-                   (r.valid_period @> $2) AS in_window
-            FROM sales_rule_coupons c
-            JOIN sales_rules r ON r.id = c.rule_id
-            WHERE c.id = $1
-            FOR UPDATE OF c
-            "#,
+            "SELECT code, usage_limit, times_used FROM sales_rule_coupons WHERE id = $1 FOR UPDATE",
         )
         .bind(*coupon_id)
-        .bind(eval_now)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?;
@@ -1171,28 +1168,64 @@ pub async fn lock_and_increment_usage_counters_tx(
                 message: "the applied coupon is no longer available".to_owned(),
             });
         };
-        // The coupon row is now locked, so neither its code nor its rule can change before commit.
-        // A rename or rule edit that committed after the cart was priced keeps the row id: refuse
-        // instead of debiting a code the shopper never entered (review P14E-009). `cart_changed`
-        // makes the storefront reload the cart and show the new total before a new attempt.
+        // A rename that committed after the cart was priced keeps the row id: refuse instead of
+        // debiting a code the shopper never entered (review P14E-009). `cart_changed` makes the
+        // storefront reload the cart and show the new total before a new attempt.
         let locked_code: String = row.try_get("code").map_err(db_err)?;
-        let locked_rule_version: OffsetDateTime = row.try_get("updated_at").map_err(db_err)?;
-        if target.coupon_code.as_deref() != Some(locked_code.as_str())
-            || locked_rule_version != target.rule_updated_at
-        {
-            return Err(GelyanError::Conflict {
-                code: "cart_changed".to_owned(),
-                message:
-                    "the coupon or its rule changed while the order was placed; reload the cart"
-                        .to_owned(),
-            });
+        if target.coupon_code.as_deref() != Some(locked_code.as_str()) {
+            return Err(changed());
         }
-        let is_active: bool = row.try_get("is_active").map_err(db_err)?;
-        let in_window: bool = row.try_get("in_window").map_err(db_err)?;
         let usage_limit: Option<i32> = row.try_get("usage_limit").map_err(db_err)?;
         let times_used: i32 = row.try_get("times_used").map_err(db_err)?;
+        coupon_usage.push((*coupon_id, usage_limit, times_used));
+    }
 
-        if !is_active || !in_window || usage_limit.is_some_and(|lim| times_used >= lim) {
+    // 1b. Read every applied rule in a fresh statement (READ COMMITTED: a new snapshot, taken after
+    // the coupon locks above) and hold it `FOR SHARE` until commit. `FOR SHARE` conflicts with the
+    // `FOR NO KEY UPDATE` / `UPDATE` of every Admin write, so no edit or deactivation can commit
+    // between this check and the order. Admin writes lock coupons before the rule, which keeps the
+    // order coupons → rules everywhere (review P14E-041).
+    let mut rule_ids: Vec<Uuid> = targets.iter().map(|t| t.rule_id).collect();
+    rule_ids.sort();
+    rule_ids.dedup();
+    let rule_rows: Vec<(Uuid, OffsetDateTime, bool, bool)> = sqlx::query_as(
+        r#"
+        SELECT id, updated_at, is_active, (valid_period @> $2) AS in_window
+        FROM sales_rules
+        WHERE id = ANY($1)
+        ORDER BY id
+        FOR SHARE
+        "#,
+    )
+    .bind(&rule_ids)
+    .bind(eval_now)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    let rules_now: HashMap<Uuid, (OffsetDateTime, bool, bool)> = rule_rows
+        .into_iter()
+        .map(|(id, updated_at, active, in_window)| (id, (updated_at, active, in_window)))
+        .collect();
+    for t in targets {
+        match rules_now.get(&t.rule_id) {
+            Some((version, _, _)) if *version == t.rule_updated_at => {}
+            _ => return Err(changed()),
+        }
+    }
+
+    for target in &coupon_targets {
+        let Some(coupon_id) = target.coupon_id else {
+            continue;
+        };
+        let Some((_, usage_limit, times_used)) =
+            coupon_usage.iter().find(|(id, _, _)| *id == coupon_id)
+        else {
+            continue;
+        };
+        let (is_active, in_window) = rules_now
+            .get(&target.rule_id)
+            .map_or((false, false), |(_, a, w)| (*a, *w));
+        if !is_active || !in_window || usage_limit.is_some_and(|lim| *times_used >= lim) {
             return Err(GelyanError::Conflict {
                 code: "coupon_usage_exhausted".to_owned(),
                 message: "the coupon usage limit has been reached".to_owned(),
@@ -1200,7 +1233,7 @@ pub async fn lock_and_increment_usage_counters_tx(
         }
 
         sqlx::query("UPDATE sales_rule_coupons SET times_used = times_used + 1 WHERE id = $1")
-            .bind(*coupon_id)
+            .bind(coupon_id)
             .execute(&mut **tx)
             .await
             .map_err(db_err)?;
@@ -1737,7 +1770,10 @@ async fn validate_upsert_input_tx(
                 fields
                     .entry("free_shipping_methods".to_owned())
                     .or_default()
-                    .push("carrier_code and method_code are required".to_owned());
+                    .push(
+                        "Indiquez un transporteur et une méthode (transporteur:methode)."
+                            .to_owned(),
+                    );
                 continue;
             }
             if !shipping_carriers.is_empty()
@@ -1746,7 +1782,9 @@ async fn validate_upsert_input_tx(
                 fields
                     .entry("free_shipping_methods".to_owned())
                     .or_default()
-                    .push(format!("unknown shipping carrier '{carrier_code}'"));
+                    .push(format!(
+                        "Transporteur inconnu « {carrier_code} » : choisissez un transporteur activé."
+                    ));
                 continue;
             }
             let entry = FreeShippingMethodRef {

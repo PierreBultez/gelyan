@@ -177,9 +177,25 @@ AS $$
 DECLARE
     current_rule sales_rules%ROWTYPE;
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        -- A deleted campaign stops at the commit of its deletion: record a closing, inactive
+        -- state so its last period ends instead of running on forever (review P14E-044). Nothing
+        -- to close when the rule never reached a committed state (created and deleted together).
+        IF EXISTS (SELECT 1 FROM sales_rule_revisions WHERE rule_id = OLD.id) THEN
+            INSERT INTO sales_rule_revisions (
+                rule_id, channel_id, recorded_at, is_active, valid_period, announcement,
+                action_type, action_value, conditions, customer_group_ids
+            )
+            VALUES (
+                OLD.id, OLD.channel_id, now(), FALSE, OLD.valid_period, OLD.announcement,
+                OLD.action_type, OLD.action_value, OLD.conditions, '{}'::uuid[]
+            );
+        END IF;
+        RETURN NULL;
+    END IF;
     SELECT * INTO current_rule FROM sales_rules WHERE id = NEW.id;
     IF NOT FOUND THEN
-        RETURN NULL; -- created and deleted in the same transaction: nothing was ever offered.
+        RETURN NULL; -- deleted later in the same transaction: the DELETE event closes it.
     END IF;
     INSERT INTO sales_rule_revisions (
         rule_id, channel_id, recorded_at, is_active, valid_period, announcement,
@@ -202,7 +218,7 @@ $$;
 REVOKE ALL ON FUNCTION record_sales_rule_revision() FROM PUBLIC;
 
 CREATE CONSTRAINT TRIGGER trg_sales_rules_record_revision
-    AFTER INSERT OR UPDATE ON sales_rules
+    AFTER INSERT OR UPDATE OR DELETE ON sales_rules
     DEFERRABLE INITIALLY DEFERRED
     FOR EACH ROW EXECUTE FUNCTION record_sales_rule_revision();
 

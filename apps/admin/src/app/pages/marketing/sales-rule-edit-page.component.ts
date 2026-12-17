@@ -596,7 +596,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
               kind: 'free_shipping_methods',
               message: `Format invalide (« ${bad} ») : utilisez transporteur:methode (ex. standard:flat_rate).`,
             }
-          : null;
+          : this.serverErrorFor('freeShippingMethodsText', value());
       });
       validate(path.includeAttrOptionsText, ({ value }) => {
         const bad = findInvalidAttributeOptionLine(value());
@@ -605,7 +605,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
               kind: 'include_attr_options',
               message: `Format invalide (« ${bad} ») : utilisez attribut=opt1,opt2 (une ligne par attribut).`,
             }
-          : null;
+          : this.serverErrorFor('includeAttrOptionsText', value());
       });
       validate(path.excludeAttrOptionsText, ({ value }) => {
         const bad = findInvalidAttributeOptionLine(value());
@@ -614,7 +614,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
               kind: 'exclude_attr_options',
               message: `Format invalide (« ${bad} ») : utilisez attribut=opt1,opt2 (une ligne par attribut).`,
             }
-          : null;
+          : this.serverErrorFor('excludeAttrOptionsText', value());
       });
     },
     { submission: { action: () => this.save() } },
