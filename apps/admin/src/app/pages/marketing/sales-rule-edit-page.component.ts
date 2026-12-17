@@ -135,6 +135,19 @@ export function defaultStartLocal(timeZone: string = ADMIN_TIME_ZONE, now: Date 
 }
 
 /** `true` when a normalised decimal string (`12.50`) is above zero, without float arithmetic. */
+/**
+ * Whether a normalised decimal string is above one minor unit of the currency (`0.01` for EUR),
+ * by string arithmetic only. More decimals than the currency allows is refused by the server, so it
+ * never counts as a restrictive threshold here.
+ */
+export function exceedsOneMinorUnit(dec: string, minorUnits: number): boolean {
+  if (dec.startsWith('-')) return false;
+  const [whole, fraction = ''] = dec.split('.');
+  const trimmed = fraction.replace(/0+$/, '');
+  if (trimmed.length > minorUnits) return false;
+  return BigInt(whole + trimmed.padEnd(minorUnits, '0')) > 1n;
+}
+
 export function isPositiveDecimal(dec: string): boolean {
   return !dec.startsWith('-') && /[1-9]/.test(dec);
 }
@@ -377,12 +390,16 @@ export function evaluateAnnouncedNotice(input: {
   actionType: AdminRuleActionType;
   minSubtotal: string;
   minQty: string;
+  /** An automatic rule is always public (review P14E-059). */
+  couponMode?: AdminCouponMode;
+  /** Minor units of the channel currency (2 when unknown). */
+  minorUnits?: number;
 }): { isAnnounced: boolean; explanation: string } {
-  if (input.announcement !== 'public') {
+  if (input.announcement !== 'public' && input.couponMode !== 'automatic') {
     return {
       isAnnounced: false,
       explanation:
-        'Règle personnelle : elle ne compte pas comme une réduction annoncée au public et est calculée sur le prix affiché.',
+        'Offre personnelle : à réserver aux codes réellement remis à des clients choisis. Elle est calculée sur le prix affiché ; une offre en réalité ouverte à tous reste une réduction annoncée.',
     };
   }
   if (input.actionType !== 'percent' && input.actionType !== 'fixed_per_item') {
@@ -392,11 +409,11 @@ export function evaluateAnnouncedNotice(input: {
         'Cette action (remise globale panier ou livraison offerte) ne compte pas comme une réduction annoncée par article.',
     };
   }
-  // Same test as the server (review P14E-004): only a threshold that excludes some carts makes the
-  // offer conditional; a minimum of one item or a zero subtotal does not.
+  // Same test as the server (reviews P14E-004, P14E-058): only a threshold that excludes some carts
+  // makes the offer conditional; a minimum of one item, or of one minor unit (0,01 €), does not.
   const minSub = normalizeAdminDecimal(input.minSubtotal, { maxFractionDigits: 4 });
   const minQty = parseStrictInt(input.minQty);
-  const restrictiveSubtotal = minSub !== null && isPositiveDecimal(minSub);
+  const restrictiveSubtotal = minSub !== null && exceedsOneMinorUnit(minSub, input.minorUnits ?? 2);
   const restrictiveQty = typeof minQty === 'number' && minQty > 1;
   if (restrictiveSubtotal || restrictiveQty) {
     return {
@@ -640,6 +657,20 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     return included === undefined ? 'HT ou TTC selon le canal' : included ? 'TTC' : 'HT';
   });
 
+  /** Minor units of the rule's currency: from the saved rule, else from the channel's ISO code. */
+  protected readonly currencyMinorUnits = computed(() => {
+    const saved = this.ruleDetail()?.currency_minor_units;
+    if (typeof saved === 'number') return saved;
+    const currency = this.selectedChannel()?.base_currency;
+    if (!currency) return 2;
+    try {
+      return new Intl.NumberFormat('fr-FR', { style: 'currency', currency }).resolvedOptions()
+        .maximumFractionDigits ?? 2;
+    } catch {
+      return 2;
+    }
+  });
+
   protected readonly selectedChannel = computed(() =>
     this.scope.channels().find((c) => c.id === this.model().channelId) ?? null,
   );
@@ -649,6 +680,8 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       actionType: this.model().actionType,
       minSubtotal: this.model().minSubtotal,
       minQty: this.model().minQty,
+      couponMode: this.model().couponMode,
+      minorUnits: this.currencyMinorUnits(),
     }),
   );
   protected readonly showGuestEmailWarning = computed(() => {
@@ -929,11 +962,15 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         this.editConflict.set(true);
         this.saveError.set(translateAdminApiError(err, 'Conflit d’édition détecté.'));
       } else {
-        const byField = mapServerFieldErrors(
-          err instanceof HttpErrorResponse ? err.error?.errors : null,
-        );
+        const serverErrors = err instanceof HttpErrorResponse ? err.error?.errors : null;
+        const byField = mapServerFieldErrors(serverErrors);
         const fields = Object.keys(byField) as (keyof SalesRuleFormModel)[];
-        if (fields.length > 0) {
+        // The announcement scope is a select, not a validated field: its refusal (announced
+        // reduction, automatic rule declared personal) is shown as the save error.
+        const announcementError = (serverErrors as Record<string, unknown> | null)?.['announcement'];
+        if (fields.length === 0 && Array.isArray(announcementError) && typeof announcementError[0] === 'string') {
+          this.saveError.set(announcementError[0]);
+        } else if (fields.length > 0) {
           const current = this.model();
           this.serverFieldErrors.set(
             Object.fromEntries(

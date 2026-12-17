@@ -375,7 +375,9 @@ Under French Code de la consommation **Art. L112-1-1** (transposing Directive 98
 - For a public price reduction on products, use a **catalogue promotion** on the product (Catalogue › Produits): it has its own 30-day reference price and crossed-out price.
 - Conditional rules (e.g., *« -20 % dès 3 articles »*), whole-cart amounts (*« -10 € sur le panier »*), free shipping and genuinely personal vouchers (`announcement = personal`, default for generated single-use codes) remain available and use the plain calculation from the current price. Only declare an offer `personal` when its codes really go to chosen customers.
 - Product pages and listings never display crossed-out prices or percentages derived from a coupon; only the cart and checkout show the applied discount.
-- An **active automatic 100 % rule with shipping and no condition** is refused: every cart would cost `0 €`, and zero-total orders are not supported yet (`order_total_zero`). Use a code, a product filter or a threshold instead.
+- An **active automatic 100 % rule with shipping** is refused unless it is limited to some products (or excludes some): every cart it reaches would cost `0 €`, adding items would never help, and zero-total orders are not supported yet (`order_total_zero`). A minimum subtotal does not help either. Use a code or a product filter instead.
+- An **automatic** rule is always public: it applies to every cart of its customer groups without a code. Keep *Personnelle* for codes you really hand to chosen customers.
+- A minimum subtotal of `0,01 €` is not a condition: every paid cart meets it.
 
 ### 3. Generating unique codes and exporting CSV
 

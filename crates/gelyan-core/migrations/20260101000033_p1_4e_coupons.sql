@@ -118,16 +118,73 @@ CREATE TABLE sales_rules (
     CONSTRAINT chk_sales_rules_guest_limit_needs_code CHECK (
         uses_per_guest_email IS NULL OR coupon_mode <> 'automatic'
     ),
-    -- Announced price reductions (public, per-item, unconditional) need the 30-day prior price of
-    -- Art. L112-1-1 computed from what cart rules made accessible. That design is deferred to
-    -- P1.4i (`docs/specs/cart-price-rules-and-coupons.md` §4): until then no such rule can exist.
-    CONSTRAINT chk_sales_rules_no_announced_reduction CHECK (
-        announcement <> 'public'
-        OR action_type NOT IN ('percent', 'fixed_per_item')
-        OR COALESCE((conditions ->> 'min_subtotal')::numeric, 0) > 0
-        OR COALESCE((conditions ->> 'min_qty')::numeric, 0) > 1
+    -- An automatic rule reaches every cart of its groups without a code: never a personal offer
+    -- (review P14E-059).
+    CONSTRAINT chk_sales_rules_automatic_is_public CHECK (
+        coupon_mode <> 'automatic' OR announcement = 'public'
     )
 );
+
+-- Rules the database refuses whatever the writer, judged in the channel currency's minor units
+-- like the calculation engine (reviews P14E-058, P14E-060):
+-- * `chk_sales_rules_no_announced_reduction`: an announced price reduction (public, `percent` or
+--   `fixed_per_item`, no restrictive threshold) needs the 30-day prior price of Art. L112-1-1
+--   computed from what cart rules made accessible. That design is deferred to P1.4i
+--   (`docs/specs/cart-price-rules-and-coupons.md` §4, decision 44). A minimum subtotal is
+--   restrictive only above one minor unit once rounded; a minimum quantity only above one.
+-- * `chk_sales_rules_universal_free_automatic`: an active automatic 100 % rule with shipping and
+--   no product filter makes every cart it reaches free and unorderable, whatever its thresholds
+--   (decision 34).
+CREATE FUNCTION enforce_sales_rule_integrity() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    units   SMALLINT;
+    minimum NUMERIC;
+    filters BOOLEAN;
+BEGIN
+    SELECT cur.minor_units INTO units
+    FROM channels ch JOIN currencies cur ON cur.code = ch.base_currency
+    WHERE ch.id = NEW.channel_id;
+    units := COALESCE(units, 2);
+    minimum := round(COALESCE((NEW.conditions ->> 'min_subtotal')::numeric, 0), units);
+
+    IF NEW.announcement = 'public'
+       AND NEW.action_type IN ('percent', 'fixed_per_item')
+       AND minimum <= power(10::numeric, -units)
+       AND COALESCE((NEW.conditions ->> 'min_qty')::numeric, 0) <= 1 THEN
+        RAISE EXCEPTION 'chk_sales_rules_no_announced_reduction: announced cart reductions are deferred to P1.4i'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_no_announced_reduction',
+                  TABLE = 'sales_rules';
+    END IF;
+
+    filters := EXISTS (
+        SELECT 1
+        FROM unnest(ARRAY['include_category_ids', 'include_skus', 'include_attribute_options',
+                          'exclude_category_ids', 'exclude_skus', 'exclude_attribute_options']) AS k
+        WHERE jsonb_typeof(NEW.conditions -> k) = 'array'
+          AND jsonb_array_length(NEW.conditions -> k) > 0
+    ) OR COALESCE((NEW.conditions ->> 'exclude_on_sale')::boolean, false);
+    IF NEW.is_active
+       AND NEW.coupon_mode = 'automatic'
+       AND NEW.action_type = 'percent'
+       AND NEW.action_value >= 100
+       AND NEW.applies_to_shipping
+       AND NOT filters THEN
+        RAISE EXCEPTION 'chk_sales_rules_universal_free_automatic: an automatic 100 %% rule with shipping needs a product filter'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_universal_free_automatic',
+                  TABLE = 'sales_rules';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION enforce_sales_rule_integrity() FROM PUBLIC;
+
+CREATE TRIGGER trg_sales_rules_integrity
+    BEFORE INSERT OR UPDATE ON sales_rules
+    FOR EACH ROW EXECUTE FUNCTION enforce_sales_rule_integrity();
 
 CREATE UNIQUE INDEX idx_sales_rules_active_priority
     ON sales_rules (channel_id, priority)

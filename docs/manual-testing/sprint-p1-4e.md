@@ -219,6 +219,8 @@ Only the scenarios changed by the second independent review are listed. They use
 
 ## Retest after fix (second independent review P14E-001 to P14E-040)
 
+> **Historical** (written before spec decisions 44 and 45). Steps 4, 5 and 7 create an automatic public `-10 %` without a threshold or expect a *Prix de référence*: both are refused or removed now, and step 6 depends on step 4. Step 8 runs tests that no longer exist (`p14e005_…`). Step 3 (invalid numbers) still holds. Step 2 still refuses the rule, with the decision-45 message. The current checks are in the last section.
+
 > Migration `33` changed again (new `sales_rule_revisions` table and trigger, privacy export projection): recreate any database that applied an earlier version of this branch (`npm run dev -- --fresh` does it).
 
 Only the scenarios changed by this review are listed. They use a fresh disposable database (`gelyan_p14e_retest2`) and need nothing from the lists above.
@@ -277,6 +279,8 @@ Only the scenarios changed by this review are listed. They use a fresh disposabl
 
 ## Retest after fix (counter-review P14E-041 to P14E-046)
 
+> **Historical** (written before spec decision 44). Step 2 (a refused carrier shown under its field, P14E-046) still holds. In step 3, `p14e041_rule_edit_committed_during_the_lock_wait_is_seen` still exists; `p14e043_…` and the `promotions::reference` unit tests were removed with the 30-day reference. The current checks are in the last section.
+
 > Migration `33` changed again (the revision trigger now also records deletions): recreate any database that applied an earlier version of this branch (`npm run dev -- --fresh` does it).
 
 Only P14E-046 is visible in the browser; P14E-041 to P14E-045 are reproduced by the automated counter-examples of step 3, each first checked to fail without its fix.
@@ -319,7 +323,7 @@ Only P14E-046 is visible in the browser; P14E-041 to P14E-045 are reproduced by 
 
 ## Retest after fix (third counter-review P14E-047 to P14E-050)
 
-> **Superseded** by the next section: the journal checked here was removed (owner decision after the fourth counter-review). Kept as history.
+> **Historical**: the journal checked here was removed (owner decision after the fourth counter-review, spec decision 44). Kept as history.
 
 > Migration `33` changed again (new `sales_rule_accessible_prices` and `sales_rule_price_refresh_state` tables): recreate any database that applied an earlier version of this branch (`npm run dev -- --fresh` does it). The dev worker refreshes the journal every 5 seconds (`GELYAN_DEV_SWEEP_SECS`).
 
@@ -398,6 +402,8 @@ Only P14E-046 is visible in the browser; P14E-041 to P14E-045 are reproduced by 
 
    ✅ `ERROR: new row for relation "sales_rules" violates check constraint "chk_sales_rules_no_announced_reduction"`, then `||` (the three removed tables do not exist).
 
+   *(Since the fifth counter-review the refusal comes from the integrity trigger: `ERROR: chk_sales_rules_no_announced_reduction: announced cart reductions are deferred to P1.4i`.)*
+
 5. **Automated tests (terminal 2).**
 
    ```bash
@@ -415,3 +421,68 @@ Only P14E-046 is visible in the browser; P14E-041 to P14E-045 are reproduced by 
    ```
 
    ✅ Prints `OK: zero leaked codes or emails`, then `DROP DATABASE`.
+
+## Retest after fix (fifth counter-review P14E-058 to P14E-062)
+
+What changed:
+
+- **P14E-058, P14E-060**: a minimum subtotal counts as a condition only above one minor unit of the channel currency (`0,01 €`), compared after rounding as the engine does. This holds in the Admin, the API and the database trigger `trg_sales_rules_integrity`.
+- **P14E-058**: an active automatic 100 % rule with shipping is refused unless it has a product filter, whatever its minimum subtotal, minimum quantity, destinations or groups.
+- **P14E-059**: an automatic rule is always public. *Personnelle* is disabled in that mode, and the API and `CHECK chk_sales_rules_automatic_is_public` refuse it.
+- **P14E-061, P14E-062**: the older retests are marked historical, and the VAT test matrix keeps only the properties of the rules P1.4e accepts.
+
+1. **Start the disposable stack (terminal 1).** Keep it open until step 6.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14e_retest6 GELYAN_DEV_LOG_FILE=.gelyan-dev/p14e-retest6.log npm run dev -- --fresh
+   ```
+
+   ✅ The storefront answers on `http://127.0.0.1:4200/` and the Admin on `http://127.0.0.1:8090/admin/`.
+
+2. **A free automatic rule is refused, even with a minimum (browser).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026`, then open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Fill in:
+   - name and label `Tout gratuit`;
+   - *Mode de déclenchement* **Automatique**;
+   - *Sous-total minimum éligible* `500`;
+   - *Pourcentage* `100`;
+   - tick *Appliquer aussi ce pourcentage aux frais de livraison*.
+
+   Then click **Créer la règle**.
+
+   ✅ Under *Pourcentage*: *« Une règle automatique à 100 % livraison comprise rendrait gratuit chaque panier qu’elle touche, même au-delà d’un minimum… »*. The rule is not created (P14E-058).
+
+3. **A one-cent minimum is no condition (browser, same form).** Set *Pourcentage* to `20`, untick the shipping box, set *Sous-total minimum éligible* to `0,01`, press `Tab`, then click **Créer la règle**.
+
+   ✅ The callout reads *Réduction annoncée : pas encore disponible* before saving. The save is refused with *« Les réductions annoncées au public (pourcentage ou montant par article, sans seuil) ne sont pas encore disponibles… »* (P14E-058, P14E-060).
+
+4. **An automatic rule cannot be personal (browser, same form).** Open *Portée de l’annonce (Omnibus)*.
+
+   ✅ *Personnelle (geste individuel)* is greyed out and cannot be picked while the mode is *Automatique* (P14E-059).
+
+5. **The database refuses the same three rules whatever the writer (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest6" -c "INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period, coupon_mode, announcement, priority, action_type, action_value, conditions) SELECT id, 'Soldes -20', '{}'::jsonb, TRUE, tstzrange(now(), NULL, '[)'), 'automatic', 'public', 900, 'percent', 20, '{\"min_subtotal\": \"0.001\"}'::jsonb FROM channels LIMIT 1;"
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest6" -c "INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period, coupon_mode, announcement, priority, action_type, action_value) SELECT id, 'Offre -5', '{}'::jsonb, TRUE, tstzrange(now(), NULL, '[)'), 'automatic', 'personal', 901, 'fixed_cart', 5 FROM channels LIMIT 1;"
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest6" -c "INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period, coupon_mode, announcement, priority, action_type, action_value, applies_to_shipping, conditions) SELECT id, 'Tout gratuit', '{}'::jsonb, TRUE, tstzrange(now(), NULL, '[)'), 'automatic', 'public', 902, 'percent', 100, TRUE, '{\"min_subtotal\": \"500\"}'::jsonb FROM channels LIMIT 1;"
+   ```
+
+   ✅ The three commands fail, in order:
+   - `ERROR:  chk_sales_rules_no_announced_reduction: announced cart reductions are deferred to P1.4i`;
+   - `ERROR:  new row for relation "sales_rules" violates check constraint "chk_sales_rules_automatic_is_public"`;
+   - `ERROR:  chk_sales_rules_universal_free_automatic: an automatic 100 % rule with shipping needs a product filter`.
+
+6. **Automated tests, then clean up.** Press `Ctrl+C` in terminal 1, then in terminal 2:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14e_retest6b;"
+   DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14e_retest6b" cargo test -p gelyan-core --test p1_4e_coupons -- --test-threads=4
+   grep -E "OwnerPassword|owner@gelyan" .gelyan-dev/p14e-retest6.log || echo "OK: zero leaked emails"
+   rm -f .gelyan-dev/p14e-retest6.log
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14e_retest6 WITH (FORCE);" -c "DROP DATABASE IF EXISTS gelyan_p14e_retest6b WITH (FORCE);"
+   ```
+
+   ✅ `25 passed`, including:
+   - `p2_announced_reductions_are_refused_until_p1_4i`: thresholds of `0.01`, `0.001` and `0.004` are refused by the service, by `INSERT` and by `UPDATE`; automatic rules declared personal are refused by the service and by `CHECK`; `150` is accepted;
+   - `p14e033_universal_free_automatic_rule_is_refused`: minimums of `500` and `0.01`, three items, and activating a draft are all refused, while an included or excluded SKU is accepted, in Rust and in SQL.
+
+   Then `OK: zero leaked emails`, and two `DROP DATABASE`.

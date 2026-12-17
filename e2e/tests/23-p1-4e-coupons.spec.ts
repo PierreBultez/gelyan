@@ -161,7 +161,7 @@ adminTest(
     await page.getByTestId('coupon-mode-select').click();
     await page.getByRole('option', { name: 'Codes générés' }).click();
     await expect(page.getByTestId('announced-qualification-callout')).toContainText(
-      'Règle personnelle',
+      'Offre personnelle',
     );
     await page.getByTestId('save-sales-rule-btn').click();
     await expect(page.getByTestId('rule-save-success')).toContainText('créée');

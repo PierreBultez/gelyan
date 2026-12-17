@@ -388,9 +388,11 @@ fn base_rule_input(
         valid_from: "2020-01-01T00:00:00Z".to_owned(),
         valid_to: None,
         coupon_mode,
-        // Personal by default so a plain percentage stays valid in tests that are not about
-        // announced reductions (refused until P1.4i, see `p2_announced_reductions_are_refused_until_p1_4i`).
-        announcement: Some(Announcement::Personal),
+        // Coded rules are personal by default so a plain percentage stays valid in tests that are
+        // not about announced reductions (refused until P1.4i, see
+        // `p2_announced_reductions_are_refused_until_p1_4i`). An automatic rule is always public
+        // (P14E-059).
+        announcement: (coupon_mode != CouponMode::Automatic).then_some(Announcement::Personal),
         priority,
         stop_further_rules: false,
         action_type,
@@ -1102,13 +1104,14 @@ async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: 
             channel_id,
             groups.clone(),
             &format!("Stack1-{mode_tag}"),
-            "Auto -10 %",
+            "Auto -10 % dès 2 articles",
             103 + i32::from(tax_included) * 100,
             CouponMode::Automatic,
             RuleActionType::Percent,
             dec("10"),
         );
-        r1.announcement = Some(Announcement::Personal);
+        // An automatic per-item reduction needs a real condition (P14E-059); the cart holds two.
+        r1.conditions.min_qty = Some(2);
         let rule_s1 = create_sales_rule(&app, &r1, &carriers)
             .await
             .expect("stack1");
@@ -1138,7 +1141,7 @@ async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: 
             RuleActionType::Percent,
             dec("50"),
         );
-        r3.announcement = Some(Announcement::Personal);
+        r3.conditions.min_qty = Some(2);
         let rule_s3 = create_sales_rule(&app, &r3, &carriers)
             .await
             .expect("stack3");
@@ -1330,8 +1333,40 @@ async fn p2_announced_reductions_are_refused_until_p1_4i(migrator: PgPool) {
         other => panic!("expected an announced-reduction refusal, got {other:?}"),
     }
 
+    // P14E-058: a minimum of one cent is met by every paid cart, so it is no condition.
+    let mut one_cent = announced.clone();
+    one_cent.conditions.min_subtotal = Some(dec("0.01"));
+    refused(one_cent).await;
+
+    // P14E-059: an automatic rule reaches every cart of its groups without a code, so it can
+    // never be declared personal, even for guests only; a real condition keeps it acceptable.
+    let mut automatic_personal = announced.clone();
+    automatic_personal.coupon_mode = CouponMode::Automatic;
+    automatic_personal.single_coupon_code = None;
+    automatic_personal.announcement = Some(Announcement::Personal);
+    refused(automatic_personal.clone()).await;
+    let mut automatic_conditional = automatic_personal.clone();
+    automatic_conditional.priority = 13;
+    automatic_conditional.announcement = None;
+    automatic_conditional.conditions.min_subtotal = Some(dec("150"));
+    create_sales_rule(&app, &automatic_conditional, &[])
+        .await
+        .expect("automatic conditional offer");
+    let mut still_personal = automatic_conditional.clone();
+    still_personal.priority = 14;
+    still_personal.announcement = Some(Announcement::Personal);
+    refused(still_personal).await;
+
     // The database refuses it too, whatever the writer.
-    for conditions in [r#"{}"#, r#"{"min_qty": 1}"#, r#"{"min_subtotal": "0"}"#] {
+    for conditions in [
+        r#"{}"#,
+        r#"{"min_qty": 1}"#,
+        r#"{"min_subtotal": "0"}"#,
+        // P14E-060: compared like the engine, rounded to the channel currency's minor units.
+        r#"{"min_subtotal": "0.01"}"#,
+        r#"{"min_subtotal": "0.001"}"#,
+        r#"{"min_subtotal": "0.004"}"#,
+    ] {
         let err = sqlx::query(
             r#"
             INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period,
@@ -1365,6 +1400,35 @@ async fn p2_announced_reductions_are_refused_until_p1_4i(migrator: PgPool) {
     .execute(&app)
     .await
     .expect("a threshold keeps the offer conditional");
+    let err = sqlx::query(
+        r#"UPDATE sales_rules SET conditions = '{"min_subtotal": "0.004"}'::jsonb WHERE priority = 953"#,
+    )
+    .execute(&app)
+    .await
+    .expect_err("an update to a sub-cent threshold is refused");
+    assert!(
+        err.to_string()
+            .contains("chk_sales_rules_no_announced_reduction"),
+        "{err}"
+    );
+    let err = sqlx::query(
+        r#"
+        INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period,
+                                 coupon_mode, announcement, priority, action_type,
+                                 action_value, conditions)
+        VALUES ($1, 'x', '{}'::jsonb, FALSE, tstzrange(now(), NULL, '[)'), 'automatic',
+                'personal', 954, 'fixed_cart', 10, '{}'::jsonb)
+        "#,
+    )
+    .bind(channel_id)
+    .execute(&app)
+    .await
+    .expect_err("an automatic rule is never personal");
+    assert!(
+        err.to_string()
+            .contains("chk_sales_rules_automatic_is_public"),
+        "{err}"
+    );
 }
 
 // ============================================================================
@@ -3405,9 +3469,10 @@ async fn p4_stacked_rules_emit_one_bg27_allowance_per_rule_share(migrator: PgPoo
         RuleActionType::FixedPerItem,
         dec("2.00"),
     );
-    lamps_rule.announcement = Some(Announcement::Personal);
+    // An automatic per-item reduction needs a real condition (P14E-059); the cart holds two lamps.
     lamps_rule.conditions = RuleConditions {
         include_skus: vec!["P4S-20".to_owned()],
+        min_qty: Some(2),
         ..RuleConditions::default()
     };
     create_sales_rule(&app, &lamps_rule, &carriers)
@@ -3802,7 +3867,7 @@ async fn cr02_guest_email_limit_requires_a_code(migrator: PgPool) {
         INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period, coupon_mode,
                                  announcement, priority, action_type, action_value, uses_per_guest_email)
         VALUES ($1, 'x', '{}'::jsonb, FALSE, tstzrange(now(), NULL, '[)'), 'automatic',
-                'personal', 951, 'percent', 10, 1)
+                'public', 951, 'fixed_cart', 10, 1)
         "#,
     )
     .bind(channel_id)
@@ -4068,7 +4133,7 @@ async fn cc03_mode_switch_waits_for_in_flight_checkouts(migrator: PgPool) {
         "Offre -5 %",
         1100,
         CouponMode::Automatic,
-        RuleActionType::Percent,
+        RuleActionType::FixedCart,
         dec("5"),
     );
     let rule = create_sales_rule(&app, &input, &carriers)
@@ -4137,7 +4202,7 @@ async fn cc04_automatic_rule_exhaustion_has_its_own_code(migrator: PgPool) {
                 1201
             },
             mode,
-            RuleActionType::Percent,
+            RuleActionType::FixedCart,
             dec("5"),
         );
         input.uses_per_customer = Some(1);
@@ -4356,7 +4421,7 @@ async fn p14e002_control_characters_are_refused_in_labels(migrator: PgPool) {
         "Offre\u{B}spéciale",
         1320,
         CouponMode::Automatic,
-        RuleActionType::Percent,
+        RuleActionType::FixedCart,
         dec("5"),
     );
     let err = create_sales_rule(&app, &input, &[])
@@ -4691,24 +4756,88 @@ async fn p14e033_universal_free_automatic_rule_is_refused(migrator: PgPool) {
         dec("100"),
     );
     all_free.applies_to_shipping = true;
-    let err = create_sales_rule(&app, &all_free, &[])
-        .await
-        .expect_err("refused");
-    assert!(
-        matches!(&err, GelyanError::Validation { fields, .. } if fields.contains_key("action_value")),
-        "{err:?}"
-    );
+    all_free.conditions.min_subtotal = Some(dec("500"));
+    let refused_on = |input: UpsertSalesRuleInput, field: &'static str| {
+        let app = app.clone();
+        async move {
+            match create_sales_rule(&app, &input, &[]).await {
+                Err(GelyanError::Validation { fields, .. }) => {
+                    assert!(fields.contains_key(field), "{field}: {fields:?}");
+                }
+                other => panic!("expected a refusal on {field}, got {other:?}"),
+            }
+        }
+    };
+    // P14E-058: a threshold never makes such a cart payable again, so it does not help.
+    refused_on(all_free.clone(), "action_value").await;
+    let mut cent = all_free.clone();
+    cent.conditions.min_subtotal = Some(dec("0.01"));
+    refused_on(cent.clone(), "action_value").await;
+    refused_on(cent, "announcement").await;
+    let mut three_items = all_free.clone();
+    three_items.conditions.min_subtotal = None;
+    three_items.conditions.min_qty = Some(3);
+    refused_on(three_items, "action_value").await;
+
+    // An inactive draft is fine, but activating it is refused.
     let mut inactive = all_free.clone();
     inactive.is_active = false;
-    create_sales_rule(&app, &inactive, &[])
+    let draft = create_sales_rule(&app, &inactive, &[])
         .await
         .expect("inactive draft is fine");
-    let mut with_threshold = all_free.clone();
-    with_threshold.priority = 1701;
-    with_threshold.conditions.min_subtotal = Some(dec("500"));
-    create_sales_rule(&app, &with_threshold, &[])
+    let mut activate = all_free.clone();
+    activate.expected_updated_at = Some(draft.updated_at);
+    match update_sales_rule(&app, draft.id, &activate, &[]).await {
+        Err(GelyanError::Validation { fields, .. }) => {
+            assert!(fields.contains_key("action_value"), "{fields:?}");
+        }
+        other => panic!("expected the activation to be refused, got {other:?}"),
+    }
+
+    // A product filter keeps an item outside the rule payable.
+    let mut hoodie_only = all_free.clone();
+    hoodie_only.priority = 1701;
+    hoodie_only.conditions.include_skus = vec!["KPG-HOODIE-001".to_owned()];
+    create_sales_rule(&app, &hoodie_only, &[])
         .await
-        .expect("threshold");
+        .expect("include filter");
+    let mut but_books = all_free.clone();
+    but_books.priority = 1702;
+    but_books.conditions.exclude_skus = vec!["KPG-BOOK-003".to_owned()];
+    create_sales_rule(&app, &but_books, &[])
+        .await
+        .expect("exclude filter");
+
+    // The database refuses it too, whatever the writer.
+    let insert = |conditions: &'static str| {
+        let app = app.clone();
+        async move {
+            sqlx::query(
+                r#"
+                INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period,
+                                         coupon_mode, announcement, priority, action_type,
+                                         action_value, applies_to_shipping, conditions)
+                VALUES ($1, 'x', '{}'::jsonb, TRUE, tstzrange(now(), NULL, '[)'), 'automatic',
+                        'public', 1710, 'percent', 100, TRUE, $2::jsonb)
+                "#,
+            )
+            .bind(channel_id)
+            .bind(conditions)
+            .execute(&app)
+            .await
+        }
+    };
+    let err = insert(r#"{"min_subtotal": "500"}"#)
+        .await
+        .expect_err("trigger must refuse a universal free automatic rule");
+    assert!(
+        err.to_string()
+            .contains("chk_sales_rules_universal_free_automatic"),
+        "{err}"
+    );
+    insert(r#"{"min_subtotal": "500", "include_skus": ["KPG-BOOK-003"]}"#)
+        .await
+        .expect("a product filter is accepted");
 }
 
 /// P14E-035: saving a rule without touching its period keeps the stored instants, seconds and
@@ -4725,7 +4854,7 @@ async fn p14e035_unedited_bounds_keep_their_instant(migrator: PgPool) {
         "Heure doublée",
         1800,
         CouponMode::Automatic,
-        RuleActionType::Percent,
+        RuleActionType::FixedCart,
         dec("5"),
     );
     input.valid_from = "2026-10-25T02:30:45+01:00".to_owned();

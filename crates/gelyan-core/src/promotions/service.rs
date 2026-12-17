@@ -1760,37 +1760,45 @@ async fn validate_upsert_input_tx(
         CouponMode::Automatic | CouponMode::Generated => None,
     };
 
-    // An active automatic 100 % rule with shipping and no restriction brings every cart to 0 €,
-    // which cannot be ordered until free orders are supported: it would close the shop (review
-    // P14E-033). A code, a product filter or a threshold keeps other carts payable.
-    let c = &input.conditions;
+    // An active automatic 100 % rule with shipping brings every cart it applies to down to 0 €, and
+    // adding items never makes such a cart payable again, whatever its minimum subtotal, minimum
+    // quantity, destinations or groups: until free orders are supported it closes the shop to those
+    // carts (reviews P14E-033, P14E-058). Only a product filter (an item outside the rule stays
+    // payable) or a code (the shopper can remove it) keeps every cart orderable.
+    let c = &conditions;
     if input.is_active
         && input.coupon_mode == CouponMode::Automatic
         && input.action_type == RuleActionType::Percent
         && input.action_value >= Decimal::ONE_HUNDRED
         && input.applies_to_shipping
-        && c.min_subtotal.is_none_or(|m| m <= Decimal::ZERO)
-        && c.min_qty.is_none_or(|q| q <= 1)
         && c.include_category_ids.is_empty()
         && c.include_skus.is_empty()
         && c.include_attribute_options.is_empty()
+        && c.exclude_category_ids.is_empty()
+        && c.exclude_skus.is_empty()
+        && c.exclude_attribute_options.is_empty()
+        && !c.exclude_on_sale
     {
         fields.insert(
             "action_value".to_owned(),
-            vec![
-                "Une règle automatique à 100 % livraison comprise, sans condition, rendrait chaque panier gratuit : les commandes à 0 € ne sont pas encore possibles. Ajoutez un code, un filtre produit ou un seuil, ou baissez le pourcentage."
-                    .to_owned(),
-            ],
+            vec![UNIVERSAL_FREE_AUTOMATIC_RULE_FR.to_owned()],
         );
     }
 
-    // An announced price reduction needs the 30-day prior price of Art. L112-1-1 taken from what
-    // cart rules made accessible. That is deferred to P1.4i (spec §4, decision 44): until then the
-    // rule is refused here and by `chk_sales_rules_no_announced_reduction`.
     let announcement = input
         .announcement
         .unwrap_or_else(|| input.coupon_mode.default_announcement());
-    if is_announced_reduction(announcement, input.action_type, &input.conditions) {
+    // An automatic rule reaches every cart of its groups without any code or selection, so it is
+    // never a personal offer (review P14E-059, `chk_sales_rules_automatic_is_public`).
+    if input.coupon_mode == CouponMode::Automatic && announcement == Announcement::Personal {
+        fields.insert(
+            "announcement".to_owned(),
+            vec![AUTOMATIC_RULE_IS_PUBLIC_FR.to_owned()],
+        );
+    } else if is_announced_reduction(announcement, input.action_type, &conditions, minor_units) {
+        // An announced price reduction needs the 30-day prior price of Art. L112-1-1 taken from
+        // what cart rules made accessible. That is deferred to P1.4i (spec §4, decision 44): until
+        // then the rule is refused here and by the `sales_rules` integrity trigger.
         fields.insert(
             "announcement".to_owned(),
             vec![ANNOUNCED_REDUCTION_UNAVAILABLE_FR.to_owned()],
@@ -2386,6 +2394,7 @@ pub async fn get_sales_rule(
             announcement,
             action_type,
             &conditions,
+            minor_units,
         ),
         priority: row.try_get("priority").map_err(db_err)?,
         stop_further_rules: row.try_get("stop_further_rules").map_err(db_err)?,
@@ -2612,7 +2621,12 @@ pub async fn list_sales_rules(
             valid_to,
             coupon_mode,
             announcement,
-            is_announced_reduction: is_announced_reduction(announcement, action_type, &conditions),
+            is_announced_reduction: is_announced_reduction(
+                announcement,
+                action_type,
+                &conditions,
+                minor_units,
+            ),
             priority: row.try_get("priority").map_err(db_err)?,
             stop_further_rules: row.try_get("stop_further_rules").map_err(db_err)?,
             action_type,
@@ -3033,6 +3047,12 @@ pub async fn simulate_cart_rules(
 pub const SIMULATED_GENERATED_CODE: &str = "SIMU-CODE";
 
 /// Most lines one simulation may hold (review P14E-012).
+/// Shown when an active automatic 100 % rule with shipping would make carts free (decision 34).
+pub(crate) const UNIVERSAL_FREE_AUTOMATIC_RULE_FR: &str = "Une règle automatique à 100 % livraison comprise rendrait gratuit chaque panier qu’elle touche, même au-delà d’un seuil : ajouter un article ne permettrait jamais de payer, et les commandes à 0 € ne sont pas encore possibles. Utilisez un code promo, limitez la règle à certains produits ou excluez-en, ou baissez le pourcentage.";
+
+/// Shown when an automatic rule is declared personal (decision 45).
+pub(crate) const AUTOMATIC_RULE_IS_PUBLIC_FR: &str = "Une règle automatique s’applique sans code à tous les paniers de ses groupes de clients : elle ne peut pas être une offre personnelle. Choisissez « Publique », ou utilisez des codes générés envoyés à des clients choisis.";
+
 /// Shown when a rule would be an announced price reduction (spec §4, decision 44).
 pub(crate) const ANNOUNCED_REDUCTION_UNAVAILABLE_FR: &str = "Les réductions annoncées au public (pourcentage ou montant par article, sans seuil) ne sont pas encore disponibles pour les règles panier : leur prix de référence sur 30 jours n’est pas encore géré. Utilisez une promotion catalogue sur le produit, ajoutez un seuil (montant ou quantité minimum), ou choisissez une offre personnelle (codes générés envoyés à des clients choisis).";
 

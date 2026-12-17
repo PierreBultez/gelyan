@@ -25,22 +25,27 @@ pub fn is_announced_reduction(
     announcement: Announcement,
     action_type: RuleActionType,
     conditions: &RuleConditions,
+    minor_units: u32,
 ) -> bool {
     announcement == Announcement::Public
         && matches!(
             action_type,
             RuleActionType::Percent | RuleActionType::FixedPerItem
         )
-        && !has_restrictive_threshold(conditions)
+        && !has_restrictive_threshold(conditions, minor_units)
 }
 
 /// Whether the rule's minimums actually restrict who gets the reduction. A minimum quantity of one
-/// (or less) and a minimum subtotal of zero are met by every cart that holds the product, so they
-/// do not make an offer conditional (review P14E-004).
-fn has_restrictive_threshold(conditions: &RuleConditions) -> bool {
+/// (or less) is met by every cart that holds the product (review P14E-004). A minimum subtotal is
+/// compared as the engine compares it, rounded to the currency's minor units: at or below one
+/// minor unit (`0,01 €`) every cart with a paid item meets it, so it does not make the offer
+/// conditional either (reviews P14E-058, P14E-060).
+#[must_use]
+pub fn has_restrictive_threshold(conditions: &RuleConditions, minor_units: u32) -> bool {
+    let one_minor_unit = Decimal::new(1, minor_units);
     conditions
         .min_subtotal
-        .is_some_and(|minimum| minimum > Decimal::ZERO)
+        .is_some_and(|minimum| round_currency(minimum, minor_units) > one_minor_unit)
         || conditions.min_qty.is_some_and(|minimum| minimum > 1)
 }
 
@@ -50,8 +55,9 @@ pub fn explain_announced_qualification(
     announcement: Announcement,
     action_type: RuleActionType,
     conditions: &RuleConditions,
+    minor_units: u32,
 ) -> AnnouncedQualification {
-    if is_announced_reduction(announcement, action_type, conditions) {
+    if is_announced_reduction(announcement, action_type, conditions, minor_units) {
         return AnnouncedQualification {
             is_announced: true,
             reason_code: "announced_public_reduction".to_owned(),
@@ -756,11 +762,27 @@ mod tests {
             ..RuleConditions::default()
         };
         let announced = |c: &RuleConditions| {
-            is_announced_reduction(Announcement::Public, RuleActionType::Percent, c)
+            is_announced_reduction(Announcement::Public, RuleActionType::Percent, c, 2)
         };
         assert!(announced(&with(None, None)));
         assert!(announced(&with(Some(1), None)));
         assert!(announced(&with(None, Some(Decimal::ZERO))));
+        // P14E-058 / P14E-060: one minor unit, or less once rounded, is met by every paid cart.
+        assert!(announced(&with(None, Some(dec!(0.01)))));
+        assert!(announced(&with(None, Some(dec!(0.004)))));
+        assert!(!announced(&with(None, Some(dec!(0.02)))));
+        assert!(is_announced_reduction(
+            Announcement::Public,
+            RuleActionType::Percent,
+            &with(None, Some(dec!(1))),
+            0
+        ));
+        assert!(!is_announced_reduction(
+            Announcement::Public,
+            RuleActionType::Percent,
+            &with(None, Some(dec!(0.002))),
+            3
+        ));
         assert!(!announced(&with(Some(3), None)));
         assert!(!announced(&with(None, Some(dec!(80)))));
     }

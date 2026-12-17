@@ -191,7 +191,10 @@
                   data-testid="rule-announcement-select"
                 >
                   @for (opt of announcementOptions; track opt.value) {
-                    <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
+                    <mat-option
+                      [value]="opt.value"
+                      [disabled]="opt.value === 'personal' && model().couponMode === 'automatic'"
+                    >{{ opt.label }}</mat-option>
                   }
                 </mat-select>
               </mat-form-field>

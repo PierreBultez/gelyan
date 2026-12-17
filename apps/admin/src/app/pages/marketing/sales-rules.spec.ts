@@ -24,6 +24,7 @@ import {
   SalesRuleEditPageComponent,
   defaultStartLocal,
   evaluateAnnouncedNotice,
+  exceedsOneMinorUnit,
   isAtMostHundred,
   isPositiveDecimal,
   findInvalidAttributeOptionLine,
@@ -207,6 +208,25 @@ describe('Marketing — independent review fixes (P14E)', () => {
     expect(mapped.validToLocal).toBe('Valeur refusée par le serveur : vérifiez ce champ.');
     expect(mapped.minSubtotal).toBe('Le sous-total doit être positif.');
     expect(Object.keys(mapped)).toHaveLength(2);
+  });
+
+  it('P14E-058/059: one minor unit is no condition and an automatic rule is never personal', () => {
+    const base = { announcement: 'public' as const, actionType: 'percent' as const, minQty: '' };
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '0.01' }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '0,01' }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '0.02' }).isAnnounced).toBe(false);
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '1', minorUnits: 0 }).isAnnounced).toBe(true);
+    expect(evaluateAnnouncedNotice({ ...base, minSubtotal: '0.002', minorUnits: 3 }).isAnnounced).toBe(false);
+    expect(
+      evaluateAnnouncedNotice({ ...base, minSubtotal: '', announcement: 'personal', couponMode: 'automatic' })
+        .isAnnounced,
+    ).toBe(true);
+    expect(
+      evaluateAnnouncedNotice({ ...base, minSubtotal: '', announcement: 'personal', couponMode: 'single_code' })
+        .isAnnounced,
+    ).toBe(false);
+    expect(exceedsOneMinorUnit('0.010', 2)).toBe(false);
+    expect(exceedsOneMinorUnit('150', 2)).toBe(true);
   });
 
   it('P14E-004: a minimum of one item keeps a public reduction announced', () => {
