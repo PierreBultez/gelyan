@@ -727,11 +727,117 @@ pub async fn sync_search_settings_all_stores(
     engine: &dyn SearchEngine,
 ) -> Result<(), GelyanError> {
     for (store_id, code) in active_stores(pool).await? {
-        let settings = build_search_index_settings(pool, store_id).await?;
-        engine.configure_index(&code, &settings).await?;
-        record_index_settings(pool, store_id, &settings).await?;
+        apply_store_settings(pool, engine, store_id, &code).await?;
     }
     Ok(())
+}
+
+/// Build, push and record the index settings of one store under a per-store lock, so that
+/// `search_index_states` is written in the same order as the engine applied the settings (a
+/// start-up push racing a reindex can never leave a filter recorded that the engine dropped).
+async fn apply_store_settings(
+    pool: &PgPool,
+    engine: &dyn SearchEngine,
+    store_id: Uuid,
+    store_code: &str,
+) -> Result<SearchIndexSettings, GelyanError> {
+    let lock = AdvisoryLock::acquire(pool, &[format!("search.settings:{store_id}")], true)
+        .await?
+        .ok_or_else(|| GelyanError::Internal {
+            message: "search settings lock not granted".to_owned(),
+        })?;
+    let result = async {
+        let settings = build_search_index_settings(pool, store_id).await?;
+        engine.configure_index(store_code, &settings).await?;
+        record_index_settings(pool, store_id, &settings).await?;
+        Ok(settings)
+    }
+    .await;
+    lock.release().await;
+    result
+}
+
+/// PostgreSQL session advisory locks held on a dedicated pool connection. Released by
+/// [`AdvisoryLock::release`]; if the holder panics, is cancelled, or the unlock fails, the
+/// connection is detached and closed instead of going back to the pool, so a lock can never
+/// outlive its holder on a reused session.
+struct AdvisoryLock {
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+    keys: Vec<String>,
+}
+
+impl AdvisoryLock {
+    /// Take every key in order (`wait`: block until granted; else `None` when one is busy, with
+    /// the keys already taken given back).
+    async fn acquire(
+        pool: &PgPool,
+        keys: &[String],
+        wait: bool,
+    ) -> Result<Option<Self>, GelyanError> {
+        let conn = pool.acquire().await.map_err(db_err)?;
+        let mut lock = Self {
+            conn: Some(conn),
+            keys: Vec::new(),
+        };
+        for key in keys {
+            let granted = {
+                let Some(conn) = lock.conn.as_mut() else {
+                    break;
+                };
+                if wait {
+                    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+                        .bind(key)
+                        .execute(&mut **conn)
+                        .await
+                        .map_err(db_err)?;
+                    true
+                } else {
+                    sqlx::query_scalar::<_, bool>(
+                        "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
+                    )
+                    .bind(key)
+                    .fetch_one(&mut **conn)
+                    .await
+                    .map_err(db_err)?
+                }
+            };
+            if !granted {
+                lock.release().await;
+                return Ok(None);
+            }
+            lock.keys.push(key.clone());
+        }
+        Ok(Some(lock))
+    }
+
+    async fn release(mut self) {
+        let Some(mut conn) = self.conn.take() else {
+            return;
+        };
+        let mut released = true;
+        for key in self.keys.iter().rev() {
+            let unlocked =
+                sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+                    .bind(key)
+                    .fetch_one(&mut *conn)
+                    .await;
+            released &= matches!(unlocked, Ok(true));
+        }
+        if !released {
+            drop(conn.detach());
+        }
+    }
+}
+
+impl Drop for AdvisoryLock {
+    fn drop(&mut self) {
+        // Not released (panic, cancelled future): close the session, which frees its locks.
+        if let Some(conn) = self.conn.take()
+            && !self.keys.is_empty()
+        {
+            drop(conn.detach());
+        }
+    }
 }
 
 async fn active_stores(pool: &PgPool) -> Result<Vec<(Uuid, String)>, GelyanError> {
@@ -858,9 +964,7 @@ pub async fn reindex_store(
     store_id: Uuid,
     store_code: &str,
 ) -> Result<StoreReindexSummary, GelyanError> {
-    let settings = build_search_index_settings(pool, store_id).await?;
-    engine.configure_index(store_code, &settings).await?;
-    record_index_settings(pool, store_id, &settings).await?;
+    let settings = apply_store_settings(pool, engine, store_id, store_code).await?;
 
     let product_ids: Vec<Uuid> = sqlx::query_scalar!(
         r#"
@@ -1108,24 +1212,25 @@ impl SearchAsyncJobHandler {
                 fields: BTreeMap::new(),
             })?;
         // One reindex per store at a time, even when a job outlives its lease and is reclaimed
-        // under the same id: a session advisory lock held on a dedicated connection for the
-        // whole run (released on unlock, or when the connection closes if the worker dies).
-        let mut lock_conn = self.pool.acquire().await.map_err(db_err)?;
-        let locked: bool = sqlx::query_scalar!(
-            r#"SELECT pg_try_advisory_lock(hashtextextended('search.reindex_store:' || $1::uuid::text, 0)) AS "locked!""#,
-            store_id,
-        )
-        .fetch_one(&mut *lock_conn)
-        .await
-        .map_err(db_err)?;
-        if !locked {
-            // Another reindex of this store is running: run again once it is done (the pending
-            // slot is deduplicated), so the latest settings are always applied last.
+        // under the same id: session advisory locks on a dedicated connection for the whole run,
+        // one per store and one per job id (freed on release, or when the session closes).
+        let store_key = format!("search.reindex_store:{store_id}");
+        let job_key = format!("search.reindex_job:{}", job.id);
+        let Some(lock) =
+            AdvisoryLock::acquire(&self.pool, &[store_key, job_key.clone()], false).await?
+        else {
+            // Busy. A copy of the running job (reclaimed after its lease) has nothing to add:
+            // its own run is still going. Any other job means settings changed meanwhile: run
+            // again once the current reindex is done (the pending slot is deduplicated).
+            match AdvisoryLock::acquire(&self.pool, &[job_key], false).await? {
+                None => return Ok(()),
+                Some(probe) => probe.release().await,
+            }
             sqlx::query!(
                 r#"
                 INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
                 VALUES ('default', $1, jsonb_build_object('store_id', $2::uuid), 5,
-                        now() + interval '20 seconds')
+                        now() + interval '60 seconds')
                 ON CONFLICT ((payload->>'store_id'))
                     WHERE job_type = 'search.reindex_store' AND status = 'pending'
                 DO NOTHING
@@ -1137,18 +1242,9 @@ impl SearchAsyncJobHandler {
             .await
             .map_err(db_err)?;
             return Ok(());
-        }
+        };
         let result = self.reindex_locked_store(store_id).await;
-        let unlocked = sqlx::query_scalar!(
-            r#"SELECT pg_advisory_unlock(hashtextextended('search.reindex_store:' || $1::uuid::text, 0)) AS "unlocked!""#,
-            store_id,
-        )
-        .fetch_one(&mut *lock_conn)
-        .await;
-        if !matches!(unlocked, Ok(true)) {
-            // Never hand a connection that may still hold the lock back to the pool.
-            drop(lock_conn.detach());
-        }
+        lock.release().await;
         result
     }
 

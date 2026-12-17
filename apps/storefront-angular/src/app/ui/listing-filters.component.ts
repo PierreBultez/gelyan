@@ -170,15 +170,22 @@ export class ListingFiltersComponent {
   protected readonly uid = `kp-filters-${nextId++}`;
   private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
   /** Box the shopper just unticked: the next facets may no longer list it (count 0, or past « Voir plus »). */
-  private pendingFocus: { input: HTMLInputElement; facet: string } | null = null;
+  private pendingFocus: { input: HTMLInputElement; facet: string; option: string } | null = null;
 
   constructor() {
     // Focus never falls back to <body>: when the unticked box disappears with the new facets,
     // focus the first box of the same filter, else the panel itself.
     afterRenderEffect(() => {
-      this.facets();
+      const facets = this.facets();
       const pending = this.pendingFocus;
-      if (!pending || pending.input.isConnected) return;
+      if (!pending) return;
+      if (pending.input.isConnected) {
+        // The answer to the untick lists the option, unticked: nothing to do, and a later,
+        // unrelated facets update must never move focus.
+        const option = facets.find((f) => f.code === pending.facet)?.options.find((o) => o.code === pending.option);
+        if (option && !option.selected) this.pendingFocus = null;
+        return;
+      }
       this.pendingFocus = null;
       const active = this.host.nativeElement.ownerDocument.activeElement;
       if (active && active !== this.host.nativeElement.ownerDocument.body && active.isConnected) return;
@@ -224,7 +231,7 @@ export class ListingFiltersComponent {
   protected onOption(facet: ListingFacetDto, code: string, event: Event): void {
     const box = event.target as HTMLInputElement;
     const on = box.checked;
-    this.pendingFocus = on ? null : { input: box, facet: facet.code };
+    this.pendingFocus = on ? null : { input: box, facet: facet.code, option: code };
     const state = this.state();
     if (facet.kind === 'category') {
       this.stateChange.emit({ ...state, category: on ? code : null, page: 1 });

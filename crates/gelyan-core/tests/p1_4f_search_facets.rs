@@ -15,10 +15,10 @@ use gelyan_core::search_vocabulary::{
     get_store_search_vocabulary, request_store_reindex, update_search_synonym,
 };
 use gelyan_core::{
-    AsyncWorker, CreateAttributeDefinitionInput, ListingError, ListingFacet, ListingKind,
-    ListingPage, ListingRequest, UpdateAttributeDefinitionInput, WorkerConfig, WorkerStepOutcome,
-    create_attribute_definition, install_demo_data, reindex_store, run_listing,
-    update_attribute_definition,
+    AsyncWorker, CreateAttributeDefinitionInput, DashboardContext, ListingError, ListingFacet,
+    ListingKind, ListingPage, ListingRequest, SearchServiceStatus, UpdateAttributeDefinitionInput,
+    WorkerConfig, WorkerStepOutcome, create_attribute_definition, get_admin_dashboard,
+    install_demo_data, reindex_store, run_listing, update_attribute_definition,
 };
 use gelyan_ext::{GelyanBuilder, PriceRange, SearchEngine, SearchSort};
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
@@ -1139,6 +1139,28 @@ async fn failed_reindex_retry_is_superseded_by_a_pending_twin(migrator: PgPool) 
         SearchReindexState::Pending,
         "the Admin shows the pending twin, not a failure"
     );
+
+    // C1: once the twin is done, the dashboard does not count the superseded job as a failure.
+    sqlx::query(
+        "UPDATE async_jobs SET status = 'completed', completed_at = now()
+          WHERE job_type = 'search.reindex_store' AND status = 'pending'",
+    )
+    .execute(&migrator)
+    .await
+    .expect("twin done");
+    let ctx = DashboardContext {
+        demo_mode: true,
+        search_engine: Some(Arc::new(gelyan_ext::NoopSearchEngine)),
+        stripe_provider: None,
+        worker_heartbeat: None,
+    };
+    let dashboard = get_admin_dashboard(&app, &ctx).await.expect("dashboard");
+    assert_eq!(
+        dashboard.services.search.status,
+        SearchServiceStatus::Ok,
+        "{:?}",
+        dashboard.services.search
+    );
 }
 
 /// R7: two reindexes of one store never run at the same time, even when a job outlives its
@@ -1193,6 +1215,68 @@ async fn a_store_reindex_waits_while_another_holds_the_store_lock(migrator: PgPo
     .fetch_one(&mut *holder)
     .await
     .expect("release");
+}
+
+/// C3: a reindex reclaimed after its lease while its first run still holds the store lock is a
+/// duplicate: it completes without queueing a twin (no re-enqueue loop during a long run).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_reclaimed_copy_of_the_running_reindex_does_not_requeue(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    sqlx::query("DELETE FROM async_jobs WHERE job_type = 'search.reindex_store'")
+        .execute(&migrator)
+        .await
+        .expect("clean jobs");
+    request_store_reindex(&app, shop.store_id)
+        .await
+        .expect("reindex");
+    let job_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM async_jobs WHERE job_type = 'search.reindex_store' AND status = 'pending'",
+    )
+    .fetch_one(&app)
+    .await
+    .expect("job");
+
+    // The first run of this very job holds both locks (store and job id).
+    let mut holder = migrator.acquire().await.expect("lock connection");
+    for key in [
+        format!("search.reindex_store:{}", shop.store_id),
+        format!("search.reindex_job:{job_id}"),
+    ] {
+        let locked: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
+                .bind(&key)
+                .fetch_one(&mut *holder)
+                .await
+                .expect("take lock");
+        assert!(locked, "{key}");
+    }
+
+    let registry = GelyanBuilder::new()
+        .with_search_engine(Arc::new(stopped_engine()))
+        .build()
+        .expect("registry");
+    let worker = AsyncWorker::new(app.clone(), WorkerConfig::default(), &registry);
+    let outcome = worker.process_one().await.expect("worker step");
+    assert!(
+        matches!(outcome, WorkerStepOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM async_jobs WHERE job_type = 'search.reindex_store' AND status = 'pending'",
+    )
+    .fetch_one(&app)
+    .await
+    .expect("pending");
+    assert_eq!(
+        pending, 0,
+        "no twin queued by a duplicate of the running job"
+    );
+
+    let _: bool = sqlx::query_scalar("SELECT pg_advisory_unlock_all() IS NULL")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("release");
 }
 
 /// R2: a filter the merchant just enabled is not asked from the engine before its settings

@@ -453,7 +453,10 @@ async fn load_services_status(
         SELECT
             MAX(completed_at) FILTER (WHERE status = 'completed') AS "last_synced_at: OffsetDateTime",
             COUNT(*) FILTER (WHERE status = 'processing' OR (status = 'pending' AND run_at <= now())) AS "pending_jobs!",
-            COUNT(*) FILTER (WHERE status IN ('failed', 'dead')) AS "failed_jobs!",
+            -- A reindex superseded by its pending twin (worker outcome `Superseded`) is not a failure.
+            COUNT(*) FILTER (WHERE status IN ('failed', 'dead')
+                             AND NOT (status = 'dead'
+                                      AND COALESCE(last_error, '') LIKE 'superseded by a pending job%')) AS "failed_jobs!",
             MIN(run_at) FILTER (WHERE status = 'processing' OR (status = 'pending' AND run_at <= now())) AS "oldest_due_at: OffsetDateTime"
         FROM async_jobs
         WHERE job_type = ANY($1)

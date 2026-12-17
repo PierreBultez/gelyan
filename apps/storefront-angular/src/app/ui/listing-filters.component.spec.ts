@@ -67,6 +67,26 @@ describe('ListingFiltersComponent', () => {
     expect(emitted.at(-1)).toEqual(expect.objectContaining({ price: null }));
   });
 
+  it('forgets the focus target once the untick is answered with the option still listed', async () => {
+    const facets = listingFixture()['facets'] as ListingFacetDto[];
+    const tick = (list: ListingFacetDto[], on: boolean) =>
+      list.map((f) => (f.code === 'color' ? { ...f, options: f.options.map((o) => (o.code === 'noir' ? { ...o, selected: on } : o)) } : f));
+    const { el, fixture } = render({ color: 'noir' }, tick(facets, true));
+    const noir = el.querySelector<HTMLInputElement>('input[data-option="noir"]')!;
+    noir.checked = false;
+    noir.dispatchEvent(new Event('change'));
+    // The answer still lists « noir », unticked.
+    fixture.componentRef.setInput('facets', tick(facets, false));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    // A later, unrelated update removes the whole filter while nothing has focus.
+    (document.activeElement as HTMLElement | null)?.blur();
+    fixture.componentRef.setInput('facets', facets.filter((f) => f.code !== 'color'));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it('keeps an untouched bound exactly as shared in the URL', () => {
     const facets = (listingFixture()['facets'] as ListingFacetDto[]).map((f) =>
       f.kind === 'price' && f.price

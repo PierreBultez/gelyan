@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)\n                VALUES ('default', $1, jsonb_build_object('store_id', $2::uuid), 5,\n                        now() + interval '60 seconds')\n                ON CONFLICT ((payload->>'store_id'))\n                    WHERE job_type = 'search.reindex_store' AND status = 'pending'\n                DO NOTHING\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "95d15ca8cb06e4c638baac2a59250ebcee581cbab55a5e0c79dc85943078eb7e"
+}

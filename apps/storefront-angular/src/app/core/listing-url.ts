@@ -186,17 +186,17 @@ function encodeQuery(value: string): string {
     .replace(/%3B/gi, ';');
 }
 
+/** Campaign and click-id parameters: never rewritten, even when they look like option codes. */
+function isMarketingParam(key: string): boolean {
+  return key.startsWith('utm_') || ['gclid', 'fbclid', 'msclkid', 'mc_cid', 'mc_eid'].includes(key);
+}
+
 /**
  * Canonical query string of a listing URL (`?a=1&b=2` or `''`): parameters sorted by name, the
  * values of an attribute parameter split, deduplicated and sorted, empty values and `page=1`
  * dropped. Unknown parameters are kept (sorted) so nothing the shopper sent is lost.
  * Idempotent: `canonicalListingSearch(canonicalListingSearch(x)) === canonicalListingSearch(x)`.
  */
-/** Campaign and click-id parameters: never rewritten, even when they look like option codes. */
-function isMarketingParam(key: string): boolean {
-  return key.startsWith('utm_') || ['gclid', 'fbclid', 'msclkid', 'mc_cid', 'mc_eid'].includes(key);
-}
-
 export function canonicalListingSearch(search: string): string {
   const grouped = new Map<string, string[]>();
   for (const [key, value] of new URLSearchParams(search)) {
