@@ -218,6 +218,12 @@ Automated only: these fixes touch concurrency and focus edge cases that a manual
 
 Automated only (concurrency and lease edge cases).
 
-1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. New cases: `a_cancelled_reindex_wait_never_leaks_the_store_lock` (D3: a direct reindex waits for the running one; no lock is left behind after a cancelled wait) and `an_extended_lease_keeps_a_long_reindex_claimed` (D2: an extended claim is not reclaimed; a lapsed one is). D1 (the guard now always closes a session it did not cleanly unlock) is a defensive change: sqlx 0.9 already discards a connection cancelled mid-query, so no test reproduces the leak. D4 is this wording.
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. New cases: `a_cancelled_reindex_wait_never_leaks_the_store_lock` (D3: a direct reindex waits for the running one; no lock is left behind after a cancelled wait) and `an_extended_lease_keeps_a_long_reindex_claimed` (D2: an extended claim is not reclaimed; a lapsed one is). D1 is covered by the same test since round 3 (it fails with the round-1 guard). D4 is this wording.
 2. **Migration (terminal 2).** `psql -h 127.0.0.1 -U gelyan_migrator -d gelyan_p14f -Atc "select count(*) from information_schema.columns where table_name = 'async_jobs' and column_name = 'lease_extended_until'"` ✅ prints `1`.
+
+### Retest after fix — counter-review round 3 (E1–E6)
+
+Automated only.
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. Changes: `a_cancelled_reindex_wait_never_leaks_the_store_lock` now probes the lock from another pool, and fails with the round-1 guard (E1, E2: D1's cancelled-wait leak was real and is fixed); the worker follows a running job's lease extension for the dashboard heartbeat, unit test `an_extended_lease_keeps_the_worker_healthy` (E4); a lost reindex lease is logged once (E5); `claim_next_job` has its doc comment back (E3); E6 is documented in spec §9.
 
