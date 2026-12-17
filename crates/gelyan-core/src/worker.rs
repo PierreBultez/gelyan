@@ -197,11 +197,6 @@ pub async fn enqueue_async_job_on(
     .map_err(db_err)
 }
 
-/// Atomically claim the next ready job on `queue` using PostgreSQL `FOR UPDATE SKIP LOCKED`.
-///
-/// Guarantees that concurrent workers NEVER process the same job simultaneously. Jobs stuck in
-/// `processing` for longer than `visibility_timeout` (worker crashed or was killed mid-job) are
-/// reclaimed, giving at-least-once delivery instead of silently losing outbox events.
 /// Keep a long job's claim: it cannot be reclaimed before `now() + extension`, even past the
 /// visibility timeout. `false` when this claim no longer owns the job.
 pub async fn extend_job_lease(
@@ -228,6 +223,35 @@ pub async fn extend_job_lease(
     Ok(updated.rows_affected() == 1)
 }
 
+/// The lease extension a long job wrote on its row, while this claim still owns it.
+async fn read_lease_extension(
+    pool: &PgPool,
+    job: &ClaimedAsyncJob,
+) -> Result<Option<OffsetDateTime>, GelyanError> {
+    let until = sqlx::query_scalar!(
+        r#"
+        SELECT lease_extended_until AS "until: OffsetDateTime"
+        FROM async_jobs
+        WHERE id = $1 AND locked_at = $2 AND status = 'processing'
+        "#,
+        job.id,
+        job.locked_at,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(until.flatten())
+}
+
+/// How often the worker re-reads a running job's lease extension for the dashboard heartbeat.
+const LEASE_EXTENSION_POLL: StdDuration = StdDuration::from_secs(30);
+
+/// Atomically claim the next ready job on `queue` using PostgreSQL `FOR UPDATE SKIP LOCKED`.
+///
+/// Guarantees that concurrent workers NEVER process the same job simultaneously. Jobs stuck in
+/// `processing` for longer than `visibility_timeout` (worker crashed or was killed mid-job) are
+/// reclaimed (unless a long job extended its lease, see [`extend_job_lease`]), giving
+/// at-least-once delivery instead of silently losing outbox events.
 pub async fn claim_next_job(
     pool: &PgPool,
     queue: &str,
@@ -745,6 +769,12 @@ impl WorkerHeartbeat {
             .flatten()
     }
 
+    /// A running job extended its lease: the worker stays healthy until then.
+    fn extend_active_until(&self, until: OffsetDateTime) {
+        self.active_until
+            .fetch_max(until.unix_timestamp(), Ordering::Relaxed);
+    }
+
     fn set_active_lease(&self, job: &ClaimedAsyncJob, visibility_timeout: StdDuration) {
         let seconds = i64::try_from(visibility_timeout.as_secs()).unwrap_or(i64::MAX);
         self.active_until.store(
@@ -882,7 +912,25 @@ impl AsyncWorker {
         if let Some(hb) = &self.heartbeat {
             hb.set_active_lease(&job, self.config.visibility_timeout);
         }
-        let result = self.dispatch(&job).await;
+        let result = match &self.heartbeat {
+            // A long job (store reindex) extends its lease while it runs: follow it, so the
+            // dashboard never reports a working worker as stalled.
+            Some(hb) => {
+                let dispatch = self.dispatch(&job);
+                tokio::pin!(dispatch);
+                loop {
+                    tokio::select! {
+                        result = &mut dispatch => break result,
+                        () = tokio::time::sleep(LEASE_EXTENSION_POLL) => {
+                            if let Ok(Some(until)) = read_lease_extension(&self.pool, &job).await {
+                                hb.extend_active_until(until);
+                            }
+                        }
+                    }
+                }
+            }
+            None => self.dispatch(&job).await,
+        };
         match result {
             Ok(()) => {
                 if !complete_job(&self.pool, &job).await? {
@@ -1135,6 +1183,19 @@ fn db_err(err: sqlx::Error) -> GelyanError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E4: a lease extension keeps the worker healthy past the visibility timeout.
+    #[test]
+    fn an_extended_lease_keeps_the_worker_healthy() {
+        let hb = WorkerHeartbeat::configured(true, StdDuration::from_secs(1));
+        let now = OffsetDateTime::now_utc();
+        hb.extend_active_until(now + time::Duration::minutes(10));
+        assert!(hb.healthy_at(now + time::Duration::minutes(9)));
+        // Never shortened by an older value.
+        hb.extend_active_until(now);
+        assert!(hb.healthy_at(now + time::Duration::minutes(9)));
+        assert!(!hb.healthy_at(now + time::Duration::minutes(11)));
+    }
 
     /// Every `order.*` outbox job type written by the core MUST have a worker route, otherwise it
     /// is retried then dead-lettered on every occurrence (review finding M1).

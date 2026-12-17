@@ -1281,7 +1281,7 @@ async fn a_reclaimed_copy_of_the_running_reindex_does_not_requeue(migrator: PgPo
 }
 
 /// D1 + D3: a direct reindex (CLI) waits for the store lock, and a caller cancelled while
-/// waiting never leaves the lock behind on a pooled session.
+/// waiting never leaves the lock behind on a pooled session (D1's cancelled-wait case).
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn a_cancelled_reindex_wait_never_leaks_the_store_lock(migrator: PgPool) {
     let shop = demo_shop(&migrator).await;
@@ -1313,9 +1313,12 @@ async fn a_cancelled_reindex_wait_never_leaks_the_store_lock(migrator: PgPool) {
         .await
         .expect("release");
     // The cancelled waiter's session was closed, not pooled: nobody holds the lock afterwards.
+    // Probed from another pool: advisory locks are re-entrant per session, so a probe on the
+    // leaked `app` session itself would wrongly see the lock as free.
+    drop(holder);
     let mut free = false;
     for _ in 0..20 {
-        let mut probe = app.acquire().await.expect("probe connection");
+        let mut probe = migrator.acquire().await.expect("probe connection");
         free = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
             .bind(&key)
             .fetch_one(&mut *probe)

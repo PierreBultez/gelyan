@@ -1277,14 +1277,25 @@ impl SearchAsyncJobHandler {
         // marks the row completed) after the visibility timeout.
         let heartbeat = async {
             loop {
-                if let Err(err) =
-                    crate::worker::extend_job_lease(&self.pool, job, REINDEX_LEASE_EXTENSION).await
+                match crate::worker::extend_job_lease(&self.pool, job, REINDEX_LEASE_EXTENSION)
+                    .await
                 {
-                    tracing::warn!(error = %err, "could not extend the reindex job lease");
+                    Ok(true) => {}
+                    Ok(false) => {
+                        // Another worker owns the job now: its outcome will be discarded, but the
+                        // run still refreshes the index, so let it finish.
+                        tracing::warn!(job_id = %job.id, "store reindex lost its job lease");
+                        break;
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "could not extend the reindex job lease");
+                    }
                 }
                 tokio::time::sleep(REINDEX_LEASE_RENEW_EVERY).await;
             }
+            std::future::pending::<()>().await;
         };
+        // The heartbeat never completes: the reindex decides the outcome.
         let result = tokio::select! {
             result = self.reindex_locked_store(store_id) => result,
             () = heartbeat => Ok(()),
