@@ -211,6 +211,13 @@ Covers only the scenarios the review fixes touch. Start from step 1 and 2 above 
 
 Automated only: these fixes touch concurrency and focus edge cases that a manual session cannot reproduce reliably.
 
-1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. New or extended cases: `failed_reindex_retry_is_superseded_by_a_pending_twin` now also checks that the dashboard search status stays `Ok` (C1); `a_reclaimed_copy_of_the_running_reindex_does_not_requeue` (C3); Vitest « forgets the focus target once the untick is answered with the option still listed » (C6). C2 and C4 are covered by the per-store settings lock and the lock guard exercised by every reindex test.
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. New or extended cases: `failed_reindex_retry_is_superseded_by_a_pending_twin` now also checks that the dashboard search status stays `Ok` (C1); `a_reclaimed_copy_of_the_running_reindex_does_not_requeue` (C3); Vitest « forgets the focus target once the untick is answered with the option still listed » (C6). C2 (settings ordering) has no dedicated race test: it relies on the per-store settings lock that every settings path goes through. C4 (lock guard on panic or cancellation) is checked by code review only.
 2. **Steps 4 and 5 of « Retest after fix » above** (focus after unticking « Sable », shared price bound) ✅ behave as described.
+
+### Retest after fix — counter-review round 2 (D1–D4)
+
+Automated only (concurrency and lease edge cases).
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. New cases: `a_cancelled_reindex_wait_never_leaks_the_store_lock` (D3: a direct reindex waits for the running one; no lock is left behind after a cancelled wait) and `an_extended_lease_keeps_a_long_reindex_claimed` (D2: an extended claim is not reclaimed; a lapsed one is). D1 (the guard now always closes a session it did not cleanly unlock) is a defensive change: sqlx 0.9 already discards a connection cancelled mid-query, so no test reproduces the leak. D4 is this wording.
+2. **Migration (terminal 2).** `psql -h 127.0.0.1 -U gelyan_migrator -d gelyan_p14f -Atc "select count(*) from information_schema.columns where table_name = 'async_jobs' and column_name = 'lease_extended_until'"` ✅ prints `1`.
 
