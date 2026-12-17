@@ -916,17 +916,19 @@ impl AsyncWorker {
             // A long job (store reindex) extends its lease while it runs: follow it, so the
             // dashboard never reports a working worker as stalled.
             Some(hb) => {
-                let dispatch = self.dispatch(&job);
-                tokio::pin!(dispatch);
-                loop {
-                    tokio::select! {
-                        result = &mut dispatch => break result,
-                        () = tokio::time::sleep(LEASE_EXTENSION_POLL) => {
-                            if let Ok(Some(until)) = read_lease_extension(&self.pool, &job).await {
-                                hb.extend_active_until(until);
-                            }
+                // Polled alongside the job, never instead of it: the job keeps running while the
+                // lease is read.
+                let follow_lease = async {
+                    loop {
+                        tokio::time::sleep(LEASE_EXTENSION_POLL).await;
+                        if let Ok(Some(until)) = read_lease_extension(&self.pool, &job).await {
+                            hb.extend_active_until(until);
                         }
                     }
+                };
+                tokio::select! {
+                    result = self.dispatch(&job) => result,
+                    () = follow_lease => Ok(()),
                 }
             }
             None => self.dispatch(&job).await,
