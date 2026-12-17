@@ -10,7 +10,7 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    ./scripts/check-all.sh
    ```
 
-   ✅ Ends with `All checks passed`.
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.`
 
 2. **Start the disposable stack (terminal 1).** Keep it open until the cleanup step.
 
@@ -169,7 +169,7 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
 
 Covers only the scenarios the review fixes touch. Start from step 1 and 2 above (`npm run dev -- --fresh` recreates `gelyan_p14f` with the amended migration 34), then:
 
-1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `All checks passed`. The new cases: `failed_reindex_retry_is_superseded_by_a_pending_twin` (R1), `a_store_reindex_waits_while_another_holds_the_store_lock` (R7), `a_filter_enabled_before_its_settings_reach_the_engine_never_degrades_listings` (R2), `old_documents_never_empty_listings_before_the_first_current_reindex` (R3), `p1_4f_live_hostile_facet_values_round_trip_exactly` (R8), the task-polling schedule (R4) and the Vitest cases for focus (R5), price bounds (R12), the canonical `page` (R11) and the reserved-code toggle (R14).
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. The new cases: `failed_reindex_retry_is_superseded_by_a_pending_twin` (R1), `a_store_reindex_waits_while_another_holds_the_store_lock` (R7), `a_filter_enabled_before_its_settings_reach_the_engine_never_degrades_listings` (R2), `old_documents_never_empty_listings_before_the_first_current_reindex` (R3), `p1_4f_live_hostile_facet_values_round_trip_exactly` (R8), the task-polling schedule (R4) and the Vitest cases for focus (R5), price bounds (R12), the canonical `page` (R11) and the reserved-code toggle (R14).
 
 2. **Index state after the first reindex (terminal 2).**
 
