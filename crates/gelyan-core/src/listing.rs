@@ -1143,7 +1143,7 @@ pub async fn run_listing(
             engine,
             store.store_id,
             &store.store_code,
-            false,
+            std::time::Duration::ZERO,
         )
         .await
         {

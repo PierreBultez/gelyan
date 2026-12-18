@@ -751,18 +751,23 @@ async fn store_index_present(
     if engine.index_exists(store_code).await? {
         return Ok(true);
     }
-    // A job waits for the lock: its holders keep it briefly (a storefront report, or settings
-    // being applied), and a job must not fail just because shoppers hit the lost index.
-    match mark_store_index_lost(pool, engine, store_id, store_code, true).await? {
+    // A job waits a little for the lock (a storefront report holds it for one round trip), so
+    // it never fails just because shoppers hit the lost index; a settings push can hold it for
+    // minutes, so the wait is bounded and the job retried with backoff instead of stalling the
+    // default queue (e-mails, payments).
+    match mark_store_index_lost(pool, engine, store_id, store_code, INDEX_REPORT_LOCK_WAIT).await? {
         IndexCheck::Present => Ok(true),
         IndexCheck::Lost => Ok(false),
-        // Settings are being applied (the index is being created): retried later, the write
-        // then lands on the configured index.
+        // Settings still being applied after the bounded wait (the index is being created):
+        // retried later, the write then lands on the configured index.
         IndexCheck::Busy => Err(GelyanError::ServiceUnavailable {
             message: "store search index being configured".to_owned(),
         }),
     }
 }
+
+/// How long a search job waits for a store's settings lock before it is retried.
+pub const INDEX_REPORT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Outcome of [`mark_store_index_lost`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -829,19 +834,28 @@ async fn apply_store_settings(
 /// The engine answered that a store index does not exist: forget what it held (category pages
 /// fall back to SQL, no field is filtered) and enqueue its rebuild.
 ///
-/// Checked again under the store's settings lock (`wait`: false from a storefront request,
-/// which never blocks on it): a reindex creating and configuring the index meanwhile records
-/// its settings under that lock, so a late report never wipes them.
+/// Checked again under the store's settings lock, waited for up to `wait` (zero from a
+/// storefront request, which never blocks on it): a reindex creating and configuring the index
+/// meanwhile records its settings under that lock, so a late report never wipes them.
 pub(crate) async fn mark_store_index_lost(
     pool: &PgPool,
     engine: &dyn SearchEngine,
     store_id: Uuid,
     store_code: &str,
-    wait: bool,
+    wait: std::time::Duration,
 ) -> Result<IndexCheck, GelyanError> {
-    let Some(lock) =
-        AdvisoryLock::acquire(pool, &[format!("search.settings:{store_id}")], wait).await?
-    else {
+    let key = [format!("search.settings:{store_id}")];
+    let deadline = tokio::time::Instant::now() + wait;
+    let lock = loop {
+        if let Some(lock) = AdvisoryLock::acquire(pool, &key, false).await? {
+            break Some(lock);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+    let Some(lock) = lock else {
         return Ok(IndexCheck::Busy);
     };
     let result = async {
@@ -1393,8 +1407,14 @@ pub async fn search_storefront_products(
         Ok(results) => results,
         Err(GelyanError::NotFound { .. }) => {
             // Reporting is best effort: the shopper still gets the typed « unavailable ».
-            if let Err(err) =
-                mark_store_index_lost(pool, engine, store.store_id, &store.store_code, false).await
+            if let Err(err) = mark_store_index_lost(
+                pool,
+                engine,
+                store.store_id,
+                &store.store_code,
+                std::time::Duration::ZERO,
+            )
+            .await
             {
                 tracing::warn!(store = %store.store_code, error = %err, "lost index not reported");
             }

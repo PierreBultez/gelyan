@@ -2555,6 +2555,20 @@ async fn a_missing_index_under_configuration_is_not_reported_lost(migrator: PgPo
     job.await
         .expect("join")
         .expect("the job writes once the index is back");
+    let mut landed = false;
+    for _ in 0..50 {
+        if engine
+            .list_document_ids(&shop.store_code)
+            .await
+            .expect("ids")
+            .contains(&sable)
+        {
+            landed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(landed, "the document landed in the recreated index");
     let filterable: Vec<String> = sqlx::query_scalar(
         "SELECT filterable_attributes FROM search_index_states WHERE store_id = $1",
     )
@@ -2630,4 +2644,84 @@ async fn a_failed_lost_index_report_keeps_the_sql_fallback(migrator: PgPool) {
         .expect("SQL fallback despite the failed report");
     assert!(page.facets_unavailable);
     assert_eq!(page.total, 5);
+    // Search keeps its typed « unavailable », never the report's error.
+    let search = gelyan_core::search_storefront_products(
+        &app,
+        &engine,
+        Some(&shop.store_code),
+        "pull",
+        20,
+        0,
+    )
+    .await;
+    assert!(
+        matches!(&search, Err(GelyanError::ServiceUnavailable { message }) if message == "store search index missing"),
+        "{search:?}"
+    );
+}
+
+/// J1: a settings push holding the store's settings lock for long never stalls a search job:
+/// past its bounded wait it fails (retried with backoff) without resetting anything.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_search_job_waits_for_the_settings_lock_only_so_long(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(&migrator)
+        .await
+        .expect("clean");
+    delete_live_index(&shop.store_code).await;
+    for _ in 0..50 {
+        if !engine.index_exists(&shop.store_code).await.expect("probe") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let mut holder = app.acquire().await.expect("connection");
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+        .bind(format!("search.settings:{}", shop.store_id))
+        .execute(&mut *holder)
+        .await
+        .expect("lock");
+    let sable: Uuid =
+        sqlx::query_scalar("SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE'")
+            .fetch_one(&app)
+            .await
+            .expect("Sable");
+    let started = std::time::Instant::now();
+    let outcome = gelyan_core::sync_product_in_search(&app, engine.as_ref(), sable).await;
+    let waited = started.elapsed();
+    assert!(
+        matches!(outcome, Err(GelyanError::ServiceUnavailable { .. })),
+        "{outcome:?}"
+    );
+    assert!(
+        waited >= gelyan_core::INDEX_REPORT_LOCK_WAIT
+            && waited < gelyan_core::INDEX_REPORT_LOCK_WAIT * 2,
+        "{waited:?}"
+    );
+    let filterable: Vec<String> = sqlx::query_scalar(
+        "SELECT filterable_attributes FROM search_index_states WHERE store_id = $1",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&app)
+    .await
+    .expect("state");
+    assert!(
+        !filterable.is_empty(),
+        "nothing reset while the lock was busy"
+    );
+    assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 0);
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *holder)
+        .await
+        .expect("unlock");
+    drop(holder);
+    delete_live_index(&shop.store_code).await;
 }
