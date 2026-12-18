@@ -1,7 +1,7 @@
 import { isPlatformBrowser } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Component, ElementRef, PLATFORM_ID, effect, inject, signal } from '@angular/core';
-import { FormField, FormRoot, email, form, maxLength, required } from '@angular/forms/signals';
+import { FormField, FormRoot, email, form, maxLength, required, validate } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import { GelyanAPIService, type ContactMessageRequestDto } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
@@ -136,13 +136,16 @@ export class ContactFormComponent {
 
   protected readonly contact = form(this.draft, (value) => {
     required(value.name);
-    maxLength(value.name, 100);
+    validate(value.name, ({ value: current }) =>
+      [...current()].length <= 100 ? undefined : { kind: 'maxLength' });
     required(value.email);
     email(value.email);
     maxLength(value.email, 254);
     required(value.message);
-    maxLength(value.message, 5000);
-    maxLength(value.order_reference, 120);
+    validate(value.message, ({ value: current }) =>
+      [...current()].length <= 5000 ? undefined : { kind: 'maxLength' });
+    validate(value.order_reference, ({ value: current }) =>
+      [...current()].length <= 120 ? undefined : { kind: 'maxLength' });
   }, {
     submission: {
       action: async () => {

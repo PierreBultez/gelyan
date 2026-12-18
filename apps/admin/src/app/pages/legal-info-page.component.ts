@@ -76,7 +76,7 @@ function orNull(value: string): string | null {
   return value.trim() || null;
 }
 
-/** « Paramètres › Informations légales » (P1.4g): the seller fields used by the generated blocks. */
+/** « Configuration › Informations légales » (P1.4g): the seller fields used by the generated blocks. */
 @Component({
   selector: 'gelyan-admin-legal-info',
   imports: [MatButtonModule, FormField, FormRoot, AdminAlertComponent],

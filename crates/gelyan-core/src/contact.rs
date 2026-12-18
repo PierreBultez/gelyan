@@ -506,20 +506,14 @@ pub async fn purge_contact_messages(
         let settings = load_cms_settings(pool, channel_id, store_id).await?;
         let handled_cutoff = now - Duration::days(settings.contact_retention_handled_days);
         let unhandled_cutoff = now - Duration::days(settings.contact_retention_unhandled_days);
-        let deleted = sqlx::query(
-            "DELETE FROM contact_messages
-             WHERE store_id = $1
-               AND ((handled_at IS NOT NULL AND handled_at < $2)
-                 OR (handled_at IS NULL AND created_at < $3))",
-        )
-        .bind(store_id)
-        .bind(handled_cutoff)
-        .bind(unhandled_cutoff)
-        .execute(pool)
-        .await
-        .map_err(db_err)?
-        .rows_affected();
-        total += deleted;
+        let deleted: i64 = sqlx::query_scalar("SELECT contact_purge_messages($1, $2, $3)")
+            .bind(store_id)
+            .bind(handled_cutoff)
+            .bind(unhandled_cutoff)
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+        total += deleted.max(0) as u64;
     }
     Ok(total)
 }

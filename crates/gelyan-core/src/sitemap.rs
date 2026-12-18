@@ -286,16 +286,30 @@ pub async fn collect_store_urls(
     })?;
     let base_url: String = store.try_get("base_url").map_err(db_err)?;
     let origin = base_url.trim_end_matches('/').to_owned();
-    let home_lastmod: OffsetDateTime = store.try_get("updated_at").map_err(db_err)?;
+    let store_updated_at: OffsetDateTime = store.try_get("updated_at").map_err(db_err)?;
     let channel_id: Uuid = store.try_get("channel_id").map_err(db_err)?;
     let legal_updated_at: Option<OffsetDateTime> =
         store.try_get("legal_updated_at").map_err(db_err)?;
     let root_category_id: Option<Uuid> = store.try_get("root_category_id").map_err(db_err)?;
-    let config_updated_at: Option<OffsetDateTime> = sqlx::query_scalar(
+    let home_lastmod = latest(store_updated_at, legal_updated_at);
+    let core_cms_updated_at: Option<OffsetDateTime> = sqlx::query_scalar(
         "SELECT max(updated_at) FROM config_values
-         WHERE (scope_type = 'global')
-            OR (scope_type = 'channel' AND scope_id = $2)
-            OR (scope_type = 'store' AND scope_id = $1)",
+         WHERE module_id = 'core_cms'
+           AND ((scope_type = 'global')
+             OR (scope_type = 'channel' AND scope_id = $2)
+             OR (scope_type = 'store' AND scope_id = $1))",
+    )
+    .bind(store_id)
+    .bind(channel_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+    let shipping_updated_at: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT max(updated_at) FROM config_values
+         WHERE module_id LIKE 'shipping%'
+           AND ((scope_type = 'global')
+             OR (scope_type = 'channel' AND scope_id = $2)
+             OR (scope_type = 'store' AND scope_id = $1))",
     )
     .bind(store_id)
     .bind(channel_id)
@@ -307,15 +321,6 @@ pub async fn collect_store_urls(
             .fetch_one(pool)
             .await
             .map_err(db_err)?;
-    let content_lastmod = latest(
-        latest(home_lastmod, legal_updated_at),
-        match (config_updated_at, terms_updated_at) {
-            (Some(config), Some(terms)) => Some(config.max(terms)),
-            (Some(config), None) => Some(config),
-            (None, Some(terms)) => Some(terms),
-            (None, None) => None,
-        },
-    );
     let root_path: Option<String> = if let Some(root_id) = root_category_id {
         sqlx::query_scalar("SELECT path::text FROM categories WHERE id = $1")
             .bind(root_id)
@@ -328,7 +333,7 @@ pub async fn collect_store_urls(
     let mut urls = Vec::new();
     urls.push(SitemapUrl {
         loc: format!("{origin}/"),
-        lastmod: content_lastmod,
+        lastmod: home_lastmod,
         image: None,
     });
     let categories = sqlx::query(
@@ -399,7 +404,8 @@ pub async fn collect_store_urls(
     }
     // CMS pages: published free pages and live system pages, never noindex.
     let pages = sqlx::query(
-        "SELECT ra.path, COALESCE(v.published_at, p.updated_at) AS lastmod
+        "SELECT ra.path, p.page_key,
+                GREATEST(COALESCE(v.published_at, p.updated_at), p.updated_at) AS lastmod
          FROM cms_pages p
          JOIN route_aliases ra
            ON ra.store_id = p.store_id AND ra.target_type = 'cms_page'
@@ -415,12 +421,33 @@ pub async fn collect_store_urls(
     .map_err(db_err)?;
     for row in pages {
         let path: String = row.try_get("path").map_err(db_err)?;
+        let page_key: Option<String> = row.try_get("page_key").map_err(db_err)?;
+        let extra = match page_key.as_deref() {
+            Some("terms_of_sale") => max_time(&[Some(store_updated_at), terms_updated_at]),
+            Some("privacy_policy") => max_time(&[
+                Some(store_updated_at),
+                legal_updated_at,
+                core_cms_updated_at,
+                shipping_updated_at,
+            ]),
+            Some("delivery_returns") => max_time(&[
+                Some(store_updated_at),
+                core_cms_updated_at,
+                shipping_updated_at,
+            ]),
+            Some("contact") => max_time(&[
+                Some(store_updated_at),
+                legal_updated_at,
+                core_cms_updated_at,
+            ]),
+            Some("legal_notice") => max_time(&[Some(store_updated_at), legal_updated_at]),
+            Some("cookies") => max_time(&[Some(store_updated_at), core_cms_updated_at]),
+            Some("legal_guarantees") => Some(store_updated_at),
+            _ => None,
+        };
         urls.push(SitemapUrl {
             loc: format!("{origin}/{}", path.trim_start_matches('/')),
-            lastmod: latest(
-                row.try_get("lastmod").map_err(db_err)?,
-                Some(content_lastmod),
-            ),
+            lastmod: latest(row.try_get("lastmod").map_err(db_err)?, extra),
             image: None,
         });
     }
@@ -429,6 +456,14 @@ pub async fn collect_store_urls(
 
 fn latest(base: OffsetDateTime, candidate: Option<OffsetDateTime>) -> OffsetDateTime {
     candidate.filter(|value| *value > base).unwrap_or(base)
+}
+
+fn max_time(values: &[Option<OffsetDateTime>]) -> Option<OffsetDateTime> {
+    values
+        .iter()
+        .flatten()
+        .copied()
+        .reduce(|current, value| current.max(value))
 }
 
 fn child_names_from_index(xml: &str) -> BTreeSet<String> {

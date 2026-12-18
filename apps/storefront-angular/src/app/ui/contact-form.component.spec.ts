@@ -44,6 +44,20 @@ describe('ContactFormComponent (P1.4g)', () => {
     httpMock.expectNone((r) => r.url.endsWith('/api/store/v1/contact-messages'));
   });
 
+  it('accepts 5,000 Unicode scalar characters like the server', async () => {
+    const { fixture, el, httpMock } = await render();
+    type(el, 'input[autocomplete=name]', 'Léa Martin');
+    type(el, 'input[type=email]', 'lea@example.invalid');
+    type(el, 'textarea[rows="6"]', '😀'.repeat(5000));
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    const post = httpMock.expectOne((r) => r.url.endsWith('/api/store/v1/contact-messages'));
+    expect([...String(post.request.body.message)].length).toBe(5000);
+    post.flush({ accepted: true }, { status: 202, statusText: 'Accepted' });
+    await settle(fixture);
+    expect(el.querySelector('[data-testid=contact-confirmation]')).not.toBeNull();
+  });
+
   it('submits plain text with the signed token and shows the confirmation only', async () => {
     const { fixture, el, httpMock } = await render();
     type(el, 'input[autocomplete=name]', 'Léa Martin');

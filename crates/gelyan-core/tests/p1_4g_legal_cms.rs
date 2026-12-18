@@ -1111,8 +1111,8 @@ async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure
     );
     let legal_before = urls
         .iter()
-        .find(|u| u.loc.ends_with("/legal/cgv"))
-        .expect("terms page")
+        .find(|u| u.loc.ends_with("/legal/mentions-legales"))
+        .expect("legal notice page")
         .lastmod;
     let future = OffsetDateTime::now_utc() + Duration::hours(2);
     let legal_entity_id: Uuid = sqlx::query_scalar(
@@ -1131,8 +1131,8 @@ async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure
     let (_, urls) = collect_store_urls(&app, store_id).await.expect("urls");
     let legal_lastmod = urls
         .iter()
-        .find(|u| u.loc.ends_with("/legal/cgv"))
-        .expect("terms page")
+        .find(|u| u.loc.ends_with("/legal/mentions-legales"))
+        .expect("legal notice page")
         .lastmod;
     let stored_future: OffsetDateTime =
         sqlx::query_scalar("SELECT updated_at FROM legal_entities WHERE id = $1")
@@ -1143,6 +1143,60 @@ async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure
     assert!(
         legal_lastmod > legal_before && legal_lastmod == stored_future,
         "generated legal blocks follow the seller update"
+    );
+    // An unrelated configuration change (mail) and a terms publication do not bump
+    // unrelated CMS pages; the terms page follows the terms document.
+    let mail_time = future + Duration::hours(1);
+    sqlx::query(
+        "INSERT INTO config_values (scope_type, module_id, path, value_json, updated_at)
+         VALUES ('global', 'core_mail', 'p1_4g_sitemap_test', '{}'::jsonb, $1)",
+    )
+    .bind(mail_time)
+    .execute(&app)
+    .await
+    .expect("mail config timestamp");
+    let (_, urls) = collect_store_urls(&app, store_id).await.expect("urls");
+    let legal_after_mail = urls
+        .iter()
+        .find(|u| u.loc.ends_with("/legal/mentions-legales"))
+        .expect("legal notice page")
+        .lastmod;
+    assert_eq!(
+        legal_after_mail, legal_lastmod,
+        "unrelated mail configuration does not change legal pages"
+    );
+    let terms_before = urls
+        .iter()
+        .find(|u| u.loc.ends_with("/legal/cgv"))
+        .expect("terms page")
+        .lastmod;
+    let terms_time = mail_time + Duration::hours(1);
+    sqlx::query(
+        "INSERT INTO contract_documents (kind, version, content_text, content_sha256, created_at)
+         VALUES ('terms', 'p1_4g_sitemap_terms', 'Texte', encode(sha256(convert_to('Texte', 'UTF8')), 'hex'), $1)",
+    )
+    .bind(terms_time)
+    .execute(&app)
+    .await
+    .expect("terms publication timestamp");
+    let (_, urls) = collect_store_urls(&app, store_id).await.expect("urls");
+    let terms_after = urls
+        .iter()
+        .find(|u| u.loc.ends_with("/legal/cgv"))
+        .expect("terms page")
+        .lastmod;
+    assert!(
+        terms_after > terms_before,
+        "the terms page follows a terms publication"
+    );
+    let legal_after_terms = urls
+        .iter()
+        .find(|u| u.loc.ends_with("/legal/mentions-legales"))
+        .expect("legal notice page")
+        .lastmod;
+    assert_eq!(
+        legal_after_terms, legal_lastmod,
+        "a terms publication does not change other legal pages"
     );
 
     publish_cms_version(&app, free_id, draft_v, None)

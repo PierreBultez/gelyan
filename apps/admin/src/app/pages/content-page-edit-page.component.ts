@@ -353,15 +353,22 @@ export class ContentPageEditPageComponent {
     this.clearMessages();
     if (!this.validateContent()) return;
     this.busy.set(true);
+    const submitted = {
+      title: this.title().trim(),
+      body_html: this.bodyHtml(),
+      meta_title: this.metaTitle().trim() || null,
+      meta_description: this.metaDescription().trim() || null,
+    };
+    const submittedSnapshot = JSON.stringify([
+      submitted.title,
+      submitted.meta_title ?? '',
+      submitted.meta_description ?? '',
+      submitted.body_html,
+    ]);
     try {
-      const created = await firstValueFrom(this.api.createAdminCmsDraft(id, {
-        title: this.title().trim(),
-        body_html: this.bodyHtml(),
-        meta_title: this.metaTitle().trim() || null,
-        meta_description: this.metaDescription().trim() || null,
-      }));
+      const created = await firstValueFrom(this.api.createAdminCmsDraft(id, submitted));
       this.loadedDraftId = created.id;
-      this.loadedSnapshot = this.contentSnapshot();
+      this.loadedSnapshot = submittedSnapshot;
       this.message.set('Brouillon enregistré. La version publiée reste affichée en boutique jusqu’à publication.');
       this.loadedKey = '';
       this.detail.reload();

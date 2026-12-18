@@ -344,18 +344,43 @@ BEGIN
     END IF;
 END $$;
 
+CREATE FUNCTION contact_purge_messages(
+    p_store_id UUID,
+    p_handled_cutoff TIMESTAMPTZ,
+    p_unhandled_cutoff TIMESTAMPTZ
+) RETURNS BIGINT
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+    WITH gone AS (
+        DELETE FROM contact_messages
+        WHERE store_id = p_store_id
+          AND ((handled_at IS NOT NULL AND handled_at < p_handled_cutoff)
+            OR (handled_at IS NULL AND created_at < p_unhandled_cutoff))
+        RETURNING 1
+    )
+    SELECT count(*) FROM gone;
+$$;
+REVOKE ALL ON FUNCTION contact_purge_messages(UUID, TIMESTAMPTZ, TIMESTAMPTZ) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_app') THEN
+        GRANT EXECUTE ON FUNCTION contact_purge_messages(UUID, TIMESTAMPTZ, TIMESTAMPTZ) TO gelyan_app;
+    END IF;
+END $$;
+
 -- Runtime grants. `gelyan_app` has no DELETE on versions (draft or published): history is kept.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_app') THEN
         REVOKE ALL ON cms_pages, cms_page_versions, contact_messages, sitemap_runs FROM gelyan_app;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON cms_pages, contact_messages, sitemap_runs TO gelyan_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON cms_pages, sitemap_runs TO gelyan_app;
+        GRANT SELECT, INSERT, UPDATE ON contact_messages TO gelyan_app;
         GRANT SELECT, INSERT, UPDATE ON cms_page_versions TO gelyan_app;
-        REVOKE DELETE, TRUNCATE ON cms_page_versions FROM gelyan_app;
+        REVOKE DELETE, TRUNCATE ON cms_page_versions, contact_messages FROM gelyan_app;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_privacy') THEN
-        -- P1.3c erasure/export reach messages by the erased or exported address.
-        GRANT SELECT, DELETE ON contact_messages TO gelyan_privacy;
+        -- P1.3c export reads messages; erasure deletes only through the journaled helper.
+        REVOKE DELETE ON contact_messages FROM gelyan_privacy;
+        GRANT SELECT ON contact_messages TO gelyan_privacy;
     END IF;
 END $$;
 

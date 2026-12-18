@@ -2057,6 +2057,14 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
     .execute(&app)
     .await
     .unwrap();
+    let direct_delete = sqlx::query("DELETE FROM contact_messages WHERE id = $1")
+        .bind(lea_message)
+        .execute(&privacy)
+        .await;
+    assert!(
+        direct_delete.is_err(),
+        "the privacy role deletes contact messages only through the journaled helper"
+    );
     let media_dir = std::env::temp_dir().join(format!("gelyan-privacy-p14g-{}", Uuid::now_v7()));
     let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
 
