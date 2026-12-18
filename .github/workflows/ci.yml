@@ -5,21 +5,30 @@ on:
     branches: [master, main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 
 jobs:
-  verify:
-    name: Native Rust, PostgreSQL 18, Orval 8, Angular v22 SSR & License Audits
+  backend:
+    name: Rust, SQLx and Factur-X
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - &checkout
+        name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Install native PostgreSQL 18 (zero Docker)
+      - &postgres
+        name: Install native PostgreSQL 18 (zero Docker)
         run: |
           sudo apt-get update
           sudo apt-get install -y curl ca-certificates gnupg lsb-release
@@ -33,21 +42,16 @@ jobs:
           sudo pg_ctlcluster 18 main start
           sudo -u postgres psql -f scripts/provision-postgres-dev.sql
 
-      - name: Setup pinned Rust toolchain (from rust-toolchain.toml)
+      - &rust
+        name: Setup pinned Rust toolchain (from rust-toolchain.toml)
         run: |
           rustup show active-toolchain
           rustc --version
           cargo --version
-          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
 
-      - name: Cache Cargo dependencies and build artifacts
+      - &cache
+        name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-          cache: "npm"
 
       - name: Install cargo-deny and sqlx-cli
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
@@ -101,7 +105,8 @@ jobs:
           path: target/facturx-validation/fixtures/
           if-no-files-found: ignore
 
-      - name: Install native Meilisearch Community Edition v1.59.0 (MIT, never the Enterprise binary)
+      - &meilisearch
+        name: Install native Meilisearch Community Edition v1.59.0 (MIT, never the Enterprise binary)
         run: |
           mkdir -p "$HOME/.local/bin"
           curl -fsSL "https://github.com/meilisearch/meilisearch/releases/download/v1.59.0/meilisearch-linux-amd64" \
@@ -149,7 +154,7 @@ jobs:
         run: |
           MEILISEARCH_API_KEY="$(cat "${MEILI_DIR}/master.key")" cargo test --workspace
 
-      - name: Stop ephemeral Meilisearch CE daemon (frees 127.0.0.1:7700 before Playwright)
+      - name: Stop ephemeral Meilisearch CE daemon
         if: always()
         run: |
           if [ -z "${MEILI_DIR:-}" ] || [ ! -f "${MEILI_DIR}/meilisearch.pid" ]; then
@@ -167,6 +172,22 @@ jobs:
           tail -n 20 "${MEILI_DIR}/meilisearch.log" || true
           rm -rf "${MEILI_DIR}"
 
+  web:
+    name: Angular, SDKs and Playwright
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - *postgres
+      - *rust
+      - *cache
+      - *meilisearch
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+
       - name: Install npm dependencies
         run: npm ci
 
@@ -177,7 +198,8 @@ jobs:
         env:
           SQLX_OFFLINE: "true"
         run: |
-          cargo run -p gelyan-cli -- openapi export --output openapi.json
+          cargo build --locked -p gelyan-server -p gelyan-cli
+          target/debug/gelyan-cli openapi export --output openapi.json
           npm run sdk:generate
           git diff --exit-code openapi.json packages/sdk-core/src/generated packages/sdk-angular/src/generated
 
@@ -196,7 +218,7 @@ jobs:
       - name: Playwright E2E + axe WCAG 2.1 AA (system Google Chrome, disposable gelyan_e2e DB, local Stripe mock)
         run: |
           google-chrome --version
-          npm run test:e2e
+          GELYAN_E2E_PREBUILT=1 npm run test:e2e
 
       - name: Upload Playwright report on failure
         if: failure()
@@ -207,3 +229,15 @@ jobs:
             e2e/playwright-report
             e2e/test-results
           retention-days: 7
+
+  # Keep the existing required check name for branch protection.
+  verify:
+    name: Native Rust, PostgreSQL 18, Orval 8, Angular v22 SSR & License Audits
+    needs: [backend, web]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both jobs to succeed
+        run: |
+          test "${{ needs.backend.result }}" = success
+          test "${{ needs.web.result }}" = success

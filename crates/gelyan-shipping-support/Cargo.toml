@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Carrier-neutral helpers shared by Gelyan pick-up point carrier crates (zero Axum)"
 
+[lints]
+workspace = true
+
 [dependencies]
 gelyan-ext.workspace = true
 gelyan-types.workspace = true

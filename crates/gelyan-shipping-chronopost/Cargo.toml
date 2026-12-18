@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Official Gelyan Chronopost Pickup shipping carrier (zero Axum)"
 
+[lints]
+workspace = true
+
 [dependencies]
 async-trait.workspace = true
 gelyan-ext.workspace = true

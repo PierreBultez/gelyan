@@ -10,6 +10,9 @@ description = "Administrative CLI for Gelyan (migrate, seed, demo install, opena
 name = "gelyan-cli"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 clap.workspace = true
 gelyan-api.workspace = true

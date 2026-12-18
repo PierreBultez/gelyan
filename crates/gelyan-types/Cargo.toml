@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Pure domain primitives for Gelyan (Money, commercial rounding, time/jiff helpers, Scope, RFC 9457 errors, declarative config schema)"
 
+[lints]
+workspace = true
+
 [dependencies]
 jiff.workspace = true
 rust_decimal.workspace = true

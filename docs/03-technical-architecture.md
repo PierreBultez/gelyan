@@ -238,7 +238,7 @@ The [consumer rollout](consumer-operations.md) checks native filing at startup, 
 | :--- | :--- |
 | **No `f32`/`f64`, no banker's rounding, no raw `Decimal` truncation** | `clippy.toml` (`disallowed-types` on `f32`/`f64`; `disallowed-methods` on `Decimal::round_dp`, `round`, `round_sf`, `round_dp_with_strategy` outside `gelyan-types`) + `Money::display()` |
 | **No `chrono` & no unmaintained advisories** | `cargo deny check licenses advisories` (`time` + `jiff` only) |
-| **No panics in production code** | `#![deny(clippy::unwrap_used, clippy::expect_used)]` (outside tests) |
+| **Explicit panic, unwrap and expect checks** | `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` (outside tests) |
 | **Rust OSS license audit** | `cargo-deny` (`deny.toml`, scoped to Linux targets `x86_64-unknown-linux-gnu` & `aarch64-unknown-linux-gnu`): `MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `0BSD`, `Unicode-3.0`, `Zlib`, `CC0-1.0`, `CDLA-Permissive-2.0` |
 | **npm OSS license audit (separate)** | Dedicated JS license checker in CI: **runtime** `MIT`, `Apache-2.0`, `BSD-*`, `ISC`, `0BSD` (`tslib`); **dev/build** additionally `MPL-2.0` (`lightningcss`, `axe-core`), `Python-2.0` (`argparse`), `CC-BY-4.0` (`caniuse-lite`), `BlueOak-1.0.0` (`lru-cache`/`graceful-fs`) |
 | **SQL schema, concurrency & accounting locks** | `sqlx` compile-time macros + `sqlx.toml` + `.sqlx/` + real PostgreSQL 18 `#[sqlx::test]` (overselling, ascending-lock concurrency, cancel+expiry, Jan 1 rollover, deferred invoice totals, post-restore XID lock, full PII anonymization) |

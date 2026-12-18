@@ -38,7 +38,9 @@
    - Follow hardened triggers, `created_xid` + `issued_at = now()` line locks, deferred invoice consistency triggers, and `gelyan_migrator`/`gelyan_app` roles specified in `docs/04-data-model.md`.
 6. **Backend Crate Boundaries**:
    - `gelyan-types` (pure primitives) → `gelyan-ext` (**zero Axum**) → `gelyan-core` (services + `sqlx` 0.9, zero Axum) → `gelyan-api` (Axum, `ApiModuleExtension`, `utoipa` 6, RFC 9457 `urn:gelyan:error:<code>`).
-   - `#![deny(clippy::unwrap_used, clippy::expect_used)]` outside tests; commit `.sqlx/` and `sqlx.toml` per crate.
+   - Deny `clippy::unwrap_used`, `clippy::expect_used` and `clippy::panic` outside tests. Inherit workspace lints in every crate. Commit `.sqlx/` and `sqlx.toml` per crate.
+   - Every new lint exception requires a specific, non-empty `reason = "..."` on the narrowest applicable item. Prefer `#[expect(..., reason = "...")]` when the diagnostic is reliably emitted. Review new exceptions in the diff. Keep `clippy::pedantic` advisory.
+   - In temporary review worktrees export `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0` for the review session only. See [Cargo profiles](docs/development-setup.md#cargo-profiles).
 7. **Frontend (Angular v22 + TypeScript `~6.0`)**:
    - 100% Standalone Components, default `OnPush` (**do not write explicit `OnPush`**), Signals, native Signal Forms (`form()`/`FormRoot`/`FormField`), `httpResource`, `inject()`, `@Service()`, native control flow, Vitest.
    - Admin (`apps/admin`): **Angular Material + CDK v22** (MIT) + Tailwind CSS + publishable `packages/admin-sdk` (`@gelyan/admin-sdk`).
@@ -56,7 +58,7 @@
 
 ## 4. Definition of Done
 
-- **Rust**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check licenses advisories`, `cargo test` (unit + `proptest` + `#[sqlx::test]` on native PostgreSQL 18+).
+- **Rust**: `cargo fmt --check`, `SQLX_OFFLINE=true cargo clippy --workspace --all-targets -- -D warnings`, `cargo deny check licenses advisories`, `cargo test` (unit + `proptest` + `#[sqlx::test]` on native PostgreSQL 18+).
 - **API & SDKs** *(if API changed)*: `openapi.json`, `packages/sdk-core`, and `packages/sdk-angular` regenerated via Orval 8 and compiling under TypeScript `~6.0`.
 - **Factur-X**: `./scripts/check-facturx.sh` validates PDF/A-3b with veraPDF and the embedded XML with the Factur-X XSD and EN 16931 Schematron.
 - **Frontend** *(if `apps/*` or `packages/*` changed)*: Vitest green, npm license audit green, strict build clean, Playwright + axe WCAG 2.1 AA green on storefront changes (`npm run test:e2e`: disposable `gelyan_e2e` DB, native Meilisearch CE, local Stripe mock, system Chrome, 375 + 1280 px).
@@ -76,3 +78,4 @@
   5. Commit on the dedicated sprint branch and push to `origin/<branch>`.
   6. Open a GitHub Pull Request targeting `master` (`gh pr create --base master`) summarizing deliverables and verification results, and paste the walkthrough under `## How to test locally`. **Never merge the PR yourself** — the repository owner reviews and **squash-merges** into `master`.
 - **Sprint Fix Routine** *(any fix pushed to an open sprint PR, e.g. after a review)*: rerun `./scripts/check-all.sh`, update the walkthrough file with a `Retest after fix` subsection covering only the impacted scenarios, update the PR description accordingly, and give the owner the same walkthrough in the chat.
+- **After every sprint PR merges** (see [§7.4](docs/05-roadmap-and-sprints.md#74-post-merge-disk-check)): confirm the merge and run `./scripts/check-disk-usage.sh` before and after maintenance. Check local changes, ignored files and concurrent work first. Clean only obsolete, isolated Cargo targets and remove only unused worktrees. Never force removal. Report the measured space recovered and any skipped worktrees.

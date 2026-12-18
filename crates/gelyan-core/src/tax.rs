@@ -3130,7 +3130,7 @@ mod tests {
                 minor_units: 2,
                 channel_tax_included: channel_ttc,
                 seller: fr_seller(EuCrossBorderPricingPolicy::FixedGross),
-                lines: lines.clone(),
+                lines,
                 shipping,
                 cart_discount_amount: requested_disc,
             }).unwrap();
@@ -3218,7 +3218,7 @@ mod tests {
                     price_tax_included: channel_ttc,
                     discount: Decimal::ZERO,
                     origin_tax_rate: Decimal::ZERO,
-                    tax: exempt_tax.clone(),
+                    tax: exempt_tax,
                 })
             } else {
                 None

@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Axum HTTP layer, RFC 9457 Problem Details, ApiModuleExtension, and utoipa 6 OpenAPI contract for Gelyan"
 
+[lints]
+workspace = true
+
 [dependencies]
 axum.workspace = true
 gelyan-core.workspace = true

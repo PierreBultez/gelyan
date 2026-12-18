@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Core domain services, PostgreSQL 18+ migrations, and compile-time checked sqlx 0.9 queries for Gelyan (zero Axum)"
 
+[lints]
+workspace = true
+
 [dependencies]
 aes-gcm.workspace = true
 html5ever.workspace = true

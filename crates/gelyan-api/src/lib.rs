@@ -1,4 +1,7 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 //! Axum HTTP layer, RFC 9457 error responses, `ApiModuleExtension`, Admin Auth & CSRF middleware,
 //! trusted-proxy rate limiting, static `/admin` SPA serving, and `utoipa` 6 OpenAPI contract.

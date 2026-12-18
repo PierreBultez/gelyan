@@ -488,7 +488,7 @@ mod tests {
                 serde_json::Value::Array(a) => a.iter().map(|v| v.as_str().unwrap_or_default().to_owned()).collect(),
                 _ => Vec::new(),
             };
-            let mut distinct = values.clone();
+            let mut distinct = values;
             distinct.sort();
             distinct.dedup();
             prop_assert_eq!(conditions.len(), distinct.len());

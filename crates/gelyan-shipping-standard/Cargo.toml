@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Official Gelyan Standard Shipping module (Flat Rate, Free Shipping threshold, EU Table Rates by country/weight/amount, zero Axum)"
 
+[lints]
+workspace = true
+
 [dependencies]
 async-trait.workspace = true
 gelyan-ext.workspace = true

@@ -55,7 +55,7 @@ macro_rules! template {
 
 /// Compiled template environment (templates embedded at compile time).
 pub struct MailTemplates {
-    env: Environment<'static>,
+    env: Result<Environment<'static>, minijinja::Error>,
 }
 
 impl Default for MailTemplates {
@@ -67,10 +67,6 @@ impl Default for MailTemplates {
 impl MailTemplates {
     #[must_use]
     pub fn new() -> Self {
-        let mut env = Environment::new();
-        // Strict: a missing field FAILS the render (it never silently renders empty), so an
-        // incomplete context can never produce a message that omits mandatory content.
-        env.set_undefined_behavior(minijinja::UndefinedBehavior::Strict);
         let sources: &[(&str, &str)] = &[
             (
                 "order_confirmation.txt",
@@ -152,12 +148,23 @@ impl MailTemplates {
             ("password_changed.txt", template!("password_changed.txt")),
             ("password_changed.html", template!("password_changed.html")),
         ];
-        for (name, source) in sources {
-            // `.html` names are auto-escaped by minijinja's default callback.
-            env.add_template_owned((*name).to_owned(), (*source).to_owned())
-                .unwrap_or_else(|err| panic!("invalid embedded mail template {name}: {err}"));
+        Self {
+            env: Self::compile(sources),
         }
-        Self { env }
+    }
+
+    fn compile(
+        sources: &[(&'static str, &'static str)],
+    ) -> Result<Environment<'static>, minijinja::Error> {
+        let mut env = Environment::new();
+        // Strict: a missing field FAILS the render (it never silently renders empty), so an
+        // incomplete context can never produce a message that omits mandatory content.
+        env.set_undefined_behavior(minijinja::UndefinedBehavior::Strict);
+        for &(name, source) in sources {
+            // `.html` names are auto-escaped by minijinja's default callback.
+            env.add_template(name, source)?;
+        }
+        Ok(env)
     }
 
     /// Render one variant of one message contract with the given context.
@@ -170,6 +177,10 @@ impl MailTemplates {
         let name = format!("{}.{}", template.as_str(), variant.suffix());
         let tmpl = self
             .env
+            .as_ref()
+            .map_err(|err| GelyanError::Internal {
+                message: format!("invalid embedded mail template: {err}"),
+            })?
             .get_template(&name)
             .map_err(|err| GelyanError::Internal {
                 message: format!("missing mail template {name}: {err}"),
@@ -185,6 +196,17 @@ impl MailTemplates {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn invalid_embedded_template_returns_an_error_on_render() {
+        let templates = MailTemplates {
+            env: MailTemplates::compile(&[("order_confirmation.txt", "{{")]),
+        };
+        assert!(matches!(
+            templates.render(EmailTemplateId::OrderConfirmation, MailTemplateVariant::Text, &json!({})),
+            Err(GelyanError::Internal { message }) if message.contains("invalid embedded mail template")
+        ));
+    }
 
     pub(crate) fn order_ctx() -> serde_json::Value {
         json!({
