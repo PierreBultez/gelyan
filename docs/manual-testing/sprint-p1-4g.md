@@ -182,4 +182,3 @@ The independent review fixes were replayed on a disposable database after commit
 - **Admin save race.** The save snapshot is captured before the request and compared against the submitted values, so a subsequent publish cannot silently publish unsaved text.
 - **Unicode limits.** Contact name, message and order-reference limits count Unicode scalar values in the Storefront, matching the API; the component test submits 5,000 emoji.
 - **Labels.** The dashboard link, spec preview requirement, manual step title and Admin component comment now say **Configuration › Informations légales** and match the Admin theme.
-
