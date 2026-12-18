@@ -64,7 +64,13 @@ test('Storefront: SSR category navigation and Meilisearch CE instant search', as
   await page.goto('/');
   await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('link', { name: 'Vêtements' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Vêtements' })).toBeVisible();
-  await expect(page.getByRole('link', { name: NAME })).toBeVisible();
+  // P1.4f freshness contract (spec §9): category membership comes from the asynchronous
+  // search index, so the new product appears after its job. This wait is explicit and
+  // accepted; if the job never catches up, the product stays absent and the test fails.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByRole('link', { name: NAME })).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
 
   // Typo-tolerant French search through GET /api/store/v1/search (never Meilisearch from the browser).
   const search = page.getByRole('combobox', { name: 'Rechercher un produit' });

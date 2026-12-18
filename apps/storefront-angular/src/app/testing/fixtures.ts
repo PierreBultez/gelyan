@@ -1,5 +1,6 @@
 import { type Provider, signal } from '@angular/core';
-import type { HttpTestingController } from '@angular/common/http/testing';
+import type { HttpRequest } from '@angular/common/http';
+import type { HttpTestingController, TestRequest } from '@angular/common/http/testing';
 import type {
   CartDto,
   CartItemDto,
@@ -43,6 +44,8 @@ export function bootstrapFixture(overrides: Partial<StorefrontBootstrapDto> = {}
     ],
     terms_version: 'demo-v1.0-fr',
     featured_products: [],
+    listing_filters: { category: ['color', 'size'], search: ['color', 'size'] },
+    main_categories: [{ id: 'cat-mobilier', name: 'Mobilier', path: 'mobilier' }],
     countries: [
       { code: 'FR', name_fr: 'France', name_en: 'France', is_eu_vat_territory: true },
       { code: 'DE', name_fr: 'Allemagne', name_en: 'Germany', is_eu_vat_territory: true },
@@ -224,4 +227,88 @@ export function guestAccountProvider(): Provider {
       refresh: async () => null,
     } satisfies Partial<AccountService>,
   };
+}
+
+/** A P1.4f listing answer (`/categories/{id}/products`, `/search`). */
+export function listingFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const N = '\u202f';
+  return {
+    kind: 'category',
+    items: [
+      {
+        id: 'p1', sku: 'PULL-1', name: 'Pull marin', slug: 'pull-marin', path: 'pull-marin',
+        product_type: 'configurable', price: { amount: '69.00', currency: 'EUR' },
+        price_display: `69,00${N}€`, has_price_range: true, tax_included: true, in_stock: true,
+        image_variants: [],
+      },
+      {
+        id: 'p2', sku: 'PULL-2', name: 'Pull épais', slug: 'pull-epais', path: 'pull-epais',
+        product_type: 'simple', price: { amount: '79.00', currency: 'EUR' },
+        price_display: `79,00${N}€`, has_price_range: false, tax_included: true, in_stock: false,
+        image_variants: [],
+      },
+    ],
+    total: 2,
+    total_capped: false,
+    page: 1,
+    page_size: 24,
+    page_count: 1,
+    sort: 'newest',
+    sorts: [
+      { code: 'newest', label: 'Nouveautés', selected: true },
+      { code: 'price_asc', label: 'Prix croissant', selected: false },
+      { code: 'price_desc', label: 'Prix décroissant', selected: false },
+      { code: 'name_asc', label: 'Nom (A à Z)', selected: false },
+    ],
+    facets: [
+      {
+        code: 'price', label: 'Prix', kind: 'price', position: 10, options: [],
+        price: {
+          min_minor: 4900, max_minor: 9900, min_display: `49,00${N}€`, max_display: `99,00${N}€`,
+          min_whole: 49, max_whole: 99, minor_per_unit: 100,
+        },
+      },
+      {
+        code: 'in_stock', label: 'Disponibilité', kind: 'availability', position: 20,
+        options: [{ code: 'true', label: 'En stock uniquement', count: 1, selected: false }],
+      },
+      {
+        code: 'color', label: 'Couleur', kind: 'options', position: 30,
+        options: [
+          { code: 'noir', label: 'Noir', count: 2, selected: false },
+          { code: 'gris-granit', label: 'Gris granit', count: 2, selected: false },
+          ...['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((c) => ({ code: c, label: `Couleur ${c}`, count: 1, selected: false })),
+        ],
+      },
+    ],
+    applied: [],
+    facets_unavailable: false,
+    subcategories: [],
+    main_categories: [],
+    ...overrides,
+  };
+}
+
+/**
+ * Run change detection until a request matching `match` is pending, then return it (a resource
+ * that depends on an earlier one issues its request a few ticks later; `settle()` would wait for
+ * it forever).
+ */
+export async function nextRequest(
+  fixture: { detectChanges(): void },
+  httpMock: HttpTestingController,
+  match: (req: HttpRequest<unknown>) => boolean,
+): Promise<TestRequest> {
+  for (let i = 0; i < 20; i++) {
+    const found = httpMock.match(match);
+    if (found.length === 1) {
+      return found[0];
+    }
+    if (found.length > 1) {
+      throw new Error(`expected one request, found ${found.length}`);
+    }
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error('expected request never issued');
 }

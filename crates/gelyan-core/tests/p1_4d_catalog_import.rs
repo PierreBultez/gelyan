@@ -62,6 +62,8 @@ async fn attribute(pool: &PgPool, code: &str, label: &str, data_type: &str, axis
             data_type: data_type.to_owned(),
             is_translatable: false,
             is_filterable: axis,
+            is_filterable_in_search: None,
+            facet_position: None,
             is_searchable: false,
             is_variant_axis: axis,
             is_required: false,

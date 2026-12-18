@@ -12,7 +12,18 @@ export interface CreateAdminAttributeRequestDto {
   code: string;
   data_type: string;
   display_mode?: SwatchDisplayModeDto | null;
+  /**
+     * Filter panel position (0..=10000, ascending). Absent: `sort_order` clamped.
+     * @nullable
+     */
+  facet_position?: number | null;
   is_filterable?: boolean;
+  /**
+     * Filter on the search page (P1.4f). Absent: same as `is_filterable`. Select, multiselect
+     * and boolean attributes only.
+     * @nullable
+     */
+  is_filterable_in_search?: boolean | null;
   is_required?: boolean;
   is_searchable?: boolean;
   is_translatable?: boolean;

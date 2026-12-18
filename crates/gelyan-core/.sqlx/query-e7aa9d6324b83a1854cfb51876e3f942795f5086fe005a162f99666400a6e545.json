@@ -1,0 +1,98 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, code, data_type, label_i18n, is_filterable, is_filterable_in_search, facet_position\n        FROM attribute_definitions\n        WHERE (is_filterable OR is_filterable_in_search)\n          AND data_type IN ('select', 'multiselect', 'boolean')\n        ORDER BY facet_position ASC, code ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "data_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "data_type"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "label_i18n",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "label_i18n"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_filterable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_filterable"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "is_filterable_in_search",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "is_filterable_in_search"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "facet_position",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "attribute_definitions",
+            "name": "facet_position"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e7aa9d6324b83a1854cfb51876e3f942795f5086fe005a162f99666400a6e545"
+}

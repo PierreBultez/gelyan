@@ -1517,7 +1517,8 @@ pub(crate) async fn enqueue_search_product_job_at_tx(
 }
 
 /// Keep the indexed parent in sync after each variant stock change. Index a concrete
-/// product itself only when it is publicly searchable and its availability changes.
+/// product itself only when it is indexed (catalogue, search or both: category pages filter
+/// and count on `in_stock` too) and its availability changes.
 pub(crate) async fn enqueue_stock_search_update_tx(
     tx: &mut Transaction<'_, Postgres>,
     product_id: Uuid,
@@ -1531,7 +1532,8 @@ pub(crate) async fn enqueue_stock_search_update_tx(
         CROSS JOIN LATERAL (
             SELECT p.parent_id AS id WHERE p.parent_id IS NOT NULL
             UNION ALL
-            SELECT p.id WHERE $3 AND p.status = 'active' AND p.visibility IN ('catalog_search', 'search')
+            SELECT p.id WHERE $3 AND p.status = 'active'
+                             AND p.visibility IN ('catalog_search', 'search', 'catalog')
         ) target
         WHERE p.id = $1
         "#,

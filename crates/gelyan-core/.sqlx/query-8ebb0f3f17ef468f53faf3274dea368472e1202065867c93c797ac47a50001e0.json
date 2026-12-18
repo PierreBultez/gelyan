@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)\n        SELECT $2, $1, jsonb_build_object('store_id', s.id), 5\n        FROM stores s\n        JOIN channels c ON c.id = s.channel_id\n        WHERE s.is_active = TRUE AND c.is_active = TRUE\n        ON CONFLICT ((payload->>'store_id'))\n            WHERE job_type = 'search.reindex_store' AND status = 'pending'\n        DO NOTHING\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8ebb0f3f17ef468f53faf3274dea368472e1202065867c93c797ac47a50001e0"
+}

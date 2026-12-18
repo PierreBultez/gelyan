@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT s.code\n            FROM stores s\n            JOIN channels c ON c.id = s.channel_id\n            WHERE s.id = $1 AND s.is_active = TRUE AND c.is_active = TRUE\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "stores",
+            "name": "code"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "20e31f3143ff8357f273d4641249db902e7ee773ed304d92ba67057377ae8118"
+}

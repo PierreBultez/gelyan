@@ -221,6 +221,8 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
             data_type: "select".to_owned(),
             is_translatable: false,
             is_filterable: true,
+            is_filterable_in_search: None,
+            facet_position: None,
             is_searchable: true,
             is_variant_axis: true,
             is_required: true,
@@ -253,6 +255,8 @@ async fn hybrid_attributes_validation_draft_deletion_and_slug_301(migrator_pool:
             data_type: "text".to_owned(),
             is_translatable: true,
             is_filterable: false,
+            is_filterable_in_search: None,
+            facet_position: None,
             is_searchable: true,
             is_variant_axis: false,
             is_required: true,
@@ -987,9 +991,10 @@ async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool
     let report = install_demo_data(&migrator_pool)
         .await
         .expect("demo install");
-    assert_eq!(report.products_created, 6);
-    assert_eq!(report.variants_created, 24);
-    assert_eq!(report.categories_created, 5);
+    // 6 historical products + 5 « Pulls » (P1.4f); 24 hoodie variants + 5 pull variants.
+    assert_eq!(report.products_created, 11);
+    assert_eq!(report.variants_created, 29);
+    assert_eq!(report.categories_created, 6);
     assert_eq!(report.attributes_created, 5);
 
     // Verify all 4 demo products resolve cleanly via cookieless /resolve
@@ -1087,13 +1092,14 @@ async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool
         "SpySearchEngine must have received upsert_documents"
     );
 
-    // 4. Full reindex via NoopSearchEngine succeeds cleanly with 6 demo products
-    //    (4 P0 + 1 P1.1 configurable parent + 1 P1.1 virtual; 24 hidden variants excluded).
+    // 4. Full reindex via NoopSearchEngine succeeds cleanly with 11 demo products
+    //    (4 P0 + 1 P1.1 configurable parent + 1 P1.1 virtual + 5 P1.4f « Pulls », one of them
+    //    catalogue-only; hidden variants excluded).
     let reindex_report = reindex_search(&pool, &NoopSearchEngine, None)
         .await
         .expect("reindex");
     assert_eq!(reindex_report.stores.len(), 1);
-    assert_eq!(reindex_report.stores[0].documents_indexed, 6);
+    assert_eq!(reindex_report.stores[0].documents_indexed, 11);
 
     // Cleanup media
     delete_product_media(&pool, &storage, report.demo_product_id, m1.id)
@@ -1118,8 +1124,9 @@ async fn demo_install_with_media_populates_swatch_texture_and_variant_search_sku
     let report = gelyan_core::install_demo_data_with_media(&pool, Some(&storage))
         .await
         .expect("demo install with media");
-    assert_eq!(report.products_created, 6);
-    assert_eq!(report.variants_created, 24);
+    // 6 historical products + 5 « Pulls » (P1.4f); 24 hoodie variants + 5 pull variants.
+    assert_eq!(report.products_created, 11);
+    assert_eq!(report.variants_created, 29);
 
     // Verify configurable parent resolves with granite texture swatch image & variant media
     let resolved = resolve_storefront_path(&pool, gelyan_core::DEMO_CONFIGURABLE_SLUG, None)

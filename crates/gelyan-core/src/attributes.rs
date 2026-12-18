@@ -63,6 +63,10 @@ pub struct AttributeDefinitionView {
     pub data_type: String,
     pub is_translatable: bool,
     pub is_filterable: bool,
+    /// Filter on the search page (P1.4f; defaults to `is_filterable` at creation).
+    pub is_filterable_in_search: bool,
+    /// Ascending order of this filter in the storefront filter panel.
+    pub facet_position: i32,
     pub is_searchable: bool,
     pub is_variant_axis: bool,
     pub is_required: bool,
@@ -103,6 +107,9 @@ pub struct CreateAttributeDefinitionInput {
     pub data_type: String,
     pub is_translatable: bool,
     pub is_filterable: bool,
+    /// `None` takes the category flag (`is_filterable`).
+    pub is_filterable_in_search: Option<bool>,
+    pub facet_position: Option<i32>,
     pub is_searchable: bool,
     pub is_variant_axis: bool,
     pub is_required: bool,
@@ -121,6 +128,8 @@ pub struct CreateAttributeDefinitionInput {
 pub struct UpdateAttributeDefinitionInput {
     pub label_i18n: Option<serde_json::Value>,
     pub is_filterable: Option<bool>,
+    pub is_filterable_in_search: Option<bool>,
+    pub facet_position: Option<i32>,
     pub is_searchable: Option<bool>,
     pub is_variant_axis: Option<bool>,
     pub is_required: Option<bool>,
@@ -193,6 +202,51 @@ fn is_valid_option_code(raw: &str) -> bool {
         && bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
+}
+
+/// Data types an attribute filter supports (spec §2, `chk_attribute_definitions_filter_types`).
+pub const FILTERABLE_DATA_TYPES: &[&str] = &["select", "multiselect", "boolean"];
+
+/// Filter flags are limited to select, multi-select and boolean attributes, never to an
+/// attribute whose code is a reserved storefront URL parameter, and `facet_position` stays
+/// within 0–10 000 (`chk_attribute_definitions_filter_*`).
+fn validate_filter_settings(
+    code: &str,
+    data_type: &str,
+    is_filterable: bool,
+    is_filterable_in_search: bool,
+    facet_position: i32,
+    fields: &mut BTreeMap<String, Vec<String>>,
+) {
+    if is_filterable || is_filterable_in_search {
+        let field = if is_filterable {
+            "is_filterable"
+        } else {
+            "is_filterable_in_search"
+        };
+        if !FILTERABLE_DATA_TYPES.contains(&data_type) {
+            fields.insert(
+                field.to_owned(),
+                vec!["only select, multiselect and boolean attributes can be filters".to_owned()],
+            );
+        } else if crate::listing::is_reserved_filter_code(code) {
+            fields.insert(
+                field.to_owned(),
+                vec![format!(
+                    "'{code}' is reserved (storefront parameters {}, built-in facets {}, campaign parameters utm_*, {}) and cannot be a filter",
+                    crate::listing::RESERVED_LISTING_PARAMETERS.join(", "),
+                    crate::listing::BUILT_IN_FACET_CODES.join(", "),
+                    crate::listing::CAMPAIGN_PARAMETERS.join(", ")
+                )],
+            );
+        }
+    }
+    if !(0..=10_000).contains(&facet_position) {
+        fields.insert(
+            "facet_position".to_owned(),
+            vec!["must be between 0 and 10000".to_owned()],
+        );
+    }
 }
 
 fn validate_label_i18n(
@@ -398,24 +452,6 @@ async fn enqueue_attribute_product_refreshes_tx(
     Ok(())
 }
 
-async fn enqueue_search_sync_settings_tx(
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<(), GelyanError> {
-    let payload = json!({});
-    sqlx::query!(
-        r#"
-        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
-        VALUES ('default', $1, $2, 5)
-        "#,
-        JOB_TYPE_SEARCH_SYNC_SETTINGS,
-        payload,
-    )
-    .execute(&mut **tx)
-    .await
-    .map_err(db_err)?;
-    Ok(())
-}
-
 // ============================================================================
 // Attribute Definitions CRUD
 // ============================================================================
@@ -428,7 +464,7 @@ pub async fn list_attribute_definitions(
         r#"
         SELECT
             id, code, label_i18n, data_type, is_translatable,
-            is_filterable, is_searchable, is_variant_axis, is_required,
+            is_filterable, is_filterable_in_search, facet_position, is_searchable, is_variant_axis, is_required,
             display_mode, update_preview_image, use_product_image_for_swatch,
             show_in_product_list, sort_order, created_at
         FROM attribute_definitions
@@ -478,6 +514,8 @@ pub async fn list_attribute_definitions(
             data_type: d.data_type,
             is_translatable: d.is_translatable,
             is_filterable: d.is_filterable,
+            is_filterable_in_search: d.is_filterable_in_search,
+            facet_position: d.facet_position,
             is_searchable: d.is_searchable,
             is_variant_axis: d.is_variant_axis,
             is_required: d.is_required,
@@ -535,7 +573,7 @@ pub async fn get_attribute_definition(
         r#"
         SELECT
             id, code, label_i18n, data_type, is_translatable,
-            is_filterable, is_searchable, is_variant_axis, is_required,
+            is_filterable, is_filterable_in_search, facet_position, is_searchable, is_variant_axis, is_required,
             display_mode, update_preview_image, use_product_image_for_swatch,
             show_in_product_list, sort_order, created_at
         FROM attribute_definitions
@@ -571,6 +609,8 @@ pub async fn get_attribute_definition(
         data_type: d.data_type,
         is_translatable: d.is_translatable,
         is_filterable: d.is_filterable,
+        is_filterable_in_search: d.is_filterable_in_search,
+        facet_position: d.facet_position,
         is_searchable: d.is_searchable,
         is_variant_axis: d.is_variant_axis,
         is_required: d.is_required,
@@ -650,6 +690,18 @@ pub async fn create_attribute_definition(
         input.show_in_product_list,
         &mut fields,
     );
+    let is_filterable_in_search = input.is_filterable_in_search.unwrap_or(input.is_filterable);
+    let facet_position = input
+        .facet_position
+        .unwrap_or(input.sort_order.clamp(0, 10_000));
+    validate_filter_settings(
+        code,
+        data_type,
+        input.is_filterable,
+        is_filterable_in_search,
+        facet_position,
+        &mut fields,
+    );
 
     if !fields.is_empty() {
         return Err(GelyanError::Validation {
@@ -666,12 +718,12 @@ pub async fn create_attribute_definition(
             code, label_i18n, data_type, is_translatable,
             is_filterable, is_searchable, is_variant_axis, is_required,
             display_mode, update_preview_image, use_product_image_for_swatch,
-            show_in_product_list, sort_order
+            show_in_product_list, sort_order, is_filterable_in_search, facet_position
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         RETURNING
             id, code, label_i18n, data_type, is_translatable,
-            is_filterable, is_searchable, is_variant_axis, is_required,
+            is_filterable, is_filterable_in_search, facet_position, is_searchable, is_variant_axis, is_required,
             display_mode, update_preview_image, use_product_image_for_swatch,
             show_in_product_list, sort_order, created_at
         "#,
@@ -688,6 +740,8 @@ pub async fn create_attribute_definition(
         input.use_product_image_for_swatch,
         input.show_in_product_list,
         input.sort_order,
+        is_filterable_in_search,
+        facet_position,
     )
     .fetch_one(&mut *tx)
     .await
@@ -699,8 +753,8 @@ pub async fn create_attribute_definition(
         )
     })?;
 
-    if row.is_filterable || row.is_searchable {
-        enqueue_search_sync_settings_tx(&mut tx).await?;
+    if row.is_filterable || row.is_filterable_in_search || row.is_searchable {
+        crate::search::enqueue_all_stores_reindex_tx(&mut tx).await?;
     }
 
     tx.commit().await.map_err(db_err)?;
@@ -712,6 +766,8 @@ pub async fn create_attribute_definition(
         data_type: row.data_type,
         is_translatable: row.is_translatable,
         is_filterable: row.is_filterable,
+        is_filterable_in_search: row.is_filterable_in_search,
+        facet_position: row.facet_position,
         is_searchable: row.is_searchable,
         is_variant_axis: row.is_variant_axis,
         is_required: row.is_required,
@@ -736,7 +792,8 @@ pub async fn update_attribute_definition(
         r#"
         SELECT
             id, code, label_i18n, data_type, is_translatable,
-            is_filterable, is_searchable, is_variant_axis, is_required,
+            is_filterable, is_filterable_in_search, facet_position, is_searchable,
+            is_variant_axis, is_required,
             display_mode, update_preview_image, use_product_image_for_swatch,
             show_in_product_list, sort_order
         FROM attribute_definitions
@@ -761,6 +818,10 @@ pub async fn update_attribute_definition(
         None => existing.label_i18n,
     };
     let is_filterable = input.is_filterable.unwrap_or(existing.is_filterable);
+    let is_filterable_in_search = input
+        .is_filterable_in_search
+        .unwrap_or(existing.is_filterable_in_search);
+    let facet_position = input.facet_position.unwrap_or(existing.facet_position);
     let is_searchable = input.is_searchable.unwrap_or(existing.is_searchable);
     let is_variant_axis = input.is_variant_axis.unwrap_or(existing.is_variant_axis);
     let is_required = input.is_required.unwrap_or(existing.is_required);
@@ -801,6 +862,14 @@ pub async fn update_attribute_definition(
         show_in_product_list,
         &mut fields,
     );
+    validate_filter_settings(
+        &existing.code,
+        &existing.data_type,
+        is_filterable,
+        is_filterable_in_search,
+        facet_position,
+        &mut fields,
+    );
 
     if !fields.is_empty() {
         return Err(GelyanError::Validation {
@@ -826,8 +895,10 @@ pub async fn update_attribute_definition(
         }
     }
 
-    let search_flags_changed =
-        is_filterable != existing.is_filterable || is_searchable != existing.is_searchable;
+    let search_flags_changed = is_filterable != existing.is_filterable
+        || is_filterable_in_search != existing.is_filterable_in_search
+        || facet_position != existing.facet_position
+        || is_searchable != existing.is_searchable;
 
     sqlx::query!(
         r#"
@@ -841,7 +912,9 @@ pub async fn update_attribute_definition(
             update_preview_image = $8,
             use_product_image_for_swatch = $9,
             show_in_product_list = $10,
-            sort_order = $11
+            sort_order = $11,
+            is_filterable_in_search = $12,
+            facet_position = $13
         WHERE id = $1
         "#,
         id,
@@ -855,13 +928,15 @@ pub async fn update_attribute_definition(
         use_product_image_for_swatch,
         show_in_product_list,
         sort_order,
+        is_filterable_in_search,
+        facet_position,
     )
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
 
     if search_flags_changed {
-        enqueue_search_sync_settings_tx(&mut tx).await?;
+        crate::search::enqueue_all_stores_reindex_tx(&mut tx).await?;
     }
 
     enqueue_attribute_product_refreshes_tx(&mut tx, id).await?;
@@ -937,7 +1012,7 @@ pub async fn delete_attribute_definition(pool: &PgPool, id: Uuid) -> Result<(), 
         r#"
         DELETE FROM attribute_definitions
         WHERE id = $1
-        RETURNING is_filterable, is_searchable
+        RETURNING is_filterable, is_filterable_in_search, is_searchable
         "#,
         id,
     )
@@ -951,8 +1026,8 @@ pub async fn delete_attribute_definition(pool: &PgPool, id: Uuid) -> Result<(), 
         });
     };
 
-    if row.is_filterable || row.is_searchable {
-        enqueue_search_sync_settings_tx(&mut tx).await?;
+    if row.is_filterable || row.is_filterable_in_search || row.is_searchable {
+        crate::search::enqueue_all_stores_reindex_tx(&mut tx).await?;
     }
 
     tx.commit().await.map_err(db_err)?;
@@ -1699,6 +1774,8 @@ pub(crate) async fn load_attribute_definitions_for_set_tx(
             ad.data_type,
             ad.is_translatable,
             ad.is_filterable,
+            ad.is_filterable_in_search,
+            ad.facet_position,
             ad.is_searchable,
             ad.is_variant_axis,
             ad.is_required,
@@ -1766,6 +1843,8 @@ pub(crate) async fn load_attribute_definitions_for_set_tx(
                 data_type: r.data_type,
                 is_translatable: r.is_translatable,
                 is_filterable: r.is_filterable,
+                is_filterable_in_search: r.is_filterable_in_search,
+                facet_position: r.facet_position,
                 is_searchable: r.is_searchable,
                 is_variant_axis: r.is_variant_axis,
                 is_required: r.is_required,
@@ -2295,6 +2374,8 @@ mod tests {
                 data_type: "select".to_owned(),
                 is_translatable: false,
                 is_filterable: true,
+                is_filterable_in_search: true,
+                facet_position: 0,
                 is_searchable: true,
                 is_variant_axis: true,
                 is_required: true,
@@ -2336,6 +2417,8 @@ mod tests {
                 data_type: "decimal".to_owned(),
                 is_translatable: false,
                 is_filterable: false,
+                is_filterable_in_search: false,
+                facet_position: 0,
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
@@ -2354,6 +2437,8 @@ mod tests {
                 data_type: "multiselect".to_owned(),
                 is_translatable: false,
                 is_filterable: true,
+                is_filterable_in_search: true,
+                facet_position: 0,
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
@@ -2382,6 +2467,8 @@ mod tests {
                 data_type: "date".to_owned(),
                 is_translatable: false,
                 is_filterable: false,
+                is_filterable_in_search: false,
+                facet_position: 0,
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
@@ -2400,6 +2487,8 @@ mod tests {
                 data_type: "integer".to_owned(),
                 is_translatable: false,
                 is_filterable: false,
+                is_filterable_in_search: false,
+                facet_position: 0,
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
@@ -2418,6 +2507,8 @@ mod tests {
                 data_type: "boolean".to_owned(),
                 is_translatable: false,
                 is_filterable: true,
+                is_filterable_in_search: true,
+                facet_position: 0,
                 is_searchable: false,
                 is_variant_axis: false,
                 is_required: false,
@@ -2436,6 +2527,8 @@ mod tests {
                 data_type: "text".to_owned(),
                 is_translatable: true,
                 is_filterable: false,
+                is_filterable_in_search: false,
+                facet_position: 0,
                 is_searchable: true,
                 is_variant_axis: false,
                 is_required: true,

@@ -175,6 +175,9 @@ pub struct StorefrontProductSummaryDto {
     pub omnibus: Option<OmnibusReferenceDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_swatches: Option<StorefrontProductCardSwatchesDto>,
+    /// URL-encoded axes of the variant that supplied a filtered card's price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant_query: Option<String>,
 }
 
 impl From<StorefrontProductSummary> for StorefrontProductSummaryDto {
@@ -196,6 +199,7 @@ impl From<StorefrontProductSummary> for StorefrontProductSummaryDto {
             image_variants: v.image_variants.into_iter().map(Into::into).collect(),
             omnibus: v.omnibus.map(Into::into),
             list_swatches: v.list_swatches.map(Into::into),
+            variant_query: v.variant_query,
         }
     }
 }
@@ -302,6 +306,22 @@ pub struct StorefrontBootstrapDto {
     pub swatch_config: StorefrontSwatchConfigDto,
     pub featured_products: Vec<StorefrontProductSummaryDto>,
     pub countries: Vec<StorefrontCountryDto>,
+    /// Attribute filters of listings (P1.4f): the storefront forwards only these URL parameters.
+    pub listing_filters: StorefrontListingFiltersDto,
+    /// Top-level categories of the store (P1.4f), read without the search engine: the links the
+    /// storefront offers while search is unavailable.
+    #[serde(default)]
+    pub main_categories: Vec<crate::listing::ListingCategoryLinkDto>,
+}
+
+/// Attribute codes usable as listing filters: URL parameter `<code>` on the storefront, API
+/// parameter `f.<code>`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontListingFiltersDto {
+    /// Filterable on category pages.
+    pub category: Vec<String>,
+    /// Filterable on the search page.
+    pub search: Vec<String>,
 }
 
 /// Enabled payment module offered at checkout.
@@ -346,6 +366,8 @@ impl StorefrontBootstrapDto {
             seller_notice: None,
             guarantee_text: gelyan_core::mail::contract::GUARANTEE_TEXT.to_owned(),
             native_withdrawal: false,
+            listing_filters: StorefrontListingFiltersDto::default(),
+            main_categories: Vec::new(),
             withdrawal_contact_email: None,
             registered_office: None,
             seller_siren: None,

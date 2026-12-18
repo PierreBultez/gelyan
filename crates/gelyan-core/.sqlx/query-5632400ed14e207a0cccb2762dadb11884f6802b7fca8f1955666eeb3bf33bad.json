@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT terms, one_way_source\n        FROM search_synonyms\n        WHERE store_id = $1\n        ORDER BY created_at ASC, id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "terms",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "search_synonyms",
+            "name": "terms"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "one_way_source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "search_synonyms",
+            "name": "one_way_source"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "5632400ed14e207a0cccb2762dadb11884f6802b7fca8f1955666eeb3bf33bad"
+}

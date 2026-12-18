@@ -14,6 +14,8 @@ export interface PageMeta {
   canonicalPath?: string | null;
   /** `noindex` for cart, checkout, confirmation and error pages. */
   noindex?: boolean;
+  /** Explicit robots directive (listings: `noindex, follow`); wins over `noindex`. */
+  robots?: string | null;
 }
 
 const SITE_SUFFIX = 'Kopang';
@@ -52,7 +54,9 @@ export class SeoService {
     } else {
       this.meta.removeTag('name="description"');
     }
-    if (page.noindex) {
+    if (page.robots) {
+      this.meta.updateTag({ name: 'robots', content: page.robots });
+    } else if (page.noindex) {
       this.meta.updateTag({ name: 'robots', content: 'noindex' });
     } else {
       this.meta.removeTag('name="robots"');

@@ -65,6 +65,14 @@ pub enum WorkerStepOutcome {
         job_id: Uuid,
         job_type: String,
     },
+    /// The job failed and could not be rescheduled because an equivalent job is already pending
+    /// (a deduplicated job type such as `search.reindex_store`): it was closed as `dead` with a
+    /// `superseded` error, and the pending job does the work.
+    Superseded {
+        job_id: Uuid,
+        job_type: String,
+        attempts: i32,
+    },
 }
 
 /// Summary of one periodic unpaid-order expiration sweep.
@@ -189,11 +197,61 @@ pub async fn enqueue_async_job_on(
     .map_err(db_err)
 }
 
+/// Keep a long job's claim: it cannot be reclaimed before `now() + extension`, even past the
+/// visibility timeout. `false` when this claim no longer owns the job.
+pub async fn extend_job_lease(
+    pool: &PgPool,
+    job: &ClaimedAsyncJob,
+    extension: StdDuration,
+) -> Result<bool, GelyanError> {
+    let secs = i64::try_from(extension.as_secs()).unwrap_or(i64::MAX);
+    let updated = sqlx::query!(
+        r#"
+        UPDATE async_jobs
+        SET lease_extended_until = now() + ($3::bigint * interval '1 second')
+        WHERE id = $1 AND locked_at = $2 AND status = 'processing'
+        "#,
+        job.id,
+        job.locked_at,
+        secs,
+    )
+    .execute(pool)
+    .await
+    .map_err(|e| GelyanError::Internal {
+        message: format!("database error: {e}"),
+    })?;
+    Ok(updated.rows_affected() == 1)
+}
+
+/// The lease extension a long job wrote on its row, while this claim still owns it.
+async fn read_lease_extension(
+    pool: &PgPool,
+    job: &ClaimedAsyncJob,
+) -> Result<Option<OffsetDateTime>, GelyanError> {
+    let until = sqlx::query_scalar!(
+        r#"
+        SELECT lease_extended_until AS "until: OffsetDateTime"
+        FROM async_jobs
+        WHERE id = $1 AND locked_at = $2 AND status = 'processing'
+        "#,
+        job.id,
+        job.locked_at,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(until.flatten())
+}
+
+/// How often the worker re-reads a running job's lease extension for the dashboard heartbeat.
+const LEASE_EXTENSION_POLL: StdDuration = StdDuration::from_secs(30);
+
 /// Atomically claim the next ready job on `queue` using PostgreSQL `FOR UPDATE SKIP LOCKED`.
 ///
 /// Guarantees that concurrent workers NEVER process the same job simultaneously. Jobs stuck in
 /// `processing` for longer than `visibility_timeout` (worker crashed or was killed mid-job) are
-/// reclaimed, giving at-least-once delivery instead of silently losing outbox events.
+/// reclaimed (unless a long job extended its lease, see [`extend_job_lease`]), giving
+/// at-least-once delivery instead of silently losing outbox events.
 pub async fn claim_next_job(
     pool: &PgPool,
     queue: &str,
@@ -211,7 +269,8 @@ pub async fn claim_next_job(
               AND (
                   (status = 'pending' AND run_at <= now())
                   OR (status = 'processing'
-                      AND locked_at < now() - ($2::bigint * interval '1 second'))
+                      AND locked_at < now() - ($2::bigint * interval '1 second')
+                      AND (lease_extended_until IS NULL OR lease_extended_until < now()))
               )
             ORDER BY priority DESC, run_at ASC, id ASC
             FOR UPDATE SKIP LOCKED
@@ -220,7 +279,8 @@ pub async fn claim_next_job(
         UPDATE async_jobs j
         SET status = 'processing',
             attempts = j.attempts + 1,
-            locked_at = now()
+            locked_at = now(),
+            lease_extended_until = NULL
         FROM next_job
         WHERE j.id = next_job.id
         RETURNING j.id, j.queue, j.job_type, j.payload, j.attempts, j.max_attempts,
@@ -299,6 +359,7 @@ pub async fn fail_job(
             UPDATE async_jobs
             SET status = 'dead',
                 locked_at = NULL,
+                completed_at = clock_timestamp(),
                 last_error = $2
             WHERE id = $1
               AND status = 'processing'
@@ -334,7 +395,7 @@ pub async fn fail_job(
     let backoff_seconds =
         compute_backoff_seconds(job.attempts, base_backoff_seconds, max_backoff_seconds);
 
-    let updated = sqlx::query!(
+    let rescheduled = sqlx::query!(
         r#"
         UPDATE async_jobs
         SET status = 'pending',
@@ -351,8 +412,17 @@ pub async fn fail_job(
         job.locked_at,
     )
     .execute(pool)
-    .await
-    .map_err(db_err)?;
+    .await;
+    let updated = match rescheduled {
+        Ok(updated) => updated,
+        // A deduplicated job type (partial unique index on its pending rows) already has a
+        // pending twin: that twin will do the work, so close this one instead of failing the
+        // whole worker tick and leaving the row `processing` until its lease expires.
+        Err(sqlx::Error::Database(info)) if info.code().as_deref() == Some("23505") => {
+            return supersede_job(pool, job, &truncated_error).await;
+        }
+        Err(err) => return Err(db_err(err)),
+    };
     if updated.rows_affected() == 0 {
         return Ok(lease_lost(job));
     }
@@ -372,6 +442,49 @@ pub async fn fail_job(
         job_type: job.job_type.clone(),
         attempts: job.attempts,
         backoff_seconds,
+    })
+}
+
+async fn supersede_job(
+    pool: &PgPool,
+    job: &ClaimedAsyncJob,
+    error: &str,
+) -> Result<WorkerStepOutcome, GelyanError> {
+    let message: String = format!("superseded by a pending job of the same kind: {error}")
+        .chars()
+        .take(4_000)
+        .collect();
+    let updated = sqlx::query!(
+        r#"
+        UPDATE async_jobs
+        SET status = 'dead',
+            locked_at = NULL,
+            last_error = $2
+        WHERE id = $1
+          AND status = 'processing'
+          AND locked_at = $3
+        "#,
+        job.id,
+        message.as_str(),
+        job.locked_at,
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    if updated.rows_affected() == 0 {
+        return Ok(lease_lost(job));
+    }
+    tracing::warn!(
+        job_id = %job.id,
+        job_type = %job.job_type,
+        attempts = job.attempts,
+        error = %error,
+        "async_jobs item failed while an equivalent job is pending; closed as superseded"
+    );
+    Ok(WorkerStepOutcome::Superseded {
+        job_id: job.id,
+        job_type: job.job_type.clone(),
+        attempts: job.attempts,
     })
 }
 
@@ -657,6 +770,12 @@ impl WorkerHeartbeat {
             .flatten()
     }
 
+    /// A running job extended its lease: the worker stays healthy until then.
+    fn extend_active_until(&self, until: OffsetDateTime) {
+        self.active_until
+            .fetch_max(until.unix_timestamp(), Ordering::Relaxed);
+    }
+
     fn set_active_lease(&self, job: &ClaimedAsyncJob, visibility_timeout: StdDuration) {
         let seconds = i64::try_from(visibility_timeout.as_secs()).unwrap_or(i64::MAX);
         self.active_until.store(
@@ -698,7 +817,14 @@ impl AsyncWorker {
                 JOB_TYPE_SEARCH_DELETE_PRODUCT.to_owned(),
                 search_handler.clone(),
             );
-            handlers.insert(JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(), search_handler);
+            handlers.insert(
+                JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(),
+                search_handler.clone(),
+            );
+            handlers.insert(
+                crate::search::JOB_TYPE_SEARCH_REINDEX_STORE.to_owned(),
+                search_handler,
+            );
         }
         let media_storage = registry.media_storage();
         if let Some(storage) = media_storage.clone() {
@@ -787,7 +913,27 @@ impl AsyncWorker {
         if let Some(hb) = &self.heartbeat {
             hb.set_active_lease(&job, self.config.visibility_timeout);
         }
-        let result = self.dispatch(&job).await;
+        let result = match &self.heartbeat {
+            // A long job (store reindex) extends its lease while it runs: follow it, so the
+            // dashboard never reports a working worker as stalled.
+            Some(hb) => {
+                // Polled alongside the job, never instead of it: the job keeps running while the
+                // lease is read.
+                let follow_lease = async {
+                    loop {
+                        tokio::time::sleep(LEASE_EXTENSION_POLL).await;
+                        if let Ok(Some(until)) = read_lease_extension(&self.pool, &job).await {
+                            hb.extend_active_until(until);
+                        }
+                    }
+                };
+                tokio::select! {
+                    result = self.dispatch(&job) => result,
+                    () = follow_lease => Ok(()),
+                }
+            }
+            None => self.dispatch(&job).await,
+        };
         match result {
             Ok(()) => {
                 if !complete_job(&self.pool, &job).await? {
@@ -1040,6 +1186,19 @@ fn db_err(err: sqlx::Error) -> GelyanError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E4: a lease extension keeps the worker healthy past the visibility timeout.
+    #[test]
+    fn an_extended_lease_keeps_the_worker_healthy() {
+        let hb = WorkerHeartbeat::configured(true, StdDuration::from_secs(1));
+        let now = OffsetDateTime::now_utc();
+        hb.extend_active_until(now + time::Duration::minutes(10));
+        assert!(hb.healthy_at(now + time::Duration::minutes(9)));
+        // Never shortened by an older value.
+        hb.extend_active_until(now);
+        assert!(hb.healthy_at(now + time::Duration::minutes(9)));
+        assert!(!hb.healthy_at(now + time::Duration::minutes(11)));
+    }
 
     /// Every `order.*` outbox job type written by the core MUST have a worker route, otherwise it
     /// is retried then dead-lettered on every occurrence (review finding M1).

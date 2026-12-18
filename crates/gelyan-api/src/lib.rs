@@ -17,6 +17,7 @@ pub mod dto;
 pub mod error;
 pub mod health;
 pub mod invoicing_dto;
+pub mod listing;
 pub mod mail_dto;
 pub mod media_static;
 pub mod openapi;
@@ -395,7 +396,11 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
         )
         .merge(privacy_storefront_routes(state))
         .route("/resolve", get(storefront::resolve_path))
-        .route("/search", get(storefront::search_products))
+        .route("/search", get(listing::search_products))
+        .route(
+            "/categories/{id}/products",
+            get(listing::list_category_products),
+        )
         .route("/cart", get(storefront::get_cart))
         .route(
             "/cart/destination",
@@ -992,6 +997,27 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/stores/{store_id}/root-category",
             put(admin_catalog::put_store_root_category),
+        )
+        .route("/stores/{store_id}/search", get(listing::get_store_search))
+        .route(
+            "/stores/{store_id}/search/synonyms",
+            post(listing::post_search_synonym),
+        )
+        .route(
+            "/stores/{store_id}/search/synonyms/{id}",
+            put(listing::put_search_synonym).delete(listing::delete_search_synonym_handler),
+        )
+        .route(
+            "/stores/{store_id}/search/stop-words",
+            post(listing::post_search_stop_word),
+        )
+        .route(
+            "/stores/{store_id}/search/stop-words/{word}",
+            delete(listing::delete_search_stop_word_handler),
+        )
+        .route(
+            "/stores/{store_id}/search/reindex",
+            post(listing::post_store_search_reindex),
         )
         .route(
             "/products",

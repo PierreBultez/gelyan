@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT c.id, ct.name, ra.path\n        FROM categories c\n        JOIN stores s ON s.id = $1\n        JOIN category_translations ct ON ct.category_id = c.id AND ct.store_id = s.id\n        JOIN route_aliases ra\n          ON ra.store_id = s.id AND ra.target_type = 'category' AND ra.target_id = c.id\n         AND ra.http_status = 200\n        WHERE c.is_active = TRUE\n          AND c.parent_id = COALESCE($2::uuid, s.root_category_id)\n        ORDER BY c.position ASC, ct.name ASC, c.id ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "categories",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "category_translations",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "route_aliases",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "1625a5e104af7aa1b41c48251811b646a35d5ca919c098d640fe578d24ac74f8"
+}

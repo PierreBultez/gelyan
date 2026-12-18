@@ -12,12 +12,15 @@ import {
 import type { SsrRequestContext } from './app/core/api-origin';
 import { buildForwardedFor } from './app/core/forwarded-for';
 import { clientResponseHeaders, forwardableRequestHeaders } from './proxy-headers';
+import { LISTING_CACHE_HEADER, canonicalListingSearch } from './app/core/listing-url';
 import {
+  DEGRADED_LISTING_HTML_CACHE_CONTROL,
   RETRY_AFTER_SECONDS,
   acceptsHtml,
   computeEtag,
   htmlCacheControl,
   ifNoneMatchSatisfied,
+  normalizesByRedirect,
 } from './ssr-cache';
 
 // Only public configuration is stamped into the common HTML shell (including
@@ -321,6 +324,22 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
     return;
   }
 
+  // P1.4f: one URL per listing state (parameters and values in canonical order), so the HTML
+  // cache never stores the same filtered page under several keys. A listing with terms is never
+  // redirected (its `Location` would carry them): the search page normalizes that address in
+  // the browser, and a category page ignores `q`.
+  if ((req.method === 'GET' || req.method === 'HEAD') && normalizesByRedirect(normalizedPathname, parsedUrl.search)) {
+    const canonicalSearch = canonicalListingSearch(parsedUrl.search);
+    if (canonicalSearch !== parsedUrl.search && !(canonicalSearch === '' && parsedUrl.search === '?')) {
+      res.writeHead(301, {
+        location: `${normalizedPathname}${canonicalSearch}`,
+        'cache-control': htmlCacheControl(normalizedPathname, 301),
+      });
+      res.end();
+      return;
+    }
+  }
+
   let response: Response | null;
   try {
     response = await angularApp.handle(req, {
@@ -354,7 +373,10 @@ async function writeHtmlResponse(
   response: Response,
   pathname: string,
 ): Promise<void> {
-  const isHtml = (response.headers.get('content-type') ?? '').includes('text/html');
+  // A listing page that set its cache marker is always an HTML document (the marker must never
+  // reach the browser).
+  const isHtml =
+    (response.headers.get('content-type') ?? '').includes('text/html') || response.headers.has(LISTING_CACHE_HEADER);
   const isRedirect = [301, 302, 307, 308].includes(response.status);
   const isRead = req.method === 'GET' || req.method === 'HEAD';
   if (!isRead || (!isHtml && !isRedirect)) {
@@ -376,7 +398,15 @@ async function writeHtmlResponse(
       headers[key] = value;
     }
   });
-  headers['cache-control'] = cacheControl;
+  // A listing page may ask for a shorter cache (SQL fallback) or none (search unavailable).
+  const listingCache = response.headers.get(LISTING_CACHE_HEADER);
+  delete headers[LISTING_CACHE_HEADER];
+  headers['cache-control'] =
+    response.status === 200 && listingCache === 'degraded'
+      ? DEGRADED_LISTING_HTML_CACHE_CONTROL
+      : response.status === 200 && listingCache === 'no-store'
+        ? 'no-store'
+        : cacheControl;
   if (trackerMeta) headers['referrer-policy'] = 'strict-origin';
   if (capability) {
     headers['referrer-policy'] = 'no-referrer';

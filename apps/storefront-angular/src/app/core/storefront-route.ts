@@ -4,6 +4,8 @@ import { effect, inject, PLATFORM_ID, RESPONSE_INIT, type Signal } from '@angula
 import { Router } from '@angular/router';
 import type { ResolveRouteResponseDto } from '@gelyan/sdk-angular';
 
+import { canonicalListingSearch, canonicalListingSearchWithoutTerms } from './listing-url';
+
 /** Storefront entity kinds that own a page prefix. */
 export type StorefrontPageKind = 'product' | 'category';
 
@@ -36,13 +38,22 @@ export interface StorefrontRedirect {
 export function redirectForResolvedRoute(
   value: ResolveRouteResponseDto | undefined,
   pageKind: StorefrontPageKind,
+  listingSearch = '',
 ): StorefrontRedirect | null {
   if (!value) {
     return null;
   }
   if (value.kind === 'redirect' && value.redirect_to) {
-    const location = storefrontUrlFor(value.redirect_target_type ?? pageKind, value.redirect_to);
-    return location ? { status: value.http_status === 302 ? 302 : 301, location } : null;
+    const target = value.redirect_target_type ?? pageKind;
+    const location = storefrontUrlFor(target, value.redirect_to);
+    // A renamed category keeps the listing state of the old address (filters, sort, page,
+    // campaign parameters); a product page never inherits listing filters, and a category
+    // redirect never echoes a search term in `Location`.
+    const search =
+      pageKind === 'category' && target === 'category'
+        ? canonicalListingSearchWithoutTerms(listingSearch)
+        : '';
+    return location ? { status: value.http_status === 302 ? 302 : 301, location: `${location}${search}` } : null;
   }
   if (value.kind !== pageKind && value.canonical_path) {
     const location = storefrontUrlFor(value.kind, value.canonical_path);
@@ -89,7 +100,9 @@ export function bindStorefrontRouteStatus(
     if (!resolved.hasValue()) {
       return;
     }
-    const redirect = redirectForResolvedRoute(resolved.value(), pageKind);
+    const listingSearch =
+      pageKind === 'category' ? canonicalListingSearch(new URL(router.url, 'http://localhost').search) : '';
+    const redirect = redirectForResolvedRoute(resolved.value(), pageKind, listingSearch);
     if (!redirect) {
       return;
     }

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT ct.name\n        FROM categories c\n        JOIN category_translations ct ON ct.category_id = c.id AND ct.store_id = $2\n        JOIN stores s ON s.id = $2\n        JOIN categories root ON root.id = s.root_category_id\n        WHERE c.id = $1 AND c.is_active = TRUE AND c.path <@ root.path AND c.id <> root.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "category_translations",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5c97c2ad75910c01ba18bde225e8e3475faf0b4bc676ef26a5d00d800ddbaa1e"
+}

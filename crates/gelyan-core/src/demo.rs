@@ -1472,6 +1472,35 @@ pub async fn install_demo_data_with_media(
 
     // Only the fixture owner may align synthetic publication dates with
     // the dated history inserted above. Runtime installations start today.
+    // P1.4f filter panel of the demo: the filterable attributes are also search filters, after
+    // the category (0), price (10) and availability (20) facets.
+    sqlx::query(
+        "UPDATE attribute_definitions
+            SET is_filterable_in_search = is_filterable,
+                facet_position = CASE code WHEN 'color' THEN 30 WHEN 'size' THEN 40
+                                           WHEN 'season' THEN 50 ELSE facet_position END
+          WHERE code IN ('color', 'size', 'season') AND is_filterable",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db_err)?;
+
+    // ------------------------------------------------------------------------
+    // 8b. P1.4f « Pulls » category: filter and count demo (spec S1)
+    // ------------------------------------------------------------------------
+    let pulls = install_demo_pulls(
+        &mut tx,
+        &baseline,
+        DemoPullIds {
+            color: attr_color_id,
+            size: attr_size_id,
+            parent_category: cat_vetements_id,
+            tax_class: std_tax_class_id,
+        },
+    )
+    .await?;
+    variants_created += pulls.variants;
+
     if sqlx::query_scalar::<_, bool>("SELECT has_table_privilege('product_publications','UPDATE')")
         .fetch_one(&mut *tx)
         .await
@@ -1554,10 +1583,391 @@ pub async fn install_demo_data_with_media(
         demo_product_sku: DEMO_PRODUCT_SKU,
         demo_product_path: DEMO_PRODUCT_SLUG,
         attributes_created: 5,
-        categories_created: 5,
-        products_created: 6,
+        categories_created: 6,
+        products_created: 6 + pulls.products,
         variants_created,
     })
+}
+
+/// Attribute, category and tax ids the « Pulls » demo needs.
+struct DemoPullIds {
+    color: Uuid,
+    size: Uuid,
+    parent_category: Uuid,
+    tax_class: Uuid,
+}
+
+struct DemoPullsReport {
+    products: usize,
+    variants: usize,
+}
+
+/// One « Pulls » demo product: `(sku, slug, name, color, size, price cents, stock, visibility,
+/// age rank)`. The pulls are created a few seconds after the rest of the demo (featured products
+/// keep their order), the lower the rank the newer.
+type DemoPull = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    i64,
+    i64,
+    &'static str,
+    i32,
+);
+
+/// Demo category « Pulls » (`vetements/pulls`) for the P1.4f filters (spec S1): a configurable
+/// pull (Noir S/M, Gris granit M/L active, Bleu nuit M archived so it never counts), simple
+/// pulls in Gris granit, Sable and Noir (out of stock), and a catalogue-only Bleu nuit pull.
+async fn install_demo_pulls(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    baseline: &SeedSummary,
+    ids: DemoPullIds,
+) -> Result<DemoPullsReport, GelyanError> {
+    sqlx::query!(
+        r#"
+        INSERT INTO attribute_options (attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order)
+        VALUES ($1, 'gris-granit', '{"fr": "Gris granit", "en": "Granite Grey"}'::jsonb, 'color', '#8a8a85', 35)
+        ON CONFLICT (attribute_id, code) DO NOTHING
+        "#,
+        ids.color,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let pulls_id: Uuid = sqlx::query_scalar!(
+        r#"
+        INSERT INTO categories (parent_id, path, position, is_active, include_in_menu)
+        VALUES ($1, 'c_placeholder'::ltree, 2, TRUE, TRUE)
+        RETURNING id
+        "#,
+        ids.parent_category,
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query!(
+        r#"
+        INSERT INTO category_translations (category_id, store_id, name, slug, description)
+        VALUES ($1, $2, 'Pulls', 'pulls', 'Mailles chaudes en laine et coton, du marin au col rond.')
+        "#,
+        pulls_id,
+        baseline.store_id,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query!(
+        r#"
+        INSERT INTO route_aliases (store_id, path, target_type, target_id, http_status, is_system_managed)
+        VALUES ($1, 'vetements/pulls', 'category', $2, 200, TRUE)
+        "#,
+        baseline.store_id,
+        pulls_id,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+
+    let simple_pulls: [DemoPull; 4] = [
+        (
+            "KP-PULL-COL-ROND-GRIS",
+            "pull-col-rond-gris-granit",
+            "Pull col rond — Gris granit",
+            "gris-granit",
+            "m",
+            5900,
+            12,
+            "catalog_search",
+            20,
+        ),
+        (
+            "KP-PULL-LEGER-SABLE",
+            "pull-leger-sable",
+            "Pull léger — Sable",
+            "sable",
+            "l",
+            4900,
+            8,
+            "catalog_search",
+            15,
+        ),
+        (
+            "KP-PULL-EPAIS-NOIR",
+            "pull-epais-noir",
+            "Pull épais — Noir",
+            "noir",
+            "s",
+            7900,
+            0,
+            "catalog_search",
+            10,
+        ),
+        (
+            "KP-PULL-SOIR-BLEU",
+            "pull-du-soir-bleu-nuit",
+            "Pull du soir — Bleu nuit",
+            "bleu-nuit",
+            "xl",
+            9900,
+            5,
+            "catalog",
+            5,
+        ),
+    ];
+    for (sku, slug, name, color, size, cents, stock, visibility, age) in simple_pulls {
+        let attrs = json!({ "composition": "Laine et coton", "color": color, "size": size, "season": "hiver" });
+        let id = insert_demo_pull_product(
+            tx,
+            baseline,
+            ids.tax_class,
+            sku,
+            None,
+            visibility,
+            age,
+            &attrs,
+        )
+        .await?;
+        insert_demo_pull_listing(tx, baseline, id, slug, name, Some(pulls_id)).await?;
+        insert_demo_pull_offer(tx, baseline, id, cents, stock).await?;
+    }
+
+    // Configurable « Pull marin Kopang »: union of its active variants' colours and sizes.
+    let parent_attrs = json!({ "composition": "Laine mérinos", "season": "hiver" });
+    let parent_id = insert_demo_pull_product(
+        tx,
+        baseline,
+        ids.tax_class,
+        "KP-PULL-MARIN",
+        None,
+        "configurable",
+        25,
+        &parent_attrs,
+    )
+    .await?;
+    insert_demo_pull_listing(
+        tx,
+        baseline,
+        parent_id,
+        "pull-marin-kopang",
+        "Pull marin Kopang",
+        Some(pulls_id),
+    )
+    .await?;
+    for (attribute_id, position) in [(ids.color, 0_i32), (ids.size, 1_i32)] {
+        sqlx::query!(
+            r#"
+            INSERT INTO product_variant_axes (product_id, attribute_id, position, attribute_set_id)
+            VALUES ($1, $2, $3, $4)
+            "#,
+            parent_id,
+            attribute_id,
+            position,
+            baseline.default_attribute_set_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    let variants = [
+        ("noir", "s", "active", 6900, 4),
+        ("noir", "m", "active", 6900, 6),
+        ("gris-granit", "m", "active", 7400, 3),
+        ("gris-granit", "l", "active", 7400, 0),
+        ("bleu-nuit", "m", "archived", 6900, 9),
+    ];
+    let mut variants_created = 0;
+    for (color, size, status, cents, stock) in variants {
+        let key = compute_variant_combination_key(&[(ids.color, color), (ids.size, size)]);
+        let sku = format!(
+            "KP-PULL-MARIN-{}-{}",
+            color.to_ascii_uppercase().replace('-', ""),
+            size.to_ascii_uppercase()
+        );
+        let attrs = json!({ "composition": "Laine mérinos", "color": color, "size": size, "season": "hiver" });
+        let id = insert_demo_pull_product(
+            tx,
+            baseline,
+            ids.tax_class,
+            &sku,
+            Some((parent_id, key)),
+            "not_visible",
+            25,
+            &attrs,
+        )
+        .await?;
+        if status != "active" {
+            sqlx::query!("UPDATE products SET status = $2 WHERE id = $1", id, status)
+                .execute(&mut **tx)
+                .await
+                .map_err(db_err)?;
+        }
+        let name = format!(
+            "Pull marin Kopang — {color} / {}",
+            size.to_ascii_uppercase()
+        );
+        insert_demo_pull_listing(
+            tx,
+            baseline,
+            id,
+            &format!("pull-marin-kopang-{color}-{size}"),
+            &name,
+            None,
+        )
+        .await?;
+        insert_demo_pull_offer(tx, baseline, id, cents, stock).await?;
+        variants_created += 1;
+    }
+    Ok(DemoPullsReport {
+        products: simple_pulls.len() + 1,
+        variants: variants_created,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_demo_pull_product(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    baseline: &SeedSummary,
+    tax_class: Uuid,
+    sku: &str,
+    variant_of: Option<(Uuid, String)>,
+    visibility: &str,
+    age_days: i32,
+    attributes: &serde_json::Value,
+) -> Result<Uuid, GelyanError> {
+    let (parent_id, combination_key) = variant_of.map_or((None, None), |(p, k)| (Some(p), Some(k)));
+    // `"configurable"` creates a configurable parent visible in the catalogue and search.
+    let (product_type, visibility) = if visibility == "configurable" {
+        ("configurable", "catalog_search")
+    } else {
+        ("simple", visibility)
+    };
+    sqlx::query_scalar!(
+        r#"
+        INSERT INTO products (
+            sku, product_type, parent_id, variant_combination_key, attribute_set_id, tax_class_id,
+            status, visibility, weight_grams, unit_measure, unit_quantity,
+            is_withdrawal_excluded, attributes, created_at
+        )
+        VALUES (
+            $1, $9, $2, $3, $4, $5,
+            'active', $6, CASE WHEN $9 = 'configurable' THEN NULL ELSE 450 END, 'piece', 1,
+            FALSE, $7, now() + make_interval(secs => 60 - $8)
+        )
+        RETURNING id
+        "#,
+        sku,
+        parent_id,
+        combination_key,
+        baseline.default_attribute_set_id,
+        tax_class,
+        visibility,
+        attributes,
+        age_days,
+        product_type,
+    )
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_err)
+}
+
+async fn insert_demo_pull_listing(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    baseline: &SeedSummary,
+    product_id: Uuid,
+    slug: &str,
+    name: &str,
+    category: Option<Uuid>,
+) -> Result<(), GelyanError> {
+    sqlx::query!(
+        "INSERT INTO product_channels (product_id, channel_id, is_enabled) VALUES ($1, $2, TRUE)",
+        product_id,
+        baseline.channel_id,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query!(
+        r#"
+        INSERT INTO product_translations (product_id, store_id, name, slug, short_description, description)
+        VALUES ($1, $2, $3, $4, 'Maille chaude tricotée en Europe.', 'Pull de démonstration du rayon Pulls (filtres P1.4f).')
+        "#,
+        product_id,
+        baseline.store_id,
+        name,
+        slug,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    if let Some(category) = category {
+        sqlx::query!(
+            "INSERT INTO product_categories (product_id, category_id, position) VALUES ($1, $2, 0)",
+            product_id,
+            category,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+        sqlx::query!(
+            "INSERT INTO route_aliases (store_id, path, target_type, target_id, http_status, is_system_managed) VALUES ($1, $2, 'product', $3, 200, TRUE)",
+            baseline.store_id,
+            slug,
+            product_id,
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+async fn insert_demo_pull_offer(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    baseline: &SeedSummary,
+    product_id: Uuid,
+    cents: i64,
+    stock: i64,
+) -> Result<(), GelyanError> {
+    let price = Decimal::new(cents, 2);
+    sqlx::query!(
+        r#"
+        INSERT INTO product_prices (
+            product_id, channel_id, customer_group_id, min_qty,
+            currency_code, tax_included, price, valid_period
+        )
+        VALUES ($1, $2, NULL, 1, 'EUR', TRUE, $3, tstzrange(now() - interval '45 days', NULL, '[)'))
+        "#,
+        product_id,
+        baseline.channel_id,
+        price,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query!(
+        r#"
+        INSERT INTO price_history (product_id, channel_id, currency_code, tax_included, effective_price, recorded_at)
+        VALUES ($1, $2, 'EUR', TRUE, $3, now() - interval '45 days')
+        "#,
+        product_id,
+        baseline.channel_id,
+        price,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    sqlx::query!(
+        "INSERT INTO inventory_items (product_id, source_code, quantity, reserved_qty, manage_stock, allow_backorder) VALUES ($1, 'default', $2, 0, TRUE, FALSE)",
+        product_id,
+        Decimal::from(stock),
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// Procedural 1:1 granite-speckled wool texture PNG (original code-generated asset, zero third-party file).

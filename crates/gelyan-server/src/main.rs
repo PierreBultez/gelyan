@@ -770,6 +770,21 @@ async fn serve() -> Result<(), GelyanError> {
         validate_live_seller(&pool).await?;
     }
 
+    // P1.4f: push the index settings (filterable / sortable fields, synonyms, stop words) of
+    // every active store at start-up, in the background: idempotent, never blocks the API, and a
+    // daemon that is down only delays it (the next settings change or reindex job retries).
+    {
+        let pool = pool.clone();
+        let engine = meilisearch.clone();
+        tokio::spawn(async move {
+            if let Err(err) =
+                gelyan_core::sync_search_settings_all_stores(&pool, engine.as_ref()).await
+            {
+                tracing::warn!(error = %err, "search index settings not pushed at start-up");
+            }
+        });
+    }
+
     let shipping_standard_base = StandardShippingCarrier::with_defaults();
     let mut mondial_relay_base = MondialRelayCarrier::with_defaults()?;
     if let Some(test_origin) = carrier_test_origin(
@@ -1155,6 +1170,18 @@ async fn serve() -> Result<(), GelyanError> {
                 },
             ),
         );
+        // P1.4f: full search reindexes have their own queue too: a rebuild that lasts minutes
+        // (large catalogue, slow engine) never holds back mail, refunds or product updates.
+        let reindex_worker = AsyncWorker::new(
+            pool.clone(),
+            WorkerConfig {
+                queue: gelyan_core::SEARCH_REINDEX_QUEUE.to_owned(),
+                poll_interval: Duration::from_millis(poll_ms),
+                run_maintenance: false,
+                ..WorkerConfig::default()
+            },
+            &registry,
+        );
         let mut purge_shutdown = shutdown_rx.clone();
         let purge_runtime = catalog_import.clone();
         let purge_task = async move {
@@ -1177,8 +1204,9 @@ async fn serve() -> Result<(), GelyanError> {
             Ok::<(), GelyanError>(())
         };
         let import_task = import_worker.run(shutdown_rx.clone());
+        let reindex_task = reindex_worker.run(shutdown_rx.clone());
         let worker_task = worker.run(shutdown_rx);
-        tokio::try_join!(http_srv, worker_task, import_task, purge_task)?;
+        tokio::try_join!(http_srv, worker_task, import_task, reindex_task, purge_task)?;
     } else {
         http_srv.await?;
     }

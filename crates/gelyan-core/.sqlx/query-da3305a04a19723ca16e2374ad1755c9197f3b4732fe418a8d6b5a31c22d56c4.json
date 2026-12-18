@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO attribute_options (attribute_id, code, label_i18n, swatch_type, swatch_value, sort_order)\n        VALUES ($1, 'gris-granit', '{\"fr\": \"Gris granit\", \"en\": \"Granite Grey\"}'::jsonb, 'color', '#8a8a85', 35)\n        ON CONFLICT (attribute_id, code) DO NOTHING\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da3305a04a19723ca16e2374ad1755c9197f3b4732fe418a8d6b5a31c22d56c4"
+}

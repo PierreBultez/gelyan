@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT filterable_attributes, populated_attributes, document_schema, rebuild_required\n        FROM search_index_states\n        WHERE store_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "filterable_attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "search_index_states",
+            "name": "filterable_attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "populated_attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "search_index_states",
+            "name": "populated_attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "document_schema",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "search_index_states",
+            "name": "document_schema"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rebuild_required",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "search_index_states",
+            "name": "rebuild_required"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4d7cd8c2b08fb38cf360d4c8f985dc9362b3ae2c6c309655396b667d76d4d5ac"
+}

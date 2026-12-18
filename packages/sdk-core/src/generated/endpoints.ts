@@ -65,9 +65,15 @@ import type {
   AdminSalesRuleDetailDto,
   AdminSalesRuleListResponseDto,
   AdminScopesResponseDto,
+  AdminSearchReindexStatusDto,
+  AdminSearchStopWordDto,
+  AdminSearchStopWordRequestDto,
+  AdminSearchSynonymDto,
+  AdminSearchSynonymRequestDto,
   AdminShipmentDetailDto,
   AdminShipmentTrackDto,
   AdminSimulationResultDto,
+  AdminStoreSearchVocabularyDto,
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
@@ -152,6 +158,7 @@ import type {
   ListAdminWithdrawalsParams,
   ListCustomerOrdersParams,
   ListPrivacyRequestsParams,
+  ListStorefrontCategoryProductsParams,
   LoginCustomerParams,
   LoginRequestDto,
   MarkPaymentRefundSucceededRequestDto,
@@ -216,6 +223,7 @@ import type {
   SignedOutDto,
   SimulateAdminCartRulesRequestDto,
   StorefrontBootstrapDto,
+  StorefrontListingDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
   TestAdminPickupCarrierParams,
@@ -11638,6 +11646,460 @@ export const setAdminStoreRootCategory = async (storeId: string,
 
 
 
+export type getAdminStoreSearchVocabularyResponse200 = {
+  data: AdminStoreSearchVocabularyDto
+  status: 200
+}
+
+export type getAdminStoreSearchVocabularyResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminStoreSearchVocabularyResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminStoreSearchVocabularyResponseSuccess = (getAdminStoreSearchVocabularyResponse200) & {
+  headers: Headers;
+};
+export type getAdminStoreSearchVocabularyResponseError = (getAdminStoreSearchVocabularyResponse401 | getAdminStoreSearchVocabularyResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminStoreSearchVocabularyResponse = (getAdminStoreSearchVocabularyResponseSuccess | getAdminStoreSearchVocabularyResponseError)
+
+export const getGetAdminStoreSearchVocabularyUrl = (storeId: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/search`
+}
+
+/**
+ * @summary Synonyms, stop words and reindex state of a store.
+ */
+export const getAdminStoreSearchVocabulary = async (storeId: string, options?: RequestInit): Promise<getAdminStoreSearchVocabularyResponse> => {
+
+  const res = await fetch(getGetAdminStoreSearchVocabularyUrl(storeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminStoreSearchVocabularyResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminStoreSearchVocabularyResponse
+}
+
+
+
+export type requestAdminStoreSearchReindexResponse202 = {
+  data: AdminSearchReindexStatusDto
+  status: 202
+}
+
+export type requestAdminStoreSearchReindexResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type requestAdminStoreSearchReindexResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type requestAdminStoreSearchReindexResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type requestAdminStoreSearchReindexResponseSuccess = (requestAdminStoreSearchReindexResponse202) & {
+  headers: Headers;
+};
+export type requestAdminStoreSearchReindexResponseError = (requestAdminStoreSearchReindexResponse401 | requestAdminStoreSearchReindexResponse403 | requestAdminStoreSearchReindexResponse404) & {
+  headers: Headers;
+};
+
+export type requestAdminStoreSearchReindexResponse = (requestAdminStoreSearchReindexResponseSuccess | requestAdminStoreSearchReindexResponseError)
+
+export const getRequestAdminStoreSearchReindexUrl = (storeId: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/search/reindex`
+}
+
+/**
+ * @summary Request a full reindex of the store (catalogue permission). Deduplicated with a pending one.
+ */
+export const requestAdminStoreSearchReindex = async (storeId: string, options?: RequestInit): Promise<requestAdminStoreSearchReindexResponse> => {
+
+  const res = await fetch(getRequestAdminStoreSearchReindexUrl(storeId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: requestAdminStoreSearchReindexResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as requestAdminStoreSearchReindexResponse
+}
+
+
+
+export type createAdminSearchStopWordResponse201 = {
+  data: AdminSearchStopWordDto
+  status: 201
+}
+
+export type createAdminSearchStopWordResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createAdminSearchStopWordResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminSearchStopWordResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type createAdminSearchStopWordResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createAdminSearchStopWordResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminSearchStopWordResponseSuccess = (createAdminSearchStopWordResponse201) & {
+  headers: Headers;
+};
+export type createAdminSearchStopWordResponseError = (createAdminSearchStopWordResponse401 | createAdminSearchStopWordResponse403 | createAdminSearchStopWordResponse404 | createAdminSearchStopWordResponse409 | createAdminSearchStopWordResponse422) & {
+  headers: Headers;
+};
+
+export type createAdminSearchStopWordResponse = (createAdminSearchStopWordResponseSuccess | createAdminSearchStopWordResponseError)
+
+export const getCreateAdminSearchStopWordUrl = (storeId: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/search/stop-words`
+}
+
+/**
+ * @summary Add a stop word (catalogue permission). Enqueues a reindex of the store.
+ */
+export const createAdminSearchStopWord = async (storeId: string,
+    adminSearchStopWordRequestDto: AdminSearchStopWordRequestDto, options?: RequestInit): Promise<createAdminSearchStopWordResponse> => {
+
+  const res = await fetch(getCreateAdminSearchStopWordUrl(storeId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(adminSearchStopWordRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminSearchStopWordResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminSearchStopWordResponse
+}
+
+
+
+export type deleteAdminSearchStopWordResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteAdminSearchStopWordResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type deleteAdminSearchStopWordResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type deleteAdminSearchStopWordResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type deleteAdminSearchStopWordResponseSuccess = (deleteAdminSearchStopWordResponse204) & {
+  headers: Headers;
+};
+export type deleteAdminSearchStopWordResponseError = (deleteAdminSearchStopWordResponse401 | deleteAdminSearchStopWordResponse403 | deleteAdminSearchStopWordResponse404) & {
+  headers: Headers;
+};
+
+export type deleteAdminSearchStopWordResponse = (deleteAdminSearchStopWordResponseSuccess | deleteAdminSearchStopWordResponseError)
+
+export const getDeleteAdminSearchStopWordUrl = (storeId: string,
+    word: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/search/stop-words/${word}`
+}
+
+/**
+ * @summary Remove a stop word (catalogue permission). Enqueues a reindex of the store.
+ */
+export const deleteAdminSearchStopWord = async (storeId: string,
+    word: string, options?: RequestInit): Promise<deleteAdminSearchStopWordResponse> => {
+
+  const res = await fetch(getDeleteAdminSearchStopWordUrl(storeId,word),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: deleteAdminSearchStopWordResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as deleteAdminSearchStopWordResponse
+}
+
+
+
+export type createAdminSearchSynonymResponse201 = {
+  data: AdminSearchSynonymDto
+  status: 201
+}
+
+export type createAdminSearchSynonymResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createAdminSearchSynonymResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminSearchSynonymResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type createAdminSearchSynonymResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createAdminSearchSynonymResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminSearchSynonymResponseSuccess = (createAdminSearchSynonymResponse201) & {
+  headers: Headers;
+};
+export type createAdminSearchSynonymResponseError = (createAdminSearchSynonymResponse401 | createAdminSearchSynonymResponse403 | createAdminSearchSynonymResponse404 | createAdminSearchSynonymResponse409 | createAdminSearchSynonymResponse422) & {
+  headers: Headers;
+};
+
+export type createAdminSearchSynonymResponse = (createAdminSearchSynonymResponseSuccess | createAdminSearchSynonymResponseError)
+
+export const getCreateAdminSearchSynonymUrl = (storeId: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/search/synonyms`
+}
+
+/**
+ * @summary Add a synonym entry (catalogue permission). Enqueues a reindex of the store.
+ */
+export const createAdminSearchSynonym = async (storeId: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: RequestInit): Promise<createAdminSearchSynonymResponse> => {
+
+  const res = await fetch(getCreateAdminSearchSynonymUrl(storeId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(adminSearchSynonymRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminSearchSynonymResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminSearchSynonymResponse
+}
+
+
+
+export type updateAdminSearchSynonymResponse200 = {
+  data: AdminSearchSynonymDto
+  status: 200
+}
+
+export type updateAdminSearchSynonymResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type updateAdminSearchSynonymResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateAdminSearchSynonymResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type updateAdminSearchSynonymResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type updateAdminSearchSynonymResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateAdminSearchSynonymResponseSuccess = (updateAdminSearchSynonymResponse200) & {
+  headers: Headers;
+};
+export type updateAdminSearchSynonymResponseError = (updateAdminSearchSynonymResponse401 | updateAdminSearchSynonymResponse403 | updateAdminSearchSynonymResponse404 | updateAdminSearchSynonymResponse409 | updateAdminSearchSynonymResponse422) & {
+  headers: Headers;
+};
+
+export type updateAdminSearchSynonymResponse = (updateAdminSearchSynonymResponseSuccess | updateAdminSearchSynonymResponseError)
+
+export const getUpdateAdminSearchSynonymUrl = (storeId: string,
+    id: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/search/synonyms/${id}`
+}
+
+/**
+ * @summary Replace a synonym entry (catalogue permission). Enqueues a reindex of the store.
+ */
+export const updateAdminSearchSynonym = async (storeId: string,
+    id: string,
+    adminSearchSynonymRequestDto: AdminSearchSynonymRequestDto, options?: RequestInit): Promise<updateAdminSearchSynonymResponse> => {
+
+  const res = await fetch(getUpdateAdminSearchSynonymUrl(storeId,id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(adminSearchSynonymRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateAdminSearchSynonymResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateAdminSearchSynonymResponse
+}
+
+
+
+export type deleteAdminSearchSynonymResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteAdminSearchSynonymResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type deleteAdminSearchSynonymResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type deleteAdminSearchSynonymResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type deleteAdminSearchSynonymResponseSuccess = (deleteAdminSearchSynonymResponse204) & {
+  headers: Headers;
+};
+export type deleteAdminSearchSynonymResponseError = (deleteAdminSearchSynonymResponse401 | deleteAdminSearchSynonymResponse403 | deleteAdminSearchSynonymResponse404) & {
+  headers: Headers;
+};
+
+export type deleteAdminSearchSynonymResponse = (deleteAdminSearchSynonymResponseSuccess | deleteAdminSearchSynonymResponseError)
+
+export const getDeleteAdminSearchSynonymUrl = (storeId: string,
+    id: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/search/synonyms/${id}`
+}
+
+/**
+ * @summary Delete a synonym entry (catalogue permission). Enqueues a reindex of the store.
+ */
+export const deleteAdminSearchSynonym = async (storeId: string,
+    id: string, options?: RequestInit): Promise<deleteAdminSearchSynonymResponse> => {
+
+  const res = await fetch(getDeleteAdminSearchSynonymUrl(storeId,id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: deleteAdminSearchSynonymResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as deleteAdminSearchSynonymResponse
+}
+
+
+
 export type listAdminTaxClassesResponse200 = {
   data: AdminTaxClassesResponseDto
   status: 200
@@ -13011,6 +13473,76 @@ export const getCartShippingRates = async ( options?: RequestInit): Promise<getC
 
   const data: getCartShippingRatesResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as getCartShippingRatesResponse
+}
+
+
+
+export type listStorefrontCategoryProductsResponse200 = {
+  data: StorefrontListingDto
+  status: 200
+}
+
+export type listStorefrontCategoryProductsResponse304 = {
+  data: void
+  status: 304
+}
+
+export type listStorefrontCategoryProductsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listStorefrontCategoryProductsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type listStorefrontCategoryProductsResponseSuccess = (listStorefrontCategoryProductsResponse200) & {
+  headers: Headers;
+};
+export type listStorefrontCategoryProductsResponseError = (listStorefrontCategoryProductsResponse304 | listStorefrontCategoryProductsResponse400 | listStorefrontCategoryProductsResponse404) & {
+  headers: Headers;
+};
+
+export type listStorefrontCategoryProductsResponse = (listStorefrontCategoryProductsResponseSuccess | listStorefrontCategoryProductsResponseError)
+
+export const getListStorefrontCategoryProductsUrl = (id: string,
+    params?: ListStorefrontCategoryProductsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/categories/${id}/products?${stringifiedParams}` : `/api/store/v1/categories/${id}/products`
+}
+
+/**
+ * @summary Products of a category page with its filter panel. Served by the search index; while the
+engine is down, a SQL fallback answers without facets (`facets_unavailable: true`).
+ */
+export const listStorefrontCategoryProducts = async (id: string,
+    params?: ListStorefrontCategoryProductsParams, options?: RequestInit): Promise<listStorefrontCategoryProductsResponse> => {
+
+  const res = await fetch(getListStorefrontCategoryProductsUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listStorefrontCategoryProductsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listStorefrontCategoryProductsResponse
 }
 
 
@@ -14988,6 +15520,16 @@ export type searchStorefrontProductsResponse304 = {
   status: 304
 }
 
+export type searchStorefrontProductsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type searchStorefrontProductsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
 export type searchStorefrontProductsResponse503 = {
   data: ProblemDetails
   status: 503
@@ -14996,7 +15538,7 @@ export type searchStorefrontProductsResponse503 = {
 export type searchStorefrontProductsResponseSuccess = (searchStorefrontProductsResponse200) & {
   headers: Headers;
 };
-export type searchStorefrontProductsResponseError = (searchStorefrontProductsResponse304 | searchStorefrontProductsResponse503) & {
+export type searchStorefrontProductsResponseError = (searchStorefrontProductsResponse304 | searchStorefrontProductsResponse400 | searchStorefrontProductsResponse404 | searchStorefrontProductsResponse503) & {
   headers: Headers;
 };
 
@@ -15018,7 +15560,8 @@ export const getSearchStorefrontProductsUrl = (params?: SearchStorefrontProducts
 }
 
 /**
- * @summary Cookieless storefront product search powered by Meilisearch Community Edition (`gelyan-search-meilisearch`).
+ * @summary Search the storefront catalogue: a full listing with facets (search page), or instant
+header results when `limit` or `offset` is set.
  */
 export const searchStorefrontProducts = async (params?: SearchStorefrontProductsParams, options?: RequestInit): Promise<searchStorefrontProductsResponse> => {
 

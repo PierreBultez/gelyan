@@ -193,9 +193,12 @@ GELYAN_ADMIN_PASSWORD="$OPS_PASSWORD" "${CLI[@]}" admin create --email "$OPS_EMA
 
 # --- 4. Services --------------------------------------------------------------------------
 PIDS=()
+SEARCH_PID=""
+WATCH_PID=""
 cleanup() {
   trap - INT TERM EXIT
   echo
+  if [[ -n "$WATCH_PID" ]]; then kill "$WATCH_PID" 2>/dev/null || true; fi
   step "Stopping services"
   for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
@@ -229,6 +232,7 @@ if $HAS_MEILISEARCH; then
     --db-path "$MEILI_DATA_DIR" \
     --env development \
     --no-analytics
+  SEARCH_PID="${PIDS[-1]}"
 
   for _ in $(seq 60); do
     curl -sf -o /dev/null "http://127.0.0.1:${SEARCH_PORT}/health" && break
@@ -392,6 +396,18 @@ cat <<EOF
 
 EOF
 
-# Stop everything as soon as one service exits.
-wait -n
+# Meilisearch may be stopped and restarted by hand (search-down walkthrough, P1.4f): it only gets a
+# warning. Any other service stopping stops everything.
+CORE_PIDS=()
+for pid in "${PIDS[@]}"; do
+  if [[ "$pid" != "$SEARCH_PID" ]]; then CORE_PIDS+=("$pid"); fi
+done
+if [[ -n "$SEARCH_PID" ]]; then
+  (
+    while kill -0 "$SEARCH_PID" 2>/dev/null; do sleep 1; done
+    warn "[search] stopped — search answers 503 and category pages fall back to SQL without filters. Restart it with: meilisearch --http-addr 127.0.0.1:${SEARCH_PORT} --master-key ${DEV_SEARCH_KEY} --db-path ${MEILI_DATA_DIR} --env development --no-analytics"
+  ) &
+  WATCH_PID="$!"
+fi
+wait -n "${CORE_PIDS[@]}"
 fail "a service stopped unexpectedly (see logs above)"

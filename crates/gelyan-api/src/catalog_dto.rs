@@ -16,7 +16,7 @@ use gelyan_core::{
     ProductPromotionView, ProductTranslationView, StorefrontBreadcrumb, StorefrontCategoryDetail,
     TaxClassView, UnitPriceDisplay,
 };
-use gelyan_ext::{SearchDocument, SearchResults};
+use gelyan_ext::SearchDocument;
 use gelyan_types::{CurrencyCode, Money};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -343,22 +343,16 @@ impl From<SearchDocument> for StorefrontSearchHitDto {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct StorefrontSearchResponseDto {
+    /// Normalized search terms.
     pub query: String,
+    /// Instant (header) search hits: filled only when `limit` or `offset` is set.
     pub hits: Vec<StorefrontSearchHitDto>,
     pub estimated_total_hits: usize,
-}
-
-impl StorefrontSearchResponseDto {
-    #[must_use]
-    pub fn from_results(query: String, res: SearchResults) -> Self {
-        Self {
-            query,
-            hits: res.hits.into_iter().map(Into::into).collect(),
-            estimated_total_hits: res.estimated_total_hits,
-        }
-    }
+    /// Search page listing (`items`, `total`, `facets`, …).
+    #[serde(flatten)]
+    pub listing: crate::listing::StorefrontListingDto,
 }
 
 // ============================================================================
@@ -451,7 +445,12 @@ pub struct AdminAttributeDefinitionDto {
     pub label_i18n: serde_json::Value,
     pub data_type: String,
     pub is_translatable: bool,
+    /// Filter on category pages.
     pub is_filterable: bool,
+    /// Filter on the search page (P1.4f).
+    pub is_filterable_in_search: bool,
+    /// Filter panel position (ascending).
+    pub facet_position: i32,
     pub is_searchable: bool,
     pub is_variant_axis: bool,
     pub is_required: bool,
@@ -475,6 +474,8 @@ impl From<AttributeDefinitionView> for AdminAttributeDefinitionDto {
             data_type: v.data_type,
             is_translatable: v.is_translatable,
             is_filterable: v.is_filterable,
+            is_filterable_in_search: v.is_filterable_in_search,
+            facet_position: v.facet_position,
             is_searchable: v.is_searchable,
             is_variant_axis: v.is_variant_axis,
             is_required: v.is_required,
@@ -521,6 +522,13 @@ pub struct CreateAdminAttributeRequestDto {
     pub show_in_product_list: bool,
     #[serde(default)]
     pub sort_order: i32,
+    /// Filter on the search page (P1.4f). Absent: same as `is_filterable`. Select, multiselect
+    /// and boolean attributes only.
+    #[serde(default)]
+    pub is_filterable_in_search: Option<bool>,
+    /// Filter panel position (0..=10000, ascending). Absent: `sort_order` clamped.
+    #[serde(default)]
+    pub facet_position: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -547,6 +555,12 @@ pub struct UpdateAdminAttributeRequestDto {
     pub show_in_product_list: Option<bool>,
     #[serde(default)]
     pub sort_order: Option<i32>,
+    /// Filter on the search page (P1.4f; select, multiselect and boolean attributes only).
+    #[serde(default)]
+    pub is_filterable_in_search: Option<bool>,
+    /// Filter panel position (0..=10000, ascending).
+    #[serde(default)]
+    pub facet_position: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

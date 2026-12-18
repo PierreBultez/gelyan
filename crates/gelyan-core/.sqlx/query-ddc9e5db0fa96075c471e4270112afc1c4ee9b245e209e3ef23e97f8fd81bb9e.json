@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM search_stop_words WHERE store_id = $1 AND word = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ddc9e5db0fa96075c471e4270112afc1c4ee9b245e209e3ef23e97f8fd81bb9e"
+}

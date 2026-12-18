@@ -14,8 +14,13 @@ export interface AdminAttributeDefinitionDto {
   created_at: string;
   data_type: string;
   display_mode: SwatchDisplayModeDto;
+  /** Filter panel position (ascending). */
+  facet_position: number;
   id: string;
+  /** Filter on category pages. */
   is_filterable: boolean;
+  /** Filter on the search page (P1.4f). */
+  is_filterable_in_search: boolean;
   is_required: boolean;
   is_searchable: boolean;
   is_translatable: boolean;

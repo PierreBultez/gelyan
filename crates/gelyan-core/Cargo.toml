@@ -48,6 +48,7 @@ ravif.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+gelyan-search-meilisearch.workspace = true
 gelyan-payment-bank-transfer.workspace = true
 gelyan-shipping-standard.workspace = true
 proptest.workspace = true

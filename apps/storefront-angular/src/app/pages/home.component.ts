@@ -62,6 +62,7 @@ export class HomeComponent {
       image_variants: p.image_variants,
       omnibus: p.omnibus,
       tax_included: p.tax_included,
+      variant_query: p.variant_query,
     })),
   );
 

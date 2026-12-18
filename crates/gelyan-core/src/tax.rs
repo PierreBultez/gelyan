@@ -1022,6 +1022,7 @@ pub fn core_config_sections_with_metadata() -> Vec<ConfigSectionSchemaWithMetada
         core_oss_config_section_with_metadata(),
         core_tax_config_section_with_metadata(),
         crate::swatches::core_catalog_swatches_config_section_with_metadata(),
+        crate::listing::core_catalog_listing_config_section_with_metadata(),
         crate::invoicing::core_sales_invoicing_config_section_with_metadata(),
         crate::mail::core_mail_config_section_with_metadata(),
     ]

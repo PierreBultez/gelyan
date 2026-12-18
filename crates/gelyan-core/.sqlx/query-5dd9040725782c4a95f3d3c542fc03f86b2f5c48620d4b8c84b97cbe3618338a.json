@@ -1,0 +1,78 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO search_synonyms (store_id, terms, one_way_source)\n        VALUES ($1, $2, $3)\n        RETURNING id, store_id, terms, one_way_source, updated_at\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "search_synonyms",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "store_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "search_synonyms",
+            "name": "store_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "terms",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "search_synonyms",
+            "name": "terms"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "one_way_source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "search_synonyms",
+            "name": "one_way_source"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "search_synonyms",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "5dd9040725782c4a95f3d3c542fc03f86b2f5c48620d4b8c84b97cbe3618338a"
+}

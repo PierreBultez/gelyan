@@ -28,7 +28,26 @@ function isClientShell(pathname: string): boolean {
 }
 
 function isCatalog(pathname: string): boolean {
-  return pathname === '/' || pathname.startsWith('/p/') || pathname.startsWith('/c/');
+  return pathname === '/' || pathname === '/recherche' || pathname.startsWith('/p/') || pathname.startsWith('/c/');
+}
+
+/** Short public cache of a degraded listing (SQL fallback while search is down). */
+export const DEGRADED_LISTING_HTML_CACHE_CONTROL = 'public, max-age=15';
+
+/** `true` for the listing pages whose query string is normalized (`/recherche`, `/c/…`). */
+export function isListingPath(pathname: string): boolean {
+  return pathname === '/recherche' || pathname.startsWith('/c/');
+}
+
+/**
+ * Whether a non-canonical listing query is normalized by a 301. Never for a listing carrying
+ * search terms: the `Location` header would echo them (no search term in any header, spec §9).
+ * The search page normalizes that address in place (`replaceState`); a category page ignores
+ * `q`, so leaving it in place exposes no header and never changes the listed products.
+ */
+export function normalizesByRedirect(pathname: string, search: string): boolean {
+  if (!isListingPath(pathname)) return false;
+  return !new URLSearchParams(search).getAll('q').some((q) => q.trim() !== '');
 }
 
 /** `Cache-Control` for an SSR HTML response of `pathname` answered with `status`. */

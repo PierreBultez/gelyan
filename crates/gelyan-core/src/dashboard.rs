@@ -445,19 +445,29 @@ async fn load_services_status(
         JOB_TYPE_SEARCH_UPSERT_PRODUCT.to_owned(),
         JOB_TYPE_SEARCH_DELETE_PRODUCT.to_owned(),
         JOB_TYPE_SEARCH_SYNC_SETTINGS.to_owned(),
+        crate::search::JOB_TYPE_SEARCH_REINDEX_STORE.to_owned(),
     ];
 
     let search_row = sqlx::query!(
         r#"
         SELECT
-            MAX(completed_at) FILTER (WHERE status = 'completed') AS "last_synced_at: OffsetDateTime",
+            -- A full reindex completes when it is only deferred behind a running one (no engine
+            -- call): its own success is `search_index_states.documents_indexed_at` (below).
+            GREATEST(
+                MAX(completed_at) FILTER (WHERE status = 'completed' AND job_type <> $2),
+                (SELECT MAX(documents_indexed_at) FROM search_index_states)
+            ) AS "last_synced_at: OffsetDateTime",
             COUNT(*) FILTER (WHERE status = 'processing' OR (status = 'pending' AND run_at <= now())) AS "pending_jobs!",
-            COUNT(*) FILTER (WHERE status IN ('failed', 'dead')) AS "failed_jobs!",
+            -- A reindex superseded by its pending twin (worker outcome `Superseded`) is not a failure.
+            COUNT(*) FILTER (WHERE status IN ('failed', 'dead')
+                             AND NOT (status = 'dead'
+                                      AND COALESCE(last_error, '') LIKE 'superseded by a pending job%')) AS "failed_jobs!",
             MIN(run_at) FILTER (WHERE status = 'processing' OR (status = 'pending' AND run_at <= now())) AS "oldest_due_at: OffsetDateTime"
         FROM async_jobs
         WHERE job_type = ANY($1)
         "#,
-        &search_job_types[..]
+        &search_job_types[..],
+        crate::search::JOB_TYPE_SEARCH_REINDEX_STORE,
     )
     .fetch_one(pool)
     .await

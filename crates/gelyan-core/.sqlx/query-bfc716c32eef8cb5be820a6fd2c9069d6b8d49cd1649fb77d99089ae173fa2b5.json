@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO product_translations (product_id, store_id, name, slug, short_description, description)\n        VALUES ($1, $2, $3, $4, 'Maille chaude tricotée en Europe.', 'Pull de démonstration du rayon Pulls (filtres P1.4f).')\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bfc716c32eef8cb5be820a6fd2c9069d6b8d49cd1649fb77d99089ae173fa2b5"
+}

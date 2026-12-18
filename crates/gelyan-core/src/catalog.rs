@@ -3,7 +3,7 @@
 //! All queries are strictly read-only and stateless (cookieless) so Angular v22 SSR
 //! `HTTP_TRANSFER_CACHE_ORIGIN_MAP` reuses responses without duplicate client calls.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gelyan_ext::MediaImageVariant;
 use gelyan_types::{
@@ -125,6 +125,8 @@ pub struct StorefrontProductSummary {
     pub image_variants: Vec<MediaImageVariant>,
     pub omnibus: Option<OmnibusReferenceView>,
     pub list_swatches: Option<StorefrontProductCardSwatches>,
+    /// Axis query of the representative filtered variant, already URL-encoded.
+    pub variant_query: Option<String>,
 }
 
 /// Option entry inside a configurable axis on the product detail page (Spec §6.3).
@@ -364,6 +366,74 @@ fn resolve_effective_catalog_price(
     }
 }
 
+/// Unit price of a simple product in listings, on the channel's display basis (`m18`, P1.4f):
+/// the base price and the promotion are both converted to `channel_tax_included` with the
+/// product's VAT rate, and the promotion wins when strictly lower — the comparison the cart
+/// makes, and the one configurable variants use. Listing cards, search documents (price
+/// filter, bounds and sort) and the SQL sort therefore compare amounts on one basis.
+/// Without a rate (no active tax rule) amounts on different bases cannot be compared: the
+/// price stays on its own basis, as [`resolve_effective_catalog_price`] gives it.
+pub(crate) fn simple_price_on_channel_basis(
+    base_price: Decimal,
+    base_tax_included: bool,
+    promo_price: Option<Decimal>,
+    promo_tax_included: Option<bool>,
+    channel_tax_included: bool,
+    vat_rate_percent: Option<Decimal>,
+    minor_units: u32,
+) -> (Decimal, bool) {
+    let to_channel = |amount: Decimal, tax_included: bool| {
+        if tax_included == channel_tax_included {
+            Some(amount)
+        } else {
+            vat_rate_percent
+                .map(|rate| convert_tax_basis(amount, channel_tax_included, rate, minor_units))
+        }
+    };
+    let Some(base) = to_channel(base_price, base_tax_included) else {
+        return resolve_effective_catalog_price(
+            base_price,
+            base_tax_included,
+            promo_price,
+            promo_tax_included,
+        );
+    };
+    let promo = promo_price
+        .zip(promo_tax_included)
+        .and_then(|(amount, tax_included)| to_channel(amount, tax_included));
+    match promo {
+        Some(promo) if promo < base => (promo, channel_tax_included),
+        _ => (base, channel_tax_included),
+    }
+}
+
+/// Which visibility a listing shows (`products.visibility`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardVisibility {
+    /// Category pages and `/resolve`: `catalog_search` or `catalog`.
+    Catalog,
+    /// Search page: `catalog_search` or `search`.
+    Search,
+}
+
+impl CardVisibility {
+    fn allowed(self) -> Vec<String> {
+        match self {
+            Self::Catalog => vec!["catalog_search".to_owned(), "catalog".to_owned()],
+            Self::Search => vec!["catalog_search".to_owned(), "search".to_owned()],
+        }
+    }
+}
+
+impl From<gelyan_ext::SearchScope> for CardVisibility {
+    fn from(scope: gelyan_ext::SearchScope) -> Self {
+        match scope {
+            gelyan_ext::SearchScope::Catalog => Self::Catalog,
+            gelyan_ext::SearchScope::Search => Self::Search,
+        }
+    }
+}
+
 /// Resolve an active store by optional code (falling back to the default active store).
 pub(crate) async fn resolve_active_store(
     pool: &PgPool,
@@ -517,6 +587,7 @@ pub async fn get_storefront_bootstrap(
             COALESCE(ra.path, pt.slug) AS "path!",
             pp.price AS "price?",
             pp.tax_included AS "tax_included?",
+            tax.rate AS "tax_rate?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -535,6 +606,17 @@ pub async fn get_storefront_bootstrap(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN $4::boolean THEN 0::numeric ELSE (
+                SELECT tr.rate
+                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'
+                  AND tr.country_code = $5 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                  AND tr.valid_period @> now()
+                ORDER BY tr.priority DESC, tr.id
+                LIMIT 1
+            ) END AS rate
+        ) tax ON TRUE
         LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
@@ -555,7 +637,7 @@ pub async fn get_storefront_bootstrap(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND valid_period @> now()
-            ORDER BY promotional_price ASC
+            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $6, COALESCE(tax.rate, 0)), id
             LIMIT 1
         ) promo ON p.product_type <> 'configurable'
         LEFT JOIN route_aliases ra
@@ -592,12 +674,15 @@ pub async fn get_storefront_bootstrap(
                   )
               )
           )
-        ORDER BY p.created_at ASC
+        ORDER BY p.created_at ASC, p.id ASC
         LIMIT 24
         "#,
         store.channel_id,
         store.store_id,
         store.currency_code.trim(),
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
     )
     .fetch_all(pool)
     .await
@@ -627,6 +712,7 @@ pub async fn get_storefront_bootstrap(
                 row.id,
                 &swatch_settings,
                 eval_ts,
+                None,
             )
             .await?
             else {
@@ -653,6 +739,7 @@ pub async fn get_storefront_bootstrap(
                 image_variants,
                 omnibus: cfg.omnibus,
                 list_swatches: cfg.list_swatches,
+                variant_query: cfg.variant_query,
             });
             continue;
         }
@@ -660,11 +747,14 @@ pub async fn get_storefront_bootstrap(
         let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
             continue;
         };
-        let (effective_price, tax_included) = resolve_effective_catalog_price(
+        let (effective_price, tax_included) = simple_price_on_channel_basis(
             base_price,
             base_tax_included,
             row.promo_price,
             row.promo_tax_included,
+            store.default_tax_included,
+            row.tax_rate,
+            minor_units,
         );
         let rounded_price = round_currency(effective_price, minor_units);
         let money = Money::new(rounded_price, currency);
@@ -713,6 +803,7 @@ pub async fn get_storefront_bootstrap(
             image_url,
             omnibus,
             list_swatches: None,
+            variant_query: None,
         });
     }
 
@@ -984,11 +1075,15 @@ pub async fn resolve_storefront_path_page(
     // Fail closed if tax_rules is missing for a non-exempt legal entity (`vat-and-rounding.md §2.3`).
     let tax_rate = resolve_storefront_tax_rate(pool, &store, row.tax_class_id, &row.sku).await?;
 
-    let (effective_price, tax_included) = resolve_effective_catalog_price(
+    // Same basis and promotion choice as the listing cards and the cart (P14F-022).
+    let (effective_price, tax_included) = simple_price_on_channel_basis(
         base_price,
         base_tax_included,
         row.promo_price,
         row.promo_tax_included,
+        store.default_tax_included,
+        Some(tax_rate),
+        minor_units,
     );
     let rounded_price = round_currency(effective_price, minor_units);
     let money = Money::new(rounded_price, currency);
@@ -1037,6 +1132,8 @@ pub async fn resolve_storefront_path_page(
         tax_included: r.tax_included,
     })
     .collect();
+    // Tiers are kept on the row's basis, then shown on the unit price's basis; a tier no
+    // cheaper than that unit price (a promotion on the other basis may beat it) is left out.
     let tier_prices = effective_tier_prices(
         base_price,
         base_tax_included,
@@ -1045,6 +1142,15 @@ pub async fn resolve_storefront_path_page(
         &tier_rows,
     )
     .into_iter()
+    .map(|(min_qty, unit)| {
+        let unit = if base_tax_included == tax_included {
+            unit
+        } else {
+            convert_tax_basis(unit, tax_included, tax_rate, minor_units)
+        };
+        (min_qty, unit)
+    })
+    .filter(|(_, unit)| round_currency(*unit, minor_units) < rounded_price)
     .map(|(min_qty, unit)| {
         let unit_money = Money::new(round_currency(unit, minor_units), currency);
         StorefrontTierPrice {
@@ -1139,6 +1245,242 @@ async fn resolve_storefront_category(
         resource: format!("category '{canonical_path}'"),
     })?;
 
+    let (ids, total_products) = category_listing_ids_sql(
+        pool,
+        store,
+        &cat.ltree_path,
+        SqlListingSort::Position,
+        false,
+        i64::from(CATEGORY_PAGE_SIZE),
+        i64::from(page - 1) * i64::from(CATEGORY_PAGE_SIZE),
+    )
+    .await?;
+
+    if ids.is_empty() && page > 1 {
+        return Err(GelyanError::NotFound {
+            resource: format!("category '{canonical_path}' page {page}"),
+        });
+    }
+    let breadcrumbs = load_category_trail(pool, store.store_id, &cat.ltree_path, false).await?;
+    let products = load_storefront_cards(
+        pool,
+        store,
+        currency,
+        minor_units,
+        &ids,
+        CardVisibility::Catalog,
+        None,
+        false,
+    )
+    .await?;
+
+    Ok(ResolvedStorefrontRoute::Category {
+        http_status: 200,
+        canonical_path: canonical_path.clone(),
+        category: Box::new(StorefrontCategoryDetail {
+            id: cat.id,
+            name: cat.name,
+            slug: cat.slug,
+            canonical_path,
+            description: cat.description,
+            meta_title: cat.meta_title,
+            meta_description: cat.meta_description,
+            breadcrumbs,
+            products,
+            total_products,
+            page,
+            page_size: CATEGORY_PAGE_SIZE,
+        }),
+    })
+}
+
+/// Order of a SQL category listing (the `/resolve` page and the search-engine fallback).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SqlListingSort {
+    /// Lowest merchandising `position` among the product's links to the subtree, then name.
+    Position,
+    /// `created_at` descending.
+    Newest,
+    /// Displayed price on the channel's basis (simple product, or the configurable's starting
+    /// price: cheapest variant in stock, else cheapest variant).
+    PriceAsc,
+    PriceDesc,
+}
+
+/// Ids (in display order) and total of the listable products of a category subtree: active,
+/// visible in the catalogue, enabled in the store's channel, priced (or a configurable with an
+/// active priced variant), and in stock when `require_in_stock`.
+pub(crate) async fn category_listing_ids_sql(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    category_ltree_path: &str,
+    sort: SqlListingSort,
+    require_in_stock: bool,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<Uuid>, i64), GelyanError> {
+    let sort_code = match sort {
+        SqlListingSort::Position => "position",
+        SqlListingSort::Newest => "newest",
+        SqlListingSort::PriceAsc => "price_asc",
+        SqlListingSort::PriceDesc => "price_desc",
+    };
+    let rows = sqlx::query!(
+        r#"
+        WITH listable AS (
+            SELECT
+                p.id,
+                p.created_at,
+                pt.name,
+                rank.link_position,
+                CASE WHEN p.product_type = 'configurable' THEN cfg.min_price ELSE eff.price END AS sort_price,
+                CASE WHEN p.product_type = 'configurable' THEN cfg.any_in_stock ELSE eff.in_stock END AS in_stock
+            FROM products p
+            -- One row per product: its display rank is the lowest merchandising `position`
+            -- among its links to the category subtree.
+            JOIN LATERAL (
+                SELECT MIN(pc_link.position) AS link_position
+                FROM product_categories pc_link
+                JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE
+                WHERE pc_link.product_id = p.id
+                  AND desc_c.path <@ text2ltree($4)
+            ) rank ON rank.link_position IS NOT NULL
+            JOIN product_channels pc
+              ON pc.product_id = p.id AND pc.channel_id = $1 AND pc.is_enabled = TRUE
+            JOIN product_translations pt
+              ON pt.product_id = p.id AND pt.store_id = $2
+            -- Prices are compared on the channel's display basis (`m18`): a price recorded
+            -- excluding VAT in a VAT-inclusive channel is converted with the product's rate,
+            -- and a promotion wins when lower on that basis (`simple_price_on_channel_basis`).
+            LEFT JOIN LATERAL (
+                SELECT CASE WHEN $9::boolean THEN 0::numeric ELSE (
+                    SELECT tr.rate
+                    FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                    WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'
+                      AND tr.country_code = $10 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                      AND tr.valid_period @> now()
+                    ORDER BY tr.priority DESC, tr.id
+                    LIMIT 1
+                ) END AS rate
+            ) tax ON p.product_type <> 'configurable'
+            LEFT JOIN LATERAL (
+                SELECT
+                    CASE WHEN promo.amount IS NOT NULL AND promo.amount < pp.amount
+                         THEN promo.amount ELSE pp.amount END AS price,
+                    COALESCE(inv.manage_stock = FALSE OR inv.allow_backorder
+                             OR inv.quantity - inv.reserved_qty > 0, FALSE) AS in_stock
+                FROM (
+                    SELECT catalog_amount_on_tax_basis(price, tax_included, $11, COALESCE(tax.rate, 0)) AS amount
+                    FROM product_prices
+                    WHERE product_id = p.id AND channel_id = $1 AND customer_group_id IS NULL
+                      AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()
+                    ORDER BY updated_at DESC LIMIT 1
+                ) pp
+                LEFT JOIN LATERAL (
+                    SELECT catalog_amount_on_tax_basis(promotional_price, tax_included, $11, COALESCE(tax.rate, 0)) AS amount
+                    FROM product_promotions
+                    WHERE product_id = p.id AND channel_id = $1 AND customer_group_id IS NULL
+                      AND currency_code = $3 AND valid_period @> now()
+                    ORDER BY 1 ASC LIMIT 1
+                ) promo ON TRUE
+                LEFT JOIN inventory_items inv ON inv.product_id = p.id AND inv.source_code = 'default'
+            ) eff ON p.product_type <> 'configurable'
+            -- A configurable sorts by its displayed starting price: the cheapest variant in
+            -- stock, or the cheapest of all when none is (`aggregate_configurable_price_pool`).
+            LEFT JOIN LATERAL (
+                SELECT
+                    COALESCE(MIN(v.price) FILTER (WHERE v.in_stock), MIN(v.price)) AS min_price,
+                    BOOL_OR(v.in_stock) AS any_in_stock
+                FROM (
+                    SELECT
+                        CASE WHEN ch_promo.amount IS NOT NULL AND ch_promo.amount < ch_pp.amount
+                             THEN ch_promo.amount ELSE ch_pp.amount END AS price,
+                        COALESCE(ch_inv.manage_stock = FALSE OR ch_inv.allow_backorder
+                                 OR ch_inv.quantity - ch_inv.reserved_qty > 0, FALSE) AS in_stock
+                    FROM products ch
+                    JOIN product_channels ch_pc
+                      ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
+                    LEFT JOIN LATERAL (
+                        SELECT CASE WHEN $9::boolean THEN 0::numeric ELSE (
+                            SELECT tr.rate
+                            FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                            WHERE tr.product_tax_class_id = ch.tax_class_id AND tc.code = 'customer_retail'
+                              AND tr.country_code = $10 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                              AND tr.valid_period @> now()
+                            ORDER BY tr.priority DESC, tr.id
+                            LIMIT 1
+                        ) END AS rate
+                    ) ch_tax ON TRUE
+                    JOIN LATERAL (
+                        SELECT catalog_amount_on_tax_basis(price, tax_included, $11, COALESCE(ch_tax.rate, 0)) AS amount
+                        FROM product_prices
+                        WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL
+                          AND currency_code = $3 AND min_qty = 1 AND valid_period @> now()
+                        ORDER BY updated_at DESC LIMIT 1
+                    ) ch_pp ON TRUE
+                    LEFT JOIN LATERAL (
+                        SELECT catalog_amount_on_tax_basis(promotional_price, tax_included, $11, COALESCE(ch_tax.rate, 0)) AS amount
+                        FROM product_promotions
+                        WHERE product_id = ch.id AND channel_id = $1 AND customer_group_id IS NULL
+                          AND currency_code = $3 AND valid_period @> now()
+                        ORDER BY 1 ASC LIMIT 1
+                    ) ch_promo ON TRUE
+                    LEFT JOIN inventory_items ch_inv ON ch_inv.product_id = ch.id AND ch_inv.source_code = 'default'
+                    WHERE ch.parent_id = p.id AND ch.status = 'active'
+                ) v
+            ) cfg ON p.product_type = 'configurable'
+            WHERE p.status = 'active'
+              AND p.visibility IN ('catalog_search', 'catalog')
+        )
+        SELECT id AS "id!", COUNT(*) OVER () AS "total!"
+        FROM listable
+        WHERE sort_price IS NOT NULL
+          AND (NOT $5::boolean OR in_stock)
+        ORDER BY
+            CASE WHEN $6 = 'position' THEN link_position END ASC,
+            CASE WHEN $6 = 'newest' THEN created_at END DESC,
+            CASE WHEN $6 = 'price_asc' THEN sort_price END ASC,
+            CASE WHEN $6 = 'price_desc' THEN sort_price END DESC,
+            name ASC, id ASC
+        LIMIT $7 OFFSET $8
+        "#,
+        store.channel_id,
+        store.store_id,
+        store.currency_code.trim(),
+        category_ltree_path,
+        require_in_stock,
+        sort_code,
+        limit,
+        offset,
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let total = rows.first().map_or(0, |row| row.total);
+    Ok((rows.into_iter().map(|row| row.id).collect(), total))
+}
+
+/// Storefront cards of `ids`, in the same order, built exactly like the category cards (price,
+/// promotion and prior price, stock, image, swatches). Products that are no longer listable
+/// (inactive, outside `visibility` — the index may lag behind a visibility change —, disabled
+/// in the channel, unpriced) are skipped.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn load_storefront_cards(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    currency: CurrencyCode,
+    minor_units: u32,
+    ids: &[Uuid],
+    visibility: CardVisibility,
+    matches: Option<&BTreeMap<Uuid, Vec<Uuid>>>,
+    in_stock_only: bool,
+) -> Result<Vec<StorefrontProductSummary>, GelyanError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let swatch_settings =
         load_store_swatch_settings(pool, store.channel_id, store.store_id).await?;
 
@@ -1154,6 +1496,7 @@ async fn resolve_storefront_category(
             COALESCE(ra.path, pt.slug) AS "path!",
             pp.price AS "price?",
             pp.tax_included AS "tax_included?",
+            tax.rate AS "tax_rate?",
             promo.promotional_price AS "promo_price?",
             promo.tax_included AS "promo_tax_included?",
             inv.quantity AS "quantity?",
@@ -1163,18 +1506,8 @@ async fn resolve_storefront_category(
             media.storage_key AS "image_key?",
             media.width AS "image_width?",
             media.height AS "image_height?",
-            media.variants AS "image_variants?",
-            COUNT(*) OVER () AS "total_products!"
+            media.variants AS "image_variants?"
         FROM products p
-        -- One row per product (no DISTINCT ON, which forced an ORDER BY p.id): its display rank is
-        -- the lowest merchandising `position` among its links to the category subtree.
-        JOIN LATERAL (
-            SELECT MIN(pc_link.position) AS link_position
-            FROM product_categories pc_link
-            JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE
-            WHERE pc_link.product_id = p.id
-              AND desc_c.path <@ text2ltree($4)
-        ) rank ON rank.link_position IS NOT NULL
         JOIN product_channels pc
           ON pc.product_id = p.id
          AND pc.channel_id = $1
@@ -1182,6 +1515,17 @@ async fn resolve_storefront_category(
         JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN $5::boolean THEN 0::numeric ELSE (
+                SELECT tr.rate
+                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
+                WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'
+                  AND tr.country_code = $6 AND tr.region_code = '' AND tr.postcode_pattern = ''
+                  AND tr.valid_period @> now()
+                ORDER BY tr.priority DESC, tr.id
+                LIMIT 1
+            ) END AS rate
+        ) tax ON TRUE
         LEFT JOIN LATERAL (
             SELECT price, tax_included
             FROM product_prices
@@ -1202,7 +1546,7 @@ async fn resolve_storefront_category(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND valid_period @> now()
-            ORDER BY promotional_price ASC
+            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $7, COALESCE(tax.rate, 0)), id
             LIMIT 1
         ) promo ON p.product_type <> 'configurable'
         LEFT JOIN route_aliases ra
@@ -1220,49 +1564,26 @@ async fn resolve_storefront_category(
             ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
             LIMIT 1
         ) media ON TRUE
-        WHERE p.status = 'active'
-          AND p.visibility IN ('catalog_search', 'catalog')
-          AND (
-              (p.product_type <> 'configurable' AND pp.price IS NOT NULL)
-              OR (
-                  p.product_type = 'configurable'
-                  AND EXISTS (
-                      SELECT 1
-                      FROM products ch
-                      JOIN product_channels ch_pc
-                        ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
-                      JOIN product_prices ch_pp
-                        ON ch_pp.product_id = ch.id AND ch_pp.channel_id = $1
-                       AND ch_pp.customer_group_id IS NULL AND ch_pp.currency_code = $3
-                       AND ch_pp.min_qty = 1 AND ch_pp.valid_period @> now()
-                      WHERE ch.parent_id = p.id AND ch.status = 'active'
-                  )
-              )
-          )
-        ORDER BY rank.link_position ASC, pt.name ASC, p.id ASC
-        LIMIT $5 OFFSET $6
+        WHERE p.id = ANY($4::uuid[])
+          AND p.status = 'active'
+          AND p.visibility = ANY ($8::text[])
         "#,
         store.channel_id,
         store.store_id,
         store.currency_code.trim(),
-        cat.ltree_path,
-        i64::from(CATEGORY_PAGE_SIZE),
-        i64::from(page - 1) * i64::from(CATEGORY_PAGE_SIZE),
+        ids,
+        store.is_vat_exempt,
+        store.default_country.trim(),
+        store.default_tax_included,
+        &visibility.allowed()[..],
     )
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
 
-    if product_rows.is_empty() && page > 1 {
-        return Err(GelyanError::NotFound {
-            resource: format!("category '{canonical_path}' page {page}"),
-        });
-    }
-    let total_products = product_rows.first().map_or(0, |row| row.total_products);
-    let breadcrumbs = load_category_trail(pool, store.store_id, &cat.ltree_path, false).await?;
-
     let eval_ts = OffsetDateTime::now_utc();
-    let mut products = Vec::with_capacity(product_rows.len());
+    let mut by_id: HashMap<Uuid, StorefrontProductSummary> =
+        HashMap::with_capacity(product_rows.len());
     for row in product_rows {
         let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
         let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
@@ -1285,6 +1606,7 @@ async fn resolve_storefront_category(
                 row.id,
                 &swatch_settings,
                 eval_ts,
+                matches.and_then(|m| m.get(&row.id)).map(Vec::as_slice),
             )
             .await?
             else {
@@ -1294,35 +1616,42 @@ async fn resolve_storefront_category(
                 image_url = cfg.fallback_image_url;
                 image_variants = cfg.fallback_image_variants;
             }
-            products.push(StorefrontProductSummary {
-                id: row.id,
-                sku: row.sku,
-                product_type: row.product_type,
-                name: row.name,
-                slug: row.slug,
-                path: row.path,
-                short_description: row.short_description,
-                price: cfg.price,
-                price_display: cfg.price_display,
-                has_price_range: cfg.has_price_range,
-                tax_included: cfg.tax_included,
-                in_stock: cfg.in_stock,
-                image_url,
-                image_variants,
-                omnibus: cfg.omnibus,
-                list_swatches: cfg.list_swatches,
-            });
+            by_id.insert(
+                row.id,
+                StorefrontProductSummary {
+                    id: row.id,
+                    sku: row.sku,
+                    product_type: row.product_type,
+                    name: row.name,
+                    slug: row.slug,
+                    path: row.path,
+                    short_description: row.short_description,
+                    price: cfg.price,
+                    price_display: cfg.price_display,
+                    has_price_range: cfg.has_price_range,
+                    tax_included: cfg.tax_included,
+                    in_stock: cfg.in_stock,
+                    image_url,
+                    image_variants,
+                    omnibus: cfg.omnibus,
+                    list_swatches: cfg.list_swatches,
+                    variant_query: cfg.variant_query,
+                },
+            );
             continue;
         }
 
         let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
             continue;
         };
-        let (effective_price, tax_included) = resolve_effective_catalog_price(
+        let (effective_price, tax_included) = simple_price_on_channel_basis(
             base_price,
             base_tax_included,
             row.promo_price,
             row.promo_tax_included,
+            store.default_tax_included,
+            row.tax_rate,
+            minor_units,
         );
         let rounded_price = round_currency(effective_price, minor_units);
         let money = Money::new(rounded_price, currency);
@@ -1353,44 +1682,34 @@ async fn resolve_storefront_category(
         } else {
             None
         };
-        products.push(StorefrontProductSummary {
-            id: row.id,
-            sku: row.sku,
-            product_type: row.product_type,
-            name: row.name,
-            slug: row.slug,
-            path: row.path,
-            short_description: row.short_description,
-            price: money,
-            price_display,
-            has_price_range: false,
-            tax_included,
-            in_stock,
-            image_variants,
-            image_url,
-            omnibus,
-            list_swatches: None,
-        });
+        by_id.insert(
+            row.id,
+            StorefrontProductSummary {
+                id: row.id,
+                sku: row.sku,
+                product_type: row.product_type,
+                name: row.name,
+                slug: row.slug,
+                path: row.path,
+                short_description: row.short_description,
+                price: money,
+                price_display,
+                has_price_range: false,
+                tax_included,
+                in_stock,
+                image_variants,
+                image_url,
+                omnibus,
+                list_swatches: None,
+                variant_query: None,
+            },
+        );
     }
-
-    Ok(ResolvedStorefrontRoute::Category {
-        http_status: 200,
-        canonical_path: canonical_path.clone(),
-        category: Box::new(StorefrontCategoryDetail {
-            id: cat.id,
-            name: cat.name,
-            slug: cat.slug,
-            canonical_path,
-            description: cat.description,
-            meta_title: cat.meta_title,
-            meta_description: cat.meta_description,
-            breadcrumbs,
-            products,
-            total_products,
-            page,
-            page_size: CATEGORY_PAGE_SIZE,
-        }),
-    })
+    Ok(ids
+        .iter()
+        .filter_map(|id| by_id.remove(id))
+        .filter(|card| !in_stock_only || card.in_stock)
+        .collect())
 }
 
 /// Active categories on the ltree path of `ltree_path` that own a canonical route, root first.
@@ -1479,7 +1798,16 @@ pub(crate) struct ConfigurableCardSummary {
     pub fallback_image_url: Option<String>,
     pub fallback_image_variants: Vec<MediaImageVariant>,
     pub variant_skus: Vec<String>,
-    pub variant_attributes: Vec<serde_json::Value>,
+    pub variants: Vec<CardVariant>,
+    /// Axis query selecting the variant that supplied the displayed price on a filtered card.
+    pub variant_query: Option<String>,
+}
+
+pub(crate) struct CardVariant {
+    pub id: Uuid,
+    pub attributes: serde_json::Value,
+    pub price: Money,
+    pub in_stock: bool,
 }
 
 pub(crate) struct ConfigurableDetailBundle {
@@ -1979,6 +2307,7 @@ async fn load_configurable_catalog(
 }
 
 /// Compute aggregated summary for a configurable parent (used by home, category, and Meilisearch).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn load_configurable_card_summary(
     pool: &PgPool,
     store: &ActiveStoreRow,
@@ -1987,9 +2316,14 @@ pub(crate) async fn load_configurable_card_summary(
     parent_id: Uuid,
     swatch_settings: &StoreSwatchSettings,
     eval_ts: OffsetDateTime,
+    matching_ids: Option<&[Uuid]>,
 ) -> Result<Option<ConfigurableCardSummary>, GelyanError> {
     let mut tx = begin_configurable_read(pool).await?;
-    let (children, axes) = load_configurable_catalog(&mut tx, store, parent_id, eval_ts).await?;
+    let (mut children, axes) =
+        load_configurable_catalog(&mut tx, store, parent_id, eval_ts).await?;
+    if let Some(ids) = matching_ids {
+        children.retain(|child| ids.contains(&child.id));
+    }
     let candidates: Vec<PricedVariantCandidate> = children
         .iter()
         .map(|c| PricedVariantCandidate {
@@ -2034,16 +2368,44 @@ pub(crate) async fn load_configurable_card_summary(
     let mut variant_skus: Vec<String> = children.iter().map(|c| c.sku.clone()).collect();
     variant_skus.sort();
     variant_skus.dedup();
-    let variant_attributes: Vec<serde_json::Value> = children
+    let variants = children
         .iter()
         .map(|child| {
             let mut merged = child.attributes.as_object().cloned().unwrap_or_default();
             if let Some(localized) = child.attributes_i18n.as_object() {
                 merged.extend(localized.clone());
             }
-            serde_json::Value::Object(merged)
+            CardVariant {
+                id: child.id,
+                attributes: serde_json::Value::Object(merged),
+                price: Money::new(round_currency(child.effective_price, minor_units), currency),
+                in_stock: child.in_stock,
+            }
         })
         .collect();
+    // A card filtered on a combination must not open the product page on a different
+    // variant: carry the representative offer's axes in the link. An unfiltered card keeps
+    // its aggregate "from" presentation.
+    let variant_query = matching_ids.and_then(|_| {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for axis in &axes {
+            let value = min_child
+                .attributes
+                .get(&axis.code)
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| {
+                    min_child
+                        .attributes_i18n
+                        .get(&axis.code)
+                        .and_then(serde_json::Value::as_str)
+                });
+            if let Some(value) = value {
+                query.append_pair(&axis.code, value);
+            }
+        }
+        let query = query.finish();
+        (!query.is_empty()).then_some(query)
+    });
 
     Ok(Some(ConfigurableCardSummary {
         price: money,
@@ -2058,7 +2420,8 @@ pub(crate) async fn load_configurable_card_summary(
             .map(|c| c.main_image_variants.clone())
             .unwrap_or_default(),
         variant_skus,
-        variant_attributes,
+        variants,
+        variant_query,
     }))
 }
 

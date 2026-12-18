@@ -130,6 +130,13 @@ describe('kp-product-card', () => {
     expect(el.querySelector('.kp-stock.is-out')?.textContent).toContain('Rupture');
   });
 
+  it('prefills the filtered representative variant in the card link (R2-005)', async () => {
+    const el = await card({ variant_query: 'color=gris-granit&size=m', in_stock: true });
+    const href = el.querySelector('a')?.getAttribute('href') ?? '';
+    expect(href).toContain('color=gris-granit');
+    expect(href).toContain('size=m');
+  });
+
   it('hides the corner badge from assistive tech and announces the promotion in text', async () => {
     const el = await card({ omnibus: omnibus(true), in_stock: true });
     expect(el.querySelector('.kp-card__badge')?.getAttribute('aria-hidden')).toBe('true');

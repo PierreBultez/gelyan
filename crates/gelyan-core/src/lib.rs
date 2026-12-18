@@ -21,6 +21,7 @@ pub mod db;
 pub mod demo;
 pub mod hooks;
 pub mod invoicing;
+pub mod listing;
 pub mod mail;
 pub mod media;
 mod order_stock;
@@ -35,6 +36,7 @@ pub mod promotions;
 pub mod rich_text;
 pub mod routing;
 pub mod search;
+pub mod search_vocabulary;
 pub mod seed;
 pub mod shipments;
 pub mod swatches;
@@ -129,6 +131,13 @@ pub use invoicing::{
     core_sales_invoicing_config_section_with_metadata, create_credit_memo, get_credit_memo,
     get_invoice, issue_invoice, issue_invoice_in_tx, list_credit_memos, list_invoices,
     list_order_credit_memos, list_order_invoices, prorate_line_amounts, retry_payment_refund,
+};
+pub use listing::{
+    AppliedListingFilter, ListingCategoryLink, ListingError, ListingFacet, ListingFacetKind,
+    ListingFacetOption, ListingFilterCodes, ListingKind, ListingPage, ListingPriceFacet,
+    ListingRequest, ListingSortOption, StoreListingSettings, core_catalog_listing_config_section,
+    core_catalog_listing_config_section_with_metadata, load_listing_filter_codes,
+    load_store_listing_settings, run_listing, validate_search_terms,
 };
 pub use mail::{
     CONTRACT_INFO_VERSION, EmailOutboxDetail, EmailOutboxFilter, EmailOutboxListItem,
@@ -227,9 +236,12 @@ pub use promotions::{
 };
 pub use routing::is_valid_slug;
 pub use search::{
-    ReindexReport, SearchAsyncJobHandler, StoreReindexSummary, build_search_document_for_store,
-    build_search_index_settings, delete_product_from_search, reindex_search,
-    search_storefront_products, sync_product_in_search, sync_search_settings_all_stores,
+    INDEX_REPORT_LOCK_WAIT, JOB_TYPE_SEARCH_REINDEX_STORE, ReindexReport, SEARCH_DOCUMENT_SCHEMA,
+    SEARCH_REINDEX_QUEUE, SearchAsyncJobHandler, SearchIndexState, StoreReindexSummary,
+    build_search_document_for_store, build_search_index_settings, delete_product_from_search,
+    enqueue_all_stores_reindex_tx, enqueue_store_reindex_tx, load_search_index_state,
+    reindex_search, reindex_store, search_storefront_products, sortable_name,
+    sync_product_in_search, sync_search_settings_all_stores,
 };
 pub use seed::{SeedSummary, seed_baseline};
 pub use shipments::{
@@ -274,6 +286,6 @@ pub use variants::{
 pub use worker::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ExpireSweepReport, HousekeepingReport,
     JOB_TYPE_EXPIRE_UNPAID_SWEEP, WorkerConfig, WorkerHeartbeat, WorkerStepOutcome, claim_next_job,
-    complete_job, compute_backoff_seconds, enqueue_async_job, fail_job, purge_housekeeping,
-    sweep_expired_unpaid_orders,
+    complete_job, compute_backoff_seconds, enqueue_async_job, extend_job_lease, fail_job,
+    purge_housekeeping, sweep_expired_unpaid_orders,
 };

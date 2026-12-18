@@ -5,11 +5,14 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { StorefrontListingDto } from './storefrontListingDto';
 import type { StorefrontSearchHitDto } from './storefrontSearchHitDto';
 
-export interface StorefrontSearchResponseDto {
+export type StorefrontSearchResponseDto = StorefrontListingDto & {
   /** @minimum 0 */
   estimated_total_hits: number;
+  /** Instant (header) search hits: filled only when `limit` or `offset` is set. */
   hits: StorefrontSearchHitDto[];
+  /** Normalized search terms. */
   query: string;
-}
+};
