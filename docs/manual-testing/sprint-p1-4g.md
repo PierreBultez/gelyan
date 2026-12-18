@@ -162,3 +162,15 @@ The default `npm run dev -- --fresh` stack runs in demo mode and registers the s
     ```
 
     ✅ The database is gone; no service remains on ports `4200` or `8090`. The repository's working database was never touched.
+
+## Retest after fix
+
+The independent review fixes were replayed on a disposable database after commit `ff8f13b`:
+
+- **Automated gate.** `./scripts/check-all.sh` ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`; Playwright runs 130 cases, including the new Admin page-settings/publish and seller-information UI scenarios.
+- **Admin page settings and publication.** On a free page, the slug, the noindex checkbox and **Enregistrer l’adresse et l’indexation** are now present; the old URL answers 301, the page stays reachable, and publishing a loaded draft adds no duplicate draft.
+- **CGV switch.** With `GELYAN_TERMS_VERSION`, the Admin terms screen is read-only and publication answers `409 terms_managed_by_deployment`. After removing the variable, the same database starts from the last registered version (`cgv-deploy-v1`), and publishing `cgv-manuelle-v2` changes `/bootstrap` and `/terms` without a restart. A live start with only the synthetic demo terms is refused with `demo_terms_not_valid_live`.
+- **Live guard and seller data.** The live start accepts the completed seller record; clearing *Directeur de la publication* shows the dashboard alert and restoring it clears the alert.
+- **Privacy and contact.** Contact-message deletion is journaled as `contact_message_deleted`; a simulated restore followed by journal replay deletes the messages again. The contact token/submission share the `store` selector, a 5,000-character Unicode message is accepted, and an order link is only shown for the same store and address.
+- **Sitemap and robots.** In demo mode `/sitemap.xml`, `/sitemaps/<file>` and `/media/sitemaps/...` answer 404 and no new sitemap is scheduled. In live mode `/robots.txt` and `/sitemap.xml` are served; the child sitemap includes the legal pages, excludes the noindex free page, and updates `lastmod` after a seller change.
+- **Migration and SQL invariants.** Migration 36 seeds seven pages and aliases on a populated database, fails with a diagnostic on a conflicting `legal/cgv` route, and the runtime role cannot publish a terms draft without a contract document or move a draft across the body-column families.
