@@ -188,6 +188,8 @@ describe('SearchPageComponent', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(el.querySelector('kp-listing-results')).toBeNull();
     expect(document.querySelector('[role=dialog]')).toBeNull();
+    // Focus lands on the error message, never on the page body (G9).
+    expect(document.activeElement).toBe(el.querySelector('[data-listing-error]'));
   });
 });
 

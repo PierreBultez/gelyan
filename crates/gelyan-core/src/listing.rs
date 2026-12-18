@@ -1023,6 +1023,12 @@ pub async fn run_listing(
     valid
         .attributes
         .retain(|(a, _)| index_state.can_filter(&a.code.field_name()));
+    // The P1.4f sorts need `created_at_ts` and `name_sort`, sortable only once the P1.4f
+    // settings reached the engine (recorded with `category_path_ids`): until then, a search
+    // keeps its relevance order instead of failing (category pages use the SQL fallback).
+    if kind == ListingKind::Search && !index_state.can_filter("category_path_ids") {
+        valid.sort = SearchSort::Relevance;
+    }
     let currency = parse_currency(&store.currency_code)?;
     let minor_units = u32::try_from(store.currency_minor_units).unwrap_or(2);
 
@@ -1183,13 +1189,16 @@ pub async fn run_listing(
     )
     .await?;
     // A hit no longer listable here (archived, visibility changed since its last indexing) is
-    // dropped by the SQL check above; the total drops with it so the count matches the cards.
-    // Facet counts keep it until the product's search job runs.
-    let dropped = u64::try_from(results.hit_ids.len().saturating_sub(items.len())).unwrap_or(0);
-    let total = total.saturating_sub(dropped);
-    let page_count = u32::try_from(total.div_ceil(u64::from(valid.page_size)))
-        .unwrap_or(u32::MAX)
-        .max(page_count.min(valid.page));
+    // dropped by the SQL check above; the total drops with it so the count matches the cards of
+    // a one-page list. The page count stays the engine's: later pages keep their own hits and
+    // must stay reachable. Facet counts keep the hit until the product's search job runs.
+    let total = total_after_dropped_hits(
+        total,
+        results.hit_ids.len(),
+        items.len(),
+        valid.page,
+        valid.page_size,
+    );
 
     let mut facets = Vec::new();
     let mut applied = Vec::new();
@@ -1394,6 +1403,21 @@ pub fn price_param(range: PriceRange) -> String {
     )
 }
 
+/// The listing total once the SQL check dropped `hits - kept` hits of page `page`: never below
+/// what pages `1..=page` hold. The page count is not derived from it (it stays the engine's).
+fn total_after_dropped_hits(
+    engine_total: u64,
+    hits: usize,
+    kept: usize,
+    page: u32,
+    page_size: u32,
+) -> u64 {
+    let dropped = u64::try_from(hits.saturating_sub(kept)).unwrap_or(u64::MAX);
+    let shown_through = u64::from(page.saturating_sub(1)) * u64::from(page_size)
+        + u64::try_from(kept).unwrap_or(u64::MAX);
+    engine_total.saturating_sub(dropped).max(shown_through)
+}
+
 fn sort_options(kind: ListingKind, current: SearchSort, degraded: bool) -> Vec<ListingSortOption> {
     sorts_for(kind, degraded)
         .into_iter()
@@ -1499,6 +1523,21 @@ mod tests {
         }
         assert_eq!(validate_search_terms(Some("  pull  ")).unwrap(), "pull");
         assert_eq!(validate_search_terms(None).unwrap(), "");
+    }
+
+    /// G1: hits dropped on page 1 of a 30-hit list lower the total, never the reachable pages
+    /// (the page count stays the engine's), and a later page never counts fewer than it shows.
+    #[test]
+    fn dropped_hits_lower_the_total_only() {
+        // One page: the count matches the cards.
+        assert_eq!(total_after_dropped_hits(10, 10, 9, 1, 24), 9);
+        // 30 hits, 7 of the 24 on page 1 dropped: 23, while page 2 still holds 6 hits.
+        assert_eq!(total_after_dropped_hits(30, 24, 17, 1, 24), 23);
+        // Page 2 of the same list, nothing dropped there.
+        assert_eq!(total_after_dropped_hits(30, 6, 6, 2, 24), 30);
+        // Page 2 with every hit dropped: never below the 24 of page 1 plus nothing.
+        assert_eq!(total_after_dropped_hits(30, 6, 0, 2, 24), 24);
+        assert_eq!(total_after_dropped_hits(0, 0, 0, 1, 24), 0);
     }
 
     #[test]

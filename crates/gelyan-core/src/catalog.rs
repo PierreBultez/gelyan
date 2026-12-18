@@ -1070,11 +1070,15 @@ pub async fn resolve_storefront_path_page(
     // Fail closed if tax_rules is missing for a non-exempt legal entity (`vat-and-rounding.md §2.3`).
     let tax_rate = resolve_storefront_tax_rate(pool, &store, row.tax_class_id, &row.sku).await?;
 
-    let (effective_price, tax_included) = resolve_effective_catalog_price(
+    // Same basis and promotion choice as the listing cards and the cart (P14F-022).
+    let (effective_price, tax_included) = simple_price_on_channel_basis(
         base_price,
         base_tax_included,
         row.promo_price,
         row.promo_tax_included,
+        store.default_tax_included,
+        Some(tax_rate),
+        minor_units,
     );
     let rounded_price = round_currency(effective_price, minor_units);
     let money = Money::new(rounded_price, currency);
@@ -1123,6 +1127,8 @@ pub async fn resolve_storefront_path_page(
         tax_included: r.tax_included,
     })
     .collect();
+    // Tiers are kept on the row's basis, then shown on the unit price's basis; a tier no
+    // cheaper than that unit price (a promotion on the other basis may beat it) is left out.
     let tier_prices = effective_tier_prices(
         base_price,
         base_tax_included,
@@ -1131,6 +1137,15 @@ pub async fn resolve_storefront_path_page(
         &tier_rows,
     )
     .into_iter()
+    .map(|(min_qty, unit)| {
+        let unit = if base_tax_included == tax_included {
+            unit
+        } else {
+            convert_tax_basis(unit, tax_included, tax_rate, minor_units)
+        };
+        (min_qty, unit)
+    })
+    .filter(|(_, unit)| round_currency(*unit, minor_units) < rounded_price)
     .map(|(min_qty, unit)| {
         let unit_money = Money::new(round_currency(unit, minor_units), currency);
         StorefrontTierPrice {

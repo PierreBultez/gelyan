@@ -63,6 +63,7 @@ export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; ma
                         step="1"
                         [value]="priceMin()"
                         (change)="onPriceField('min', $event, price)"
+                        [attr.aria-describedby]="priceError() ? uid() + '-price-error' : null"
                         data-testid="price-min"
                       />
                     </div>
@@ -186,8 +187,14 @@ export class ListingFiltersComponent {
   readonly idPrefix = input('kp-filters');
 
   protected readonly uid = computed(() => this.idPrefix());
-  /** Message of a crossed price range (the URL keeps its last valid range). */
-  protected readonly priceError = signal<string | null>(null);
+  /**
+   * Message of a crossed price range (the URL keeps its last valid range). Any change of the
+   * listing state (chip removed, « Tout effacer », another filter) clears it.
+   */
+  protected readonly priceError = linkedSignal<ListingUrlState, string | null>({
+    source: () => this.state(),
+    computation: () => null,
+  });
   private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
   /** Box the shopper just unticked: the next facets may no longer list it (count 0, or past « Voir plus »). */
   private pendingFocus: { input: HTMLInputElement; facet: string; option: string } | null = null;

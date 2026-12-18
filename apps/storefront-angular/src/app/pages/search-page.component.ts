@@ -49,7 +49,7 @@ import { ListingResultsComponent } from '../ui/listing-results.component';
         Saisissez un mot dans le champ de recherche pour trouver un produit.
       </p>
     } @else if (unavailable()) {
-      <kp-alert tone="warning" heading="Recherche momentanément indisponible" data-testid="search-unavailable">
+      <kp-alert tone="warning" heading="Recherche momentanément indisponible" data-listing-error data-testid="search-unavailable">
         Notre moteur de recherche ne répond pas. Réessayez dans quelques minutes ou parcourez nos rayons.
       </kp-alert>
       <nav aria-label="Rayons" class="pt-6">
@@ -62,7 +62,7 @@ import { ListingResultsComponent } from '../ui/listing-results.component';
         </ul>
       </nav>
     } @else if (search.error()) {
-      <kp-alert tone="error" heading="Recherche impossible">
+      <kp-alert tone="error" heading="Recherche impossible" data-listing-error>
         Votre recherche n'a pas pu aboutir. Vérifiez les termes saisis et réessayez.
       </kp-alert>
     } @else {
@@ -141,7 +141,8 @@ export class SearchPageComponent {
       const { pathname, search } = window.location;
       const canonical = canonicalListingSearch(search);
       if (canonical !== search && !(canonical === '' && search === '?')) {
-        location.replaceState(pathname, canonical.replace(/^\?/, ''));
+        // The router's own history state (navigation id, page id) is kept for Back/Forward.
+        location.replaceState(pathname, canonical.replace(/^\?/, ''), location.getState());
       }
     });
     effect(() => {

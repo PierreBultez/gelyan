@@ -709,6 +709,9 @@ pub async fn sync_product_in_search(
 
     let context = DocumentContext::load(pool).await?;
     for store in stores {
+        if !store_index_present(pool, engine, store.id, &store.code).await? {
+            continue;
+        }
         match build_search_document_with(pool, &context, store.id, product_id).await? {
             Some(doc) => {
                 engine.upsert_documents(&store.code, &[doc]).await?;
@@ -727,22 +730,29 @@ pub async fn delete_product_from_search(
     engine: &dyn SearchEngine,
     product_id: Uuid,
 ) -> Result<(), GelyanError> {
-    let store_codes: Vec<String> = sqlx::query_scalar!(
-        r#"
-        SELECT s.code
-        FROM stores s
-        JOIN channels c ON c.id = s.channel_id
-        WHERE s.is_active = TRUE AND c.is_active = TRUE
-        "#
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    for code in store_codes {
-        engine.delete_documents(&code, &[product_id]).await?;
+    for (store_id, code) in active_stores(pool).await? {
+        if store_index_present(pool, engine, store_id, &code).await? {
+            engine.delete_documents(&code, &[product_id]).await?;
+        }
     }
     Ok(())
+}
+
+/// Whether a store index is there for an incremental write. Writing documents to a missing
+/// index would recreate it with default settings, and the recorded state (filterable fields,
+/// document schema) would describe an index that no longer exists: the state is reset and a
+/// full reindex queued instead (it rebuilds every document, this product included).
+async fn store_index_present(
+    pool: &PgPool,
+    engine: &dyn SearchEngine,
+    store_id: Uuid,
+    store_code: &str,
+) -> Result<bool, GelyanError> {
+    if engine.index_exists(store_code).await? {
+        return Ok(true);
+    }
+    mark_store_index_lost(pool, store_id).await?;
+    Ok(false)
 }
 
 /// Synchronize the index settings of every active store (legacy `search.sync_settings` job).
@@ -1175,7 +1185,11 @@ async fn replay_product_changes(
             SELECT DISTINCT (payload->>'product_id')::uuid AS id
             FROM async_jobs
             WHERE job_type = ANY ($1)
-              AND created_at >= $2
+              -- Created, due or completed while the reindex ran: price and promotion boundary
+              -- jobs are created ahead of their `run_at`.
+              AND (created_at >= $2
+                   OR completed_at >= $2
+                   OR (run_at >= $2 AND run_at <= now()))
               AND payload->>'product_id' ~ '^[0-9a-fA-F-]{36}$'
         )
         SELECT id AS "id!" FROM touched

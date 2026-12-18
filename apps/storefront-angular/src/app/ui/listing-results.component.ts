@@ -1,4 +1,5 @@
 import { Dialog, DialogRef, DIALOG_DATA } from '@angular/cdk/dialog';
+import { DOCUMENT } from '@angular/common';
 import { Component, DestroyRef, ElementRef, type Signal, computed, inject, input, output, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type {
@@ -226,12 +227,26 @@ export class ListingResultsComponent {
   private readonly dialog = inject(Dialog);
   /**
    * The open « Filtrer » dialog. When the page swaps these results for an error message, the
-   * dialog must not stay open over it on stale filters and totals: it closes with them.
+   * dialog must not stay open over it on stale filters and totals: it closes with them, and
+   * focus moves to the page's error message (`data-listing-error`), the « Filtrer » button it
+   * would return to being gone.
    */
   private dialogRef: DialogRef<unknown, ListingFilterDialogComponent> | null = null;
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => this.dialogRef?.close());
+    const document = inject(DOCUMENT);
+    inject(DestroyRef).onDestroy(() => {
+      const ref = this.dialogRef;
+      if (!ref) return;
+      ref.close();
+      // After the dialog's own focus restoration, which runs when it closes.
+      setTimeout(() => {
+        const target = document.querySelector<HTMLElement>('[data-listing-error]');
+        if (!target) return;
+        if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+        target.focus();
+      });
+    });
   }
   private readonly productCount = viewChild<ElementRef<HTMLElement>>('productCount');
 

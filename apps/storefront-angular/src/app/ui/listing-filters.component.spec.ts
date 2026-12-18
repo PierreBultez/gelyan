@@ -181,6 +181,26 @@ describe('ListingFiltersComponent', () => {
     expect(el.querySelector('[data-testid=price-error]')).toBeNull();
   });
 
+  it('clears the price message when the listing state changes and describes both fields (G6)', () => {
+    const facets = (listingFixture()['facets'] as ListingFacetDto[]).map((f) =>
+      f.kind === 'price' && f.price
+        ? { ...f, price: { ...f.price, selected_max_minor: 7050, selected_max_whole: 71 } }
+        : f,
+    );
+    const { el, fixture } = render({ prix: '-7050' }, facets);
+    const min = el.querySelector<HTMLInputElement>('[data-testid=price-min]')!;
+    // 71 € against the kept exact maximum of 70,50 €: crossed, refused.
+    min.value = '71';
+    min.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    const error = el.querySelector('[data-testid=price-error]')!;
+    expect(min.getAttribute('aria-describedby')).toBe(error.id);
+    // « Tout effacer » (or a removed chip, another filter): the page gets a new state.
+    fixture.componentRef.setInput('state', parseListingParams({}, ['color']));
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid=price-error]')).toBeNull();
+  });
+
   it('keeps focus in the panel when the unticked stock switch disappears', async () => {
     const facets = (listingFixture()['facets'] as ListingFacetDto[]).map((f) =>
       f.kind === 'availability' ? { ...f, options: f.options.map((o) => ({ ...o, selected: true })) } : f,

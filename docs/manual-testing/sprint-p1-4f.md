@@ -316,3 +316,46 @@ Covers only the scenarios these fixes touch; everything else is automated (`p1_4
    ```
 
    ✅ No error; the database is gone.
+
+### Retest after fix — counter-review of the P14F fixes (G1–G10)
+
+Covers only what G1–G10 changed. Automated: `p1_4f_search_facets.rs` gains 4 live tests (G2 job created ahead, G3 lost index, G4 sorts before the new settings, G5 product page price) and a unit test for G1; each fails without its fix. Vitest covers G6 and G9. Start from steps 1 and 2 above, then:
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Vitest storefront 264, admin 331; Playwright + axe 121/121).
+
+2. **The product page and the card price an HT row the same way on a TTC channel (G5, terminal 2).**
+
+   ```bash
+   DB=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14f
+   A=http://127.0.0.1:8090/api/store/v1
+   psql "$DB" -qAtc "UPDATE product_prices SET price = 60.00, tax_included = FALSE WHERE product_id = (SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE') AND min_qty = 1"
+   curl -s "$A/resolve?path=pull-leger-sable" | python3 -c 'import json,sys; d=json.load(sys.stdin); p=d.get("product",d); print(p["price_display"], p["tax_included"])'
+   curl -s "$A/resolve?path=vetements/pulls" | python3 -c 'import json,sys; d=json.load(sys.stdin); c=d.get("category",d); print([(i["name"],i["price_display"]) for i in c["products"] if "Sable" in i["name"]])'
+   ```
+
+   ✅ `72,00 € True`, then `[('Pull léger — Sable', '72,00 €')]`: both show 72,00 € TTC (before the fix the product page showed 60,00 €).
+
+3. **A document write never recreates a lost index (G3, terminal 2).** The dev key is the default from `scripts/dev.sh`.
+
+   ```bash
+   M=http://127.0.0.1:7700; K="Authorization: Bearer ${GELYAN_DEV_SEARCH_KEY:-gelyan_dev_meilisearch_master_key_32chars}"
+   curl -s -H "$K" -X DELETE $M/indexes/gelyan_products_default_fr >/dev/null; sleep 2
+   psql "$DB" -qAtc "INSERT INTO async_jobs (queue, job_type, payload) SELECT 'default', 'search.upsert_product', jsonb_build_object('product_id', id) FROM products WHERE sku = 'KP-PULL-LEGER-SABLE'"
+   sleep 30
+   psql "$DB" -Atc "SELECT job_type, queue, status FROM async_jobs WHERE job_type IN ('search.upsert_product','search.reindex_store') ORDER BY created_at DESC LIMIT 2"
+   curl -s "$A/search?q=sable" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["total"], [i["name"] for i in d["items"]])'
+   ```
+
+   ✅ The newest rows are `search.reindex_store|search_reindex|completed` then `search.upsert_product|default|completed`: the write queued a full rebuild instead of recreating the index with default settings. The search then answers `2 ['Pull léger — Sable', 'Hoodie Essentiel Kopang']`.
+
+4. **The price message never outlives the filters (G6, browser, 1280 px).** Open `http://127.0.0.1:4200/c/vetements/pulls?prix=-7050`, type `71` in **Minimum (€)**, press `Tab`, then click **Tout effacer**.
+
+   ✅ After `Tab`, the address stays `?prix=-7050` and « Le prix maximum doit être supérieur ou égal au prix minimum. » shows, announced from the minimum field too. After **Tout effacer**, the address is `/c/vetements/pulls` and the message is gone.
+
+5. **Cleanup.** Press `Ctrl+C` in terminal 1, then run:
+
+   ```bash
+   psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -qc "DROP DATABASE IF EXISTS gelyan_p14f WITH (FORCE)" && rm -f .gelyan-dev/p14f.log
+   ```
+
+   ✅ No error; the database is gone.

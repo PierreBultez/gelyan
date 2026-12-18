@@ -2256,6 +2256,8 @@ struct ConcurrentWriteEngine {
     inner: Arc<MeilisearchEngine>,
     pool: PgPool,
     fired: std::sync::atomic::AtomicBool,
+    /// The job was created days ago and fell due now (a promotion boundary job).
+    created_ahead: bool,
 }
 
 #[async_trait::async_trait]
@@ -2289,6 +2291,15 @@ impl SearchEngine for ConcurrentWriteEngine {
             )
             .await
             .expect("job");
+            if self.created_ahead {
+                sqlx::query(
+                    "UPDATE async_jobs SET created_at = now() - interval '2 days', run_at = now()
+                      WHERE job_type = 'search.delete_product'",
+                )
+                .execute(&self.pool)
+                .await
+                .expect("created ahead");
+            }
         }
         Ok(())
     }
@@ -2313,6 +2324,17 @@ impl SearchEngine for ConcurrentWriteEngine {
 /// the change's own job is processed.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn a_change_during_a_full_reindex_is_replayed(migrator: PgPool) {
+    change_during_a_full_reindex_is_replayed(migrator, false).await;
+}
+
+/// G2: the same when the change's job was created ahead of its `run_at` (price and promotion
+/// boundary jobs) and fell due while the reindex ran.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_job_created_ahead_and_due_during_a_full_reindex_is_replayed(migrator: PgPool) {
+    change_during_a_full_reindex_is_replayed(migrator, true).await;
+}
+
+async fn change_during_a_full_reindex_is_replayed(migrator: PgPool, created_ahead: bool) {
     let Some(live) = live_engine().await else {
         return;
     };
@@ -2322,6 +2344,7 @@ async fn a_change_during_a_full_reindex_is_replayed(migrator: PgPool) {
         inner: live.clone(),
         pool: app.clone(),
         fired: std::sync::atomic::AtomicBool::new(false),
+        created_ahead,
     };
     reindex_store(&app, &engine, shop.store_id, &shop.store_code)
         .await
@@ -2337,4 +2360,134 @@ async fn a_change_during_a_full_reindex_is_replayed(migrator: PgPool) {
         "the archived product was replayed out"
     );
     delete_live_index(&shop.store_code).await;
+}
+
+/// G3: an incremental write never recreates a lost index with default settings: the state is
+/// reset and a full reindex queued instead.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn an_incremental_write_never_recreates_a_lost_index(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(&migrator)
+        .await
+        .expect("clean");
+    delete_live_index(&shop.store_code).await;
+    for _ in 0..50 {
+        if !engine.index_exists(&shop.store_code).await.expect("probe") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let sable: Uuid =
+        sqlx::query_scalar("SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE'")
+            .fetch_one(&app)
+            .await
+            .expect("Sable");
+    gelyan_core::sync_product_in_search(&app, engine.as_ref(), sable)
+        .await
+        .expect("upsert job");
+    gelyan_core::delete_product_from_search(&app, engine.as_ref(), sable)
+        .await
+        .expect("delete job");
+    assert!(
+        !engine.index_exists(&shop.store_code).await.expect("probe"),
+        "a document write must not recreate the lost index"
+    );
+    let filterable: Vec<String> = sqlx::query_scalar(
+        "SELECT filterable_attributes FROM search_index_states WHERE store_id = $1",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&app)
+    .await
+    .expect("state");
+    assert!(filterable.is_empty(), "{filterable:?}");
+    assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 1);
+    delete_live_index(&shop.store_code).await;
+}
+
+/// G4: until the P1.4f settings are recorded, a sorted search keeps relevance instead of
+/// failing on a field the engine cannot sort yet (Sprint 3 sortable fields only).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_sorted_search_before_the_new_settings_keeps_relevance(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    let uid = MeilisearchEngine::index_name(&shop.store_code);
+    meili_task(
+        meili_request(
+            reqwest::Method::PUT,
+            &format!("/indexes/{uid}/settings/sortable-attributes"),
+        )
+        .json(&json!(["price_minor", "name"])),
+    )
+    .await;
+    // The state of an index whose P1.4f settings never reached the engine.
+    sqlx::query("UPDATE search_index_states SET filterable_attributes = '{}' WHERE store_id = $1")
+        .bind(shop.store_id)
+        .execute(&migrator)
+        .await
+        .expect("state");
+    for sort in ["name_asc", "newest", "price_asc"] {
+        let page = run_listing(
+            &app,
+            Some(engine.as_ref()),
+            &ListingRequest {
+                store_code: Some(shop.store_code.clone()),
+                query: Some("pull".to_owned()),
+                sort: Some(sort.to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{sort}: {e:?}"));
+        assert!(!page.items.is_empty(), "{sort}");
+    }
+    delete_live_index(&shop.store_code).await;
+}
+
+/// G5: the product page prices an HT row on a TTC channel like the listing card (72.00, not
+/// 60.00).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn the_product_page_uses_the_channel_basis_like_the_card(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    set_channel_price(&migrator, &shop, "KP-PULL-LEGER-SABLE", "60.00", false).await;
+    let path: String = sqlx::query_scalar(
+        "SELECT ra.path FROM route_aliases ra JOIN products p ON p.id = ra.target_id
+          WHERE p.sku = 'KP-PULL-LEGER-SABLE' AND ra.target_type = 'product'
+            AND ra.redirect_to IS NULL AND ra.store_id = $1",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&app)
+    .await
+    .expect("product path");
+    let resolved = gelyan_core::resolve_storefront_path(&app, &path, Some(&shop.store_code))
+        .await
+        .expect("product page");
+    let gelyan_core::ResolvedStorefrontRoute::Product { product, .. } = resolved else {
+        panic!("not a product page: {resolved:?}");
+    };
+    assert_eq!(product.price.amount.to_string(), "72.00");
+    assert!(product.tax_included);
+    let card = run_listing(&app, Some(&stopped_engine()), &category_request(&shop, &[]))
+        .await
+        .expect("SQL listing");
+    let card = card
+        .items
+        .iter()
+        .find(|i| i.sku == "KP-PULL-LEGER-SABLE")
+        .expect("card");
+    assert_eq!(card.price_display, product.price_display);
 }

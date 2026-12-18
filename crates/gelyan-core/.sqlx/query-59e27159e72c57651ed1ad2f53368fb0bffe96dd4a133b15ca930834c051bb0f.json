@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH touched AS (\n            SELECT DISTINCT (payload->>'product_id')::uuid AS id\n            FROM async_jobs\n            WHERE job_type = ANY ($1)\n              -- Created, due or completed while the reindex ran: price and promotion boundary\n              -- jobs are created ahead of their `run_at`.\n              AND (created_at >= $2\n                   OR completed_at >= $2\n                   OR (run_at >= $2 AND run_at <= now()))\n              AND payload->>'product_id' ~ '^[0-9a-fA-F-]{36}$'\n        )\n        SELECT id AS \"id!\" FROM touched\n        UNION\n        SELECT p.parent_id AS \"id!\"\n        FROM products p\n        JOIN touched t ON t.id = p.id\n        WHERE p.parent_id IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "59e27159e72c57651ed1ad2f53368fb0bffe96dd4a133b15ca930834c051bb0f"
+}

@@ -21,9 +21,9 @@ pub const FACET_FIELD_PREFIX: &str = "f_";
 pub const SEARCH_MAX_TOTAL_HITS: usize = 5_000;
 
 /// Largest number of distinct values the engine reports per facet (`faceting.maxValuesPerFacet`),
-/// most frequent first. A category always counts at least as many products as any of its
-/// descendants, so the store's top-level categories are never cut off; an attribute filter
-/// shows at most its 1 000 most frequent options in one listing (spec §9).
+/// most frequent first: an attribute filter shows at most its 1 000 most frequent options in
+/// one listing, and the search page's category filter its 1 000 most frequent categories of
+/// every depth, so a small top-level category can be cut from a larger tree (spec §9).
 pub const SEARCH_MAX_VALUES_PER_FACET: usize = 1_000;
 
 /// Validated attribute code usable as a facet field (`^[a-z][a-z0-9_]{0,63}$`).
