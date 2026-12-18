@@ -270,6 +270,15 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByTestId('search-no-results').getByRole('link').first()).toBeVisible();
       await expectNoAxeViolations(page, `no results ${viewport.name}`);
 
+      // S exists only in black. The displayed price and stock must belong to grey M.
+      await page.goto(`${PULLS}?color=gris-granit&size=s`);
+      await expect(page.getByTestId('empty-filtered')).toBeVisible();
+      await page.goto(`${PULLS}?color=gris-granit&size=m`);
+      await expect(page.getByTestId('product-count')).toHaveText('2 produits');
+      await expect(cards(page).filter({ hasText: MARIN })).toContainText('74,00');
+      await page.goto(`${PULLS}?color=gris-granit&size=l&stock=1`);
+      await expect(page.getByTestId('empty-filtered')).toBeVisible();
+
       await page.goto(`${PULLS}?color=noir&size=xl`);
       await expect(page.getByTestId('empty-filtered')).toBeVisible();
       await page.getByTestId('empty-filtered').getByRole('button', { name: /Retirer le filtre/ }).click();

@@ -160,6 +160,16 @@ const fn default_true() -> bool {
     true
 }
 
+/// One active, priced SKU. Keep the facet values together so separate variants cannot
+/// jointly satisfy a selection. The parent stays the only searchable document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchOffer {
+    pub id: Uuid,
+    pub price_minor: i64,
+    pub in_stock: bool,
+    pub fields: FacetFields,
+}
+
 /// Indexed catalog document for store-scoped search engines (e.g. Meilisearch CE).
 ///
 /// A `not_visible` product is never indexed. Labels are never stored in the facet fields: they
@@ -202,6 +212,9 @@ pub struct SearchDocument {
     /// Lower-cased, accent-folded name (`name_asc` sort).
     #[serde(default)]
     pub name_sort: String,
+    /// Index-only projection, never needed in instant-search responses.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<SearchOffer>,
     /// Deduplicated sorted list of active variant SKUs for configurable parents.
     #[serde(default)]
     pub variant_skus: Vec<String>,
@@ -391,6 +404,9 @@ pub struct SearchQuery {
     pub facets: FacetRequest,
     #[serde(default)]
     pub sort: SearchSort,
+    /// The index has completed a rebuild with individual offer data.
+    #[serde(default)]
+    pub offer_facets: bool,
     /// Page-number pagination for listings.
     #[serde(default)]
     pub page: Option<SearchPage>,
@@ -426,6 +442,9 @@ pub struct SearchResults {
     /// Product ids in result order ([`SearchHitPayload::Ids`]).
     #[serde(default)]
     pub hit_ids: Vec<Uuid>,
+    /// Only the matching children may supply a filtered parent's price and stock.
+    #[serde(default)]
+    pub matching_variants: BTreeMap<Uuid, Vec<Uuid>>,
     pub estimated_total_hits: usize,
     /// Exact number of matches up to [`SEARCH_MAX_TOTAL_HITS`] (page-number pagination only).
     #[serde(default)]

@@ -9,6 +9,7 @@
 //! Strictly Community Edition (MIT) — never calls Enterprise-only endpoints (sharding, etc.).
 
 pub mod filter;
+mod offers;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -130,11 +131,12 @@ enum QueryRole {
     Counts(filter::FilterGroup),
 }
 
-fn group_facet_field(group: &filter::FilterGroup) -> String {
+fn group_facet_field(group: &filter::FilterGroup, offer_facets: bool) -> String {
     match group {
         filter::FilterGroup::Attribute(code) => code.field_name(),
         filter::FilterGroup::Category => "category_path_ids".to_owned(),
         filter::FilterGroup::Availability => "in_stock".to_owned(),
+        filter::FilterGroup::Price if offer_facets => "offers.price_minor".to_owned(),
         filter::FilterGroup::Price => "price_minor".to_owned(),
     }
 }
@@ -143,7 +145,10 @@ fn group_facet_field(group: &filter::FilterGroup) -> String {
 /// per selected filter group with every filter except its own, used only for that group's
 /// counts (spec §4). Returns the body and the role of each query, in order.
 fn build_multi_search(index: &str, query: &SearchQuery) -> (serde_json::Value, Vec<QueryRole>) {
-    let full = filter::build_filter(&query.filters);
+    let mut full = filter::build_filter(&query.filters);
+    if query.offer_facets {
+        full.use_offer_prices();
+    }
     let mut facet_fields: Vec<String> = query
         .facets
         .attributes
@@ -157,7 +162,14 @@ fn build_multi_search(index: &str, query: &SearchQuery) -> (serde_json::Value, V
         facet_fields.push("in_stock".to_owned());
     }
     if query.facets.price_stats {
-        facet_fields.push("price_minor".to_owned());
+        facet_fields.push(
+            if query.offer_facets {
+                "offers.price_minor"
+            } else {
+                "price_minor"
+            }
+            .to_owned(),
+        );
     }
 
     let mut main = serde_json::json!({
@@ -202,7 +214,7 @@ fn build_multi_search(index: &str, query: &SearchQuery) -> (serde_json::Value, V
         let mut counts = serde_json::json!({
             "indexUid": index,
             "q": query.query,
-            "facets": [group_facet_field(&group)],
+            "facets": [group_facet_field(&group, query.offer_facets)],
             "limit": 0,
         });
         if let Some(filter) = full.without(&group).to_json() {
@@ -210,6 +222,9 @@ fn build_multi_search(index: &str, query: &SearchQuery) -> (serde_json::Value, V
         }
         queries.push(counts);
         roles.push(QueryRole::Counts(group));
+    }
+    if offers::needed(query) {
+        queries = offers::requests(queries, &roles, &full);
     }
     (serde_json::json!({ "queries": queries }), roles)
 }
@@ -255,12 +270,19 @@ fn read_facets(
         );
     }
     if query.facets.price_stats && keep(&filter::FilterGroup::Price) {
-        counts.price = result.facet_stats.get("price_minor").and_then(|stats| {
-            Some(PriceStats {
-                min_minor: whole_number(&stats.min)?,
-                max_minor: whole_number(&stats.max)?,
+        counts.price = result
+            .facet_stats
+            .get(if query.offer_facets {
+                "offers.price_minor"
+            } else {
+                "price_minor"
             })
-        });
+            .and_then(|stats| {
+                Some(PriceStats {
+                    min_minor: whole_number(&stats.min)?,
+                    max_minor: whole_number(&stats.max)?,
+                })
+            });
     }
 }
 
@@ -694,13 +716,16 @@ impl SearchEngine for MeilisearchEngine {
                 message: format!("failed to decode Meilisearch response: {err}"),
             }
         })?;
-        if decoded.results.len() != roles.len() {
+        if decoded.results.len() != body["queries"].as_array().map_or(0, Vec::len) {
             return Err(GelyanError::ServiceUnavailable {
                 message: "Meilisearch multi-search returned an unexpected number of results"
                     .to_owned(),
             });
         }
 
+        if offers::needed(query) {
+            return offers::refine(query, decoded.results, &roles);
+        }
         let mut results = SearchResults::default();
         let mut counted_groups: Vec<filter::FilterGroup> = Vec::new();
         for role in &roles {

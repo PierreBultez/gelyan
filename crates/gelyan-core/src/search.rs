@@ -88,6 +88,7 @@ pub async fn build_search_index_settings(
 
     let mut filterable = vec![
         "price_minor".to_owned(),
+        "offers.price_minor".to_owned(),
         "in_stock".to_owned(),
         "category_ids".to_owned(),
         "category_path_ids".to_owned(),
@@ -279,22 +280,25 @@ pub async fn build_search_document_for_store(
     store_id: Uuid,
     product_id: Uuid,
 ) -> Result<Option<SearchDocument>, GelyanError> {
+    let Some(store) = index_store(pool, store_id).await? else {
+        return Ok(None);
+    };
     let context = DocumentContext::load(pool).await?;
-    build_search_document_with(pool, &context, store_id, product_id).await
+    Ok(
+        build_search_documents(pool, &context, &store, &[product_id])
+            .await?
+            .pop(),
+    )
 }
 
-async fn build_search_document_with(
-    pool: &PgPool,
-    context: &DocumentContext,
-    store_id: Uuid,
-    product_id: Uuid,
-) -> Result<Option<SearchDocument>, GelyanError> {
-    let store = sqlx::query!(
+async fn index_store(pool: &PgPool, store_id: Uuid) -> Result<Option<ActiveStoreRow>, GelyanError> {
+    sqlx::query_as!(
+        ActiveStoreRow,
         r#"
         SELECT
-            s.id, s.code AS store_code, s.name AS store_name, s.locale, s.base_url,
-            s.channel_id, c.code AS channel_code, c.base_currency,
-            cur.symbol AS currency_symbol, cur.minor_units,
+            s.id AS store_id, s.code AS store_code, s.name AS store_name, s.locale, s.base_url,
+            s.channel_id, c.code AS channel_code, c.base_currency AS currency_code,
+            cur.symbol AS currency_symbol, cur.minor_units AS currency_minor_units,
             c.default_country, c.default_tax_included,
             le.legal_name AS legal_entity_name, le.is_vat_exempt, le.vat_exemption_mention
         FROM stores s
@@ -307,13 +311,18 @@ async fn build_search_document_with(
     )
     .fetch_optional(pool)
     .await
-    .map_err(db_err)?;
+    .map_err(db_err)
+}
 
-    let Some(store) = store else {
-        return Ok(None);
-    };
-
-    let row = sqlx::query!(
+/// One offer query and two category queries per batch. Only configurable parents need
+/// additional reads for their variant summaries, shared with the storefront cards.
+async fn build_search_documents(
+    pool: &PgPool,
+    context: &DocumentContext,
+    store: &ActiveStoreRow,
+    product_ids: &[Uuid],
+) -> Result<Vec<SearchDocument>, GelyanError> {
+    let rows = sqlx::query!(
         r#"
         SELECT
             p.id,
@@ -397,213 +406,237 @@ async fn build_search_document_with(
             ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
             LIMIT 1
         ) media ON TRUE
-        WHERE p.id = $4
+        WHERE p.id = ANY($4)
           AND p.status = 'active'
           AND p.visibility IN ('catalog_search', 'search', 'catalog')
           AND (p.product_type = 'configurable' OR pp.price IS NOT NULL)
+        ORDER BY array_position($4, p.id)
         "#,
         store.channel_id,
-        store.id,
-        store.base_currency.trim(),
-        product_id,
+        store.store_id,
+        store.currency_code.trim(),
+        product_ids,
         store.is_vat_exempt,
         store.default_country.trim(),
         store.default_tax_included,
     )
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
     .map_err(db_err)?;
 
-    let Some(row) = row else {
-        return Ok(None);
-    };
-
-    let currency = parse_currency(&store.base_currency)?;
-    let minor_units = store.minor_units as u32;
-
-    let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
-    let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
-        crate::media::media_image_variants(
-            k,
-            row.image_width,
-            row.image_height,
-            row.image_variants
-                .as_ref()
-                .unwrap_or(&serde_json::Value::Null),
-        )
-    });
-
-    let (money, has_price_range, in_stock, variant_skus, list_swatches, effective_attrs) =
-        if row.product_type == "configurable" {
-            let active_store = ActiveStoreRow {
-                store_id: store.id,
-                store_code: store.store_code.clone(),
-                store_name: store.store_name.clone(),
-                locale: store.locale.clone(),
-                base_url: store.base_url.clone(),
-                channel_id: store.channel_id,
-                channel_code: store.channel_code.clone(),
-                currency_code: store.base_currency.clone(),
-                currency_symbol: store.currency_symbol.clone(),
-                currency_minor_units: store.minor_units,
-                default_country: store.default_country.clone(),
-                default_tax_included: store.default_tax_included,
-                legal_entity_name: store.legal_entity_name.clone(),
-                is_vat_exempt: store.is_vat_exempt,
-                vat_exemption_mention: store.vat_exemption_mention.clone(),
-            };
-            let swatch_settings =
-                load_store_swatch_settings(pool, store.channel_id, store.id).await?;
-            let Some(cfg) = load_configurable_card_summary(
-                pool,
-                &active_store,
-                currency,
-                minor_units,
-                row.id,
-                &swatch_settings,
-                OffsetDateTime::now_utc(),
-            )
-            .await?
-            else {
-                return Ok(None);
-            };
-            if image_url.is_none() {
-                image_url = cfg.fallback_image_url;
-                image_variants = cfg.fallback_image_variants;
-            }
-            let parent_attrs = merge_localized_attributes(&row.attributes, &row.attributes_i18n);
-            let merged_attrs =
-                merge_parent_and_variant_attributes(parent_attrs, &cfg.variant_attributes);
-            let swatches_json = cfg
-                .list_swatches
-                .as_ref()
-                .and_then(|s| serde_json::to_value(s).ok());
-            (
-                cfg.price,
-                cfg.has_price_range,
-                cfg.in_stock,
-                cfg.variant_skus,
-                swatches_json,
-                merged_attrs,
-            )
-        } else {
-            let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
-                return Ok(None);
-            };
-            let (effective_price, _) = crate::catalog::simple_price_on_channel_basis(
-                base_price,
-                base_tax_included,
-                row.promo_price,
-                row.promo_tax_included,
-                store.default_tax_included,
-                row.tax_rate,
-                minor_units,
-            );
-            let rounded = round_currency(effective_price, minor_units);
-            let m = Money::new(rounded, currency);
-            let stock = match (
-                row.manage_stock,
-                row.allow_backorder,
-                row.quantity,
-                row.reserved_qty,
-            ) {
-                (Some(false), _, _, _) | (_, Some(true), _, _) => true,
-                (Some(true), Some(false), Some(qty), Some(res)) => (qty - res) > Decimal::ZERO,
-                _ => false,
-            };
-            let attrs = merge_localized_attributes(&row.attributes, &row.attributes_i18n);
-            (m, false, stock, Vec::new(), None, attrs)
-        };
-
-    let (price_minor, price_display) =
-        money_to_search_price_for_locale(money, minor_units, &store.locale).ok_or_else(|| {
-            GelyanError::Internal {
-                message: format!("price out of i64 minor units range for product {}", row.sku),
-            }
-        })?;
-
-    let cat_rows = sqlx::query!(
+    let currency = parse_currency(&store.currency_code)?;
+    let minor_units = store.currency_minor_units as u32;
+    let mut categories = HashMap::<Uuid, (Vec<Uuid>, Vec<String>)>::new();
+    for cat in sqlx::query!(
         r#"
-        SELECT pc.category_id, ct.name AS "name?"
+        SELECT pc.product_id, pc.category_id, ct.name AS "name?"
         FROM product_categories pc
         JOIN categories c ON c.id = pc.category_id AND c.is_active = TRUE
         LEFT JOIN category_translations ct
           ON ct.category_id = c.id AND ct.store_id = $2
-        WHERE pc.product_id = $1
-        ORDER BY pc.position ASC
+        WHERE pc.product_id = ANY($1)
+        ORDER BY pc.product_id, pc.position, pc.category_id
         "#,
-        product_id,
-        store.id,
+        product_ids,
+        store.store_id,
     )
     .fetch_all(pool)
     .await
-    .map_err(db_err)?;
+    .map_err(db_err)?
+    {
+        let (ids, names) = categories.entry(cat.product_id).or_default();
+        ids.push(cat.category_id);
+        if let Some(name) = cat.name.filter(|n| !n.trim().is_empty()) {
+            names.push(name);
+        }
+    }
 
-    let category_ids: Vec<Uuid> = cat_rows.iter().map(|c| c.category_id).collect();
-    // Every ancestor of an assigned active category, so a category page lists its subtree.
-    let category_path_ids: Vec<Uuid> = sqlx::query_scalar!(
+    let mut paths = HashMap::<Uuid, Vec<Uuid>>::new();
+    for path in sqlx::query!(
         r#"
-        SELECT DISTINCT anc.id
+        SELECT DISTINCT pc.product_id, anc.id
         FROM product_categories pc
         JOIN categories c ON c.id = pc.category_id AND c.is_active = TRUE
         JOIN categories anc ON c.path <@ anc.path
-        WHERE pc.product_id = $1
-        ORDER BY anc.id
+        WHERE pc.product_id = ANY($1)
+        ORDER BY pc.product_id, anc.id
         "#,
-        product_id,
+        product_ids,
     )
     .fetch_all(pool)
     .await
-    .map_err(db_err)?;
-    let category_names: Vec<String> = cat_rows
-        .into_iter()
-        .filter_map(|c| c.name)
-        .filter(|n| !n.trim().is_empty())
-        .collect();
+    .map_err(db_err)?
+    {
+        paths.entry(path.product_id).or_default().push(path.id);
+    }
 
-    let facet_fields = build_facet_fields(&effective_attrs, &context.filter_attributes);
+    let mut documents = Vec::with_capacity(rows.len());
+    let mut swatches = None;
+    for row in rows {
+        let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
+        let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
+            crate::media::media_image_variants(
+                k,
+                row.image_width,
+                row.image_height,
+                row.image_variants
+                    .as_ref()
+                    .unwrap_or(&serde_json::Value::Null),
+            )
+        });
 
-    // Merge global `attributes` + localized `attributes_i18n` and enrich select/multiselect option labels.
-    let flattened_attrs = enrich_attribute_labels(context, effective_attrs, &store.locale);
+        let mut offers = Vec::new();
+        let (money, has_price_range, in_stock, variant_skus, list_swatches, effective_attrs) =
+            if row.product_type == "configurable" {
+                let swatch_settings = match &swatches {
+                    Some(settings) => settings,
+                    None => swatches.insert(
+                        load_store_swatch_settings(pool, store.channel_id, store.store_id).await?,
+                    ),
+                };
+                let Some(cfg) = load_configurable_card_summary(
+                    pool,
+                    store,
+                    currency,
+                    minor_units,
+                    row.id,
+                    swatch_settings,
+                    OffsetDateTime::now_utc(),
+                    None,
+                )
+                .await?
+                else {
+                    continue;
+                };
+                if image_url.is_none() {
+                    image_url = cfg.fallback_image_url;
+                    image_variants = cfg.fallback_image_variants;
+                }
+                let parent_attrs =
+                    merge_localized_attributes(&row.attributes, &row.attributes_i18n);
+                for child in &cfg.variants {
+                    let mut attrs = parent_attrs.clone();
+                    if let Some(values) = child.attributes.as_object() {
+                        attrs.extend(values.clone());
+                    }
+                    offers.push(gelyan_ext::SearchOffer {
+                        id: child.id,
+                        price_minor: child.price.to_minor_units(minor_units).ok_or_else(|| {
+                            GelyanError::Internal {
+                                message: "variant price out of range".to_owned(),
+                            }
+                        })?,
+                        in_stock: child.in_stock,
+                        fields: build_facet_fields(&attrs, &context.filter_attributes),
+                    });
+                }
+                let merged_attrs = merge_parent_and_variant_attributes(parent_attrs, &cfg.variants);
+                let swatches_json = cfg
+                    .list_swatches
+                    .as_ref()
+                    .and_then(|s| serde_json::to_value(s).ok());
+                (
+                    cfg.price,
+                    cfg.has_price_range,
+                    cfg.in_stock,
+                    cfg.variant_skus,
+                    swatches_json,
+                    merged_attrs,
+                )
+            } else {
+                let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included)
+                else {
+                    continue;
+                };
+                let (effective_price, _) = crate::catalog::simple_price_on_channel_basis(
+                    base_price,
+                    base_tax_included,
+                    row.promo_price,
+                    row.promo_tax_included,
+                    store.default_tax_included,
+                    row.tax_rate,
+                    minor_units,
+                );
+                let rounded = round_currency(effective_price, minor_units);
+                let m = Money::new(rounded, currency);
+                let stock = match (
+                    row.manage_stock,
+                    row.allow_backorder,
+                    row.quantity,
+                    row.reserved_qty,
+                ) {
+                    (Some(false), _, _, _) | (_, Some(true), _, _) => true,
+                    (Some(true), Some(false), Some(qty), Some(res)) => (qty - res) > Decimal::ZERO,
+                    _ => false,
+                };
+                let attrs = merge_localized_attributes(&row.attributes, &row.attributes_i18n);
+                (m, false, stock, Vec::new(), None, attrs)
+            };
 
-    let name_sort = sortable_name(&row.name);
-    Ok(Some(SearchDocument {
-        product_id: row.id,
-        sku: row.sku,
-        product_type: row.product_type,
-        visible_in_search: matches!(row.visibility.as_str(), "catalog_search" | "search"),
-        visible_in_catalog: matches!(row.visibility.as_str(), "catalog_search" | "catalog"),
-        created_at_ts: row.created_at.unix_timestamp(),
-        name_sort,
-        category_path_ids,
-        facet_fields,
-        name: row.name,
-        slug: row.slug,
-        path: row.path,
-        short_description: row.short_description,
-        price_minor,
-        price_display,
-        has_price_range,
-        currency: currency.as_str().to_owned(),
-        in_stock,
-        variant_skus,
-        category_ids,
-        category_names,
-        image_variants,
-        image_url,
-        list_swatches,
-        attributes: flattened_attrs,
-    }))
+        let (price_minor, price_display) =
+            money_to_search_price_for_locale(money, minor_units, &store.locale).ok_or_else(
+                || GelyanError::Internal {
+                    message: format!("price out of i64 minor units range for product {}", row.sku),
+                },
+            )?;
+
+        let (category_ids, category_names) = categories.remove(&row.id).unwrap_or_default();
+        let category_path_ids = paths.remove(&row.id).unwrap_or_default();
+        let facet_fields = build_facet_fields(&effective_attrs, &context.filter_attributes);
+
+        if offers.is_empty() {
+            offers.push(gelyan_ext::SearchOffer {
+                id: row.id,
+                price_minor,
+                in_stock,
+                fields: facet_fields.clone(),
+            });
+        }
+
+        // Merge global `attributes` + localized `attributes_i18n` and enrich select/multiselect option labels.
+        let flattened_attrs = enrich_attribute_labels(context, effective_attrs, &store.locale);
+
+        let name_sort = sortable_name(&row.name);
+        documents.push(SearchDocument {
+            product_id: row.id,
+            sku: row.sku,
+            product_type: row.product_type,
+            visible_in_search: matches!(row.visibility.as_str(), "catalog_search" | "search"),
+            visible_in_catalog: matches!(row.visibility.as_str(), "catalog_search" | "catalog"),
+            created_at_ts: row.created_at.unix_timestamp(),
+            name_sort,
+            category_path_ids,
+            facet_fields,
+            offers,
+            name: row.name,
+            slug: row.slug,
+            path: row.path,
+            short_description: row.short_description,
+            price_minor,
+            price_display,
+            has_price_range,
+            currency: currency.as_str().to_owned(),
+            in_stock,
+            variant_skus,
+            category_ids,
+            category_names,
+            image_variants,
+            image_url,
+            list_swatches,
+            attributes: flattened_attrs,
+        });
+    }
+    Ok(documents)
 }
 
 fn merge_parent_and_variant_attributes(
     mut merged: serde_json::Map<String, serde_json::Value>,
-    variant_attrs: &[serde_json::Value],
+    variants: &[crate::catalog::CardVariant],
 ) -> serde_json::Map<String, serde_json::Value> {
     use serde_json::Value;
 
     let mut unions: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for child in variant_attrs.iter().filter_map(Value::as_object) {
+    for child in variants.iter().filter_map(|v| v.attributes.as_object()) {
         for (code, value) in child {
             let values = unions
                 .entry(code.clone())
@@ -689,37 +722,42 @@ fn enrich_attribute_labels(
     serde_json::Value::Object(merged)
 }
 
+fn document_key(store_id: Uuid, product_id: Uuid) -> String {
+    format!("search.document:{store_id}:{product_id}")
+}
+
+/// Never block the default queue behind a replay batch. On contention the existing job
+/// backoff retries the write from current SQL state, including for a stale delete job.
+async fn try_document_lock(
+    pool: &PgPool,
+    store_id: Uuid,
+    product_id: Uuid,
+) -> Result<AdvisoryLock, GelyanError> {
+    AdvisoryLock::acquire(pool, &[document_key(store_id, product_id)], false)
+        .await?
+        .ok_or_else(|| GelyanError::ServiceUnavailable {
+            message: "search document update in progress".to_owned(),
+        })
+}
+
 /// Synchronize a single product across every active store index (upsert if indexable, delete otherwise).
 pub async fn sync_product_in_search(
     pool: &PgPool,
     engine: &dyn SearchEngine,
     product_id: Uuid,
 ) -> Result<(), GelyanError> {
-    let stores = sqlx::query!(
-        r#"
-        SELECT s.id, s.code
-        FROM stores s
-        JOIN channels c ON c.id = s.channel_id
-        WHERE s.is_active = TRUE AND c.is_active = TRUE
-        "#
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
     let context = DocumentContext::load(pool).await?;
-    for store in stores {
-        if !store_index_present(pool, engine, store.id, &store.code).await? {
+    for (store_id, code) in active_stores(pool).await? {
+        if !store_index_present(pool, engine, store_id, &code).await? {
             continue;
         }
-        match build_search_document_with(pool, &context, store.id, product_id).await? {
-            Some(doc) => {
-                engine.upsert_documents(&store.code, &[doc]).await?;
-            }
-            None => {
-                engine.delete_documents(&store.code, &[product_id]).await?;
-            }
-        }
+        let Some(store) = index_store(pool, store_id).await? else {
+            continue;
+        };
+        let lock = try_document_lock(pool, store_id, product_id).await?;
+        let result = write_current_documents(pool, engine, &context, &store, &[product_id]).await;
+        lock.release().await;
+        result?;
     }
     Ok(())
 }
@@ -732,7 +770,10 @@ pub async fn delete_product_from_search(
 ) -> Result<(), GelyanError> {
     for (store_id, code) in active_stores(pool).await? {
         if store_index_present(pool, engine, store_id, &code).await? {
-            engine.delete_documents(&code, &[product_id]).await?;
+            let lock = try_document_lock(pool, store_id, product_id).await?;
+            let result = engine.delete_documents(&code, &[product_id]).await;
+            lock.release().await;
+            result?;
         }
     }
     Ok(())
@@ -822,7 +863,14 @@ async fn apply_store_settings(
         let existed = engine.index_exists(store_code).await?;
         engine.configure_index(store_code, &settings).await?;
         record_index_settings(pool, store_id, &settings, !existed).await?;
-        if !existed && rebuild_new_index {
+        // An existing pre-offer index also needs a rebuild. A settings push alone
+        // cannot supply missing per-SKU data.
+        if rebuild_new_index
+            && (!existed
+                || !load_search_index_state(pool, store_id)
+                    .await?
+                    .documents_current())
+        {
             enqueue_store_reindex(pool, store_id).await?;
         }
         Ok(settings)
@@ -846,17 +894,26 @@ pub(crate) async fn mark_store_index_lost(
     wait: std::time::Duration,
 ) -> Result<IndexCheck, GelyanError> {
     let key = [format!("search.settings:{store_id}")];
-    let deadline = tokio::time::Instant::now() + wait;
-    // Polling never queues for the lock: a waiting settings push gets it first, and the job is
-    // then retried (harmless, the push's reindex covers the product).
-    let lock = loop {
-        if let Some(lock) = AdvisoryLock::acquire(pool, &key, false).await? {
-            break Some(lock);
+    // A storefront request makes one non-blocking attempt. For a job the timeout also
+    // covers acquiring a pool connection and the final poll, not just the sleeps.
+    let lock = if wait.is_zero() {
+        AdvisoryLock::acquire(pool, &key, false).await?
+    } else {
+        // Polling never queues for the lock. A waiting settings push gets it first and
+        // a job that runs out of time retries with backoff.
+        match tokio::time::timeout(wait, async {
+            loop {
+                if let Some(lock) = AdvisoryLock::acquire(pool, &key, false).await? {
+                    return Ok::<_, GelyanError>(lock);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        {
+            Ok(result) => Some(result?),
+            Err(_) => None,
         }
-        if tokio::time::Instant::now() >= deadline {
-            break None;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     };
     let Some(lock) = lock else {
         return Ok(IndexCheck::Busy);
@@ -920,33 +977,34 @@ impl AdvisoryLock {
             conn: Some(conn),
             keys: Vec::new(),
         };
-        for key in keys {
-            let granted = {
-                let Some(conn) = lock.conn.as_mut() else {
-                    break;
-                };
-                if wait {
-                    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
-                        .bind(key)
-                        .execute(&mut **conn)
-                        .await
-                        .map_err(db_err)?;
-                    true
-                } else {
-                    sqlx::query_scalar::<_, bool>(
-                        "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
-                    )
-                    .bind(key)
-                    .fetch_one(&mut **conn)
-                    .await
-                    .map_err(db_err)?
+        let Some(conn) = lock.conn.as_mut() else {
+            return Ok(None);
+        };
+        if wait {
+            // One round trip even for a replay batch. The caller supplies ordered keys.
+            sqlx::query(
+                "SELECT pg_advisory_lock(hashtextextended(k, 0)) FROM unnest($1::text[]) AS t(k)",
+            )
+            .bind(keys)
+            .execute(&mut **conn)
+            .await
+            .map_err(db_err)?;
+            lock.keys = keys.to_vec();
+        } else {
+            for key in keys {
+                let granted = sqlx::query_scalar::<_, bool>(
+                    "SELECT pg_try_advisory_lock(hashtextextended($1, 0))",
+                )
+                .bind(key)
+                .fetch_one(&mut **conn)
+                .await
+                .map_err(db_err)?;
+                if !granted {
+                    lock.release().await;
+                    return Ok(None);
                 }
-            };
-            if !granted {
-                lock.release().await;
-                return Ok(None);
+                lock.keys.push(key.clone());
             }
-            lock.keys.push(key.clone());
         }
         Ok(Some(lock))
     }
@@ -955,16 +1013,16 @@ impl AdvisoryLock {
         // The connection stays in `self` until every unlock succeeded: if this future is
         // cancelled midway, `Drop` closes the session instead of pooling a locked one.
         let mut released = true;
-        if let Some(conn) = self.conn.as_mut() {
-            for key in self.keys.iter().rev() {
-                let unlocked = sqlx::query_scalar::<_, bool>(
-                    "SELECT pg_advisory_unlock(hashtextextended($1, 0))",
+        if let Some(conn) = self.conn.as_mut()
+            && !self.keys.is_empty()
+        {
+            let unlocked = sqlx::query_scalar::<_, bool>(
+                    "SELECT bool_and(pg_advisory_unlock(hashtextextended(k, 0))) FROM unnest($1::text[]) AS t(k)",
                 )
-                .bind(key)
+                .bind(&self.keys)
                 .fetch_one(&mut **conn)
                 .await;
-                released &= matches!(unlocked, Ok(true));
-            }
+            released = matches!(unlocked, Ok(true));
         }
         if released {
             // Every lock is free: the connection may go back to the pool.
@@ -1006,7 +1064,7 @@ async fn active_stores(pool: &PgPool) -> Result<Vec<(Uuid, String)>, GelyanError
 /// Schema version of the documents this code writes. `1` = P1.4f (`visible_in_*`,
 /// `category_path_ids`, `f_<code>`, sortable fields). Stored per store in
 /// `search_index_states.document_schema` once a full reindex completes.
-pub const SEARCH_DOCUMENT_SCHEMA: i16 = 1;
+pub const SEARCH_DOCUMENT_SCHEMA: i16 = 2;
 
 /// What a store index really holds, as recorded after the engine applied it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1034,7 +1092,7 @@ impl SearchIndexState {
     pub fn can_filter(&self, field: &str) -> bool {
         self.filterable_attributes.contains(field)
             && (!field.starts_with(gelyan_ext::FACET_FIELD_PREFIX)
-                || self.populated_attributes.contains(field))
+                || (self.documents_current() && self.populated_attributes.contains(field)))
     }
 }
 
@@ -1168,6 +1226,12 @@ async fn reindex_store_locked(
     store_id: Uuid,
     store_code: &str,
 ) -> Result<StoreReindexSummary, GelyanError> {
+    let store = index_store(pool, store_id)
+        .await?
+        .filter(|s| s.store_code == store_code)
+        .ok_or_else(|| GelyanError::NotFound {
+            resource: format!("active store '{store_code}'"),
+        })?;
     let settings = apply_store_settings(pool, engine, store_id, store_code, false).await?;
     // Product writes (and their search jobs) from this instant on are replayed at the end: the
     // scan below reads each product once, and a job that ran meanwhile may have written a newer
@@ -1196,19 +1260,12 @@ async fn reindex_store_locked(
     // memory stays bounded and the first chunk lands early.
     let context = DocumentContext::load(pool).await?;
     let mut kept: BTreeSet<Uuid> = BTreeSet::new();
-    let mut chunk: Vec<SearchDocument> = Vec::with_capacity(REINDEX_CHUNK);
-    for &pid in &product_ids {
-        if let Some(doc) = build_search_document_with(pool, &context, store_id, pid).await? {
-            kept.insert(doc.product_id);
-            chunk.push(doc);
-            if chunk.len() == REINDEX_CHUNK {
-                engine.upsert_documents(store_code, &chunk).await?;
-                chunk.clear();
-            }
+    for batch in product_ids.chunks(REINDEX_CHUNK) {
+        let documents = build_search_documents(pool, &context, &store, batch).await?;
+        if !documents.is_empty() {
+            kept.extend(documents.iter().map(|doc| doc.product_id));
+            engine.upsert_documents(store_code, &documents).await?;
         }
-    }
-    if !chunk.is_empty() {
-        engine.upsert_documents(store_code, &chunk).await?;
     }
     let stale: Vec<Uuid> = engine
         .list_document_ids(store_code)
@@ -1219,7 +1276,7 @@ async fn reindex_store_locked(
     for chunk in stale.chunks(500) {
         engine.delete_documents(store_code, chunk).await?;
     }
-    replay_product_changes(pool, engine, &context, store_id, store_code, replay_from).await?;
+    replay_product_changes(pool, engine, &context, &store, replay_from).await?;
     record_documents_indexed(pool, store_id, &settings.filterable_attributes).await?;
 
     Ok(StoreReindexSummary {
@@ -1237,11 +1294,10 @@ async fn replay_product_changes(
     pool: &PgPool,
     engine: &dyn SearchEngine,
     context: &DocumentContext,
-    store_id: Uuid,
-    store_code: &str,
+    store: &ActiveStoreRow,
     since: OffsetDateTime,
 ) -> Result<(), GelyanError> {
-    let changed: Vec<Uuid> = sqlx::query_scalar!(
+    let mut changed: Vec<Uuid> = sqlx::query_scalar!(
         r#"
         WITH touched AS (
             SELECT DISTINCT (payload->>'product_id')::uuid AS id
@@ -1270,19 +1326,46 @@ async fn replay_product_changes(
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
-    let mut upserts = Vec::new();
-    let mut deletes = Vec::new();
-    for pid in changed {
-        match build_search_document_with(pool, context, store_id, pid).await? {
-            Some(doc) => upserts.push(doc),
-            None => deletes.push(pid),
-        }
+    // A worker can arrive after this query, even after replay has read a product but
+    // before its write reaches the engine. Protect only the documents in this batch.
+    changed.sort_unstable();
+    for batch in changed.chunks(REINDEX_CHUNK) {
+        let keys: Vec<_> = batch
+            .iter()
+            .map(|&id| document_key(store.store_id, id))
+            .collect();
+        let lock = AdvisoryLock::acquire(pool, &keys, true)
+            .await?
+            .ok_or_else(|| GelyanError::Internal {
+                message: "search replay locks not granted".to_owned(),
+            })?;
+        let result = write_current_documents(pool, engine, context, store, batch).await;
+        lock.release().await;
+        result?;
     }
-    for chunk in upserts.chunks(REINDEX_CHUNK) {
-        engine.upsert_documents(store_code, chunk).await?;
+    Ok(())
+}
+
+/// The caller holds the document locks from before the SQL reads until both tasks finish.
+async fn write_current_documents(
+    pool: &PgPool,
+    engine: &dyn SearchEngine,
+    context: &DocumentContext,
+    store: &ActiveStoreRow,
+    batch: &[Uuid],
+) -> Result<(), GelyanError> {
+    let upserts = build_search_documents(pool, context, store, batch).await?;
+    let kept: BTreeSet<_> = upserts.iter().map(|doc| doc.product_id).collect();
+    let deletes: Vec<_> = batch
+        .iter()
+        .copied()
+        .filter(|id| !kept.contains(id))
+        .collect();
+    if !upserts.is_empty() {
+        engine.upsert_documents(&store.store_code, &upserts).await?;
     }
-    for chunk in deletes.chunks(500) {
-        engine.delete_documents(store_code, chunk).await?;
+    if !deletes.is_empty() {
+        engine.delete_documents(&store.store_code, &deletes).await?;
     }
     Ok(())
 }
@@ -1641,5 +1724,70 @@ fn db_err(err: sqlx::Error) -> GelyanError {
     tracing::error!(error = %err, "search indexing database error");
     GelyanError::Internal {
         message: format!("database error: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn batch_documents_match_individual_reads_with_three_queries_for_simple_products(
+        pool: PgPool,
+    ) {
+        let demo = crate::install_demo_data(&pool).await.expect("demo");
+        let store_id = demo.baseline.store_id;
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        let app = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                    Ok(())
+                })
+            })
+            .before_acquire(move |_, _| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(true) })
+            })
+            .connect_with((*pool.connect_options()).clone())
+            .await
+            .expect("app");
+        let store = index_store(&app, store_id).await.unwrap().unwrap();
+        let context = DocumentContext::load(&app).await.unwrap();
+        let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM products ORDER BY id")
+            .fetch_all(&app)
+            .await
+            .unwrap();
+        let batch = build_search_documents(&app, &context, &store, &ids)
+            .await
+            .unwrap();
+        let mut singles = Vec::new();
+        for id in ids {
+            if let Some(doc) = build_search_document_for_store(&app, store_id, id)
+                .await
+                .unwrap()
+            {
+                singles.push(doc);
+            }
+        }
+        assert_eq!(batch, singles);
+        assert!(batch.iter().any(|d| d.product_type == "configurable"));
+        let simple: Vec<_> = batch
+            .iter()
+            .filter(|d| d.product_type == "simple")
+            .map(|d| d.product_id)
+            .collect();
+        assert!(simple.len() > 1);
+        for ids in [&simple[..1], &simple[..]] {
+            reads.store(0, Ordering::SeqCst);
+            let docs = build_search_documents(&app, &context, &store, ids)
+                .await
+                .unwrap();
+            assert_eq!(docs.len(), ids.len());
+            assert_eq!(reads.load(Ordering::SeqCst), 3);
+        }
     }
 }

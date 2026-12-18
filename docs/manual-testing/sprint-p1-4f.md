@@ -177,7 +177,7 @@ Covers only the scenarios the review fixes touch. Start from step 1 and 2 above 
    psql -h 127.0.0.1 -U gelyan_migrator -d gelyan_p14f -Atc "select array_length(filterable_attributes,1), document_schema, documents_indexed_at is not null from search_index_states"
    ```
 
-   ✅ Prints `10|1|t`: settings applied, documents at schema 1.
+   ✅ Prints `11|2|t`: settings applied, documents at schema 2.
 
 3. **Category listing uses the engine, sub-category chip, validation, whole bounds, canonical page (terminal 2).**
 
@@ -430,3 +430,17 @@ A search job now waits at most 2 s for a store's settings lock (K1), and the bou
    ```
 
    ✅ `test result: ok. 3 passed`, in a few seconds.
+
+### Retest after fix — variant matching, replay and batch reads (P14F-024, 006, 043, K1–K3)
+
+1. **Targeted retest.** Use the same development roles and disposable Meilisearch CE as above. Export `DATABASE_URL` for the test migrator, `MEILISEARCH_URL` and `MEILISEARCH_API_KEY`. From the repository root run
+
+   ```bash
+   CI=true cargo test -p gelyan-core --lib --test p1_4f_search_facets -- batch_documents_match a_reactivation_during_replay a_single_active_variant a_search_job_waits a_missing_index_under_configuration a_failed_lost_index_report
+   ```
+
+   Expect one library test and five integration tests to pass. The library test compares a mixed batch with individual documents and counts three reads for either one or several simple products after context loading. The integration tests exercise the schema-1 upgrade, same-SKU selections, a reactivation before the replay delete, retry of a conflicting write, bounded lock polling and fallback during index loss.
+
+2. **Storefront.** On the disposable demo stack from step 2, open `/c/vetements/pulls?color=gris-granit&size=s` at 375 and 1280 px. No product matches. Change `size=s` to `size=m`. Two products match, with one *Pull marin Kopang* at €74. Change to `size=l&stock=1`. No product matches because grey L is sold out. These checks also run in Playwright. Follow the main cleanup step afterwards.
+
+3. **Full gate.** `RUST_TEST_THREADS=8 ./scripts/check-all.sh` must end with `ALL DEFINITION-OF-DONE CHECKS PASSED.`.

@@ -15,6 +15,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
     PriceMinor,
+    OfferPrice,
+    ProductType,
     InStock,
     VisibleInSearch,
     VisibleInCatalog,
@@ -27,6 +29,8 @@ impl Field {
     #[must_use]
     pub fn name(&self) -> String {
         match self {
+            Self::ProductType => "product_type".to_owned(),
+            Self::OfferPrice => "offers.price_minor".to_owned(),
             Self::PriceMinor => "price_minor".to_owned(),
             Self::InStock => "in_stock".to_owned(),
             Self::VisibleInSearch => "visible_in_search".to_owned(),
@@ -107,6 +111,39 @@ impl Filter {
     pub fn push(&mut self, group: Option<FilterGroup>, clause: Clause) {
         if !clause.0.is_empty() {
             self.clauses.push((group, clause));
+        }
+    }
+
+    /// Separate direct SKU counts from parents requiring per-variant refinement.
+    pub(crate) fn for_products(&self, configurable: bool) -> Self {
+        let kinds: &[&str] = if configurable {
+            &["configurable"]
+        } else {
+            &["simple", "virtual"]
+        };
+        let mut filter = self.clone();
+        filter.push(
+            None,
+            Clause(
+                kinds
+                    .iter()
+                    .map(|kind| Condition::Equals(Field::ProductType, (*kind).to_owned()))
+                    .collect(),
+            ),
+        );
+        filter
+    }
+
+    /// Array bounds are a coarse prefilter. The adapter verifies both on the same offer.
+    pub(crate) fn use_offer_prices(&mut self) {
+        for (_, clause) in &mut self.clauses {
+            for condition in &mut clause.0 {
+                if let Condition::AtLeast(field, _) | Condition::AtMost(field, _) = condition
+                    && *field == Field::PriceMinor
+                {
+                    *field = Field::OfferPrice;
+                }
+            }
         }
     }
 

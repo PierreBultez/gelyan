@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            s.id, s.code AS store_code, s.name AS store_name, s.locale, s.base_url,\n            s.channel_id, c.code AS channel_code, c.base_currency,\n            cur.symbol AS currency_symbol, cur.minor_units,\n            c.default_country, c.default_tax_included,\n            le.legal_name AS legal_entity_name, le.is_vat_exempt, le.vat_exemption_mention\n        FROM stores s\n        JOIN channels c ON c.id = s.channel_id\n        JOIN currencies cur ON cur.code = c.base_currency\n        JOIN legal_entities le ON le.id = c.legal_entity_id\n        WHERE s.id = $1 AND s.is_active = TRUE AND c.is_active = TRUE\n        ",
+  "query": "\n        SELECT\n            s.id AS store_id, s.code AS store_code, s.name AS store_name, s.locale, s.base_url,\n            s.channel_id, c.code AS channel_code, c.base_currency AS currency_code,\n            cur.symbol AS currency_symbol, cur.minor_units AS currency_minor_units,\n            c.default_country, c.default_tax_included,\n            le.legal_name AS legal_entity_name, le.is_vat_exempt, le.vat_exemption_mention\n        FROM stores s\n        JOIN channels c ON c.id = s.channel_id\n        JOIN currencies cur ON cur.code = c.base_currency\n        JOIN legal_entities le ON le.id = c.legal_entity_id\n        WHERE s.id = $1 AND s.is_active = TRUE AND c.is_active = TRUE\n        ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "store_id",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -82,7 +82,7 @@
       },
       {
         "ordinal": 7,
-        "name": "base_currency",
+        "name": "currency_code",
         "type_info": "Bpchar",
         "origin": {
           "Table": {
@@ -104,7 +104,7 @@
       },
       {
         "ordinal": 9,
-        "name": "minor_units",
+        "name": "currency_minor_units",
         "type_info": "Int2",
         "origin": {
           "Table": {
@@ -192,5 +192,5 @@
       true
     ]
   },
-  "hash": "ec35ecf1ed1bfc7f11a4dd5eac57c3c5acce1f3715896a32b460fdbd7541dcab"
+  "hash": "f51a674c96e45d7ec65d6497740013a41aea86166f23cf0f779d19a7016b3dd8"
 }

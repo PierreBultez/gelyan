@@ -1126,6 +1126,8 @@ pub async fn run_listing(
             hits_per_page: valid.page_size,
         }),
         hit_payload: SearchHitPayload::Ids,
+        offer_facets: index_state.documents_current()
+            && index_state.can_filter("offers.price_minor"),
         ..SearchQuery::default()
     };
 
@@ -1198,6 +1200,7 @@ pub async fn run_listing(
         minor_units,
         &results.hit_ids,
         CardVisibility::from(scope),
+        Some(&results.matching_variants),
     )
     .await?;
     // A hit no longer listable here (archived, visibility changed since its last indexing) is
@@ -1499,6 +1502,7 @@ async fn sql_fallback(
         minor_units,
         &ids,
         CardVisibility::Catalog,
+        None,
     )
     .await?;
     Ok(ListingPage {

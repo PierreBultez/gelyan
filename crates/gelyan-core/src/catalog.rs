@@ -710,6 +710,7 @@ pub async fn get_storefront_bootstrap(
                 row.id,
                 &swatch_settings,
                 eval_ts,
+                None,
             )
             .await?
             else {
@@ -1264,6 +1265,7 @@ async fn resolve_storefront_category(
         minor_units,
         &ids,
         CardVisibility::Catalog,
+        None,
     )
     .await?;
 
@@ -1467,6 +1469,7 @@ pub(crate) async fn load_storefront_cards(
     minor_units: u32,
     ids: &[Uuid],
     visibility: CardVisibility,
+    matches: Option<&BTreeMap<Uuid, Vec<Uuid>>>,
 ) -> Result<Vec<StorefrontProductSummary>, GelyanError> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -1596,6 +1599,7 @@ pub(crate) async fn load_storefront_cards(
                 row.id,
                 &swatch_settings,
                 eval_ts,
+                matches.and_then(|m| m.get(&row.id)).map(Vec::as_slice),
             )
             .await?
             else {
@@ -1781,7 +1785,14 @@ pub(crate) struct ConfigurableCardSummary {
     pub fallback_image_url: Option<String>,
     pub fallback_image_variants: Vec<MediaImageVariant>,
     pub variant_skus: Vec<String>,
-    pub variant_attributes: Vec<serde_json::Value>,
+    pub variants: Vec<CardVariant>,
+}
+
+pub(crate) struct CardVariant {
+    pub id: Uuid,
+    pub attributes: serde_json::Value,
+    pub price: Money,
+    pub in_stock: bool,
 }
 
 pub(crate) struct ConfigurableDetailBundle {
@@ -2281,6 +2292,7 @@ async fn load_configurable_catalog(
 }
 
 /// Compute aggregated summary for a configurable parent (used by home, category, and Meilisearch).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn load_configurable_card_summary(
     pool: &PgPool,
     store: &ActiveStoreRow,
@@ -2289,9 +2301,14 @@ pub(crate) async fn load_configurable_card_summary(
     parent_id: Uuid,
     swatch_settings: &StoreSwatchSettings,
     eval_ts: OffsetDateTime,
+    matching_ids: Option<&[Uuid]>,
 ) -> Result<Option<ConfigurableCardSummary>, GelyanError> {
     let mut tx = begin_configurable_read(pool).await?;
-    let (children, axes) = load_configurable_catalog(&mut tx, store, parent_id, eval_ts).await?;
+    let (mut children, axes) =
+        load_configurable_catalog(&mut tx, store, parent_id, eval_ts).await?;
+    if let Some(ids) = matching_ids {
+        children.retain(|child| ids.contains(&child.id));
+    }
     let candidates: Vec<PricedVariantCandidate> = children
         .iter()
         .map(|c| PricedVariantCandidate {
@@ -2336,14 +2353,19 @@ pub(crate) async fn load_configurable_card_summary(
     let mut variant_skus: Vec<String> = children.iter().map(|c| c.sku.clone()).collect();
     variant_skus.sort();
     variant_skus.dedup();
-    let variant_attributes: Vec<serde_json::Value> = children
+    let variants = children
         .iter()
         .map(|child| {
             let mut merged = child.attributes.as_object().cloned().unwrap_or_default();
             if let Some(localized) = child.attributes_i18n.as_object() {
                 merged.extend(localized.clone());
             }
-            serde_json::Value::Object(merged)
+            CardVariant {
+                id: child.id,
+                attributes: serde_json::Value::Object(merged),
+                price: Money::new(round_currency(child.effective_price, minor_units), currency),
+                in_stock: child.in_stock,
+            }
         })
         .collect();
 
@@ -2360,7 +2382,7 @@ pub(crate) async fn load_configurable_card_summary(
             .map(|c| c.main_image_variants.clone())
             .unwrap_or_default(),
         variant_skus,
-        variant_attributes,
+        variants,
     }))
 }
 

@@ -1616,6 +1616,7 @@ async fn old_documents_never_empty_listings_before_the_first_current_reindex(mig
         let object = doc.as_object_mut().expect("object");
         object.retain(|key, _| !key.starts_with("f_"));
         for field in [
+            "offers",
             "visible_in_search",
             "visible_in_catalog",
             "category_path_ids",
@@ -2258,6 +2259,8 @@ struct ConcurrentWriteEngine {
     fired: std::sync::atomic::AtomicBool,
     /// The job was created days ago and fell due now (a promotion boundary job).
     created_ahead: bool,
+    /// Reactivate this product after replay has read its archived state.
+    reactivate: Option<Uuid>,
 }
 
 #[async_trait::async_trait]
@@ -2304,6 +2307,31 @@ impl SearchEngine for ConcurrentWriteEngine {
         Ok(())
     }
     async fn delete_documents(&self, store_code: &str, ids: &[Uuid]) -> Result<(), GelyanError> {
+        if let Some(id) = self.reactivate.filter(|id| ids.contains(id)) {
+            sqlx::query("UPDATE products SET status = 'active' WHERE id = $1")
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .expect("reactivate");
+            // The archive job re-reads current state, so it tries to upsert the active product.
+            let registry = GelyanBuilder::new()
+                .with_search_engine(self.inner.clone())
+                .build()
+                .expect("registry");
+            let worker = AsyncWorker::new(self.pool.clone(), WorkerConfig::default(), &registry);
+            let outcome =
+                tokio::time::timeout(std::time::Duration::from_secs(3), worker.process_one())
+                    .await
+                    .expect("the worker must not block behind replay")
+                    .expect("worker");
+            assert!(
+                matches!(
+                    outcome,
+                    WorkerStepOutcome::Completed { .. } | WorkerStepOutcome::Retried { .. }
+                ),
+                "{outcome:?}"
+            );
+        }
         self.inner.delete_documents(store_code, ids).await
     }
     async fn search(
@@ -2345,6 +2373,7 @@ async fn change_during_a_full_reindex_is_replayed(migrator: PgPool, created_ahea
         pool: app.clone(),
         fired: std::sync::atomic::AtomicBool::new(false),
         created_ahead,
+        reactivate: None,
     };
     reindex_store(&app, &engine, shop.store_id, &shop.store_code)
         .await
@@ -2360,6 +2389,51 @@ async fn change_during_a_full_reindex_is_replayed(migrator: PgPool, created_ahea
         "the archived product was replayed out"
     );
     delete_live_index(&shop.store_code).await;
+}
+
+/// A worker must not acknowledge an upsert that the final replay is about to erase.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_reactivation_during_replay_survives_the_pending_delete(migrator: PgPool) {
+    let Some(live) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(&migrator)
+        .await
+        .expect("clean");
+    let sable: Uuid =
+        sqlx::query_scalar("SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE'")
+            .fetch_one(&app)
+            .await
+            .expect("Sable");
+    let engine = ConcurrentWriteEngine {
+        inner: live.clone(),
+        pool: app.clone(),
+        fired: std::sync::atomic::AtomicBool::new(false),
+        created_ahead: false,
+        reactivate: Some(sable),
+    };
+    reindex_store(&app, &engine, shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    // Make any retry due without sleeping through the backoff.
+    let retries = sqlx::query(
+        "UPDATE async_jobs SET run_at = now() WHERE status = 'pending' AND attempts = 1",
+    )
+    .execute(&migrator)
+    .await
+    .expect("make retry due")
+    .rows_affected();
+    drain_worker(&app, live.clone()).await;
+    let ids = live.list_document_ids(&shop.store_code).await.expect("ids");
+    delete_live_index(&shop.store_code).await;
+    assert!(
+        ids.contains(&sable),
+        "replay erased the reactivated product"
+    );
+    assert_eq!(retries, 1);
 }
 
 /// G3: an incremental write never recreates a lost index with default settings: the state is
@@ -2729,5 +2803,104 @@ async fn a_search_job_waits_for_the_settings_lock_only_so_long(migrator: PgPool)
         .await
         .expect("unlock");
     drop(holder);
+    delete_live_index(&shop.store_code).await;
+}
+
+/// P14F-024: combinations, stock, price and disjunctive counts all refer to the same SKU.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_single_active_variant_must_match_every_filter(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("index");
+    // A settings-only upgrade of the old union index must not expose mixed documents.
+    sqlx::query("DELETE FROM async_jobs")
+        .execute(&migrator)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE search_index_states SET document_schema = 1")
+        .execute(&migrator)
+        .await
+        .unwrap();
+    gelyan_core::sync_search_settings_all_stores(&app, engine.as_ref())
+        .await
+        .unwrap();
+    let state = gelyan_core::load_search_index_state(&app, shop.store_id)
+        .await
+        .unwrap();
+    assert!(!state.can_filter("f_color"));
+    assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 1);
+    drain_worker(&app, engine.clone()).await;
+    assert!(
+        gelyan_core::load_search_index_state(&app, shop.store_id)
+            .await
+            .unwrap()
+            .documents_current()
+    );
+    let grey = |size| category_request(&shop, &[("color", &["gris-granit"]), ("size", &[size])]);
+    let list = async |request: ListingRequest| {
+        run_listing(&app, Some(engine.as_ref()), &request)
+            .await
+            .expect("listing")
+    };
+    let impossible = list(grey("s")).await;
+    assert_eq!(impossible.total, 0);
+    assert_eq!(count(&impossible, "color", "gris-granit"), Some(0));
+    assert_eq!(count(&impossible, "color", "noir"), Some(2));
+    assert_eq!(count(&impossible, "size", "s"), Some(0));
+    assert_eq!(count(&impossible, "size", "m"), Some(2));
+    assert_eq!(count(&impossible, "size", "l"), Some(1));
+    let search = list(ListingRequest {
+        category_page: None,
+        query: Some("pull".into()),
+        ..grey("s")
+    })
+    .await;
+    assert_eq!(search.total, 0);
+    let valid = list(grey("m")).await;
+    assert_eq!(valid.total, 2);
+    let marin = valid
+        .items
+        .iter()
+        .find(|p| p.sku == "KP-PULL-MARIN")
+        .expect("Marin");
+    assert_eq!(marin.price_display, "74,00\u{202F}€");
+    let unavailable = list(grey("l")).await;
+    assert_eq!(unavailable.total, 1);
+    assert!(!unavailable.items[0].in_stock);
+    let available = list(ListingRequest {
+        in_stock_only: true,
+        ..grey("l")
+    })
+    .await;
+    assert_eq!(available.total, 0);
+    let price = |value| {
+        Some(PriceRange {
+            min_minor: Some(value),
+            max_minor: Some(value),
+        })
+    };
+    let too_low = list(ListingRequest {
+        price: price(6900),
+        ..grey("m")
+    })
+    .await;
+    assert_eq!(too_low.total, 0, "black M cannot supply the grey M price");
+    let exact = list(ListingRequest {
+        price: price(7400),
+        ..grey("m")
+    })
+    .await;
+    assert_eq!(skus(&exact), ["KP-PULL-MARIN"]);
+    let archived = list(category_request(
+        &shop,
+        &[("color", &["bleu-nuit"]), ("size", &["m"])],
+    ))
+    .await;
+    assert_eq!(archived.total, 0);
     delete_live_index(&shop.store_code).await;
 }
