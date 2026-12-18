@@ -751,7 +751,9 @@ async fn store_index_present(
     if engine.index_exists(store_code).await? {
         return Ok(true);
     }
-    match mark_store_index_lost(pool, engine, store_id, store_code).await? {
+    // A job waits for the lock: its holders keep it briefly (a storefront report, or settings
+    // being applied), and a job must not fail just because shoppers hit the lost index.
+    match mark_store_index_lost(pool, engine, store_id, store_code, true).await? {
         IndexCheck::Present => Ok(true),
         IndexCheck::Lost => Ok(false),
         // Settings are being applied (the index is being created): retried later, the write
@@ -827,17 +829,18 @@ async fn apply_store_settings(
 /// The engine answered that a store index does not exist: forget what it held (category pages
 /// fall back to SQL, no field is filtered) and enqueue its rebuild.
 ///
-/// Checked again under the store's settings lock, taken without waiting (a storefront request
-/// never blocks on it): a reindex creating and configuring the index meanwhile records its
-/// settings under that lock, so a late report never wipes them.
+/// Checked again under the store's settings lock (`wait`: false from a storefront request,
+/// which never blocks on it): a reindex creating and configuring the index meanwhile records
+/// its settings under that lock, so a late report never wipes them.
 pub(crate) async fn mark_store_index_lost(
     pool: &PgPool,
     engine: &dyn SearchEngine,
     store_id: Uuid,
     store_code: &str,
+    wait: bool,
 ) -> Result<IndexCheck, GelyanError> {
     let Some(lock) =
-        AdvisoryLock::acquire(pool, &[format!("search.settings:{store_id}")], false).await?
+        AdvisoryLock::acquire(pool, &[format!("search.settings:{store_id}")], wait).await?
     else {
         return Ok(IndexCheck::Busy);
     };
@@ -1389,7 +1392,12 @@ pub async fn search_storefront_products(
     let mut results = match outcome {
         Ok(results) => results,
         Err(GelyanError::NotFound { .. }) => {
-            mark_store_index_lost(pool, engine, store.store_id, &store.store_code).await?;
+            // Reporting is best effort: the shopper still gets the typed « unavailable ».
+            if let Err(err) =
+                mark_store_index_lost(pool, engine, store.store_id, &store.store_code, false).await
+            {
+                tracing::warn!(store = %store.store_code, error = %err, "lost index not reported");
+            }
             return Err(GelyanError::ServiceUnavailable {
                 message: "store search index missing".to_owned(),
             });

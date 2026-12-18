@@ -386,3 +386,19 @@ Automated: `p1_4f_search_facets.rs` gains `a_missing_index_under_configuration_i
    ```
 
    ✅ No error; the database is gone.
+
+### Retest after fix — third counter-review (I1–I2)
+
+Verdict of that round: clean; its two FAIBLE findings were fixed anyway. Both are timing or engine-failure cases a person cannot trigger reliably by hand, so they are covered by live tests that fail without their fix:
+- `a_missing_index_under_configuration_is_not_reported_lost` (I1): a search job that finds no index waits while settings are applied, then writes to the recreated index; nothing is reset and no extra rebuild is queued.
+- `a_failed_lost_index_report_keeps_the_sql_fallback` (I2): a category page whose lost-index report fails still gets its SQL fallback (5 products, filters unavailable).
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Vitest storefront 265, admin 331; Playwright + axe 121/121; `p1_4f_search_facets` 31 tests).
+
+2. **Only the new P1.4f live tests (terminal 1).** With the disposable Meilisearch of step 1 still running (`MEILISEARCH_URL`, `MEILISEARCH_API_KEY` exported):
+
+   ```bash
+   CI=true cargo test -p gelyan-core --test p1_4f_search_facets -- a_missing_index_under_configuration a_failed_lost_index_report
+   ```
+
+   ✅ `test result: ok. 2 passed`.

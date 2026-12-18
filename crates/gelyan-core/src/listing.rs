@@ -1137,8 +1137,18 @@ pub async fn run_listing(
     };
     if let (Err(GelyanError::NotFound { .. }), Some(engine)) = (&outcome, engine) {
         // The store index disappeared: never read that as an empty catalogue.
-        crate::search::mark_store_index_lost(pool, engine, store.store_id, &store.store_code)
-            .await?;
+        // Reporting is best effort: a failure here must not cost the page its SQL fallback.
+        if let Err(err) = crate::search::mark_store_index_lost(
+            pool,
+            engine,
+            store.store_id,
+            &store.store_code,
+            false,
+        )
+        .await
+        {
+            tracing::warn!(store = %store.store_code, error = %err, "lost index not reported");
+        }
     }
     let results = match outcome {
         Ok(results) => results,

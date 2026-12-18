@@ -2495,8 +2495,9 @@ async fn the_product_page_uses_the_channel_basis_like_the_card(migrator: PgPool)
     assert_eq!(card.price_display, product.price_display);
 }
 
-/// H2: while a store's settings are being applied (its settings lock held), a write that
-/// finds no index never resets the recorded state: the job fails and is retried.
+/// H2 + I1: while a store's settings are being applied (its settings lock held, the index
+/// being recreated), a write that found no index waits, then writes to the recreated index:
+/// the recorded settings are never wiped and no extra rebuild is queued.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn a_missing_index_under_configuration_is_not_reported_lost(migrator: PgPool) {
     let Some(engine) = live_engine().await else {
@@ -2530,11 +2531,30 @@ async fn a_missing_index_under_configuration_is_not_reported_lost(migrator: PgPo
             .fetch_one(&app)
             .await
             .expect("Sable");
-    let outcome = gelyan_core::sync_product_in_search(&app, engine.as_ref(), sable).await;
-    assert!(
-        matches!(outcome, Err(GelyanError::ServiceUnavailable { .. })),
-        "{outcome:?}"
-    );
+    let job = tokio::spawn({
+        let app = app.clone();
+        let engine = engine.clone();
+        async move { gelyan_core::sync_product_in_search(&app, engine.as_ref(), sable).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!job.is_finished(), "the job waits for the settings lock");
+    // The reindex recreates the index, then releases its lock.
+    let uid = MeilisearchEngine::index_name(&shop.store_code);
+    meili_task(
+        meili_request(reqwest::Method::POST, "/indexes").json(&json!({
+            "uid": uid,
+            "primaryKey": "product_id"
+        })),
+    )
+    .await;
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *holder)
+        .await
+        .expect("unlock");
+    drop(holder);
+    job.await
+        .expect("join")
+        .expect("the job writes once the index is back");
     let filterable: Vec<String> = sqlx::query_scalar(
         "SELECT filterable_attributes FROM search_index_states WHERE store_id = $1",
     )
@@ -2544,10 +2564,70 @@ async fn a_missing_index_under_configuration_is_not_reported_lost(migrator: PgPo
     .expect("state");
     assert!(!filterable.is_empty(), "the recorded settings were kept");
     assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 0);
-    sqlx::query("SELECT pg_advisory_unlock_all()")
-        .execute(&mut *holder)
-        .await
-        .expect("unlock");
-    drop(holder);
     delete_live_index(&shop.store_code).await;
+}
+
+/// An engine whose index vanished and that fails right after (the probe errors).
+struct VanishedThenDownEngine {
+    lost: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl SearchEngine for VanishedThenDownEngine {
+    async fn configure_index(
+        &self,
+        _store_code: &str,
+        _settings: &gelyan_ext::SearchIndexSettings,
+    ) -> Result<(), GelyanError> {
+        Ok(())
+    }
+    async fn upsert_documents(
+        &self,
+        _store_code: &str,
+        _documents: &[gelyan_ext::SearchDocument],
+    ) -> Result<(), GelyanError> {
+        Ok(())
+    }
+    async fn delete_documents(&self, _store_code: &str, _ids: &[Uuid]) -> Result<(), GelyanError> {
+        Ok(())
+    }
+    async fn search(
+        &self,
+        _query: &gelyan_ext::SearchQuery,
+    ) -> Result<gelyan_ext::SearchResults, GelyanError> {
+        if self.lost.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(GelyanError::NotFound {
+                resource: "index".to_owned(),
+            });
+        }
+        Ok(gelyan_ext::SearchResults::default())
+    }
+    async fn index_exists(&self, _store_code: &str) -> Result<bool, GelyanError> {
+        if self.lost.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(GelyanError::ServiceUnavailable {
+                message: "engine down".to_owned(),
+            });
+        }
+        Ok(true)
+    }
+}
+
+/// I2: a lost index whose report fails (engine down right after) still leaves the category
+/// page its SQL fallback, never a server error.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_failed_lost_index_report_keeps_the_sql_fallback(migrator: PgPool) {
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    let engine = VanishedThenDownEngine {
+        lost: std::sync::atomic::AtomicBool::new(false),
+    };
+    reindex_store(&app, &engine, shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    engine.lost.store(true, std::sync::atomic::Ordering::SeqCst);
+    let page = run_listing(&app, Some(&engine), &category_request(&shop, &[]))
+        .await
+        .expect("SQL fallback despite the failed report");
+    assert!(page.facets_unavailable);
+    assert_eq!(page.total, 5);
 }
