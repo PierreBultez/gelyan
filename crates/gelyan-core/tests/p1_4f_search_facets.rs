@@ -2536,7 +2536,7 @@ async fn a_missing_index_under_configuration_is_not_reported_lost(migrator: PgPo
         let engine = engine.clone();
         async move { gelyan_core::sync_product_in_search(&app, engine.as_ref(), sable).await }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!job.is_finished(), "the job waits for the settings lock");
     // The reindex recreates the index, then releases its lock.
     let uid = MeilisearchEngine::index_name(&shop.store_code);
@@ -2695,7 +2695,13 @@ async fn a_search_job_waits_for_the_settings_lock_only_so_long(migrator: PgPool)
             .await
             .expect("Sable");
     let started = std::time::Instant::now();
-    let outcome = gelyan_core::sync_product_in_search(&app, engine.as_ref(), sable).await;
+    // A wait that is not bounded would hang: it fails here instead.
+    let outcome = tokio::time::timeout(
+        gelyan_core::INDEX_REPORT_LOCK_WAIT * 3,
+        gelyan_core::sync_product_in_search(&app, engine.as_ref(), sable),
+    )
+    .await
+    .expect("the wait is bounded");
     let waited = started.elapsed();
     assert!(
         matches!(outcome, Err(GelyanError::ServiceUnavailable { .. })),

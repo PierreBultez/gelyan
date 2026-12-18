@@ -405,7 +405,7 @@ Verdict of that round: clean; its two FAIBLE findings were fixed anyway. Both ar
 
 ### Retest after fix — fourth counter-review (J1–J3)
 
-J1 is a lock-timing case, covered by a live test that fails without the fix: `a_search_job_waits_for_the_settings_lock_only_so_long` holds the store's settings lock and checks that a search job gives up after 10 s, without resetting anything or queueing a rebuild. `a_failed_lost_index_report_keeps_the_sql_fallback` now also checks the search path, and the I1 test checks that the document lands in the recreated index.
+J1 is a lock-timing case, covered by a live test that fails without the fix: `a_search_job_waits_for_the_settings_lock_only_so_long` holds the store's settings lock and checks that a search job gives up after its bounded wait (2 s), without resetting anything or queueing a rebuild. `a_failed_lost_index_report_keeps_the_sql_fallback` now also checks the search path, and the I1 test checks that the document lands in the recreated index.
 
 1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Vitest storefront 265, admin 331; Playwright + axe 121/121; `p1_4f_search_facets` 32 tests).
 
@@ -415,4 +415,18 @@ J1 is a lock-timing case, covered by a live test that fails without the fix: `a_
    CI=true cargo test -p gelyan-core --test p1_4f_search_facets -- a_search_job_waits a_missing_index_under_configuration a_failed_lost_index_report
    ```
 
-   ✅ `test result: ok. 3 passed`, in about 12 s (the bounded wait is 10 s).
+   ✅ `test result: ok. 3 passed`, in a few seconds (the bounded wait is 2 s).
+
+### Retest after fix — fifth counter-review (K1–K3)
+
+A search job now waits at most 2 s for a store's settings lock (K1), and the bounded-wait test fails instead of hanging when the wait is unbounded (K2). Same two steps as the previous retest:
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Vitest storefront 265, admin 331; Playwright + axe 121/121; `p1_4f_search_facets` 32 tests). On a machine with many cores, if a `cargo test` step fails with `out of shared memory` while applying migration 1, the parallel test databases have exhausted PostgreSQL's lock table (`max_locks_per_transaction` × `max_connections`): rerun with `RUST_TEST_THREADS=8 ./scripts/check-all.sh`.
+
+2. **Only the lock tests (terminal 1).**
+
+   ```bash
+   CI=true cargo test -p gelyan-core --test p1_4f_search_facets -- a_search_job_waits a_missing_index_under_configuration a_failed_lost_index_report
+   ```
+
+   ✅ `test result: ok. 3 passed`, in a few seconds.

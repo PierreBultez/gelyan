@@ -753,8 +753,8 @@ async fn store_index_present(
     }
     // A job waits a little for the lock (a storefront report holds it for one round trip), so
     // it never fails just because shoppers hit the lost index; a settings push can hold it for
-    // minutes, so the wait is bounded and the job retried with backoff instead of stalling the
-    // default queue (e-mails, payments).
+    // minutes, so the wait is short and bounded, and the job retried with backoff: a burst of
+    // such jobs delays the default queue (e-mails, payments) by at most 2 s each.
     match mark_store_index_lost(pool, engine, store_id, store_code, INDEX_REPORT_LOCK_WAIT).await? {
         IndexCheck::Present => Ok(true),
         IndexCheck::Lost => Ok(false),
@@ -766,8 +766,9 @@ async fn store_index_present(
     }
 }
 
-/// How long a search job waits for a store's settings lock before it is retried.
-pub const INDEX_REPORT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a search job waits for a store's settings lock before it is retried (a storefront
+/// report holds it for one engine round trip).
+pub const INDEX_REPORT_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Outcome of [`mark_store_index_lost`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -846,6 +847,8 @@ pub(crate) async fn mark_store_index_lost(
 ) -> Result<IndexCheck, GelyanError> {
     let key = [format!("search.settings:{store_id}")];
     let deadline = tokio::time::Instant::now() + wait;
+    // Polling never queues for the lock: a waiting settings push gets it first, and the job is
+    // then retried (harmless, the push's reindex covers the product).
     let lock = loop {
         if let Some(lock) = AdvisoryLock::acquire(pool, &key, false).await? {
             break Some(lock);
