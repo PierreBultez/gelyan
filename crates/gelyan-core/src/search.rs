@@ -751,8 +751,26 @@ async fn store_index_present(
     if engine.index_exists(store_code).await? {
         return Ok(true);
     }
-    mark_store_index_lost(pool, store_id).await?;
-    Ok(false)
+    match mark_store_index_lost(pool, engine, store_id, store_code).await? {
+        IndexCheck::Present => Ok(true),
+        IndexCheck::Lost => Ok(false),
+        // Settings are being applied (the index is being created): retried later, the write
+        // then lands on the configured index.
+        IndexCheck::Busy => Err(GelyanError::ServiceUnavailable {
+            message: "store search index being configured".to_owned(),
+        }),
+    }
+}
+
+/// Outcome of [`mark_store_index_lost`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexCheck {
+    /// The index exists again (recreated with its settings meanwhile): nothing reset.
+    Present,
+    /// Still missing: state reset, full reindex queued.
+    Lost,
+    /// Its settings are being applied right now: nothing reset.
+    Busy,
 }
 
 /// Synchronize the index settings of every active store (legacy `search.sync_settings` job).
@@ -808,10 +826,34 @@ async fn apply_store_settings(
 
 /// The engine answered that a store index does not exist: forget what it held (category pages
 /// fall back to SQL, no field is filtered) and enqueue its rebuild.
+///
+/// Checked again under the store's settings lock, taken without waiting (a storefront request
+/// never blocks on it): a reindex creating and configuring the index meanwhile records its
+/// settings under that lock, so a late report never wipes them.
 pub(crate) async fn mark_store_index_lost(
     pool: &PgPool,
+    engine: &dyn SearchEngine,
     store_id: Uuid,
-) -> Result<(), GelyanError> {
+    store_code: &str,
+) -> Result<IndexCheck, GelyanError> {
+    let Some(lock) =
+        AdvisoryLock::acquire(pool, &[format!("search.settings:{store_id}")], false).await?
+    else {
+        return Ok(IndexCheck::Busy);
+    };
+    let result = async {
+        if engine.index_exists(store_code).await? {
+            return Ok(IndexCheck::Present);
+        }
+        reset_lost_index_state(pool, store_id).await?;
+        Ok(IndexCheck::Lost)
+    }
+    .await;
+    lock.release().await;
+    result
+}
+
+async fn reset_lost_index_state(pool: &PgPool, store_id: Uuid) -> Result<(), GelyanError> {
     tracing::warn!(%store_id, "store search index missing; rebuild scheduled");
     sqlx::query!(
         r#"
@@ -1347,7 +1389,7 @@ pub async fn search_storefront_products(
     let mut results = match outcome {
         Ok(results) => results,
         Err(GelyanError::NotFound { .. }) => {
-            mark_store_index_lost(pool, store.store_id).await?;
+            mark_store_index_lost(pool, engine, store.store_id, &store.store_code).await?;
             return Err(GelyanError::ServiceUnavailable {
                 message: "store search index missing".to_owned(),
             });

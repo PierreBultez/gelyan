@@ -377,6 +377,23 @@ describe('CategoryPageComponent', () => {
     expect(document.activeElement).toBe(el.querySelector('aside input[data-option="noir"]'));
   });
 
+  it('closes the filter dialog and focuses the error when the next listing fails (H1)', async () => {
+    const query$ = new BehaviorSubject<Record<string, string>>({});
+    const { el, fixture } = await renderCategory(category(), { query$ });
+    const httpMock = TestBed.inject(HttpTestingController);
+    el.querySelector<HTMLButtonElement>('[data-testid=open-filters]')!.click();
+    await settle(fixture);
+    expect(document.querySelector('[role=dialog]')).not.toBeNull();
+    query$.next({ color: 'noir' });
+    const next = await nextRequest(fixture, httpMock, (r) => r.url === '/api/store/v1/categories/c1/products');
+    next.flush({ type: 'urn:gelyan:error:internal', status: 500 }, { status: 500, statusText: 'Server Error' });
+    await settle(fixture);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(el.querySelector('kp-listing-results')).toBeNull();
+    expect(document.querySelector('[role=dialog]')).toBeNull();
+    expect(document.activeElement).toBe(el.querySelector('[data-listing-error]'));
+  });
+
   it('moves focus to a neighbouring chip, then to the count, when a removed filter button disappears', async () => {
     const { el, fixture } = await renderCategory(category(), {
       query: { color: 'noir,gris-granit' },

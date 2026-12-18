@@ -1026,7 +1026,8 @@ pub async fn run_listing(
     // The P1.4f sorts need `created_at_ts` and `name_sort`, sortable only once the P1.4f
     // settings reached the engine (recorded with `category_path_ids`): until then, a search
     // keeps its relevance order instead of failing (category pages use the SQL fallback).
-    if kind == ListingKind::Search && !index_state.can_filter("category_path_ids") {
+    let sorts_pending = kind == ListingKind::Search && !index_state.can_filter("category_path_ids");
+    if sorts_pending {
         valid.sort = SearchSort::Relevance;
     }
     let currency = parse_currency(&store.currency_code)?;
@@ -1134,9 +1135,10 @@ pub async fn run_listing(
             message: "no search engine registered".to_owned(),
         }),
     };
-    if let Err(GelyanError::NotFound { .. }) = &outcome {
+    if let (Err(GelyanError::NotFound { .. }), Some(engine)) = (&outcome, engine) {
         // The store index disappeared: never read that as an empty catalogue.
-        crate::search::mark_store_index_lost(pool, store.store_id).await?;
+        crate::search::mark_store_index_lost(pool, engine, store.store_id, &store.store_code)
+            .await?;
     }
     let results = match outcome {
         Ok(results) => results,
@@ -1384,7 +1386,16 @@ pub async fn run_listing(
         page_size: valid.page_size,
         page_count,
         sort: valid.sort,
-        sorts: sort_options(kind, valid.sort, false),
+        // Until the sort fields are applied, only relevance is offered (no sort that would be
+        // silently ignored).
+        sorts: if sorts_pending {
+            sort_options(kind, valid.sort, false)
+                .into_iter()
+                .filter(|o| o.code == SearchSort::Relevance)
+                .collect()
+        } else {
+            sort_options(kind, valid.sort, false)
+        },
         facets,
         applied,
         facets_unavailable: false,

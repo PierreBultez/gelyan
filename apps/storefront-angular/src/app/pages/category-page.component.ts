@@ -78,12 +78,12 @@ export function pageParam(raw: string | null): number {
         </kp-alert>
       }
       @if (listingInvalid()) {
-        <kp-alert tone="warning" heading="Filtres non valides" data-testid="listing-invalid">
+        <kp-alert tone="warning" heading="Filtres non valides" data-listing-error data-testid="listing-invalid">
           Cette adresse contient des filtres que la boutique ne reconnaît pas.
           <a [routerLink]="'/c/' + category.canonical_path">Voir tous les produits du rayon</a>
         </kp-alert>
       } @else if (listing.error() && !listingNotFound()) {
-        <kp-alert tone="error" heading="Produits momentanément indisponibles">
+        <kp-alert tone="error" heading="Produits momentanément indisponibles" data-listing-error>
           Le catalogue ne répond pas. Réessayez dans quelques minutes.
         </kp-alert>
       } @else {

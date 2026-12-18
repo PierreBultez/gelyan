@@ -359,3 +359,30 @@ Covers only what G1–G10 changed. Automated: `p1_4f_search_facets.rs` gains 4 l
    ```
 
    ✅ No error; the database is gone.
+
+### Retest after fix — second counter-review (H1–H3)
+
+Automated: `p1_4f_search_facets.rs` gains `a_missing_index_under_configuration_is_not_reported_lost` (H2), and the G4 test now checks the offered sorts (H3). Vitest covers H1 on the category page. Each new check fails without its fix. Start from steps 1 and 2 above, then:
+
+1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Vitest storefront 265, admin 331; Playwright + axe 121/121).
+
+2. **Only relevance is offered until the new sort fields are applied (H3, terminal 2).**
+
+   ```bash
+   DB=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14f
+   A=http://127.0.0.1:8090/api/store/v1
+   show() { curl -s "$A/search?q=pull&sort=price_asc" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["sort"], [s["code"] for s in d["sorts"]], len(d["items"]))'; }
+   show
+   psql "$DB" -qAtc "UPDATE search_index_states SET filterable_attributes = '{}'"
+   show
+   ```
+
+   ✅ First `price_asc ['relevance', 'newest', 'price_asc', 'price_desc', 'name_asc'] 4`. Then, with the state of an index whose P1.4f settings were never recorded, `relevance ['relevance'] 4`: the search still answers and offers no sort it would ignore.
+
+3. **Cleanup.** Press `Ctrl+C` in terminal 1, then run:
+
+   ```bash
+   psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -qc "DROP DATABASE IF EXISTS gelyan_p14f WITH (FORCE)" && rm -f .gelyan-dev/p14f.log
+   ```
+
+   ✅ No error; the database is gone.
