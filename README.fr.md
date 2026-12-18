@@ -2,10 +2,37 @@
 
 > 🇬🇧 **[Read in English (README.md)](README.md)** — *La documentation technique (`docs/`) et les directives agents (`AGENTS.md`) sont rédigées en anglais (*English-first*) pour faciliter les contributions open source.*
 
+**Le moteur e-commerce pensé pour les règles françaises et européennes — Rust au cœur, Angular en surface.**
+
+`Rust` · `PostgreSQL 18+` · `Meilisearch CE` · `Angular v22 SSR` · `Zéro Docker`
+
+[Démarrage rapide](#démarrage-rapide) · [Architecture](#architecture) · [Documentation](#documentation) · [Roadmap](docs/05-roadmap-and-sprints.md)
+
 **Gelyan** est un moteur e-commerce open-source haute performance, conçu en France **from scratch en Rust** (`Tokio` + `Axum` + `sqlx` 0.9 + **PostgreSQL 18+**) et accompagné d'un back-office d'administration et d'un storefront SSR modernes en **Angular v22**.
 
 > **Statut** : **P0 `v0.3.1` terminée, P1 en cours (P1.1 → P1.4f livrés).** Après le socle P0 (moteur TVA EN 16931, Stripe et virement, storefront Kopang SSR, Admin Gelyan), la phase P1 a livré les produits configurables et swatches (P1.1), les expéditions et les factures / avoirs Factur-X immuables (P1.2), les e-mails transactionnels, la rétractation sans compte, les droits RGPD et les mentions légales (P1.3), puis les comptes clients, les points relais Mondial Relay et Chronopost, l'import CSV depuis Magento, les règles panier / codes promo et la recherche à facettes (P1.4a → P1.4f). Prochaines étapes : pages légales CMS et sitemap (P1.4g), étiquettes transporteur (P1.4h), boutique démo (P1.5) et sécurité de production (P1.6). Le détail par bloc est dans la section Documentation ci-dessous et sur le [poster de la roadmap](docs/roadmap-poster.html).  
 > **Avertissement juridique** : Gelyan est conçu autour des réglementations e-commerce françaises et européennes, mais ses auteurs ne sont pas juristes ni fiscalistes. Chaque marchand déployant Gelyan en production reste responsable de la validation juridique, fiscale et des obligations liées aux logiciels de caisse (*BOI-TVA-DECLA-30-10-30-20260325* — en particulier, Stripe est un Établissement de Monnaie Électronique et ne bénéficie **pas** automatiquement de la tolérance BOFiP § 35).
+
+---
+
+## Démarrage rapide
+
+```bash
+npm install
+npm run dev -- --fresh
+```
+
+Prérequis : Rust 1.94+, PostgreSQL 18+, Meilisearch CE et Node.js 22+. Pour une première installation, suis le [guide natif](docs/development-setup.md) — sans Docker.
+
+---
+
+## Architecture
+
+```text
+Storefront Angular SSR  ─┐
+Admin Angular Material  ─┼─► API Axum (Rust) ─► PostgreSQL 18+
+Workers & CLI Rust      ─┘                    └► Meilisearch CE
+```
 
 ---
 
@@ -66,3 +93,7 @@ La documentation technique complète se trouve dans `docs/` (en anglais) :
 ## Licence
 
 Double licence open-source **`MIT OR Apache-2.0`** (`LICENSE-MIT` et `LICENSE-APACHE` intégrés au Sprint 0).
+
+---
+
+<p align="center"><sub>Gelyan · un moteur Rust natif pour les règles françaises et européennes · Zéro Docker</sub></p>

@@ -2,10 +2,37 @@
 
 > 🇫🇷 **[Lire en français (README.fr.md)](README.fr.md)** — *Designed in France for native French & European e-commerce compliance.*
 
+**The commerce engine built for French and European rules — Rust at the core, Angular at the surface.**
+
+`Rust` · `PostgreSQL 18+` · `Meilisearch CE` · `Angular v22 SSR` · `Zero Docker`
+
+[Quick start](#quick-start) · [Architecture](#architecture-at-a-glance) · [Documentation](#documentation) · [Roadmap](docs/05-roadmap-and-sprints.md)
+
 **Gelyan** is an open-source, high-performance e-commerce engine being built from scratch in **Rust** (`Tokio` + `Axum` + `sqlx` 0.9 + **PostgreSQL 18+**) with a modern **Angular v22** Admin back-office and SSR storefront.
 
 > **Status**: **P0 `v0.3.1` complete, P1 in progress (P1.1 → P1.4f delivered).** On top of the P0 core (EN 16931 VAT engine, Stripe and bank transfer, Kopang SSR storefront, Gelyan Admin), P1 has delivered configurable products and swatches (P1.1), shipments and immutable Factur-X invoices / credit memos (P1.2), transactional emails, login-free withdrawal, GDPR rights and legal notices (P1.3), then customer accounts, Mondial Relay and Chronopost pick-up points, Magento CSV import, cart price rules / coupon codes and faceted search (P1.4a → P1.4f). Next: CMS legal pages and sitemap (P1.4g), carrier labels (P1.4h), demo storefront (P1.5) and production security (P1.6). Per-block details are in the Documentation section below and on the [roadmap poster](docs/roadmap-poster.html).  
 > **Legal Disclaimer**: Gelyan is designed around French and European e-commerce regulations, but its authors are not legal or tax counsel. Every merchant deploying Gelyan in production remains responsible for legal validation, tax compliance, and French cash-register software rules (*BOI-TVA-DECLA-30-10-30-20260325* — in particular, Stripe is an Electronic Money Institution and does **not** automatically qualify for the BOFiP § 35 cash-register exemption).
+
+---
+
+## Quick start
+
+```bash
+npm install
+npm run dev -- --fresh
+```
+
+Requires Rust 1.94+, PostgreSQL 18+, Meilisearch CE and Node.js 22+. For a first run, follow the [native setup](docs/development-setup.md) — no Docker needed.
+
+---
+
+## Architecture at a glance
+
+```text
+Angular SSR storefront  ─┐
+Angular Material Admin  ─┼─► Axum API (Rust) ─► PostgreSQL 18+
+Rust workers & CLI      ─┘                    └► Meilisearch CE
+```
 
 ---
 
@@ -66,3 +93,7 @@ All architecture and specification documents live in `docs/`:
 ## License
 
 Dual-licensed under **`MIT OR Apache-2.0`** (`LICENSE-MIT` and `LICENSE-APACHE` committed at Sprint 0).
+
+---
+
+<p align="center"><sub>Gelyan · Rust-native commerce for French and European rules · Zero Docker</sub></p>
