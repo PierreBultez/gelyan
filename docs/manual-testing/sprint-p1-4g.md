@@ -177,7 +177,7 @@ The independent review fixes were replayed on a disposable database after commit
 
 ### Second fix pass (low-severity review findings)
 
-- **Privacy ACL.** `gelyan_privacy` and `gelyan_app` no longer have direct `DELETE` on `contact_messages`; the privacy acceptance test asserts a direct deletion is denied while erasure through `privacy_erase_contact_messages` and housekeeping through `contact_purge_messages` still work.
+- **Privacy ACL.** `gelyan_privacy` and `gelyan_app` no longer have direct `DELETE` on `contact_messages`; the privacy acceptance test asserts a direct deletion and the unjournaled `contact_purge_messages` helper are denied to the privacy role, while erasure through `privacy_erase_contact_messages` and housekeeping as the application role still work.
 - **Scoped sitemap dates.** Updating an unrelated `core_mail` setting no longer changes legal-page `lastmod`; a terms publication changes the terms page only; the core sitemap test covers those cases.
 - **Admin save race.** The save snapshot is captured before the request and compared against the submitted values, so a subsequent publish cannot silently publish unsaved text.
 - **Unicode limits.** Contact name, message and order-reference limits count Unicode scalar values in the Storefront, matching the API; the component test submits 5,000 emoji.

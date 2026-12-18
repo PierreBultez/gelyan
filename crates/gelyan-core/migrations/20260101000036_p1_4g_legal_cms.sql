@@ -349,15 +349,28 @@ CREATE FUNCTION contact_purge_messages(
     p_handled_cutoff TIMESTAMPTZ,
     p_unhandled_cutoff TIMESTAMPTZ
 ) RETURNS BIGINT
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-    WITH gone AS (
-        DELETE FROM contact_messages
-        WHERE store_id = p_store_id
-          AND ((handled_at IS NOT NULL AND handled_at < p_handled_cutoff)
-            OR (handled_at IS NULL AND created_at < p_unhandled_cutoff))
-        RETURNING 1
-    )
-    SELECT count(*) FROM gone;
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    v_role TEXT := current_setting('role', true);
+    n BIGINT;
+BEGIN
+    -- The privacy role inherits the application role; the retention purge is nevertheless
+    -- reserved to the application login so erasure cannot bypass the journal. SET ROLE is
+    -- reflected in current_setting('role'); a direct login leaves it at 'none'.
+    IF v_role IS NULL OR v_role IN ('none', '') THEN
+        v_role := session_user;
+    END IF;
+    IF v_role <> 'gelyan_app' THEN
+        RAISE EXCEPTION 'contact_purge_messages is reserved to the application role'
+            USING ERRCODE = '42501';
+    END IF;
+    DELETE FROM contact_messages
+    WHERE store_id = p_store_id
+      AND ((handled_at IS NOT NULL AND handled_at < p_handled_cutoff)
+        OR (handled_at IS NULL AND created_at < p_unhandled_cutoff));
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+END;
 $$;
 REVOKE ALL ON FUNCTION contact_purge_messages(UUID, TIMESTAMPTZ, TIMESTAMPTZ) FROM PUBLIC;
 DO $$

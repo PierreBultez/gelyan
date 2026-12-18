@@ -2065,6 +2065,16 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
         direct_delete.is_err(),
         "the privacy role deletes contact messages only through the journaled helper"
     );
+    let direct_purge = sqlx::query_scalar::<_, i64>(
+        "SELECT contact_purge_messages($1, now() + interval '1 day', now() + interval '1 day')",
+    )
+    .bind(store_id)
+    .fetch_one(&privacy)
+    .await;
+    assert!(
+        direct_purge.is_err(),
+        "the privacy role cannot invoke the unjournaled housekeeping purge"
+    );
     let media_dir = std::env::temp_dir().join(format!("gelyan-privacy-p14g-{}", Uuid::now_v7()));
     let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
 
