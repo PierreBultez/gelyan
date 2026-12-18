@@ -10,6 +10,9 @@ description = "Reference native HTTP server binary for Gelyan"
 name = "gelyan-server"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true

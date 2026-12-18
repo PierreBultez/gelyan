@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Thin typed Stripe Checkout Sessions, HMAC webhook extension, and refund guard module for Gelyan"
 
+[lints]
+workspace = true
+
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true

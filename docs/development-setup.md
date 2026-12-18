@@ -317,7 +317,7 @@ service on your machine; `npm run dev` passes `http://127.0.0.1:8090`).
   `CI=true` (or `CI=1`) it **fails** if the daemon is unreachable or rejects the configuration. The
   GitHub Actions workflow therefore installs Meilisearch CE v1.59.0 (SHA-256 checked) and starts an
   ephemeral daemon on `127.0.0.1:7700` (throwaway data dir, per-run master key) before
-  `cargo test --workspace`, then stops it before Playwright. To run it locally against a running
+  `cargo test --workspace`, then stops it in the backend job. To run it locally against a running
   daemon:
 
   ```bash
@@ -329,3 +329,36 @@ service on your machine; `npm run dev` passes `http://127.0.0.1:8090`).
   commit SHA followed by a `# vX.Y.Z` comment. When bumping an action, resolve the SHA with
   `git ls-remote --tags https://github.com/<owner>/<repo>.git` (use the peeled `^{}` line for
   annotated tags), never a mutable tag.
+
+## Cargo profiles
+
+Daily builds and tests use incremental compilation and `line-tables-only` for source locations.
+For a temporary review, use a dedicated shell with
+`export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0`.
+For a full debugger session use
+`export CARGO_INCREMENTAL=1 CARGO_PROFILE_DEV_DEBUG=2 CARGO_PROFILE_TEST_DEBUG=2`.
+Close the shell afterwards. Changing profiles can build a second set of artifacts.
+
+Run `./scripts/check-disk-usage.sh` after every sprint merge (see [maintenance](05-roadmap-and-sprints.md#74-post-merge-disk-check)).
+It reports each registered worktree's local `target/` and filesystem free space in GiB.
+External target directories are outside the report. The default warnings are at least 50 GiB per target
+or less than 50 GiB free. Override them with `GELYAN_TARGET_WARN_GIB` and `GELYAN_FREE_WARN_GIB`
+(positive integers). Warnings are informational. The script never cleans a checkout.
+
+## Continuous integration and Rust lint review
+
+Every PR, including documentation changes, runs the backend and web jobs in parallel on separate
+runners. A newer run cancels an older one on the same PR. Pushes to master and main run independently.
+Both jobs use the temporary review profile above. Factur-X stays before the Rust suite.
+The web job builds the CLI, server and Angular bundles before setting `GELYAN_E2E_PREBUILT=1`
+for Playwright. Local `npm run test:e2e` builds by default. The final check requires both jobs to pass.
+
+Run `SQLX_OFFLINE=true cargo clippy --workspace --all-targets -- -D warnings` for the required check.
+The workspace enables `redundant_clone`, `dbg_macro`, `todo` and `unimplemented`.
+The pinned Clippy also warns on `clone_on_copy` and `let_underscore_future` by default.
+Production crate roots deny `panic`, `unwrap_used` and `expect_used`. Give each new lint exception
+a concrete reason, for example `#[expect(clippy::too_many_arguments, reason = "Signature follows the carrier callback contract")]`.
+
+Run `SQLX_OFFLINE=true cargo clippy --workspace --all-targets -- -W clippy::pedantic` separately.
+Review potentially lossy integer casts and needless ownership transfers first. Evaluate each lint
+individually before promoting it to a required check.

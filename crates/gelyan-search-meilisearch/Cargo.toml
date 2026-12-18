@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Meilisearch Community Edition (MIT) search engine adapter for Gelyan"
 
+[lints]
+workspace = true
+
 [dependencies]
 async-trait.workspace = true
 gelyan-ext.workspace = true

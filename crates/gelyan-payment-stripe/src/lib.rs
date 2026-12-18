@@ -1,4 +1,7 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 //! Built-in **Stripe Checkout Sessions** payment provider, HMAC-verified webhook
 //! [`ApiModuleExtension`] (`POST /api/webhooks/v1/stripe`), and asynchronous refund /

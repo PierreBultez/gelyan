@@ -1,4 +1,7 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 //! Official Gelyan Mondial Relay Pick-Up Point Shipping Module (`gelyan-shipping-mondial-relay`, zero Axum).
 //!

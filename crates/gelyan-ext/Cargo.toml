@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Zero-Axum stable extension traits and module contracts for Gelyan"
 
+[lints]
+workspace = true
+
 [dependencies]
 async-trait.workspace = true
 gelyan-types.workspace = true

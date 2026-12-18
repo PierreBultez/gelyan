@@ -1,4 +1,7 @@
-#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 //! Core Gelyan domain services, PostgreSQL 18+ migrations, declarative config engine,
 //! Admin authentication, hybrid catalog, categories (`ltree`), Omnibus pricing, media pipeline,

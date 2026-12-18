@@ -769,7 +769,7 @@ mod tests {
         #[test]
         fn sanitising_is_idempotent_and_never_emits_active_content(input in ".{0,200}") {
             let once = clean(&input);
-            proptest::prop_assert_eq!(clean(&once), once.clone());
+            proptest::prop_assert_eq!(&clean(&once), &once);
             proptest::prop_assert!(only_allowed_tags(&once), "{once}");
         }
 
@@ -798,7 +798,7 @@ mod tests {
             proptest::prop_assert!(!lower.contains("<img"));
             proptest::prop_assert!(!lower.contains("javascript:"));
             proptest::prop_assert!(!lower.contains("<style"));
-            proptest::prop_assert_eq!(clean(&out), out.clone());
+            proptest::prop_assert_eq!(clean(&out), out);
         }
     }
 }

@@ -34,7 +34,9 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'bash scripts/dev.sh --fresh --stripe-mock --mondial-relay-mock --chronopost-mock',
+    command:
+      'bash scripts/dev.sh --fresh --stripe-mock --mondial-relay-mock --chronopost-mock' +
+      (process.env['GELYAN_E2E_PREBUILT'] === '1' ? ' --no-build' : ''),
     cwd: '..',
     url: `${E2E.storeUrl}/`,
     timeout: 900_000,

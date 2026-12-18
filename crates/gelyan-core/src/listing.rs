@@ -1839,7 +1839,7 @@ mod tests {
             check(
                 ListingRequest {
                     category: Some(Uuid::nil()),
-                    ..base.clone()
+                    ..base
                 },
                 ListingKind::Category
             )

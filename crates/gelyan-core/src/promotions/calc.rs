@@ -1138,7 +1138,7 @@ mod tests {
         );
         let mut input = calc_input(
             vec![mk_line(dec!(50.00), dec!(1))],
-            vec![automatic.clone(), coupon.clone()],
+            vec![automatic, coupon.clone()],
         );
         input.requires_shipping = true;
         input.selected_shipping = Some(("pickup".to_owned(), "relay".to_owned()));
@@ -1168,7 +1168,7 @@ mod tests {
         );
         let mut input = calc_input(
             vec![mk_line(dec!(50.00), dec!(1))],
-            vec![automatic.clone(), coupon.clone()],
+            vec![automatic, coupon.clone()],
         );
         input.requires_shipping = true;
         input.selected_shipping = None;

@@ -326,3 +326,12 @@ After any fix commit on an open sprint PR (e.g. review findings):
 1. Rerun `./scripts/check-all.sh`.
 2. Add a `Retest after fix` subsection to `docs/manual-testing/sprint-<n>.md` listing only the scenarios impacted by the fix (new or changed expected results).
 3. Update the PR description's `## How to test locally` section to match, and give the owner the walkthrough in the chat.
+
+### 7.4. Post-merge disk check
+
+After each sprint PR merges, run this local checklist from a retained checkout.
+
+1. Confirm the PR is merged on GitHub and match its final head SHA to the candidate worktree. A squash merge can leave the original commits outside the ancestry of master.
+2. Run `./scripts/check-disk-usage.sh` and record the total. Inspect `git worktree list` and `git -C "$path" status --short --ignored`. Inspect ignored directories for local data, secrets or dumps. Skip active, locked, dirty, uncertain or still-needed checkouts, including concurrent reviews.
+3. For an obsolete checkout, verify that its target is local, unshared and disposable. Run `(cd "$path" && cargo clean --target-dir ./target)` only after that check. Preserve any valuable files before running `git worktree remove "$path"`. Never force removal or delete the main checkout.
+4. Run `./scripts/check-disk-usage.sh` again. Report the before/after difference in target usage, any concurrent builds affecting the result and the reason for each skipped cleanup.

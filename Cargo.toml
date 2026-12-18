@@ -22,6 +22,13 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.94"
 
+# clone_on_copy and let_underscore_future already warn on the pinned toolchain.
+[workspace.lints.clippy]
+redundant_clone = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 [workspace.dependencies]
 gelyan-types = { path = "crates/gelyan-types", version = "0.1.0" }
 gelyan-ext = { path = "crates/gelyan-ext", version = "0.1.0" }
@@ -86,6 +93,12 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2"]
 # AVIF lossy encoder (BSD-3-Clause, pure Rust rav1e): no `asm` (needs nasm) and no `threading`
 # (rayon would escape the `m20` image-decode semaphore bound).
 ravif = { version = "0.13", default-features = false }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
 
 # The pure-Rust AV1 encoder is ~30x slower unoptimized: keep `cargo test` / `cargo run` uploads
 # (AVIF media variants, `m21`) fast without touching the rest of the debug build.
