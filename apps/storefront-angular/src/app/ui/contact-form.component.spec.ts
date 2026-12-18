@@ -15,7 +15,9 @@ async function render() {
   const fixture = TestBed.createComponent(ContactFormComponent);
   fixture.detectChanges();
   flushBootstrap(httpMock, { contact_retention_handled_days: 30, contact_retention_unhandled_days: 60 });
-  const token = httpMock.expectOne((r) => r.url.endsWith('/api/store/v1/contact-form-token'));
+  await settle(fixture);
+  const token = httpMock.expectOne((r) => r.url.includes('/api/store/v1/contact-form-token'));
+  expect(token.request.params.get('store')).toBe('default_fr');
   token.flush({ token: 'signed-token', min_fill_seconds: 0 });
   await settle(fixture);
   return { fixture, el: fixture.nativeElement as HTMLElement, httpMock };
@@ -57,6 +59,7 @@ describe('ContactFormComponent (P1.4g)', () => {
       order_reference: null,
       message: 'Bonjour, une question.',
       website: '',
+      store: 'default_fr',
       form_token: 'signed-token',
     });
     post.flush({ accepted: true }, { status: 202, statusText: 'Accepted' });

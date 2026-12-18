@@ -36,7 +36,7 @@ CREATE TABLE cms_page_versions (
     body_text            TEXT NULL CHECK (body_text IS NULL OR char_length(body_text) BETWEEN 1 AND 500000),
     meta_title           TEXT NULL CHECK (meta_title IS NULL OR char_length(meta_title) <= 200),
     meta_description     TEXT NULL CHECK (meta_description IS NULL OR char_length(meta_description) <= 500),
-    created_by_admin_id  UUID NULL REFERENCES admin_users(id) ON DELETE SET NULL,
+    created_by_admin_id  UUID NULL REFERENCES admin_users(id) ON DELETE RESTRICT,
     created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at         TIMESTAMPTZ NULL,
     contract_document_id UUID NULL REFERENCES contract_documents(id),
@@ -78,14 +78,20 @@ BEGIN
         v_slug := cms_system_page_slug(v_key);
         INSERT INTO cms_pages (store_id, page_key)
         VALUES (p_store_id, v_key)
-        ON CONFLICT (store_id, page_key) WHERE page_key IS NOT NULL DO NOTHING
-        RETURNING id INTO v_page_id;
-        IF v_page_id IS NOT NULL THEN
-            INSERT INTO route_aliases (
-                store_id, path, target_type, target_id, redirect_to, http_status, is_system_managed
-            )
-            VALUES (p_store_id, v_slug, 'cms_page', v_page_id, NULL, 200, TRUE)
-            ON CONFLICT (store_id, path) DO NOTHING;
+        ON CONFLICT (store_id, page_key) WHERE page_key IS NOT NULL DO NOTHING;
+        SELECT id INTO v_page_id FROM cms_pages WHERE store_id = p_store_id AND page_key = v_key;
+        INSERT INTO route_aliases (
+            store_id, path, target_type, target_id, redirect_to, http_status, is_system_managed
+        )
+        VALUES (p_store_id, v_slug, 'cms_page', v_page_id, NULL, 200, TRUE)
+        ON CONFLICT (store_id, path) DO NOTHING;
+        IF NOT EXISTS (
+            SELECT 1 FROM route_aliases
+            WHERE store_id = p_store_id AND path = v_slug AND target_type = 'cms_page'
+              AND target_id = v_page_id AND http_status = 200
+        ) THEN
+            RAISE EXCEPTION 'system CMS page % cannot use slug %: path is already used by another route',
+                v_key, v_slug USING ERRCODE = 'unique_violation';
         END IF;
     END LOOP;
 END;
@@ -206,6 +212,9 @@ CREATE TRIGGER trg_cms_page_versions_insert
 
 CREATE OR REPLACE FUNCTION guard_cms_page_versions_update() RETURNS TRIGGER
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    v_key TEXT;
+    v_kind TEXT;
 BEGIN
     IF OLD.published_at IS NOT NULL THEN
         RAISE EXCEPTION 'published CMS versions are immutable';
@@ -215,6 +224,28 @@ BEGIN
        OR NEW.created_at <> OLD.created_at
        OR NEW.created_by_admin_id IS DISTINCT FROM OLD.created_by_admin_id THEN
         RAISE EXCEPTION 'CMS version identity fields cannot be changed';
+    END IF;
+    SELECT page_key INTO v_key FROM cms_pages WHERE id = NEW.page_id;
+    IF v_key = 'terms_of_sale' THEN
+        IF NEW.body_text IS NULL OR NEW.body_html IS NOT NULL THEN
+            RAISE EXCEPTION 'terms_of_sale versions carry plain text only';
+        END IF;
+        IF NEW.published_at IS NOT NULL AND NEW.contract_document_id IS NULL THEN
+            RAISE EXCEPTION 'a published terms_of_sale version requires a contract document';
+        END IF;
+    ELSE
+        IF NEW.body_html IS NULL OR NEW.body_text IS NOT NULL THEN
+            RAISE EXCEPTION 'only terms_of_sale versions may carry plain text';
+        END IF;
+        IF NEW.contract_document_id IS NOT NULL THEN
+            RAISE EXCEPTION 'contract_document_id is reserved to terms_of_sale versions';
+        END IF;
+    END IF;
+    IF NEW.contract_document_id IS NOT NULL THEN
+        SELECT kind INTO v_kind FROM contract_documents WHERE id = NEW.contract_document_id;
+        IF NOT FOUND OR v_kind <> 'terms' THEN
+            RAISE EXCEPTION 'contract_document_id must reference a terms contract document';
+        END IF;
     END IF;
     RETURN NEW;
 END;
@@ -337,3 +368,125 @@ BEGIN
         PERFORM cms_seed_system_pages(v_store);
     END LOOP;
 END $$;
+
+-- P1.3c erasure journal: deleting contact messages must survive a restore and be replayable.
+ALTER TABLE privacy_erasure_journal DROP CONSTRAINT privacy_erasure_journal_action_check;
+ALTER TABLE privacy_erasure_journal ADD CONSTRAINT privacy_erasure_journal_action_check CHECK (action IN (
+    'customer_erased', 'order_restricted', 'cart_deleted', 'order_anonymized',
+    'invoice_anonymized', 'credit_memo_anonymized', 'withdrawal_restricted', 'withdrawal_disposed',
+    'privacy_request_disposed', 'export_deleted', 'contact_message_deleted'));
+
+CREATE FUNCTION privacy_erase_contact_messages(p_request_id UUID, p_addresses TEXT[]) RETURNS BIGINT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    n BIGINT;
+BEGIN
+    IF p_addresses IS NULL OR cardinality(p_addresses) = 0 THEN
+        RETURN 0;
+    END IF;
+    WITH gone AS (
+        DELETE FROM contact_messages m
+        WHERE lower(m.email) IN (SELECT lower(btrim(a)) FROM unnest(p_addresses) AS a)
+        RETURNING m.id
+    ), journaled AS (
+        INSERT INTO privacy_erasure_journal (request_id, action, target_id)
+        SELECT p_request_id, 'contact_message_deleted', id FROM gone
+        RETURNING target_id
+    )
+    SELECT count(*) INTO n FROM journaled;
+    RETURN n;
+END;
+$$;
+REVOKE ALL ON FUNCTION privacy_erase_contact_messages(UUID, TEXT[]) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_privacy') THEN
+        GRANT EXECUTE ON FUNCTION privacy_erase_contact_messages(UUID, TEXT[]) TO gelyan_privacy;
+    END IF;
+END $$;
+
+-- Extend the P1.3c journal replay with the contact-message deletion action (same body as
+-- migration 30 for every existing action, plus the new branch).
+CREATE OR REPLACE FUNCTION privacy_replay_journal_entry(p_action TEXT, p_target UUID) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    changed BOOLEAN := FALSE;
+BEGIN
+    IF p_action = 'customer_erased' THEN
+        changed := privacy_erase_customer_account(p_target);
+        UPDATE orders SET customer_id = NULL, updated_at = transaction_timestamp()
+         WHERE customer_id = p_target;
+        changed := changed OR FOUND;
+    ELSIF p_action = 'cart_deleted' THEN
+        DELETE FROM carts WHERE id = p_target AND status IN ('active', 'abandoned');
+    ELSIF p_action = 'order_restricted' THEN
+        UPDATE orders SET restricted_at = transaction_timestamp(), restriction_reason = 'erasure',
+               tracking_token_hash = NULL, customer_id = NULL, updated_at = transaction_timestamp()
+         WHERE id = p_target AND restricted_at IS NULL AND anonymized_at IS NULL;
+        changed := FOUND;
+        UPDATE order_tracking_tokens SET revoked_at = transaction_timestamp()
+         WHERE order_id = p_target AND revoked_at IS NULL;
+        changed := changed OR FOUND;
+        UPDATE email_outbox_recipients rcp SET recipient_email = NULL, erased_at = transaction_timestamp()
+          FROM email_outbox e
+         WHERE e.id = rcp.email_id AND rcp.recipient_email IS NOT NULL
+           AND e.payload ->> 'order_id' = p_target::text;
+    ELSIF p_action = 'order_anonymized' THEN
+        RETURN privacy_anonymize_order(p_target);
+    ELSIF p_action = 'invoice_anonymized' THEN
+        RETURN privacy_anonymize_document('invoice', p_target);
+    ELSIF p_action = 'credit_memo_anonymized' THEN
+        RETURN privacy_anonymize_document('credit_memo', p_target);
+    ELSIF p_action = 'withdrawal_disposed' THEN
+        RETURN privacy_dispose_withdrawal(p_target);
+    ELSIF p_action = 'withdrawal_restricted' THEN
+        UPDATE withdrawal_requests SET restricted_at = transaction_timestamp()
+        WHERE id = p_target AND restricted_at IS NULL AND disposed_at IS NULL;
+        changed := FOUND;
+        UPDATE email_outbox_recipients rcp SET recipient_email = NULL, erased_at = transaction_timestamp()
+        FROM email_outbox e WHERE e.id = rcp.email_id AND rcp.recipient_email IS NOT NULL
+          AND e.payload ->> 'withdrawal_id' = p_target::text;
+    ELSIF p_action = 'privacy_request_disposed' THEN
+        RETURN privacy_dispose_request(p_target);
+    ELSIF p_action = 'export_deleted' THEN
+        UPDATE privacy_exports SET deleted_at = transaction_timestamp()
+        WHERE id = p_target AND deleted_at IS NULL;
+    ELSIF p_action = 'contact_message_deleted' THEN
+        DELETE FROM contact_messages WHERE id = p_target;
+        changed := FOUND;
+    ELSE
+        RAISE EXCEPTION 'unknown journal action %', p_action USING ERRCODE = '22023';
+    END IF;
+    RETURN changed OR FOUND;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION privacy_replay_satisfied(p_action TEXT, p_target UUID) RETURNS BOOLEAN
+LANGUAGE sql STABLE SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT CASE p_action
+        WHEN 'customer_erased' THEN
+            NOT EXISTS (SELECT 1 FROM customers WHERE id = p_target AND anonymized_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM sessions WHERE subject_type = 'customer'
+                            AND subject_id = p_target AND revoked_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM customer_tokens WHERE customer_id = p_target)
+            AND NOT EXISTS (SELECT 1 FROM customer_addresses WHERE customer_id = p_target)
+            AND NOT EXISTS (SELECT 1 FROM carts WHERE customer_id = p_target AND status IN ('active', 'abandoned'))
+            AND NOT EXISTS (SELECT 1 FROM orders WHERE customer_id = p_target)
+        WHEN 'cart_deleted' THEN NOT EXISTS (SELECT 1 FROM carts WHERE id = p_target AND status IN ('active', 'abandoned'))
+        WHEN 'order_restricted' THEN NOT EXISTS (
+            SELECT 1 FROM orders WHERE id = p_target AND restricted_at IS NULL AND anonymized_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM order_tracking_tokens WHERE order_id = p_target AND revoked_at IS NULL)
+        WHEN 'order_anonymized' THEN NOT EXISTS (SELECT 1 FROM orders WHERE id = p_target AND anonymized_at IS NULL)
+        WHEN 'invoice_anonymized' THEN NOT EXISTS (SELECT 1 FROM invoices WHERE id = p_target AND anonymized_at IS NULL)
+        WHEN 'credit_memo_anonymized' THEN NOT EXISTS (SELECT 1 FROM credit_memos WHERE id = p_target AND anonymized_at IS NULL)
+        WHEN 'withdrawal_disposed' THEN NOT EXISTS (SELECT 1 FROM withdrawal_requests WHERE id = p_target AND disposed_at IS NULL)
+        WHEN 'withdrawal_restricted' THEN NOT EXISTS (
+            SELECT 1 FROM withdrawal_requests WHERE id = p_target AND restricted_at IS NULL AND disposed_at IS NULL)
+        WHEN 'privacy_request_disposed' THEN NOT EXISTS (SELECT 1 FROM privacy_requests WHERE id = p_target AND disposed_at IS NULL)
+        WHEN 'export_deleted' THEN NOT EXISTS (SELECT 1 FROM privacy_exports WHERE id = p_target AND deleted_at IS NULL)
+        WHEN 'contact_message_deleted' THEN NOT EXISTS (SELECT 1 FROM contact_messages WHERE id = p_target)
+        ELSE FALSE
+    END;
+$$;
+REVOKE ALL ON FUNCTION privacy_replay_satisfied(text, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION privacy_replay_journal_entry(text, uuid) FROM PUBLIC;

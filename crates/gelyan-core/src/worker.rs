@@ -110,6 +110,8 @@ pub struct WorkerConfig {
     /// the main worker does; a worker dedicated to another queue (P1.4d `catalog_import`)
     /// runs its jobs only.
     pub run_maintenance: bool,
+    /// Build sitemap files from the worker (disabled in demo mode, which serves no sitemap).
+    pub sitemap_builds: bool,
 }
 
 impl Default for WorkerConfig {
@@ -126,6 +128,7 @@ impl Default for WorkerConfig {
             housekeeping_retention: StdDuration::from_secs(7 * 86_400),
             privacy_disposal: crate::privacy::disposal::DisposalConfig::default(),
             run_maintenance: true,
+            sitemap_builds: true,
         }
     }
 }
@@ -870,6 +873,7 @@ impl AsyncWorker {
                 Arc::new(crate::sitemap::SitemapJobHandler {
                     pool: pool.clone(),
                     storage,
+                    enabled: config.sitemap_builds,
                 }),
             );
         }
@@ -1174,11 +1178,12 @@ impl AsyncWorker {
                     }
                     Err(err) => tracing::error!(error = %err, "housekeeping failed"),
                 }
-                if let Err(err) = crate::sitemap::schedule_daily_sitemaps(
-                    &self.pool,
-                    time::OffsetDateTime::now_utc(),
-                )
-                .await
+                if self.config.sitemap_builds
+                    && let Err(err) = crate::sitemap::schedule_daily_sitemaps(
+                        &self.pool,
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await
                 {
                     tracing::warn!(error = %err, "daily sitemap scheduling failed");
                 }

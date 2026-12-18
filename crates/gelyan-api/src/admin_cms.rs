@@ -777,16 +777,20 @@ pub async fn get_admin_terms(
         Some((text, number, published)) => (text, number, published),
         None => (None, None, None),
     };
-    let text = match (cms_text, frozen_text.as_deref(), mediator_block(&state)) {
-        (Some(text), _, _) => Some(text),
-        (None, Some(frozen), Some(mediator)) => Some(strip_mediator_block(
-            frozen,
-            &mediator.name,
-            &mediator.contact,
-            &mediator.website,
-        )),
-        (None, Some(frozen), None) => Some(frozen.to_owned()),
-        (None, None, _) => None,
+    let text = if state.terms_managed_by_deployment {
+        frozen_text.clone()
+    } else {
+        match (cms_text, frozen_text.as_deref(), mediator_block(&state)) {
+            (Some(text), _, _) => Some(text),
+            (None, Some(frozen), Some(mediator)) => Some(strip_mediator_block(
+                frozen,
+                &mediator.name,
+                &mediator.contact,
+                &mediator.website,
+            )),
+            (None, Some(frozen), None) => Some(frozen.to_owned()),
+            (None, None, _) => None,
+        }
     };
     let read_only = state.terms_managed_by_deployment;
     Ok(Json(AdminTermsDto {

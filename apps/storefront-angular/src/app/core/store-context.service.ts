@@ -30,6 +30,7 @@ export class StoreContextService {
   );
 
   readonly demoMode = computed(() => this.value()?.demo_mode ?? false);
+  readonly storeCode = computed(() => this.value()?.store_code ?? '');
   readonly storeName = computed(() => this.value()?.store_name ?? 'Kopang');
   readonly legalEntityName = computed(() => this.value()?.legal_entity_name ?? 'Kopang');
   /** Art. 293 B CGI: prices carry no VAT and the statutory mention replaces every « TVA » line. */

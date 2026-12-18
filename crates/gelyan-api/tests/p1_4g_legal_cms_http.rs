@@ -1009,4 +1009,118 @@ async fn demo_mode_serves_disallow_all_and_no_sitemap(owner: PgPool) {
     assert_eq!(index.status, StatusCode::NOT_FOUND);
     let boot = get(app, "/api/store/v1/bootstrap").await;
     assert_eq!(boot.body["terms_version"], json!("demo-v2.0-fr"));
+    env.storage
+        .put(
+            "sitemaps/default/sitemap.xml",
+            b"<sitemapindex/>".to_vec(),
+            "application/xml",
+        )
+        .await
+        .expect("stored demo sitemap");
+    let media = get(app, "/media/sitemaps/default/sitemap.xml").await;
+    assert_eq!(media.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn contact_form_keeps_the_selected_store_and_accepts_a_maximum_unicode_message(
+    owner: PgPool,
+) {
+    let env = build_env(&owner, Some("dep-v1"), false, false).await;
+    let app = &env.app;
+
+    let second_store: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, 'p14g_second_http', 'Second store', locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(env.store_id)
+    .fetch_one(&owner)
+    .await
+    .expect("second store");
+    let token_response = get(
+        app,
+        "/api/store/v1/contact-form-token?store=p14g_second_http",
+    )
+    .await;
+    assert_eq!(token_response.status, StatusCode::OK);
+    assert!(
+        env.contact_key
+            .age_seconds(
+                token_response.body["token"].as_str().expect("token"),
+                second_store,
+                OffsetDateTime::now_utc(),
+            )
+            .is_some(),
+        "the token is bound to the selected store"
+    );
+
+    let second_token = env.contact_key.issue(
+        second_store,
+        OffsetDateTime::now_utc() - time::Duration::seconds(5),
+    );
+    let accepted = send(
+        app,
+        Method::POST,
+        "/api/store/v1/contact-messages",
+        None,
+        false,
+        Some(ORIGIN),
+        Some(json!({
+            "name": "Léa",
+            "email": "lea@example.invalid",
+            "subject": "product",
+            "message": "Question pour la seconde boutique",
+            "store": "p14g_second_http",
+            "form_token": second_token
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.body);
+    let stored_second: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM contact_messages WHERE store_id = $1")
+            .bind(second_store)
+            .fetch_one(&owner)
+            .await
+            .expect("second store messages");
+    assert_eq!(stored_second, 1);
+    let stored_default: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM contact_messages WHERE store_id = $1")
+            .bind(env.store_id)
+            .fetch_one(&owner)
+            .await
+            .expect("default store messages");
+    assert_eq!(stored_default, 0);
+
+    let token = env.contact_key.issue(
+        env.store_id,
+        OffsetDateTime::now_utc() - time::Duration::seconds(5),
+    );
+    let wide = send(
+        app,
+        Method::POST,
+        "/api/store/v1/contact-messages",
+        None,
+        false,
+        Some(ORIGIN),
+        Some(json!({
+            "name": "Léa",
+            "email": "wide@example.invalid",
+            "subject": "other",
+            "message": "😀".repeat(5000),
+            "store": env.store_code,
+            "form_token": token
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(wide.status, StatusCode::ACCEPTED, "{}", wide.body);
+    let length: i32 = sqlx::query_scalar(
+        "SELECT char_length(message) FROM contact_messages WHERE store_id = $1 AND email = 'wide@example.invalid'",
+    )
+    .bind(env.store_id)
+    .fetch_one(&owner)
+    .await
+    .expect("wide message length");
+    assert_eq!(length, 5000);
 }

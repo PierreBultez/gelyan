@@ -1,6 +1,6 @@
 import { isPlatformBrowser } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, ElementRef, PLATFORM_ID, inject, signal } from '@angular/core';
+import { Component, ElementRef, PLATFORM_ID, effect, inject, signal } from '@angular/core';
 import { FormField, FormRoot, email, form, maxLength, required } from '@angular/forms/signals';
 import { RouterLink } from '@angular/router';
 import { GelyanAPIService, type ContactMessageRequestDto } from '@gelyan/sdk-angular';
@@ -43,12 +43,6 @@ interface FormToken {
           <button class="kp-btn self-start" type="button" (click)="reset()">Envoyer un autre message</button>
         </div>
       } @else {
-        <p class="kp-sm">
-          Les informations saisies sont traitées par {{ store.legalEntityName() }} pour répondre à votre demande.
-          Elles sont conservées {{ store.contactRetentionHandledDays() }} jours après leur traitement,
-          ou {{ store.contactRetentionUnhandledDays() }} jours sans traitement, puis supprimées.
-          <a class="kp-link" routerLink="/legal/donnees-personnelles">Politique de confidentialité</a>.
-        </p>
         <form class="kp-stack gap-4" [formRoot]="contact" novalidate>
           @if (validationAnnounced()) {
             <p id="contact-errors" role="alert" tabindex="-1">Vérifiez les champs signalés avant d’envoyer votre message.</p>
@@ -110,6 +104,12 @@ interface FormToken {
             {{ submitting() ? 'Envoi…' : 'Envoyer le message' }}
           </button>
         </form>
+        <p class="kp-sm">
+          Les informations saisies sont traitées par {{ store.legalEntityName() }} pour répondre à votre demande.
+          Elles sont conservées {{ store.contactRetentionHandledDays() }} jours après leur traitement,
+          ou {{ store.contactRetentionUnhandledDays() }} jours sans traitement, puis supprimées.
+          <a class="kp-link" routerLink="/legal/donnees-personnelles">Politique de confidentialité</a>.
+        </p>
       }
     </section>
   `,
@@ -159,14 +159,20 @@ export class ContactFormComponent {
 
   constructor() {
     if (this.browser) {
-      void this.loadToken();
+      effect(() => {
+        // The token is bound to the store; wait for the shared bootstrap to know its code.
+        if (this.store.storeCode()) void this.loadToken();
+      });
     }
   }
 
   private async loadToken(): Promise<void> {
     try {
       const response = await firstValueFrom(
-        this.api.getContactFormToken(undefined, { transferCache: false }),
+        this.api.getContactFormToken(
+          this.store.storeCode() ? { store: this.store.storeCode() } : undefined,
+          { transferCache: false },
+        ),
       );
       this.token = {
         token: response.token,
@@ -201,6 +207,7 @@ export class ContactFormComponent {
         order_reference: draft.order_reference.trim() || null,
         message: draft.message.trim(),
         website: draft.website,
+        store: this.store.storeCode() || undefined,
         form_token: this.token.token,
       };
       await firstValueFrom(this.api.createContactMessage(body, { transferCache: false }));

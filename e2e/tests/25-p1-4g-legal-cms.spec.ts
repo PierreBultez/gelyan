@@ -157,6 +157,103 @@ adminTest('C2/C6: Admin terms are read-only in demo and the contact message appe
   await expectNoAxeViolations(page, 'Admin Messages');
 });
 
+adminTest('C1/C2: Admin page settings and publishing the loaded draft work through the UI', async ({ page }) => {
+  const admin = await adminApi();
+  const { storeId } = await storeContext();
+  const stamp = Date.now();
+  const oldSlug = `e2e-admin-page-${stamp}`;
+  const newSlug = `e2e-admin-page-${stamp}-renamed`;
+  const created = await admin.post('/api/admin/v1/cms/pages', {
+    data: {
+      store_id: storeId,
+      slug: oldSlug,
+      title: `Page UI E2E ${stamp}`,
+      body_html: '<p>Texte de la page UI</p>',
+    },
+  });
+  expect(created.status()).toBe(201);
+  const detail = await created.json();
+  const pageId = detail.summary.id as string;
+  const firstVersionId = detail.versions[0].id as string;
+  const published = await admin.post(`/api/admin/v1/cms/pages/${pageId}/versions/${firstVersionId}/publish`, {
+    data: { expected_current_version_id: null },
+  });
+  expect(published.status()).toBe(200);
+  await admin.dispose();
+
+  await page.goto(`${E2E.apiUrl}/admin/`);
+  if (await page.locator('#admin-email').isVisible().catch(() => false)) {
+    await page.locator('#admin-email').fill(E2E.owner.email);
+    await page.locator('#admin-password').fill(E2E.owner.password);
+    await page.getByRole('button', { name: 'Se connecter' }).click();
+    await expect(page).not.toHaveURL(/login/);
+  }
+  await page.goto(`${E2E.apiUrl}/admin/content/pages/${pageId}`);
+  const slugInput = page.locator('#cms-slug');
+  await expect(slugInput).toHaveValue(oldSlug);
+  await slugInput.fill(newSlug);
+  await page.getByLabel('Marquer cette page comme non indexable (noindex)').check();
+  await page.getByRole('button', { name: 'Enregistrer l’adresse et l’indexation' }).click();
+  await expect(page.getByTestId('cms-editor-message')).toContainText('Adresse et indexation enregistrées');
+  await page.goto(E2E.storeUrl + '/' + oldSlug);
+  await expect(page).toHaveURL(new RegExp(`/${newSlug}$`));
+
+  const check = await adminApi();
+  const pageAfter = await (await check.get(`/api/admin/v1/cms/pages/${pageId}`)).json();
+  expect(pageAfter.summary.slug).toBe(newSlug);
+  expect(pageAfter.summary.noindex).toBe(true);
+
+  const draftResponse = await check.post(`/api/admin/v1/cms/pages/${pageId}/versions`, {
+    data: {
+      title: `Page UI E2E ${stamp}`,
+      body_html: '<p>Texte de la page UI v2</p>',
+      meta_title: null,
+      meta_description: null,
+    },
+  });
+  expect(draftResponse.status()).toBe(201);
+  const draftId = (await draftResponse.json()).id as string;
+  await check.dispose();
+
+  await page.goto(`${E2E.apiUrl}/admin/content/pages/${pageId}`);
+  await page.getByRole('button', { name: 'Publier' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: 'Publier cette version ?' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Publier' }).click();
+  await expect(page.getByTestId('cms-editor-message')).toContainText('Version publiée');
+
+  const verify = await adminApi();
+  const finalPage = await (await verify.get(`/api/admin/v1/cms/pages/${pageId}`)).json();
+  expect(finalPage.versions).toHaveLength(2);
+  expect(finalPage.summary.current_version_id).toBe(draftId);
+  await verify.dispose();
+
+  await page.goto(`${E2E.apiUrl}/admin/content/pages`);
+  const termsRow = page.getByTestId('cms-page-row').filter({ hasText: 'Conditions générales de vente' });
+  await termsRow.getByRole('link', { name: 'Réglages' }).click();
+  await expect(page.locator('#cms-slug')).toHaveValue('legal/cgv');
+});
+
+adminTest('C3: the seller information screen saves and the API keeps the new value', async ({ page }) => {
+  await page.goto(`${E2E.apiUrl}/admin/`);
+  if (await page.locator('#admin-email').isVisible().catch(() => false)) {
+    await page.locator('#admin-email').fill(E2E.owner.email);
+    await page.locator('#admin-password').fill(E2E.owner.password);
+    await page.getByRole('button', { name: 'Se connecter' }).click();
+    await expect(page).not.toHaveURL(/login/);
+  }
+  await page.goto(`${E2E.apiUrl}/admin/settings/legal`);
+  await page.getByLabel('Directeur de la publication', { exact: true }).fill('Léa E2E');
+  await page.getByRole('button', { name: 'Enregistrer les informations légales' }).click();
+  await expect(page.getByTestId('legal-info-message')).toContainText('Informations légales enregistrées');
+
+  const admin = await adminApi();
+  const { storeId } = await storeContext();
+  const info = await (await admin.get(`/api/admin/v1/legal-info?store_id=${storeId}`)).json();
+  expect(info.publication_director).toBe('Léa E2E');
+  await admin.dispose();
+});
+
 test('C5: the demo storefront serves Disallow: / and no sitemap file', async ({ request }) => {
   const robots = await request.get('/robots.txt');
   expect(robots.status()).toBe(200);

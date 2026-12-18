@@ -20,6 +20,11 @@ export interface ContactMessageRequestDto {
   name: string;
   /** @nullable */
   order_reference?: string | null;
+  /**
+     * Optional store code matching the token; defaults to the active default store.
+     * @nullable
+     */
+  store?: string | null;
   /** `order`, `product`, `return_withdrawal` or `other`. */
   subject: string;
   /**

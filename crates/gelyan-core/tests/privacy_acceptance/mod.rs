@@ -2040,16 +2040,20 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
     .fetch_one(&app)
     .await
     .unwrap();
+    let _included_account = account(&pool, "compte@example.invalid", "Léa", "Martin").await;
     let lea_message = Uuid::now_v7();
     let other_message = Uuid::now_v7();
+    let account_message = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO contact_messages (id, store_id, name, email, subject, message, created_at)
          VALUES ($1, $2, 'Léa', 'lea@example.invalid', 'product', 'Question export E2E', now()),
-                ($3, $2, 'Hugo', 'hugo@example.invalid', 'other', 'Autre message', now())",
+                ($3, $2, 'Hugo', 'hugo@example.invalid', 'other', 'Autre message', now()),
+                ($4, $2, 'Léa', 'compte@example.invalid', 'other', 'Question compte E2E', now())",
     )
     .bind(lea_message)
     .bind(store_id)
     .bind(other_message)
+    .bind(account_message)
     .execute(&app)
     .await
     .unwrap();
@@ -2139,6 +2143,17 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
     )
     .await
     .unwrap();
+    handling::add_record(
+        &privacy,
+        h,
+        erasure_id,
+        revision(&privacy, erasure_id).await,
+        "customer",
+        "compte@example.invalid",
+        "Included account of the same requester",
+    )
+    .await
+    .unwrap();
     handling::execute_erasure(
         &privacy,
         h,
@@ -2153,5 +2168,101 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
             .await
             .unwrap();
     assert_eq!(remaining, vec!["hugo@example.invalid".to_owned()]);
+
+    // Simulate a restore from a backup taken before the erasure: the messages come back, the
+    // journal replay must erase them again and report the state satisfied.
+    sqlx::query(
+        "INSERT INTO contact_messages (id, store_id, name, email, subject, message, created_at)
+         VALUES ($1, $2, 'Léa', 'lea@example.invalid', 'product', 'Question export E2E', now()),
+                ($3, $2, 'Léa', 'compte@example.invalid', 'other', 'Question compte E2E', now())",
+    )
+    .bind(lea_message)
+    .bind(store_id)
+    .bind(account_message)
+    .execute(&app)
+    .await
+    .unwrap();
+    let contact_journal: Vec<_> = disposal::read_journal(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.action == "contact_message_deleted")
+        .collect();
+    assert_eq!(contact_journal.len(), 2, "both addresses are journaled");
+    let applied = disposal::replay_journal(&pool, storage.as_ref(), &contact_journal)
+        .await
+        .unwrap();
+    assert_eq!(applied, 2);
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM contact_messages ORDER BY email")
+            .fetch_all(&app)
+            .await
+            .unwrap();
+    assert_eq!(remaining, vec!["hugo@example.invalid".to_owned()]);
     let _ = std::fs::remove_dir_all(media_dir);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn p1_4g_contact_order_link_is_scoped_to_store_and_address(pool: PgPool) {
+    gelyan_core::install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    register_terms(&app, "v1.0-fr", TERMS_V1).await;
+    let store_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM stores WHERE is_active ORDER BY is_default DESC, created_at, id LIMIT 1",
+    )
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let second_store: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, 'p14g_privacy_second', name, locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let (order_id, order_number, _) =
+        place_named_order(&app, "commande@example.invalid", "Léa", "Martin").await;
+    sqlx::query(
+        "INSERT INTO contact_messages (id, store_id, name, email, subject, order_reference, message, created_at)
+         VALUES (uuidv7(), $1, 'Léa', 'commande@example.invalid', 'order', $2, 'Bonne commande', now()),
+                (uuidv7(), $1, 'Léa', 'autre@example.invalid', 'order', $2, 'Même référence, autre adresse', now()),
+                (uuidv7(), $3, 'Léa', 'commande@example.invalid', 'order', $2, 'Autre boutique', now())",
+    )
+    .bind(store_id)
+    .bind(&order_number)
+    .bind(second_store)
+    .execute(&app)
+    .await
+    .unwrap();
+
+    let default_page =
+        gelyan_core::contact::list_contact_messages(&app, store_id, "admin", 1, None, None)
+            .await
+            .unwrap();
+    let linked = default_page
+        .messages
+        .iter()
+        .find(|m| m.email == "commande@example.invalid")
+        .expect("linked message");
+    assert_eq!(linked.order_id, Some(order_id));
+    let other_address = default_page
+        .messages
+        .iter()
+        .find(|m| m.email == "autre@example.invalid")
+        .expect("other address message");
+    assert_eq!(
+        other_address.order_id, None,
+        "another address is never linked"
+    );
+    let other_store =
+        gelyan_core::contact::list_contact_messages(&app, second_store, "admin", 1, None, None)
+            .await
+            .unwrap();
+    assert_eq!(other_store.messages.len(), 1);
+    assert_eq!(
+        other_store.messages[0].order_id, None,
+        "an order in another store is never linked"
+    );
 }

@@ -5,6 +5,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::accounting::facturx::PRIVATE_STORAGE_PREFIX;
 use gelyan_core::privacy::export::PRIVACY_STORAGE_PREFIX;
+use gelyan_core::sitemap::SITEMAP_STORAGE_PREFIX;
 use gelyan_core::validate_storage_key;
 use gelyan_types::GelyanError;
 
@@ -36,7 +37,8 @@ pub async fn get_media_blob(
     if key.split('/').next().is_some_and(|part| {
         part.eq_ignore_ascii_case(PRIVATE_STORAGE_PREFIX)
             || part.eq_ignore_ascii_case(PRIVACY_STORAGE_PREFIX)
-    }) {
+    }) || (state.demo_mode && key.starts_with(&format!("{SITEMAP_STORAGE_PREFIX}/")))
+    {
         return Err(ApiError::from(GelyanError::NotFound {
             resource: "media".to_owned(),
         }));

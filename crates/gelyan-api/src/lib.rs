@@ -608,7 +608,7 @@ fn contact_storefront_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/contact-form-token", get(contact::get_contact_form_token))
         .route("/contact-messages", post(contact::post_contact_message))
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             customer::require_storefront_origin,

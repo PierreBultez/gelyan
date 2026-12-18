@@ -85,6 +85,22 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
             <p>Les conditions de vente se modifient dans un texte brut, avec un libellé de version.</p>
             <a mat-flat-button routerLink="/content/terms">Ouvrir la page Conditions générales de vente</a>
           </header>
+          <div class="grid gap-1 rounded-lg border border-line bg-surface p-4">
+            <label class="text-sm" for="cms-slug">Adresse de la page</label>
+            <div class="flex flex-wrap items-center gap-2">
+              <input id="cms-slug" class="min-h-11 min-w-64 rounded-md border border-control bg-surface px-3" [value]="slug()" (input)="slug.set($any($event.target).value)" [disabled]="!canWrite()" autocomplete="off" />
+              @if (canWrite()) {
+                <button mat-stroked-button type="button" [disabled]="busy()" (click)="saveSettings()">Enregistrer l’adresse et l’indexation</button>
+              }
+            </div>
+            <label class="mt-3 flex items-center gap-2 text-sm">
+              <input type="checkbox" [checked]="noindex()" [disabled]="!canWrite()" (change)="noindex.set($any($event.target).checked)" />
+              Marquer cette page comme non indexable (noindex)
+            </label>
+            <p class="text-xs text-text-muted">Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.</p>
+            @if (message()) { <p role="status" class="text-done-ink" data-testid="cms-editor-message">{{ message() }}</p> }
+            @if (error()) { <p role="alert" class="text-danger-ink">{{ error() }}</p> }
+          </div>
         } @else {
           <header class="space-y-1">
             <h1 id="cms-editor-title" class="text-2xl font-semibold">{{ s.display_title }}</h1>
@@ -101,30 +117,23 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
                 Ce bloc est rendu automatiquement avant le texte marchand et ne peut être ni modifié ni supprimé :
                 {{ generatedBlockLabel(s.page_key) }}.
               </p>
-              <label class="mt-3 flex items-center gap-2 text-sm">
-                <input type="checkbox" [checked]="noindex()" (change)="noindex.set($any($event.target).checked)" />
-                Marquer cette page comme non indexable (noindex)
-              </label>
             </section>
-          } @else {
-            <label class="flex items-center gap-2 text-sm">
-              <input type="checkbox" [checked]="noindex()" (change)="noindex.set($any($event.target).checked)" />
-              Marquer cette page comme non indexable (noindex)
-            </label>
           }
 
-          @if (s.is_system) {
-            <div class="grid gap-1 rounded-lg border border-line bg-surface p-4">
-              <label class="text-sm" for="cms-slug">Adresse de la page</label>
-              <div class="flex flex-wrap items-center gap-2">
-                <input id="cms-slug" class="min-h-11 min-w-64 rounded-md border border-control bg-surface px-3" [value]="slug()" (input)="slug.set($any($event.target).value)" autocomplete="off" />
-                @if (canWrite()) {
-                  <button mat-stroked-button type="button" [disabled]="busy()" (click)="saveSettings()">Enregistrer l’adresse et l’indexation</button>
-                }
-              </div>
-              <p class="text-xs text-text-muted">Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.</p>
+          <div class="grid gap-1 rounded-lg border border-line bg-surface p-4">
+            <label class="text-sm" for="cms-slug">Adresse de la page</label>
+            <div class="flex flex-wrap items-center gap-2">
+              <input id="cms-slug" class="min-h-11 min-w-64 rounded-md border border-control bg-surface px-3" [value]="slug()" (input)="slug.set($any($event.target).value)" [disabled]="!canWrite()" autocomplete="off" />
+              @if (canWrite()) {
+                <button mat-stroked-button type="button" [disabled]="busy()" (click)="saveSettings()">Enregistrer l’adresse et l’indexation</button>
+              }
             </div>
-          }
+            <label class="mt-3 flex items-center gap-2 text-sm">
+              <input type="checkbox" [checked]="noindex()" [disabled]="!canWrite()" (change)="noindex.set($any($event.target).checked)" />
+              Marquer cette page comme non indexable (noindex)
+            </label>
+            <p class="text-xs text-text-muted">Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.</p>
+          </div>
 
           @if (canWrite()) {
             <div class="grid gap-4 rounded-lg border border-line bg-surface p-4">
@@ -158,11 +167,6 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
                 </div>
               }
               @if (error() && s.page_key === 'legal_guarantees') { <p role="alert" class="text-danger-ink">{{ error() }}</p> }
-              @if (s.is_system) {
-                <div class="flex flex-wrap gap-2">
-                  <button mat-stroked-button type="button" [disabled]="busy()" (click)="saveSettings()">Enregistrer l’adresse et l’indexation</button>
-                </div>
-              }
               @if (message()) { <p role="status" class="text-done-ink" data-testid="cms-editor-message">{{ message() }}</p> }
             </div>
           } @else {
@@ -245,6 +249,8 @@ export class ContentPageEditPageComponent {
   protected readonly dateTime = formatAdminDateTime;
   protected readonly previewHtml = computed(() => this.bodyHtml().trim() || null);
   private loadedKey = '';
+  private loadedDraftId: string | null = null;
+  private loadedSnapshot = '';
 
   constructor() {
     effect(() => {
@@ -267,6 +273,17 @@ export class ContentPageEditPageComponent {
     this.metaTitle.set(source?.meta_title ?? '');
     this.metaDescription.set(source?.meta_description ?? '');
     this.bodyHtml.set(source?.body_html ?? '');
+    this.loadedDraftId = draft?.id ?? null;
+    this.loadedSnapshot = this.contentSnapshot();
+  }
+
+  private contentSnapshot(): string {
+    return JSON.stringify([
+      this.title().trim(),
+      this.metaTitle().trim(),
+      this.metaDescription().trim(),
+      this.bodyHtml(),
+    ]);
   }
 
   protected generatedBlockLabel(key: string | null | undefined): string {
@@ -337,12 +354,14 @@ export class ContentPageEditPageComponent {
     if (!this.validateContent()) return;
     this.busy.set(true);
     try {
-      await firstValueFrom(this.api.createAdminCmsDraft(id, {
+      const created = await firstValueFrom(this.api.createAdminCmsDraft(id, {
         title: this.title().trim(),
         body_html: this.bodyHtml(),
         meta_title: this.metaTitle().trim() || null,
         meta_description: this.metaDescription().trim() || null,
       }));
+      this.loadedDraftId = created.id;
+      this.loadedSnapshot = this.contentSnapshot();
       this.message.set('Brouillon enregistré. La version publiée reste affichée en boutique jusqu’à publication.');
       this.loadedKey = '';
       this.detail.reload();
@@ -369,13 +388,16 @@ export class ContentPageEditPageComponent {
     if (!confirmed) return;
     this.busy.set(true);
     try {
-      const draft = await firstValueFrom(this.api.createAdminCmsDraft(id, {
-        title: this.title().trim(),
-        body_html: this.bodyHtml(),
-        meta_title: this.metaTitle().trim() || null,
-        meta_description: this.metaDescription().trim() || null,
-      }));
-      await firstValueFrom(this.api.publishAdminCmsVersion(id, draft.id, {
+      const versionId =
+        this.loadedDraftId && this.loadedSnapshot === this.contentSnapshot()
+          ? this.loadedDraftId
+          : (await firstValueFrom(this.api.createAdminCmsDraft(id, {
+              title: this.title().trim(),
+              body_html: this.bodyHtml(),
+              meta_title: this.metaTitle().trim() || null,
+              meta_description: this.metaDescription().trim() || null,
+            }))).id;
+      await firstValueFrom(this.api.publishAdminCmsVersion(id, versionId, {
         expected_current_version_id: d.summary.current_version_id ?? null,
       }));
       this.message.set('Version publiée. Le texte est visible en boutique dès la requête suivante.');

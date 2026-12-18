@@ -66,6 +66,7 @@ import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
                     <td class="p-3">
                       @if (p.is_terms_page) {
                         <a mat-button class="min-h-11" routerLink="/content/terms">Conditions de vente</a>
+                        <a mat-button class="min-h-11" [routerLink]="['/content/pages', p.id]">Réglages</a>
                       } @else {
                         <a mat-button class="min-h-11" [routerLink]="['/content/pages', p.id]">{{ canWrite() ? 'Modifier' : 'Consulter' }}</a>
                       }

@@ -257,6 +257,22 @@ where
         .filter(|v| !v.is_empty())
 }
 
+/// Live Admin-managed mode requires a merchant-published terms document, never the synthetic
+/// demo version, before opening B2C checkout.
+fn validate_admin_terms_start(current: Option<&str>) -> Result<(), GelyanError> {
+    match current {
+        Some(DEMO_TERMS_VERSION) => Err(configuration_error(
+            "demo_terms_not_valid_live",
+            "The only registered sale terms are the synthetic demo version: publish the merchant's CGV from Admin → Conditions générales de vente (start with GELYAN_PREPRODUCTION=true if checkout must stay closed until then) or set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE",
+        )),
+        Some(_) => Ok(()),
+        None => Err(configuration_error(
+            "missing_terms_version",
+            "No sale terms are published: set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE, or start with GELYAN_PREPRODUCTION=true and publish them from Admin → Conditions générales de vente before opening checkout",
+        )),
+    }
+}
+
 /// Synthetic CGV text of the demo store, frozen under [`DEMO_TERMS_VERSION`].
 const DEMO_TERMS_TEXT: &str = "\
 Conditions générales de vente — boutique de démonstration Gelyan (version demo-v2.0-fr)
@@ -738,12 +754,7 @@ async fn serve() -> Result<(), GelyanError> {
     let pool = gelyan_core::connect_pool(&database_url, 16).await?;
     if terms_admin_managed {
         let current = gelyan_core::terms::latest_terms_version(&pool).await?;
-        if current.is_none() {
-            return Err(configuration_error(
-                "missing_terms_version",
-                "No sale terms are published: set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE, or start with GELYAN_PREPRODUCTION=true and publish them from Admin → Conditions générales de vente before opening checkout",
-            ));
-        }
+        validate_admin_terms_start(current.as_deref())?;
     }
     let privacy_database_url =
         std::env::var("GELYAN_PRIVACY_DATABASE_URL").map_err(|_| GelyanError::Validation {
@@ -937,6 +948,7 @@ async fn serve() -> Result<(), GelyanError> {
         poll_interval: Duration::from_millis(poll_ms),
         expiry_sweep_interval: Duration::from_secs(expiry_sweep_secs),
         privacy_disposal,
+        sitemap_builds: !demo_mode,
         ..WorkerConfig::default()
     };
 
@@ -1327,6 +1339,19 @@ mod tests {
                 "Conditions générales de vente…".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn live_admin_managed_start_refuses_the_synthetic_demo_terms() {
+        assert_eq!(
+            code_of(validate_admin_terms_start(Some(DEMO_TERMS_VERSION)).unwrap_err()),
+            "demo_terms_not_valid_live"
+        );
+        assert_eq!(
+            code_of(validate_admin_terms_start(None).unwrap_err()),
+            "missing_terms_version"
+        );
+        validate_admin_terms_start(Some("cgv-2027-01")).expect("merchant terms");
     }
 
     #[test]

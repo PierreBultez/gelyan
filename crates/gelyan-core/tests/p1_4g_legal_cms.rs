@@ -316,6 +316,52 @@ async fn schema_seeds_system_pages_and_protects_published_versions(owner: PgPool
         non_terms_contract.is_err(),
         "contract link reserved to terms_of_sale"
     );
+
+    // The same invariants hold when a draft is updated or published through the runtime role.
+    let terms_draft: Uuid = sqlx::query_scalar(
+        "INSERT INTO cms_page_versions (page_id, version_number, title, body_text)
+         VALUES ($1, 0, 'CGV brouillon', 'Texte brouillon') RETURNING id",
+    )
+    .bind(terms_page_id)
+    .fetch_one(&app)
+    .await
+    .expect("terms draft");
+    let publish_without_contract =
+        sqlx::query("UPDATE cms_page_versions SET published_at = now() WHERE id = $1")
+            .bind(terms_draft)
+            .execute(&app)
+            .await;
+    assert!(
+        publish_without_contract.is_err(),
+        "publishing a terms draft by update still requires its contract document"
+    );
+    let body_family =
+        sqlx::query("UPDATE cms_page_versions SET body_html = NULL, body_text = 'x' WHERE id = $1")
+            .bind(v2)
+            .execute(&app)
+            .await;
+    assert!(
+        body_family.is_err(),
+        "a non-terms draft cannot acquire body_text"
+    );
+    let terms_body_html = sqlx::query(
+        "UPDATE cms_page_versions SET body_html = '<p>x</p>', body_text = NULL WHERE id = $1",
+    )
+    .bind(terms_draft)
+    .execute(&app)
+    .await;
+    assert!(
+        terms_body_html.is_err(),
+        "a terms draft cannot acquire body_html"
+    );
+    sqlx::query(
+        "UPDATE cms_page_versions SET contract_document_id = $2, published_at = now() WHERE id = $1",
+    )
+    .bind(terms_draft)
+    .bind(contract_id)
+    .execute(&app)
+    .await
+    .expect("a terms draft with its contract document can be published");
 }
 
 // ============================================================================
@@ -1056,6 +1102,41 @@ async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure
         urls.iter().all(|u| !u.loc.contains("notre-histoire")),
         "draft page excluded"
     );
+    let legal_before = urls
+        .iter()
+        .find(|u| u.loc.ends_with("/legal/cgv"))
+        .expect("terms page")
+        .lastmod;
+    let future = OffsetDateTime::now_utc() + Duration::hours(2);
+    let legal_entity_id: Uuid = sqlx::query_scalar(
+        "SELECT c.legal_entity_id FROM stores s JOIN channels c ON c.id = s.channel_id WHERE s.id = $1",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .expect("store legal entity");
+    sqlx::query("UPDATE legal_entities SET updated_at = $2 WHERE id = $1")
+        .bind(legal_entity_id)
+        .bind(future)
+        .execute(&app)
+        .await
+        .expect("seller timestamp");
+    let (_, urls) = collect_store_urls(&app, store_id).await.expect("urls");
+    let legal_lastmod = urls
+        .iter()
+        .find(|u| u.loc.ends_with("/legal/cgv"))
+        .expect("terms page")
+        .lastmod;
+    let stored_future: OffsetDateTime =
+        sqlx::query_scalar("SELECT updated_at FROM legal_entities WHERE id = $1")
+            .bind(legal_entity_id)
+            .fetch_one(&app)
+            .await
+            .expect("stored seller timestamp");
+    assert!(
+        legal_lastmod > legal_before && legal_lastmod == stored_future,
+        "generated legal blocks follow the seller update"
+    );
 
     publish_cms_version(&app, free_id, draft_v, None)
         .await
@@ -1213,4 +1294,84 @@ fn contact_validation_rejects_controls_and_long_values() {
     assert!(validate_contact_message(&input).is_err());
     let input = contact_input("lea@example.invalid\r\nBcc: x@example.invalid");
     assert!(validate_contact_message(&input).is_err());
+}
+
+#[sqlx::test(migrations = false)]
+async fn migration_36_seeds_system_pages_on_a_populated_store(pool: PgPool) {
+    gelyan_core::MIGRATOR
+        .run_to(20260101000035, &pool)
+        .await
+        .expect("apply migrations through 35");
+    gelyan_core::seed_baseline(&pool)
+        .await
+        .expect("pre-36 baseline");
+    let store_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM stores WHERE is_active ORDER BY is_default DESC, created_at, id LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("existing store");
+
+    let mut conn = pool.acquire().await.expect("migration connection");
+    gelyan_core::MIGRATOR
+        .run(&mut *conn)
+        .await
+        .expect("migration 36 applies to a populated store");
+    drop(conn);
+
+    let pages: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cms_pages WHERE store_id = $1 AND page_key IS NOT NULL",
+    )
+    .bind(store_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seeded pages");
+    assert_eq!(pages, 7);
+    let aliases: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM route_aliases ra
+         JOIN cms_pages p ON p.id = ra.target_id AND p.store_id = ra.store_id
+         WHERE ra.store_id = $1 AND ra.target_type = 'cms_page' AND ra.http_status = 200
+           AND p.page_key IS NOT NULL",
+    )
+    .bind(store_id)
+    .fetch_one(&pool)
+    .await
+    .expect("seeded aliases");
+    assert_eq!(aliases, 7);
+}
+
+#[sqlx::test(migrations = false)]
+async fn migration_36_refuses_a_conflicting_footer_alias_on_a_populated_store(pool: PgPool) {
+    gelyan_core::MIGRATOR
+        .run_to(20260101000035, &pool)
+        .await
+        .expect("apply migrations through 35");
+    gelyan_core::seed_baseline(&pool)
+        .await
+        .expect("pre-36 baseline");
+    let store_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM stores WHERE is_active ORDER BY is_default DESC, created_at, id LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("existing store");
+    sqlx::query(
+        "INSERT INTO route_aliases (store_id, path, target_type, target_id, http_status)
+         VALUES ($1, 'legal/cgv', 'category', NULL, 200)",
+    )
+    .bind(store_id)
+    .execute(&pool)
+    .await
+    .expect("conflicting route");
+
+    let mut conn = pool.acquire().await.expect("migration connection");
+    let error = gelyan_core::MIGRATOR
+        .run(&mut *conn)
+        .await
+        .expect_err("a conflicting footer route must fail the migration");
+    let text = error.to_string();
+    assert!(
+        text.contains("legal/cgv"),
+        "the diagnostic names the conflicting path: {text}"
+    );
 }

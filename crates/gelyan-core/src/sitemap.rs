@@ -25,6 +25,7 @@ pub const SITEMAP_MIN_INTERVAL: StdDuration = StdDuration::from_secs(15 * 60);
 pub const SITEMAP_DAILY_INTERVAL: StdDuration = StdDuration::from_secs(24 * 3600);
 /// Queue job type of a storefront sitemap build.
 pub const JOB_TYPE_CMS_SITEMAP_BUILD: &str = "cms.sitemap_build";
+pub const SITEMAP_STORAGE_PREFIX: &str = "sitemaps";
 
 /// One URL of a sitemap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,8 +270,12 @@ pub async fn collect_store_urls(
     store_id: Uuid,
 ) -> Result<(String, Vec<SitemapUrl>), GelyanError> {
     let store = sqlx::query(
-        "SELECT s.base_url, s.updated_at, s.root_category_id
-         FROM stores s WHERE s.id = $1",
+        "SELECT s.base_url, s.updated_at, s.root_category_id, s.channel_id,
+                le.updated_at AS legal_updated_at
+         FROM stores s
+         JOIN channels c ON c.id = s.channel_id
+         JOIN legal_entities le ON le.id = c.legal_entity_id
+         WHERE s.id = $1",
     )
     .bind(store_id)
     .fetch_optional(pool)
@@ -282,7 +287,35 @@ pub async fn collect_store_urls(
     let base_url: String = store.try_get("base_url").map_err(db_err)?;
     let origin = base_url.trim_end_matches('/').to_owned();
     let home_lastmod: OffsetDateTime = store.try_get("updated_at").map_err(db_err)?;
+    let channel_id: Uuid = store.try_get("channel_id").map_err(db_err)?;
+    let legal_updated_at: Option<OffsetDateTime> =
+        store.try_get("legal_updated_at").map_err(db_err)?;
     let root_category_id: Option<Uuid> = store.try_get("root_category_id").map_err(db_err)?;
+    let config_updated_at: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT max(updated_at) FROM config_values
+         WHERE (scope_type = 'global')
+            OR (scope_type = 'channel' AND scope_id = $2)
+            OR (scope_type = 'store' AND scope_id = $1)",
+    )
+    .bind(store_id)
+    .bind(channel_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+    let terms_updated_at: Option<OffsetDateTime> =
+        sqlx::query_scalar("SELECT max(created_at) FROM contract_documents WHERE kind = 'terms'")
+            .fetch_one(pool)
+            .await
+            .map_err(db_err)?;
+    let content_lastmod = latest(
+        latest(home_lastmod, legal_updated_at),
+        match (config_updated_at, terms_updated_at) {
+            (Some(config), Some(terms)) => Some(config.max(terms)),
+            (Some(config), None) => Some(config),
+            (None, Some(terms)) => Some(terms),
+            (None, None) => None,
+        },
+    );
     let root_path: Option<String> = if let Some(root_id) = root_category_id {
         sqlx::query_scalar("SELECT path::text FROM categories WHERE id = $1")
             .bind(root_id)
@@ -295,7 +328,7 @@ pub async fn collect_store_urls(
     let mut urls = Vec::new();
     urls.push(SitemapUrl {
         loc: format!("{origin}/"),
-        lastmod: home_lastmod,
+        lastmod: content_lastmod,
         image: None,
     });
     let categories = sqlx::query(
@@ -331,16 +364,17 @@ pub async fn collect_store_urls(
                     COALESCE((SELECT max(pr.created_at) FROM product_promotions pr
                               WHERE pr.product_id = p.id AND pr.channel_id = s.channel_id), p.updated_at),
                     COALESCE((SELECT max(ii.updated_at) FROM inventory_items ii
-                              WHERE ii.product_id = p.id), p.updated_at)
+                              WHERE ii.product_id = p.id), p.updated_at),
+                    COALESCE(img.created_at, p.updated_at)
                 ) AS lastmod,
-                img.storage_key
+                img.storage_key, img.created_at AS media_created_at
          FROM route_aliases ra
          JOIN products p ON p.id = ra.target_id
          JOIN stores s ON s.id = ra.store_id
          JOIN product_translations pt ON pt.product_id = p.id AND pt.store_id = ra.store_id
          JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = s.channel_id AND pc.is_enabled
          LEFT JOIN LATERAL (
-             SELECT storage_key FROM product_media
+             SELECT storage_key, created_at FROM product_media
              WHERE product_id = p.id
              ORDER BY (role = 'main') DESC, position ASC, created_at ASC
              LIMIT 1
@@ -383,11 +417,18 @@ pub async fn collect_store_urls(
         let path: String = row.try_get("path").map_err(db_err)?;
         urls.push(SitemapUrl {
             loc: format!("{origin}/{}", path.trim_start_matches('/')),
-            lastmod: row.try_get("lastmod").map_err(db_err)?,
+            lastmod: latest(
+                row.try_get("lastmod").map_err(db_err)?,
+                Some(content_lastmod),
+            ),
             image: None,
         });
     }
     Ok((origin, urls))
+}
+
+fn latest(base: OffsetDateTime, candidate: Option<OffsetDateTime>) -> OffsetDateTime {
+    candidate.filter(|value| *value > base).unwrap_or(base)
 }
 
 fn child_names_from_index(xml: &str) -> BTreeSet<String> {
@@ -637,11 +678,16 @@ pub async fn schedule_daily_sitemaps(
 pub struct SitemapJobHandler {
     pub pool: PgPool,
     pub storage: std::sync::Arc<dyn MediaStorage>,
+    /// Demo mode keeps synthetic terms and serves no sitemap; queued jobs become no-ops.
+    pub enabled: bool,
 }
 
 #[async_trait::async_trait]
 impl crate::worker::AsyncJobHandler for SitemapJobHandler {
     async fn handle(&self, job: &crate::worker::ClaimedAsyncJob) -> Result<(), GelyanError> {
+        if !self.enabled {
+            return Ok(());
+        }
         if job.job_type != JOB_TYPE_CMS_SITEMAP_BUILD {
             return Err(GelyanError::Internal {
                 message: format!(

@@ -1173,7 +1173,7 @@ pub async fn execute_erasure(
         .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
-    crate::contact::delete_messages_for_addresses_tx(&mut tx, &addresses).await?;
+    crate::contact::delete_messages_for_addresses_tx(&mut tx, id, &addresses).await?;
     tx.commit().await.map_err(db_error)?;
     Ok(summary)
 }

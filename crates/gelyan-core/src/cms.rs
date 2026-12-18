@@ -143,6 +143,8 @@ pub fn is_valid_cms_slug(raw: &str) -> bool {
             | "media"
             | "sitemaps"
             | "admin"
+            | "health"
+            | "trackers"
     )
 }
 
@@ -767,6 +769,12 @@ pub async fn copy_cms_version_to_draft(
     })?;
     let page_id: Uuid = source.try_get("page_id").map_err(db_err)?;
     let page_key: Option<String> = source.try_get("page_key").map_err(db_err)?;
+    if page_key.as_deref() == Some(SystemPageKey::TermsOfSale.as_str()) {
+        return Err(GelyanError::Conflict {
+            code: "terms_publication_requires_terms_screen".to_owned(),
+            message: "les conditions générales de vente se publient depuis l’écran CGV".to_owned(),
+        });
+    }
     if page_key.as_deref() == Some(SystemPageKey::LegalGuarantees.as_str()) {
         return Err(GelyanError::Conflict {
             code: "legal_guarantees_has_no_merchant_text".to_owned(),
@@ -1297,6 +1305,8 @@ mod tests {
         assert!(!is_valid_cms_slug("p/quelque-chose"));
         assert!(!is_valid_cms_slug("c/chaussures"));
         assert!(!is_valid_cms_slug("compte"));
+        assert!(!is_valid_cms_slug("health"));
+        assert!(!is_valid_cms_slug("trackers/report"));
         assert!(!is_valid_cms_slug("/leading-slash"));
         assert!(!is_valid_cms_slug("Upper"));
         assert!(!is_valid_cms_slug("a//b"));

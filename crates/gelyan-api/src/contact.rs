@@ -107,6 +107,9 @@ pub struct ContactMessageRequestDto {
     /// Honeypot field: real visitors leave it empty.
     #[serde(default)]
     pub website: Option<String>,
+    /// Optional store code matching the token; defaults to the active default store.
+    #[serde(default)]
+    pub store: Option<String>,
     /// Signed token returned by `GET /contact-form-token`.
     #[serde(default)]
     pub form_token: Option<String>,
@@ -167,7 +170,7 @@ pub async fn post_contact_message(
         )
             .into_response());
     }
-    let store_id = resolve_store_id(&state, None).await?;
+    let store_id = resolve_store_id(&state, body.store.as_deref()).await?;
     let subject = ContactSubject::parse(&body.subject).ok_or_else(|| {
         validation(
             "invalid_contact_message",

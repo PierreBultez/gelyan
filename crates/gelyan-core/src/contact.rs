@@ -315,7 +315,10 @@ SELECT m.id, m.store_id, m.name, m.email, m.subject, m.order_reference, m.messag
 FROM contact_messages m
 LEFT JOIN admin_users a ON a.id = m.handled_by_admin_id
 LEFT JOIN LATERAL (
-    SELECT id FROM orders WHERE order_number = m.order_reference
+    SELECT id FROM orders
+    WHERE order_number = m.order_reference
+      AND store_id = m.store_id
+      AND lower(customer_email) = lower(m.email)
     ORDER BY created_at DESC LIMIT 1
 ) o ON TRUE
 "#;
@@ -525,19 +528,16 @@ pub async fn purge_contact_messages(
 /// SQL erasure routine). The caller passes the verified reply address(es) of the request.
 pub async fn delete_messages_for_addresses_tx(
     tx: &mut Transaction<'_, Postgres>,
+    request_id: Uuid,
     addresses: &[String],
 ) -> Result<u64, GelyanError> {
-    let mut deleted = 0_u64;
-    for address in addresses {
-        let count = sqlx::query("DELETE FROM contact_messages WHERE lower(email) = lower($1)")
-            .bind(address)
-            .execute(&mut **tx)
-            .await
-            .map_err(db_err)?
-            .rows_affected();
-        deleted += count;
-    }
-    Ok(deleted)
+    let deleted: i64 = sqlx::query_scalar("SELECT privacy_erase_contact_messages($1, $2)")
+        .bind(request_id)
+        .bind(addresses)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    Ok(deleted.max(0) as u64)
 }
 
 /// One-way hash of an address for the P1.3c export document (used only for verification logs).

@@ -35765,6 +35765,13 @@
               "null"
             ]
           },
+          "store": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional store code matching the token; defaults to the active default store."
+          },
           "subject": {
             "type": "string",
             "description": "`order`, `product`, `return_withdrawal` or `other`."
