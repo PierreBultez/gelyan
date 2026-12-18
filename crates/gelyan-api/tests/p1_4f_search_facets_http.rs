@@ -681,6 +681,16 @@ async fn live_listing_contract_filters_cache_and_etag(owner: PgPool) {
     assert_eq!(instant.status, StatusCode::OK);
     assert!(!instant.body["hits"].as_array().expect("hits").is_empty());
     assert_eq!(instant.body["items"], json!([]));
+    let refused_filters = get(
+        app,
+        "/api/store/v1/search?q=pull&f.color=noir&f.size=m&limit=8",
+    )
+    .await;
+    assert_eq!(refused_filters.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        refused_filters.body["type"],
+        json!("urn:gelyan:error:invalid_listing_query")
+    );
 
     let base_url = meili_config().base_url;
     let mut req = reqwest::Client::new().delete(format!(

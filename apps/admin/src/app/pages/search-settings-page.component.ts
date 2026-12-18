@@ -1,5 +1,5 @@
 import { Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
-import { FormField, disabled, form, maxLength, required } from '@angular/forms/signals';
+import { FormField, disabled, form, required } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
@@ -27,6 +27,11 @@ import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 /** Same limits as the API (`search_vocabulary.rs`). */
 export const MAX_TERM_CHARS = 64;
 export const MAX_SYNONYM_TERMS = 20;
+
+/** The API counts Unicode code points, not UTF-16 units. */
+export function codePointLength(value: string): number {
+  return Array.from(value).length;
+}
 
 /** Terms typed in one field, comma-separated: trimmed, lower-cased, whitespace collapsed, unique. */
 export function splitTerms(raw: string): string[] {
@@ -68,9 +73,9 @@ export function synonymDraftProblem(kind: 'group' | 'one_way', source: string, t
   if (targets.length > MAX_SYNONYM_TERMS) {
     return `${MAX_SYNONYM_TERMS} termes au plus par synonyme.`;
   }
-  const tooLong = [src, ...targets].find((term) => term.length > MAX_TERM_CHARS);
+  const tooLong = [src, ...targets].find((term) => codePointLength(term) > MAX_TERM_CHARS);
   if (tooLong) {
-    return `« ${tooLong.slice(0, 20)}… » dépasse ${MAX_TERM_CHARS} caractères.`;
+    return `« ${Array.from(tooLong).slice(0, 20).join('')}… » dépasse ${MAX_TERM_CHARS} caractères.`;
   }
   return null;
 }
@@ -126,14 +131,12 @@ export class SearchSettingsPageComponent {
   protected readonly synonymForm = form(this.synonymModel, (path) => {
     required(path.terms);
     disabled(path.kind, () => !this.canEdit() || this.busy());
-    maxLength(path.source, MAX_TERM_CHARS);
     disabled(path.source, () => !this.canEdit() || this.busy() || this.synonymModel().kind !== 'one_way');
     disabled(path.terms, () => !this.canEdit() || this.busy());
   });
   protected readonly stopWordModel = signal({ word: '' });
   protected readonly stopWordForm = form(this.stopWordModel, (path) => {
     required(path.word);
-    maxLength(path.word, MAX_TERM_CHARS);
     disabled(path.word, () => !this.canEdit() || this.busy());
   });
 
@@ -209,15 +212,24 @@ export class SearchSettingsPageComponent {
     // A one-way synonym sends its targets only (the API stores the source apart).
     const body = { one_way_source: source, terms: splitTerms(draft.terms).filter((t) => t !== source) };
     const editing = this.editing();
-    await this.run(this.synonymError, "Impossible d'enregistrer ce synonyme. Réessayez.", async () => {
-      if (editing) {
-        await firstValueFrom(this.api.updateAdminSearchSynonym(storeId, editing.id, body));
-      } else {
-        await firstValueFrom(this.api.createAdminSearchSynonym(storeId, body));
-      }
-      this.cancelEdit();
-      this.done(editing ? 'Synonyme modifié. La recherche sera mise à jour dans quelques instants.' : 'Synonyme ajouté. La recherche sera mise à jour dans quelques instants.');
-    });
+    const success = editing
+      ? 'Synonyme modifié. La recherche sera mise à jour dans quelques instants.'
+      : 'Synonyme ajouté. La recherche sera mise à jour dans quelques instants.';
+    await this.run(
+      this.synonymError,
+      "Impossible d'enregistrer ce synonyme. Réessayez.",
+      async () => {
+        if (editing) {
+          await firstValueFrom(this.api.updateAdminSearchSynonym(storeId, editing.id, body));
+        } else {
+          await firstValueFrom(this.api.createAdminSearchSynonym(storeId, body));
+        }
+      },
+      () => {
+        this.cancelEdit();
+        this.done(success);
+      },
+    );
   }
 
   protected async deleteSynonym(synonym: AdminSearchSynonymDto): Promise<void> {
@@ -230,11 +242,17 @@ export class SearchSettingsPageComponent {
       destructive: true,
     });
     if (!ok) return;
-    await this.run(this.error, 'Impossible de supprimer ce synonyme. Réessayez.', async () => {
-      await firstValueFrom(this.api.deleteAdminSearchSynonym(storeId, synonym.id));
-      if (this.editing()?.id === synonym.id) this.cancelEdit();
-      this.done('Synonyme supprimé.');
-    });
+    await this.run(
+      this.error,
+      'Impossible de supprimer ce synonyme. Réessayez.',
+      async () => {
+        await firstValueFrom(this.api.deleteAdminSearchSynonym(storeId, synonym.id));
+      },
+      () => {
+        if (this.editing()?.id === synonym.id) this.cancelEdit();
+        this.done('Synonyme supprimé.');
+      },
+    );
   }
 
   protected async addStopWord(event: Event): Promise<void> {
@@ -250,15 +268,21 @@ export class SearchSettingsPageComponent {
       this.stopWordError.set('Indiquez un mot.');
       return;
     }
-    if (word.length > MAX_TERM_CHARS) {
+    if (codePointLength(word) > MAX_TERM_CHARS) {
       this.stopWordError.set(`${MAX_TERM_CHARS} caractères au plus.`);
       return;
     }
-    await this.run(this.stopWordError, "Impossible d'ajouter ce mot vide. Réessayez.", async () => {
-      await firstValueFrom(this.api.createAdminSearchStopWord(storeId, { word }));
-      this.stopWordForm().reset({ word: '' });
-      this.done(`« ${word} » est ignoré par la recherche.`);
-    });
+    await this.run(
+      this.stopWordError,
+      "Impossible d'ajouter ce mot vide. Réessayez.",
+      async () => {
+        await firstValueFrom(this.api.createAdminSearchStopWord(storeId, { word }));
+      },
+      () => {
+        this.stopWordForm().reset({ word: '' });
+        this.done(`« ${word} » est ignoré par la recherche.`);
+      },
+    );
   }
 
   protected async deleteStopWord(word: string): Promise<void> {
@@ -271,20 +295,32 @@ export class SearchSettingsPageComponent {
       destructive: true,
     });
     if (!ok) return;
-    await this.run(this.error, 'Impossible de supprimer ce mot vide. Réessayez.', async () => {
-      // The SDK interpolates the path segment as is: encode it (spaces, `/`, `?`, accents).
-      await firstValueFrom(this.api.deleteAdminSearchStopWord(storeId, encodeURIComponent(word)));
-      this.done(`« ${word} » est de nouveau pris en compte.`);
-    });
+    await this.run(
+      this.error,
+      'Impossible de supprimer ce mot vide. Réessayez.',
+      async () => {
+        // The SDK interpolates the path segment as is: encode it (spaces, `/`, `?`, accents).
+        await firstValueFrom(this.api.deleteAdminSearchStopWord(storeId, encodeURIComponent(word)));
+      },
+      () => {
+        this.done(`« ${word} » est de nouveau pris en compte.`);
+      },
+    );
   }
 
   protected async reindex(): Promise<void> {
     const storeId = this.storeId();
     if (!storeId || !this.canEdit() || this.busy()) return;
-    await this.run(this.error, 'Impossible de lancer la réindexation. Réessayez.', async () => {
-      await firstValueFrom(this.api.requestAdminStoreSearchReindex(storeId));
-      this.done('Réindexation demandée.');
-    });
+    await this.run(
+      this.error,
+      'Impossible de lancer la réindexation. Réessayez.',
+      async () => {
+        await firstValueFrom(this.api.requestAdminStoreSearchReindex(storeId));
+      },
+      () => {
+        this.done('Réindexation demandée.');
+      },
+    );
   }
 
   private done(message: string): void {
@@ -297,6 +333,7 @@ export class SearchSettingsPageComponent {
     target: ReturnType<typeof signal<string>>,
     fallback: string,
     action: () => Promise<void>,
+    onSuccess?: () => void,
   ): Promise<void> {
     this.busy.set(true);
     this.error.set('');
@@ -304,6 +341,9 @@ export class SearchSettingsPageComponent {
     const storeAtStart = this.storeId();
     try {
       await action();
+      // A success message about the previous store must never appear on the new one. The
+      // mutation itself is kept; only its feedback and vocabulary reload are store-scoped.
+      if (this.storeId() === storeAtStart) onSuccess?.();
     } catch (err) {
       // An answer about the previous store is never shown on the new one.
       if (this.storeId() === storeAtStart) target.set(translateAdminApiError(err, fallback));

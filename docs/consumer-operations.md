@@ -421,7 +421,7 @@ Open **Catalogue › Recherche**. The page works on the store chosen in the side
 
 The searched word and a stop word are one term each: a comma is refused. A term cannot be `.` or `..`. Changing the store in the sidebar drops what you were typing.
 
-Limits: 64 characters per term, 20 terms per synonym, 500 synonyms and 500 stop words per store. Deleting asks for confirmation. Only `super_admin` and `admin` can change this page; other roles read it.
+Limits: 64 Unicode code points per term, 20 terms per synonym, 500 synonyms and 500 stop words per store. The Admin counts them like the API. Deleting asks for confirmation. Only `super_admin` and `admin` can change this page; other roles read it.
 
 ### 3. Reindex and status
 
@@ -429,17 +429,18 @@ Every change to filters, positions, synonyms or stop words queues **one** reinde
 
 Full reindexes run on their own queue (`search_reindex`) inside `gelyan-server`. No extra service is required. Changes made during a scan are replayed at its end. If a product update conflicts with that replay, the worker retries it with backoff. Check the queue for failed jobs if the engine remains unavailable.
 
-All filters must match a single active variant. The *Pull marin* demo has black S and grey M but no grey S. Selecting grey M shows €74. Grey L is sold out, so selecting *En stock uniquement* hides it even though black S is available. If several variants match, each option counts the parent only once. The engine considers up to 5,000 candidate configurable parents per subquery before checking combinations. Simple and virtual products have separate counts. Use a narrower category or more specific search terms for very large result sets.
+All filters must match a single active variant. The *Pull marin* demo has black S and grey M but no grey S. Selecting grey M shows €74. Grey L is sold out, so selecting *En stock uniquement* hides it even though black S is available. If several variants match, each option counts the parent only once. The engine considers up to 5,000 candidate configurable parents per subquery before checking combinations. Simple and virtual products have separate counts. Use a narrower category or more specific search terms for very large result sets; when that window truncates a projection, the list says that some products are not shown.
 
 A new filter appears on the storefront once its reindex has finished; until then listings keep working without it. Right after the P1.4f upgrade, category pages are listed from the database (*Filtres momentanément indisponibles*) until the first reindex of their store finishes, while search keeps answering from the existing index. Two reindexes of one store never run at the same time; a reindex that fails while another is already queued is merged into it.
 
+Product publication, archiving and stock changes reach the search index through asynchronous jobs. Until those jobs have run (and while the public category cache, 60 s short / 300 s shared, still holds the previous page), a category can omit a new product or show a stale stock badge; the category page is not read from SQL while the index is current. This is the accepted freshness contract.
+
 ### 4. When Meilisearch is down
 
-Category pages still list their products, from the database, sorted by newest or price, without filters, with the message *Filtres momentanément indisponibles*; these pages are cached 15 seconds only. The search page shows *Recherche momentanément indisponible* with links to the store's top-level categories (or to the home page) and is never cached; the API answers `503 search_unavailable` with `Retry-After: 30`. Nothing answers `500`. Restart Meilisearch: pages recover on the next request, and the queued jobs catch up. If the engine lost a store's index (data directory wiped, index deleted), the first request that notices it queues a full reindex of that store; categories are listed from the database until it finishes, and search answers *Recherche momentanément indisponible*.
+Category pages still list their products, from the database, sorted by newest or price, without filters, with the message *Filtres momentanément indisponibles*; these pages are cached 15 seconds only. The search page shows *Recherche momentanément indisponible* with links to the store's top-level categories (or to the home page) and is never cached; the API answers `503 search_unavailable` with `Retry-After: 30`. Nothing answers `500`. Restart Meilisearch: pages recover on the next request, and the queued jobs catch up. If the engine lost a store's index (data directory wiped, index deleted), the first request that notices it queues a full reindex of that store; categories are listed from the database until it finishes, and search answers *Recherche momentanément indisponible* until that full reindex has completed, even if a settings push or a document write later recreates the index empty.
 
 Two stores cannot have codes that differ only by case or by characters other than letters, digits, `_` and `-` (`boutique.fr` and `boutique_FR`): they would share one search index. The P1.4f migration stops and names such codes; rename one store, then run the migration again.
 
 ### 5. Search engines and privacy
 
-Filtered, sorted or `par-page` category addresses carry `noindex, follow` with a canonical link to the plain category; `?page=2` alone stays indexable. Search result pages are always `noindex, follow`. Search terms are never written to logs or metrics.
-
+Filtered, sorted or `par-page` category addresses carry `noindex, follow` with a canonical link to the plain category; `?page=2` alone stays indexable. Search result pages are always `noindex, follow`. Search terms are never written to logs, metrics or a redirect `Location` header.

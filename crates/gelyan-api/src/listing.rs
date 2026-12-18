@@ -183,6 +183,7 @@ pub struct StorefrontListingDto {
     pub items: Vec<StorefrontProductSummaryDto>,
     /// Matching products, capped at 5000 (`total_capped`).
     pub total: u64,
+    /// The count is capped, or a configurable projection hit its own window.
     pub total_capped: bool,
     pub page: u32,
     pub page_size: u32,
@@ -346,7 +347,7 @@ pub struct SearchListingParams {
     /// `24` or `48` (store default otherwise).
     pub page_size: Option<u32>,
     /// Instant (header) search: maximum hits (1..=50). With `limit` or `offset` the response
-    /// fills `hits` and ignores the listing parameters.
+    /// fills `hits`; filters, sort, category and pagination are refused (`400`).
     pub limit: Option<usize>,
     /// Instant (header) search: offset.
     pub offset: Option<usize>,
@@ -596,6 +597,21 @@ async fn search_products_inner(
     let engine = engine(state);
 
     if parsed.limit.is_some() || parsed.offset.is_some() {
+        // Instant suggestions have their own small, unfiltered response shape. Silently
+        // dropping a filter here would break the "one variant satisfies every filter"
+        // guarantee promised by the full listing, so the API refuses the combination.
+        if !parsed.request.attribute_filters.is_empty()
+            || parsed.request.price.is_some()
+            || parsed.request.in_stock_only
+            || parsed.request.category.is_some()
+            || parsed.request.sort.is_some()
+            || parsed.request.page.is_some()
+            || parsed.request.page_size.is_some()
+        {
+            return Err(invalid_query(
+                "filters, sort, category and pagination are only available on the full listing",
+            ));
+        }
         let limit = parsed.limit.unwrap_or(INSTANT_DEFAULT_LIMIT);
         if !(1..=INSTANT_MAX_LIMIT).contains(&limit) {
             return Err(invalid_query(format!(

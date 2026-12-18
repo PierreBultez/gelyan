@@ -31,4 +31,9 @@ export interface StorefrontProductSummaryDto {
   sku: string;
   slug: string;
   tax_included: boolean;
+  /**
+     * URL-encoded axes of the variant that supplied a filtered card's price.
+     * @nullable
+     */
+  variant_query?: string | null;
 }

@@ -175,6 +175,9 @@ pub struct StorefrontProductSummaryDto {
     pub omnibus: Option<OmnibusReferenceDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_swatches: Option<StorefrontProductCardSwatchesDto>,
+    /// URL-encoded axes of the variant that supplied a filtered card's price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant_query: Option<String>,
 }
 
 impl From<StorefrontProductSummary> for StorefrontProductSummaryDto {
@@ -196,6 +199,7 @@ impl From<StorefrontProductSummary> for StorefrontProductSummaryDto {
             image_variants: v.image_variants.into_iter().map(Into::into).collect(),
             omnibus: v.omnibus.map(Into::into),
             list_swatches: v.list_swatches.map(Into::into),
+            variant_query: v.variant_query,
         }
     }
 }

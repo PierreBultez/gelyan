@@ -38,6 +38,15 @@ describe('search vocabulary helpers', () => {
     expect(synonymDraftProblem('one_way', 'laine', 'mérinos, alpaga')).toBeNull();
   });
 
+  it('counts Unicode code points in synonyms, like the API (R2-014)', () => {
+    const emoji = '😀'.repeat(33);
+    expect(synonymDraftProblem('group', '', `${emoji}, ${'😁'.repeat(33)}`)).toBeNull();
+    expect(synonymDraftProblem('one_way', emoji, 'pull')).toBeNull();
+    expect(synonymDraftProblem('group', '', `pull, ${'😀'.repeat(65)}`)).toContain(
+      '64 caractères',
+    );
+  });
+
   it('never cuts a single-term field at a comma (P14F-015)', () => {
     expect(singleTerm('  Laine   Mérinos ')).toBe('laine mérinos');
     expect(singleTerm('laine, coton')).toBe('laine, coton');
@@ -218,6 +227,29 @@ describe('SearchSettingsPageComponent', () => {
     expect(root.querySelector('[data-testid=stop-word-error]')?.textContent).toContain('retirez la virgule');
   });
 
+  it('accepts 33 astral stop-word characters and refuses 65 before the API (R2-014)', async () => {
+    const { fixture, root } = await render();
+    const accepted = '😀'.repeat(33);
+    type(root, 'stop-word-input', accepted);
+    fixture.detectChanges();
+    root.querySelector<HTMLFormElement>('[data-testid=stop-word-form]')!.dispatchEvent(new Event('submit'));
+    const add = http.expectOne(`${BASE}/stop-words`);
+    expect(add.request.body).toEqual({ word: accepted });
+    add.flush({ word: accepted });
+    await settle(fixture);
+    http.expectOne(BASE).flush(vocabulary({ stop_words: [accepted] }));
+    await settle(fixture);
+
+    type(root, 'stop-word-input', '😀'.repeat(65));
+    fixture.detectChanges();
+    root.querySelector<HTMLFormElement>('[data-testid=stop-word-form]')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    http.expectNone(`${BASE}/stop-words`);
+    expect(root.querySelector('[data-testid=stop-word-error]')?.textContent).toContain(
+      '64 caractères au plus',
+    );
+  });
+
   it('drops the drafts and the edit of the previous store on a store switch (P14F-014)', async () => {
     const { fixture, root } = await render();
     type(root, 'stop-word-input', 'avec');
@@ -236,6 +268,30 @@ describe('SearchSettingsPageComponent', () => {
     root.querySelector<HTMLFormElement>('[data-testid=stop-word-form]')!.dispatchEvent(new Event('submit'));
     await settle(fixture);
     http.expectNone(`/api/admin/v1/stores/${other}/search/stop-words`);
+  });
+
+  it('does not announce a late success on the new store (R2-016)', async () => {
+    const { fixture, root } = await render('admin', vocabulary({ stop_words: ['avec'] }));
+    root.querySelector<HTMLButtonElement>('button[aria-label="Supprimer le mot vide avec"]')!.click();
+    await settle(fixture);
+    const deletion = http.expectOne(`${BASE}/stop-words/avec`);
+
+    const other = '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b03';
+    workingStore.set({ id: other, name: 'Boutique Pro' });
+    await settle(fixture);
+    http.expectOne(`/api/admin/v1/stores/${other}/search`).flush(
+      vocabulary({ store_id: other, synonyms: [], stop_words: [] }),
+    );
+    await settle(fixture);
+    deletion.flush(null, { status: 204, statusText: 'No Content' });
+    await settle(fixture);
+
+    expect(snack.open).not.toHaveBeenCalledWith(
+      expect.stringContaining('de nouveau pris en compte'),
+      undefined,
+      expect.anything(),
+    );
+    http.expectNone(BASE);
   });
 
   it('is read-only for an operator', async () => {

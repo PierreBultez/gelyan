@@ -1,8 +1,10 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { GelyanAPIService, type StorefrontSearchHitDto } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
+import { truncateQuery } from '../core/listing-url';
 import { IconComponent } from '../ui/icon.component';
 
 const MIN_CHARS = 2;
@@ -106,7 +108,7 @@ const DEBOUNCE_MS = 200;
             <a
               class="kp-option kp-strong no-underline"
               [routerLink]="['/recherche']"
-              [queryParams]="{ q: query().trim() }"
+              [queryParams]="{ q: searchTerm() }"
               (click)="close()"
               data-testid="search-see-all"
             >
@@ -135,6 +137,8 @@ export class SearchBarComponent {
   protected readonly activeIndex = signal(-1);
 
   protected readonly listId = computed(() => `${this.inputId()}-results`);
+  /** The same 200-code-point cap as the full results page. */
+  protected readonly searchTerm = computed(() => truncateQuery(this.query().trim()));
   protected readonly listVisible = computed(() => this.isOpen() && this.hits().length > 0);
   protected readonly statusText = computed(() => {
     if (!this.isOpen() || this.loading() || this.errorMsg()) {
@@ -160,7 +164,7 @@ export class SearchBarComponent {
 
   /** Split a name around the (case/accent-insensitive) query for bold matches. */
   protected highlight(name: string): { text: string; match: boolean }[] {
-    const term = this.query().trim();
+    const term = this.searchTerm();
     if (term.length < MIN_CHARS) {
       return [{ text: name, match: false }];
     }
@@ -181,8 +185,12 @@ export class SearchBarComponent {
     this.query.set(val);
     this.activeIndex.set(-1);
     this.cancelTimer();
+    // Invalidate any response still in flight for the previous term, then stop the
+    // previous loading state: the new debounce below owns the next answer.
+    this.requestSeq += 1;
+    this.loading.set(false);
 
-    const trimmed = val.trim();
+    const trimmed = this.searchTerm();
     if (trimmed.length < MIN_CHARS) {
       this.hits.set([]);
       this.estimatedTotal.set(0);
@@ -190,12 +198,19 @@ export class SearchBarComponent {
       this.isOpen.set(false);
       return;
     }
+    if (/\p{Cc}/u.test(trimmed)) {
+      this.hits.set([]);
+      this.estimatedTotal.set(0);
+      this.errorMsg.set('La recherche ne peut pas contenir de caractères de contrôle.');
+      this.isOpen.set(true);
+      return;
+    }
     this.isOpen.set(true);
     this.debounceTimer = setTimeout(() => void this.executeSearch(trimmed), DEBOUNCE_MS);
   }
 
   protected onFocus(): void {
-    if (this.query().trim().length >= MIN_CHARS) {
+    if (this.searchTerm().length >= MIN_CHARS) {
       this.isOpen.set(true);
     }
   }
@@ -242,8 +257,16 @@ export class SearchBarComponent {
 
   protected onSubmit(event: Event): void {
     event.preventDefault();
-    const trimmed = this.query().trim();
+    const trimmed = this.searchTerm();
     if (trimmed.length === 0) {
+      return;
+    }
+    if (/\p{Cc}/u.test(trimmed)) {
+      this.cancelTimer();
+      this.requestSeq += 1;
+      this.hits.set([]);
+      this.errorMsg.set('La recherche ne peut pas contenir de caractères de contrôle.');
+      this.isOpen.set(true);
       return;
     }
     const active = this.hits()[this.activeIndex()];
@@ -253,13 +276,15 @@ export class SearchBarComponent {
     }
     // P1.4f: Enter without a highlighted suggestion opens the full results page.
     this.cancelTimer();
-    this.isOpen.set(false);
+    this.close();
     this.activeIndex.set(-1);
     void this.router.navigate(['/recherche'], { queryParams: { q: trimmed } });
   }
 
   protected clear(): void {
     this.cancelTimer();
+    this.requestSeq += 1;
+    this.loading.set(false);
     this.query.set('');
     this.hits.set([]);
     this.estimatedTotal.set(0);
@@ -269,6 +294,8 @@ export class SearchBarComponent {
   }
 
   protected close(): void {
+    this.requestSeq += 1;
+    this.loading.set(false);
     this.isOpen.set(false);
     this.activeIndex.set(-1);
   }
@@ -299,12 +326,16 @@ export class SearchBarComponent {
       }
       this.hits.set(res.hits);
       this.estimatedTotal.set(res.estimated_total_hits);
-    } catch {
+    } catch (error) {
       if (seq !== this.requestSeq) {
         return;
       }
       this.hits.set([]);
-      this.errorMsg.set('Recherche momentanément indisponible.');
+      this.errorMsg.set(
+        error instanceof HttpErrorResponse && error.status === 400
+          ? 'Vérifiez les termes saisis.'
+          : 'Recherche momentanément indisponible.',
+      );
     } finally {
       if (seq === this.requestSeq) {
         this.loading.set(false);

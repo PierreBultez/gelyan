@@ -40,13 +40,13 @@ export function isListingPath(pathname: string): boolean {
 }
 
 /**
- * Whether a non-canonical listing query is normalized by a 301. Never for a search with terms:
- * the `Location` header would echo them (no search term in any header, spec §9); the browser
- * normalizes that address in place (`replaceState`) instead.
+ * Whether a non-canonical listing query is normalized by a 301. Never for a listing carrying
+ * search terms: the `Location` header would echo them (no search term in any header, spec §9).
+ * The search page normalizes that address in place (`replaceState`); a category page ignores
+ * `q`, so leaving it in place exposes no header and never changes the listed products.
  */
 export function normalizesByRedirect(pathname: string, search: string): boolean {
   if (!isListingPath(pathname)) return false;
-  if (pathname !== '/recherche') return true;
   return !new URLSearchParams(search).getAll('q').some((q) => q.trim() !== '');
 }
 

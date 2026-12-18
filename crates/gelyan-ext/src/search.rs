@@ -167,6 +167,7 @@ pub struct SearchOffer {
     pub id: Uuid,
     pub price_minor: i64,
     pub in_stock: bool,
+    #[serde(default)]
     pub fields: FacetFields,
 }
 
@@ -449,6 +450,10 @@ pub struct SearchResults {
     /// Exact number of matches up to [`SEARCH_MAX_TOTAL_HITS`] (page-number pagination only).
     #[serde(default)]
     pub total_hits: Option<usize>,
+    /// A configurable-parent projection hit its own result window before refinement: the
+    /// final count may understate the catalogue even when it is below the global cap.
+    #[serde(default)]
+    pub projection_truncated: bool,
     #[serde(default)]
     pub facets: SearchFacetCounts,
 }

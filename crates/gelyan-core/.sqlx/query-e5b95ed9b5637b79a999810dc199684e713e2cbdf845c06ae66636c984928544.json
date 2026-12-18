@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT p.id\n        FROM products p\n        WHERE p.id = ANY($1)\n          AND p.status = 'active'\n          AND p.visibility IN ('catalog_search', 'search', 'catalog')\n          AND EXISTS (\n              SELECT 1 FROM product_channels pc\n              WHERE pc.product_id = p.id AND pc.channel_id = $2 AND pc.is_enabled = TRUE\n          )\n          AND EXISTS (\n              SELECT 1 FROM product_translations pt\n              WHERE pt.product_id = p.id AND pt.store_id = $3\n          )\n          -- A missing document with a pending search job is expected: the retry will write\n          -- it (a replay may have removed it while a reactivation job was in flight). Only a\n          -- missing document with no repair job proves that the index lost data.\n          AND NOT EXISTS (\n              SELECT 1\n              FROM async_jobs j\n              WHERE j.job_type = ANY ($4::text[])\n                AND j.status IN ('pending', 'processing')\n                AND j.payload->>'product_id' ~ '^[0-9a-fA-F-]{36}$'\n                AND (\n                    (j.payload->>'product_id')::uuid = p.id\n                    OR (j.payload->>'product_id')::uuid IN (\n                        SELECT child.id FROM products child WHERE child.parent_id = p.id\n                    )\n                )\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e5b95ed9b5637b79a999810dc199684e713e2cbdf845c06ae66636c984928544"
+}

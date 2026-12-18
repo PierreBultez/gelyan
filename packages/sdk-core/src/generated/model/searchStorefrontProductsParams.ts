@@ -39,7 +39,7 @@ export type SearchStorefrontProductsParams = {
   page_size?: number;
   /**
    * Instant (header) search: maximum hits (1..=50). With `limit` or `offset` the response
-   * fills `hits` and ignores the listing parameters.
+   * fills `hits`; filters, sort, category and pagination are refused (`400`).
    * @minimum 0
    */
   limit?: number;

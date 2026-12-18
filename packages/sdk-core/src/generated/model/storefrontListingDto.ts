@@ -44,5 +44,6 @@ export interface StorefrontListingDto {
      * @minimum 0
      */
   total: number;
+  /** The count is capped, or a configurable projection hit its own window. */
   total_capped: boolean;
 }

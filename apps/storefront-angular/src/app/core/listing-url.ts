@@ -169,6 +169,15 @@ export function truncateQuery(q: string): string {
   return chars.length > MAX_QUERY_CHARS ? chars.slice(0, MAX_QUERY_CHARS).join('') : q;
 }
 
+/** Canonical listing query without a search term: category redirects ignore `q`. */
+export function canonicalListingSearchWithoutTerms(search: string): string {
+  const params = new URLSearchParams(search);
+  if (!params.has('q')) return canonicalListingSearch(search);
+  params.delete('q');
+  const rest = params.toString();
+  return canonicalListingSearch(rest ? `?${rest}` : '');
+}
+
 /** `true` for a code that can never be an attribute filter of the URL. */
 export function isReservedFilterCode(code: string): boolean {
   return (

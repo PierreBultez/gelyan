@@ -908,6 +908,13 @@ pub trait SearchEngine: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Whether `list_document_ids` is backed by the engine. A full reindex uses it to remove
+    /// stale ids and to prove that no scanned document disappeared; an engine that cannot list
+    /// (a no-op test double, an older adapter) keeps working, without that verification.
+    fn supports_document_listing(&self) -> bool {
+        false
+    }
+
     /// Lightweight readiness probe for the Admin dashboard service status card.
     async fn is_healthy(&self) -> bool {
         true

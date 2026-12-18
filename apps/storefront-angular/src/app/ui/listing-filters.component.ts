@@ -1,4 +1,4 @@
-import { Component, ElementRef, afterRenderEffect, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
+import { Component, DestroyRef, ElementRef, afterRenderEffect, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
 import { MatSliderModule } from '@angular/material/slider';
 import type { ListingFacetDto, ListingPriceFacetDto } from '@gelyan/sdk-angular';
 
@@ -103,12 +103,14 @@ export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; ma
                         aria-label="Prix minimum"
                         [value]="priceMin()"
                         (valueChange)="onSliderValue('min', $event, price)"
+                        (dragEnd)="onSliderCommit(price)"
                       />
                       <input
                         matSliderEndThumb
                         aria-label="Prix maximum"
                         [value]="priceMax()"
                         (valueChange)="onSliderValue('max', $event, price)"
+                        (dragEnd)="onSliderCommit(price)"
                       />
                     </mat-slider>
                   }
@@ -196,10 +198,12 @@ export class ListingFiltersComponent {
     computation: () => null,
   });
   private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
+  private sliderCommitTimer: ReturnType<typeof setTimeout> | null = null;
   /** Box the shopper just unticked: the next facets may no longer list it (count 0, or past « Voir plus »). */
   private pendingFocus: { input: HTMLInputElement; facet: string; option: string } | null = null;
 
   constructor() {
+    inject(DestroyRef).onDestroy(() => this.cancelSliderCommit());
     // Focus never falls back to <body>: when the unticked box disappears with the new facets,
     // focus the first box of the same filter, else the panel itself.
     afterRenderEffect(() => {
@@ -288,6 +292,7 @@ export class ListingFiltersComponent {
   }
 
   protected onPriceField(bound: 'min' | 'max', event: Event, price: ListingPriceFacetDto): void {
+    this.cancelSliderCommit();
     const raw = (event.target as HTMLInputElement).value;
     const whole = /^\d{1,9}$/.test(raw.trim()) ? Number.parseInt(raw.trim(), 10) : null;
     if (bound === 'min') this.priceMin.set(whole ?? price.min_whole);
@@ -298,8 +303,25 @@ export class ListingFiltersComponent {
   protected onSliderValue(bound: 'min' | 'max', value: number, price: ListingPriceFacetDto): void {
     if (bound === 'min') this.priceMin.set(value);
     else this.priceMax.set(value);
-    // Emitted once the thumb is released (pointer) or moved (keyboard).
+    // A keyboard move has no pointer `dragEnd`: commit shortly after the last key. A pointer
+    // drag calls `onSliderCommit` immediately on release and clears this timer.
+    this.cancelSliderCommit();
+    this.sliderCommitTimer = setTimeout(() => {
+      this.sliderCommitTimer = null;
+      this.applyPrice(price);
+    }, 250);
+  }
+
+  protected onSliderCommit(price: ListingPriceFacetDto): void {
+    this.cancelSliderCommit();
     this.applyPrice(price);
+  }
+
+  private cancelSliderCommit(): void {
+    if (this.sliderCommitTimer !== null) {
+      clearTimeout(this.sliderCommitTimer);
+      this.sliderCommitTimer = null;
+    }
   }
 
   protected applyPrice(price: ListingPriceFacetDto): void {

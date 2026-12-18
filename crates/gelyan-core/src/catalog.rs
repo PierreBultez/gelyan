@@ -125,6 +125,8 @@ pub struct StorefrontProductSummary {
     pub image_variants: Vec<MediaImageVariant>,
     pub omnibus: Option<OmnibusReferenceView>,
     pub list_swatches: Option<StorefrontProductCardSwatches>,
+    /// Axis query of the representative filtered variant, already URL-encoded.
+    pub variant_query: Option<String>,
 }
 
 /// Option entry inside a configurable axis on the product detail page (Spec §6.3).
@@ -737,6 +739,7 @@ pub async fn get_storefront_bootstrap(
                 image_variants,
                 omnibus: cfg.omnibus,
                 list_swatches: cfg.list_swatches,
+                variant_query: cfg.variant_query,
             });
             continue;
         }
@@ -800,6 +803,7 @@ pub async fn get_storefront_bootstrap(
             image_url,
             omnibus,
             list_swatches: None,
+            variant_query: None,
         });
     }
 
@@ -1266,6 +1270,7 @@ async fn resolve_storefront_category(
         &ids,
         CardVisibility::Catalog,
         None,
+        false,
     )
     .await?;
 
@@ -1462,6 +1467,7 @@ pub(crate) async fn category_listing_ids_sql(
 /// promotion and prior price, stock, image, swatches). Products that are no longer listable
 /// (inactive, outside `visibility` — the index may lag behind a visibility change —, disabled
 /// in the channel, unpriced) are skipped.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn load_storefront_cards(
     pool: &PgPool,
     store: &ActiveStoreRow,
@@ -1470,6 +1476,7 @@ pub(crate) async fn load_storefront_cards(
     ids: &[Uuid],
     visibility: CardVisibility,
     matches: Option<&BTreeMap<Uuid, Vec<Uuid>>>,
+    in_stock_only: bool,
 ) -> Result<Vec<StorefrontProductSummary>, GelyanError> {
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -1628,6 +1635,7 @@ pub(crate) async fn load_storefront_cards(
                     image_variants,
                     omnibus: cfg.omnibus,
                     list_swatches: cfg.list_swatches,
+                    variant_query: cfg.variant_query,
                 },
             );
             continue;
@@ -1693,10 +1701,15 @@ pub(crate) async fn load_storefront_cards(
                 image_url,
                 omnibus,
                 list_swatches: None,
+                variant_query: None,
             },
         );
     }
-    Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
+    Ok(ids
+        .iter()
+        .filter_map(|id| by_id.remove(id))
+        .filter(|card| !in_stock_only || card.in_stock)
+        .collect())
 }
 
 /// Active categories on the ltree path of `ltree_path` that own a canonical route, root first.
@@ -1786,6 +1799,8 @@ pub(crate) struct ConfigurableCardSummary {
     pub fallback_image_variants: Vec<MediaImageVariant>,
     pub variant_skus: Vec<String>,
     pub variants: Vec<CardVariant>,
+    /// Axis query selecting the variant that supplied the displayed price on a filtered card.
+    pub variant_query: Option<String>,
 }
 
 pub(crate) struct CardVariant {
@@ -2368,6 +2383,29 @@ pub(crate) async fn load_configurable_card_summary(
             }
         })
         .collect();
+    // A card filtered on a combination must not open the product page on a different
+    // variant: carry the representative offer's axes in the link. An unfiltered card keeps
+    // its aggregate "from" presentation.
+    let variant_query = matching_ids.and_then(|_| {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for axis in &axes {
+            let value = min_child
+                .attributes
+                .get(&axis.code)
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| {
+                    min_child
+                        .attributes_i18n
+                        .get(&axis.code)
+                        .and_then(serde_json::Value::as_str)
+                });
+            if let Some(value) = value {
+                query.append_pair(&axis.code, value);
+            }
+        }
+        let query = query.finish();
+        (!query.is_empty()).then_some(query)
+    });
 
     Ok(Some(ConfigurableCardSummary {
         price: money,
@@ -2383,6 +2421,7 @@ pub(crate) async fn load_configurable_card_summary(
             .unwrap_or_default(),
         variant_skus,
         variants,
+        variant_query,
     }))
 }
 

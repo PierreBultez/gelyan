@@ -754,6 +754,14 @@ async fn s1_pulls_colour_or_size_and_disjunctive_counts_with_configurable_once(m
     let mut sorted = positions.clone();
     sorted.sort_unstable();
     assert_eq!(positions, sorted, "facets in panel order");
+    assert!(
+        all.items
+            .iter()
+            .find(|item| item.sku == "KP-PULL-MARIN")
+            .and_then(|item| item.variant_query.as_deref())
+            .is_none(),
+        "an unfiltered card keeps its aggregate presentation"
+    );
 
     let either = run_listing(
         &app,
@@ -2188,6 +2196,85 @@ async fn live_search_sorts_by_price_and_drops_hidden_hits(migrator: PgPool) {
     delete_live_index(&shop.store_code).await;
 }
 
+/// R2-006: an out-of-stock product whose index job has not run is still removed by the
+/// SQL stock check on listings and header suggestions when the store hides sold-out products.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn listings_and_suggestions_check_the_sql_stock_when_products_are_hidden(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("reindex");
+    sqlx::query(
+        "UPDATE inventory_items SET quantity = 0, reserved_qty = 0
+         WHERE source_code = 'default'
+           AND product_id = (SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE')",
+    )
+    .execute(&migrator)
+    .await
+    .expect("empty Sable");
+
+    let listing = |in_stock_only: bool| ListingRequest {
+        store_code: Some(shop.store_code.clone()),
+        query: Some("pull".to_owned()),
+        in_stock_only,
+        ..Default::default()
+    };
+    let page = run_listing(&app, Some(engine.as_ref()), &listing(true))
+        .await
+        .expect("filtered listing");
+    assert!(
+        !skus(&page).contains(&"KP-PULL-LEGER-SABLE"),
+        "the shopper stock switch removes the stale card"
+    );
+    assert_eq!(
+        page.total,
+        page.items.len() as u64,
+        "the count matches the cards"
+    );
+
+    sqlx::query(
+        "INSERT INTO config_values (scope_type, module_id, path, value_json)
+         VALUES ('global', 'core_catalog_listing', 'show_out_of_stock_products', 'false')
+         ON CONFLICT (scope_type, COALESCE(scope_id, '00000000-0000-0000-0000-000000000000'::uuid), module_id, path)
+         DO UPDATE SET value_json = EXCLUDED.value_json",
+    )
+    .execute(&migrator)
+    .await
+    .expect("hide sold-out setting");
+    let page = run_listing(&app, Some(engine.as_ref()), &listing(false))
+        .await
+        .expect("hidden sold-out listing");
+    assert!(!skus(&page).contains(&"KP-PULL-LEGER-SABLE"));
+    assert_eq!(
+        page.total,
+        page.items.len() as u64,
+        "the count matches the cards"
+    );
+
+    let instant = gelyan_core::search_storefront_products(
+        &app,
+        engine.as_ref(),
+        Some(&shop.store_code),
+        "pull",
+        20,
+        0,
+    )
+    .await
+    .expect("suggestions");
+    assert!(
+        instant
+            .hits
+            .iter()
+            .all(|hit| hit.sku != "KP-PULL-LEGER-SABLE"),
+        "suggestions read the current SQL stock, not the stale index field"
+    );
+    delete_live_index(&shop.store_code).await;
+}
+
 /// P14F-005: an index lost by the engine is reported as unavailable, its recorded state is
 /// dropped and a rebuild is queued; listings fall back to SQL meanwhile.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
@@ -2237,6 +2324,33 @@ async fn a_lost_index_is_unavailable_and_queues_its_rebuild(migrator: PgPool) {
     assert!(filterable.is_empty(), "{filterable:?}");
     assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 1);
 
+    // A settings push recreates the empty index. Until a full reindex completes, the search
+    // page must stay typed-unavailable rather than present an empty catalogue.
+    gelyan_core::sync_search_settings_all_stores(&app, engine.as_ref())
+        .await
+        .expect("settings");
+    let search = run_listing(
+        &app,
+        Some(engine.as_ref()),
+        &ListingRequest {
+            store_code: Some(shop.store_code.clone()),
+            query: Some("pull".to_owned()),
+            category_page: None,
+            attribute_filters: Vec::new(),
+            price: None,
+            in_stock_only: false,
+            category: None,
+            sort: None,
+            page: None,
+            page_size: None,
+        },
+    )
+    .await;
+    assert!(
+        matches!(search, Err(ListingError::SearchUnavailable)),
+        "{search:?}"
+    );
+
     let page = run_listing(&app, Some(engine.as_ref()), &category_request(&shop, &[]))
         .await
         .expect("SQL fallback while the index is rebuilt");
@@ -2248,6 +2362,28 @@ async fn a_lost_index_is_unavailable_and_queues_its_rebuild(migrator: PgPool) {
         .await
         .expect("engine again");
     assert!(!page.facets_unavailable);
+    let search = run_listing(
+        &app,
+        Some(engine.as_ref()),
+        &ListingRequest {
+            store_code: Some(shop.store_code.clone()),
+            query: Some("pull".to_owned()),
+            category_page: None,
+            attribute_filters: Vec::new(),
+            price: None,
+            in_stock_only: false,
+            category: None,
+            sort: None,
+            page: None,
+            page_size: None,
+        },
+    )
+    .await
+    .expect("search again after the rebuild");
+    assert!(
+        !search.items.is_empty(),
+        "search rebuilt after the lost index"
+    );
     delete_live_index(&shop.store_code).await;
 }
 
@@ -2345,6 +2481,9 @@ impl SearchEngine for ConcurrentWriteEngine {
     }
     async fn list_document_ids(&self, store_code: &str) -> Result<Vec<Uuid>, GelyanError> {
         self.inner.list_document_ids(store_code).await
+    }
+    fn supports_document_listing(&self) -> bool {
+        true
     }
 }
 
@@ -2658,6 +2797,7 @@ async fn a_missing_index_under_configuration_is_not_reported_lost(migrator: PgPo
 /// An engine whose index vanished and that fails right after (the probe errors).
 struct VanishedThenDownEngine {
     lost: std::sync::atomic::AtomicBool,
+    documents: std::sync::Mutex<std::collections::BTreeSet<Uuid>>,
 }
 
 #[async_trait::async_trait]
@@ -2672,11 +2812,17 @@ impl SearchEngine for VanishedThenDownEngine {
     async fn upsert_documents(
         &self,
         _store_code: &str,
-        _documents: &[gelyan_ext::SearchDocument],
+        documents: &[gelyan_ext::SearchDocument],
     ) -> Result<(), GelyanError> {
+        let mut held = self.documents.lock().expect("documents lock");
+        held.extend(documents.iter().map(|document| document.product_id));
         Ok(())
     }
-    async fn delete_documents(&self, _store_code: &str, _ids: &[Uuid]) -> Result<(), GelyanError> {
+    async fn delete_documents(&self, _store_code: &str, ids: &[Uuid]) -> Result<(), GelyanError> {
+        let mut held = self.documents.lock().expect("documents lock");
+        for id in ids {
+            held.remove(id);
+        }
         Ok(())
     }
     async fn search(
@@ -2698,6 +2844,120 @@ impl SearchEngine for VanishedThenDownEngine {
         }
         Ok(true)
     }
+    async fn list_document_ids(&self, _store_code: &str) -> Result<Vec<Uuid>, GelyanError> {
+        Ok(self
+            .documents
+            .lock()
+            .expect("documents lock")
+            .iter()
+            .copied()
+            .collect())
+    }
+    fn supports_document_listing(&self) -> bool {
+        true
+    }
+}
+
+/// Deletes the store index right after the first reindex upsert: without the existence
+/// checks, Meilisearch would recreate it with default settings and the reindex would record
+/// a schema it no longer has.
+struct DeleteIndexAfterFirstUpsertEngine {
+    inner: Arc<MeilisearchEngine>,
+    fired: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl SearchEngine for DeleteIndexAfterFirstUpsertEngine {
+    async fn configure_index(
+        &self,
+        store_code: &str,
+        settings: &gelyan_ext::SearchIndexSettings,
+    ) -> Result<(), GelyanError> {
+        self.inner.configure_index(store_code, settings).await
+    }
+    async fn upsert_documents(
+        &self,
+        store_code: &str,
+        documents: &[gelyan_ext::SearchDocument],
+    ) -> Result<(), GelyanError> {
+        self.inner.upsert_documents(store_code, documents).await?;
+        if !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            delete_live_index(store_code).await;
+        }
+        Ok(())
+    }
+    async fn delete_documents(&self, store_code: &str, ids: &[Uuid]) -> Result<(), GelyanError> {
+        self.inner.delete_documents(store_code, ids).await
+    }
+    async fn search(
+        &self,
+        query: &gelyan_ext::SearchQuery,
+    ) -> Result<gelyan_ext::SearchResults, GelyanError> {
+        self.inner.search(query).await
+    }
+    async fn index_exists(&self, store_code: &str) -> Result<bool, GelyanError> {
+        self.inner.index_exists(store_code).await
+    }
+    async fn list_document_ids(&self, store_code: &str) -> Result<Vec<Uuid>, GelyanError> {
+        self.inner.list_document_ids(store_code).await
+    }
+    fn supports_document_listing(&self) -> bool {
+        true
+    }
+}
+
+/// R2-007: a reindex losing its index mid-scan must fail, mark the store unavailable and never
+/// leave a schema-2 state; the retry rebuilds with settings and documents.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_reindex_never_records_schema_after_an_index_loss(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    let lossy = DeleteIndexAfterFirstUpsertEngine {
+        inner: engine.clone(),
+        fired: std::sync::atomic::AtomicBool::new(false),
+    };
+    let failed = reindex_store(&app, &lossy, shop.store_id, &shop.store_code).await;
+    assert!(
+        failed.is_err(),
+        "the reindex must fail after losing its index"
+    );
+    let (schema, rebuild): (i16, bool) = sqlx::query_as(
+        "SELECT document_schema, rebuild_required FROM search_index_states WHERE store_id = $1",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&app)
+    .await
+    .expect("state");
+    assert_eq!(schema, 0, "a lost reindex must not record schema 2");
+    assert!(
+        rebuild,
+        "search stays unavailable until a successful rebuild"
+    );
+
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("retry");
+    let (schema, rebuild): (i16, bool) = sqlx::query_as(
+        "SELECT document_schema, rebuild_required FROM search_index_states WHERE store_id = $1",
+    )
+    .bind(shop.store_id)
+    .fetch_one(&app)
+    .await
+    .expect("state");
+    assert_eq!(schema, 2);
+    assert!(!rebuild);
+    assert!(
+        !engine
+            .list_document_ids(&shop.store_code)
+            .await
+            .expect("ids")
+            .is_empty(),
+        "the retry restores the documents"
+    );
+    delete_live_index(&shop.store_code).await;
 }
 
 /// I2: a lost index whose report fails (engine down right after) still leaves the category
@@ -2708,6 +2968,7 @@ async fn a_failed_lost_index_report_keeps_the_sql_fallback(migrator: PgPool) {
     let app = connect_as_gelyan_app(&migrator).await;
     let engine = VanishedThenDownEngine {
         lost: std::sync::atomic::AtomicBool::new(false),
+        documents: std::sync::Mutex::default(),
     };
     reindex_store(&app, &engine, shop.store_id, &shop.store_code)
         .await
@@ -2869,6 +3130,12 @@ async fn a_single_active_variant_must_match_every_filter(migrator: PgPool) {
         .find(|p| p.sku == "KP-PULL-MARIN")
         .expect("Marin");
     assert_eq!(marin.price_display, "74,00\u{202F}€");
+    let target = marin
+        .variant_query
+        .as_deref()
+        .expect("the filtered card carries its representative variant");
+    assert!(target.contains("color=gris-granit"), "{target}");
+    assert!(target.contains("size=m"), "{target}");
     let unavailable = list(grey("l")).await;
     assert_eq!(unavailable.total, 1);
     assert!(!unavailable.items[0].in_stock);

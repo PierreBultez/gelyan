@@ -67,6 +67,32 @@ describe('ListingFiltersComponent', () => {
     expect(emitted.at(-1)).toEqual(expect.objectContaining({ price: null }));
   });
 
+  it('emits one price state after several slider moves, not one per move (R2-008)', () => {
+    vi.useFakeTimers();
+    try {
+      const { fixture, emitted } = render();
+      const price = (listingFixture()['facets'] as ListingFacetDto[]).find(
+        (facet) => facet.kind === 'price',
+      )!.price!;
+      const component = fixture.componentInstance as unknown as {
+        onSliderValue(bound: 'min' | 'max', value: number, price: ListingFacetDto['price']): void;
+        onSliderCommit(price: ListingFacetDto['price']): void;
+      };
+      component.onSliderValue('min', 60, price);
+      component.onSliderValue('min', 61, price);
+      component.onSliderValue('min', 62, price);
+      expect(emitted).toHaveLength(0);
+      component.onSliderCommit(price);
+      vi.advanceTimersByTime(250);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]).toEqual(
+        expect.objectContaining({ price: { min: 6200, max: null }, page: 1 }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('forgets the focus target once the untick is answered with the option still listed', async () => {
     const facets = listingFixture()['facets'] as ListingFacetDto[];
     const tick = (list: ListingFacetDto[], on: boolean) =>

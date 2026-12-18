@@ -25843,7 +25843,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Instant (header) search: maximum hits (1..=50). With `limit` or `offset` the response\nfills `hits` and ignores the listing parameters.",
+            "description": "Instant (header) search: maximum hits (1..=50). With `limit` or `offset` the response\nfills `hits`; filters, sort, category and pagination are refused (`400`).",
             "required": false,
             "schema": {
               "type": "integer",
@@ -39652,7 +39652,8 @@
             "minimum": 0
           },
           "total_capped": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "The count is capped, or a configurable projection hit its own window."
           }
         }
       },
@@ -40009,6 +40010,13 @@
           },
           "tax_included": {
             "type": "boolean"
+          },
+          "variant_query": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "URL-encoded axes of the variant that supplied a filtered card's price."
           }
         }
       },

@@ -325,8 +325,9 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
   }
 
   // P1.4f: one URL per listing state (parameters and values in canonical order), so the HTML
-  // cache never stores the same filtered page under several keys. A search with terms is never
-  // redirected (its `Location` would carry them): the browser normalizes that address.
+  // cache never stores the same filtered page under several keys. A listing with terms is never
+  // redirected (its `Location` would carry them): the search page normalizes that address in
+  // the browser, and a category page ignores `q`.
   if ((req.method === 'GET' || req.method === 'HEAD') && normalizesByRedirect(normalizedPathname, parsedUrl.search)) {
     const canonicalSearch = canonicalListingSearch(parsedUrl.search);
     if (canonicalSearch !== parsedUrl.search && !(canonicalSearch === '' && parsedUrl.search === '?')) {

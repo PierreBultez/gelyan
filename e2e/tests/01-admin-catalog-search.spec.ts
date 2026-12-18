@@ -64,7 +64,9 @@ test('Storefront: SSR category navigation and Meilisearch CE instant search', as
   await page.goto('/');
   await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('link', { name: 'Vêtements' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Vêtements' })).toBeVisible();
-  // P1.4f: category listings are served by the search index, fed by the async worker.
+  // P1.4f freshness contract (spec §9): category membership comes from the asynchronous
+  // search index, so the new product appears after its job. This wait is explicit and
+  // accepted; if the job never catches up, the product stays absent and the test fails.
   await expect(async () => {
     await page.reload();
     await expect(page.getByRole('link', { name: NAME })).toBeVisible({ timeout: 2_000 });

@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT p.id\n        FROM products p\n        LEFT JOIN inventory_items inv\n          ON inv.product_id = p.id AND inv.source_code = 'default'\n        LEFT JOIN LATERAL (\n            SELECT BOOL_OR(COALESCE(\n                       ch_inv.manage_stock = FALSE OR ch_inv.allow_backorder\n                       OR ch_inv.quantity - ch_inv.reserved_qty > 0, FALSE\n                   )) AS any_in_stock\n            FROM products ch\n            JOIN product_channels ch_pc\n              ON ch_pc.product_id = ch.id\n             AND ch_pc.channel_id = $2\n             AND ch_pc.is_enabled = TRUE\n            JOIN product_prices ch_pp\n              ON ch_pp.product_id = ch.id\n             AND ch_pp.channel_id = $2\n             AND ch_pp.customer_group_id IS NULL\n             AND ch_pp.currency_code = $3\n             AND ch_pp.min_qty = 1\n             AND ch_pp.valid_period @> now()\n            LEFT JOIN inventory_items ch_inv\n              ON ch_inv.product_id = ch.id AND ch_inv.source_code = 'default'\n            WHERE ch.parent_id = p.id AND ch.status = 'active'\n        ) cfg ON p.product_type = 'configurable'\n        WHERE p.id = ANY ($1)\n          AND p.status = 'active'\n          AND p.visibility IN ('catalog_search', 'search')\n          -- Header suggestions read current stock from SQL, never the possibly delayed index.\n          AND (\n              NOT $4::boolean\n              OR CASE WHEN p.product_type = 'configurable'\n                   THEN COALESCE(cfg.any_in_stock, FALSE)\n                   ELSE COALESCE(inv.manage_stock = FALSE OR inv.allow_backorder\n                       OR inv.quantity - inv.reserved_qty > 0, FALSE)\n                 END\n          )\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "Bpchar",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cc89f85da7d679e4f936c80741652e2b27d84363a0a9416d3d3a3c02fc0add21"
+}

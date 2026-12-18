@@ -20,13 +20,13 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
 
    ✅ The summary lists the storefront at `http://127.0.0.1:4200/`, the Admin at `http://127.0.0.1:8090/admin/` and `Search http://127.0.0.1:7700 (Meilisearch CE, indexed)`.
 
-3. **Migration 34 (terminal 2).**
+3. **Migrations 34 and 35 (terminal 2).**
 
    ```bash
-   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14f" -Atc "SELECT code || '|' || is_filterable || '|' || is_filterable_in_search || '|' || facet_position FROM attribute_definitions WHERE is_filterable OR is_filterable_in_search ORDER BY facet_position, code; SELECT count(*) FROM search_synonyms; SELECT count(*) FROM search_stop_words;"
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14f" -Atc "SELECT code || '|' || is_filterable || '|' || is_filterable_in_search || '|' || facet_position FROM attribute_definitions WHERE is_filterable OR is_filterable_in_search ORDER BY facet_position, code; SELECT count(*) FROM search_synonyms; SELECT count(*) FROM search_stop_words; SELECT column_name || '|' || data_type || '|' || is_nullable FROM information_schema.columns WHERE table_name = 'search_index_states' AND column_name = 'rebuild_required';"
    ```
 
-   ✅ Prints `color|true|true|30`, `size|true|true|40`, `season|true|true|50` (in that order), then `0` and `0`.
+   ✅ Prints `color|true|true|30`, `size|true|true|40`, `season|true|true|50` (in that order), then `0`, `0` and `rebuild_required|boolean|NO`.
 
 4. **S1 through the API: OR inside a filter, AND between filters, disjunctive counts (terminal 2).**
 
@@ -167,7 +167,7 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
 
 ## Retest after fix (review R1–R15)
 
-Covers only the scenarios the review fixes touch. Start from step 1 and 2 above (`npm run dev -- --fresh` recreates `gelyan_p14f` with the amended migration 34), then:
+Covers only the scenarios the review fixes touch. Start from step 1 and 2 above (`npm run dev -- --fresh` recreates `gelyan_p14f` with migrations 34 and 35), then:
 
 1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`. The new cases: `failed_reindex_retry_is_superseded_by_a_pending_twin` (R1), `a_store_reindex_waits_while_another_holds_the_store_lock` (R7), `a_filter_enabled_before_its_settings_reach_the_engine_never_degrades_listings` (R2), `old_documents_never_empty_listings_before_the_first_current_reindex` (R3), `p1_4f_live_hostile_facet_values_round_trip_exactly` (R8), the task-polling schedule (R4) and the Vitest cases for focus (R5), price bounds (R12), the canonical `page` (R11) and the reserved-code toggle (R14).
 
@@ -236,7 +236,7 @@ Round 4 verdict: clean. Polish applied: the worker reads the lease extension alo
 
 ### Retest after fix — deep review P14F-001…047
 
-Covers only the scenarios these fixes touch; everything else is automated (`p1_4f_search_facets.rs`: 25 tests, live Meilisearch included; Vitest storefront 263, admin 331). Start from steps 1 and 2 above (`npm run dev -- --fresh` recreates `gelyan_p14f` with the amended migration 34), then:
+Covers only the scenarios these fixes touch; everything else is automated (`p1_4f_search_facets.rs`: 25 tests, live Meilisearch included; Vitest storefront 263, admin 331). Start from steps 1 and 2 above (`npm run dev -- --fresh` recreates `gelyan_p14f` with migrations 34 and 35), then:
 
 1. **Automated gate (terminal 1).** `./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Playwright + axe 121/121).
 
@@ -444,3 +444,24 @@ A search job now waits at most 2 s for a store's settings lock (K1), and the bou
 2. **Storefront.** On the disposable demo stack from step 2, open `/c/vetements/pulls?color=gris-granit&size=s` at 375 and 1280 px. No product matches. Change `size=s` to `size=m`. Two products match, with one *Pull marin Kopang* at €74. Change to `size=l&stock=1`. No product matches because grey L is sold out. These checks also run in Playwright. Follow the main cleanup step afterwards.
 
 3. **Full gate.** `RUST_TEST_THREADS=8 ./scripts/check-all.sh` must end with `ALL DEFINITION-OF-DONE CHECKS PASSED.`.
+
+### Retest after fix — contre-revue P14F-R2-001…R2-018
+
+Automated coverage of the review fixes. Use the development roles and disposable Meilisearch CE from the top of this file; export `DATABASE_URL`, `GELYAN_CORE_DATABASE_URL`, `MEILISEARCH_URL` and `MEILISEARCH_API_KEY`.
+
+1. **Backend integration (terminal 1).**
+
+   ```bash
+   CI=true cargo test -p gelyan-core --test p1_4f_search_facets
+   CI=true cargo test -p gelyan-api --test p1_4f_search_facets_http
+   ```
+
+   ✅ `36 passed` and `2 passed`. The new cases include `a_lost_index_is_unavailable_and_queues_its_rebuild` (an empty recreated index stays unavailable until the full reindex), `a_reindex_never_records_schema_after_an_index_loss`, `listings_and_suggestions_check_the_sql_stock_when_products_are_hidden`, the grey-M variant query assertion and the new offer tests for representative price bounds, name tie-breaks and projection truncation. The unit suite in `gelyan-search-meilisearch` adds `offer_projection_requests_only_the_fields_the_query_uses`.
+
+2. **HTTP contract (terminal 1).** Already in the second command above: instant search refuses `f.color`/`f.size` with `400 invalid_listing_query` and the search-page assertions still pass.
+
+3. **Storefront and Admin (terminal 1).** `npm run test:apps` ✅ `273` storefront and `334` admin tests. The new cases cover the stale-suggestion race, clear/submit invalidation, 201-character truncation and control characters in the header, the single slider commit, the card's representative-variant link, code-point counting in the Admin, the late-success store guard, the dialog close/focus on SQL fallback and the partial-results hint on an empty list.
+
+4. **Playwright + axe.** `CI=true npm run test:e2e` ✅ `121 passed` (the freshness test now states the accepted async contract).
+
+5. **Full gate.** `RUST_TEST_THREADS=8 ./scripts/check-all.sh` ✅ ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.`, including migration 35 and the regenerated `.sqlx`, OpenAPI and SDKs.

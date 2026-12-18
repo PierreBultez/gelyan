@@ -92,9 +92,17 @@ describe('category alias redirects (P14F-041)', () => {
     });
   });
 
+  it('never echoes a search term in a category alias Location (R2-010)', () => {
+    expect(
+      redirectForResolvedRoute(alias, 'category', '?q=sonde+confidentielle&color=noir&page=2'),
+    ).toEqual({
+      status: 301,
+      location: '/c/vetements/pulls?color=noir&page=2',
+    });
+  });
+
   it('never forwards listing filters to a product page', () => {
     const toProduct = { ...(alias as object), redirect_target_type: 'product', redirect_to: 'pull' } as typeof alias;
     expect(redirectForResolvedRoute(toProduct, 'category', '?color=noir')).toEqual({ status: 301, location: '/p/pull' });
   });
 });
-

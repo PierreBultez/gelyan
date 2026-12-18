@@ -1,6 +1,6 @@
 import { Dialog, DialogRef, DIALOG_DATA } from '@angular/cdk/dialog';
 import { DOCUMENT } from '@angular/common';
-import { Component, DestroyRef, ElementRef, type Signal, computed, inject, input, output, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, type Signal, computed, effect, inject, input, output, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type {
   AppliedListingFilterDto,
@@ -45,6 +45,7 @@ export function listingCard(p: StorefrontProductSummaryDto): ProductCardData {
     image_variants: p.image_variants,
     omnibus: p.omnibus,
     tax_included: p.tax_included,
+    variant_query: p.variant_query,
   };
 }
 
@@ -199,9 +200,6 @@ export class ListingFilterDialogComponent {
               </div>
             </nav>
           }
-          @if (data.total_capped) {
-            <p class="kp-sm kp-muted pt-3">Affinez votre recherche pour voir au-delà des 5 000 premiers produits.</p>
-          }
         } @else if (applied().length > 0) {
           <div class="kp-stack gap-3 py-8" data-testid="empty-filtered">
             <p class="kp-strong">Aucun produit ne correspond à ces filtres.</p>
@@ -219,6 +217,9 @@ export class ListingFilterDialogComponent {
         } @else {
           <ng-content select="[empty]" />
         }
+        @if (data?.total_capped) {
+          <p class="kp-sm kp-muted pt-3">Certains produits ne sont pas affichés : affinez votre recherche.</p>
+        }
       </div>
     </div>
   `,
@@ -235,20 +236,30 @@ export class ListingResultsComponent {
 
   constructor() {
     const document = inject(DOCUMENT);
-    inject(DestroyRef).onDestroy(() => {
-      const ref = this.dialogRef;
-      if (!ref) return;
-      ref.close();
-      // After the dialog's own focus restoration, which runs when it closes.
-      setTimeout(() => {
-        const target = document.querySelector<HTMLElement>('[data-listing-error]');
-        if (!target) return;
-        if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
-        target.focus();
-      });
+    // A degraded SQL fallback removes the filters: the open dialog must close and hand
+    // focus to the fallback alert, not to a removed « Filtrer » button or <body>.
+    effect(() => {
+      if (this.listing()?.facets_unavailable) this.closeDialogAndFocusFallback(document);
     });
+    inject(DestroyRef).onDestroy(() => this.closeDialogAndFocusFallback(document));
   }
   private readonly productCount = viewChild<ElementRef<HTMLElement>>('productCount');
+
+  private closeDialogAndFocusFallback(document: Document): void {
+    const ref = this.dialogRef;
+    if (!ref) return;
+    this.dialogRef = null;
+    ref.close();
+    // After the dialog's own focus restoration, which runs when it closes.
+    setTimeout(() => {
+      const target = document.querySelector<HTMLElement>(
+        '[data-listing-error], [data-testid="facets-unavailable"]',
+      );
+      if (!target) return;
+      if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+      target.focus();
+    });
+  }
 
   readonly listing = input<StorefrontListingDto | null>(null);
   readonly state = input.required<ListingUrlState>();

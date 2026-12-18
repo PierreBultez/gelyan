@@ -934,11 +934,14 @@ async fn reset_lost_index_state(pool: &PgPool, store_id: Uuid) -> Result<(), Gel
     tracing::warn!(%store_id, "store search index missing; rebuild scheduled");
     sqlx::query!(
         r#"
-        UPDATE search_index_states
+        INSERT INTO search_index_states
+            (store_id, filterable_attributes, populated_attributes, document_schema, rebuild_required)
+        VALUES ($1, '{}', '{}', 0, TRUE)
+        ON CONFLICT (store_id) DO UPDATE
         SET filterable_attributes = '{}',
             populated_attributes = '{}',
-            document_schema = 0
-        WHERE store_id = $1
+            document_schema = 0,
+            rebuild_required = TRUE
         "#,
         store_id,
     )
@@ -1061,9 +1064,9 @@ async fn active_stores(pool: &PgPool) -> Result<Vec<(Uuid, String)>, GelyanError
     .collect())
 }
 
-/// Schema version of the documents this code writes. `1` = P1.4f (`visible_in_*`,
-/// `category_path_ids`, `f_<code>`, sortable fields). Stored per store in
-/// `search_index_states.document_schema` once a full reindex completes.
+/// Schema version of the documents this code writes. `2` = P1.4f with one offer per active
+/// priced SKU (the previous `1` format carried only union fields and no `offers`). Stored
+/// per store in `search_index_states.document_schema` once a full reindex completes.
 pub const SEARCH_DOCUMENT_SCHEMA: i16 = 2;
 
 /// What a store index really holds, as recorded after the engine applied it.
@@ -1076,13 +1079,17 @@ pub struct SearchIndexState {
     pub populated_attributes: BTreeSet<String>,
     /// Schema of the documents written by the last completed full reindex (0 = none yet).
     pub document_schema: i16,
+    /// The index is known lost or is being rebuilt: queries must not present it as a
+    /// catalogue. It is set by a lost-index report or when settings create a new index, and
+    /// cleared only when a full reindex completes.
+    pub rebuild_required: bool,
 }
 
 impl SearchIndexState {
     /// Whether every document of the index has the current schema (category pages need it).
     #[must_use]
     pub fn documents_current(&self) -> bool {
-        self.document_schema >= SEARCH_DOCUMENT_SCHEMA
+        !self.rebuild_required && self.document_schema >= SEARCH_DOCUMENT_SCHEMA
     }
 
     /// Whether the engine can filter (and facet) on `field`. An attribute filter field also
@@ -1103,7 +1110,7 @@ pub async fn load_search_index_state(
 ) -> Result<SearchIndexState, GelyanError> {
     let row = sqlx::query!(
         r#"
-        SELECT filterable_attributes, populated_attributes, document_schema
+        SELECT filterable_attributes, populated_attributes, document_schema, rebuild_required
         FROM search_index_states
         WHERE store_id = $1
         "#,
@@ -1117,6 +1124,7 @@ pub async fn load_search_index_state(
             filterable_attributes: r.filterable_attributes.into_iter().collect(),
             populated_attributes: r.populated_attributes.into_iter().collect(),
             document_schema: r.document_schema,
+            rebuild_required: r.rebuild_required,
         }),
     )
 }
@@ -1131,8 +1139,9 @@ async fn record_index_settings(
 ) -> Result<(), GelyanError> {
     sqlx::query!(
         r#"
-        INSERT INTO search_index_states (store_id, filterable_attributes, settings_applied_at)
-        VALUES ($1, $2, now())
+        INSERT INTO search_index_states
+            (store_id, filterable_attributes, settings_applied_at, rebuild_required)
+        VALUES ($1, $2, now(), $4)
         ON CONFLICT (store_id) DO UPDATE
         SET filterable_attributes = EXCLUDED.filterable_attributes,
             settings_applied_at = EXCLUDED.settings_applied_at,
@@ -1143,10 +1152,14 @@ async fn record_index_settings(
                 WHERE field = ANY (EXCLUDED.filterable_attributes)
                 ORDER BY field
             ) END,
-            document_schema = CASE WHEN $3 THEN 0 ELSE search_index_states.document_schema END
+            document_schema = CASE WHEN $3 THEN 0 ELSE search_index_states.document_schema END,
+            -- A settings push that creates the index (first start, loss without a report) or
+            -- a known loss keeps the store unavailable until a full reindex has filled it.
+            rebuild_required = search_index_states.rebuild_required OR $4
         "#,
         store_id,
         &settings.filterable_attributes,
+        new_index,
         new_index,
     )
     .execute(pool)
@@ -1171,6 +1184,7 @@ async fn record_documents_indexed(
         ON CONFLICT (store_id) DO UPDATE
         SET document_schema = EXCLUDED.document_schema,
             documents_indexed_at = EXCLUDED.documents_indexed_at,
+            rebuild_required = FALSE,
             populated_attributes = ARRAY(
                 SELECT field
                 FROM unnest($3::text[]) AS f(field)
@@ -1259,24 +1273,76 @@ async fn reindex_store_locked(
     // Catalogue-wide data loaded once; documents are uploaded in chunks as they are built, so
     // memory stays bounded and the first chunk lands early.
     let context = DocumentContext::load(pool).await?;
+    let can_inspect = engine.supports_document_listing();
     let mut kept: BTreeSet<Uuid> = BTreeSet::new();
     for batch in product_ids.chunks(REINDEX_CHUNK) {
         let documents = build_search_documents(pool, &context, &store, batch).await?;
         if !documents.is_empty() {
+            // Meilisearch creates an index with default settings when documents reach a
+            // missing one. Never let that turn a lost index into a silent database here.
+            if !engine.index_exists(store_code).await? {
+                mark_rebuild_required(pool, store_id).await?;
+                return Err(missing_reindex_index());
+            }
             kept.extend(documents.iter().map(|doc| doc.product_id));
             engine.upsert_documents(store_code, &documents).await?;
+            if !engine.index_exists(store_code).await? {
+                mark_rebuild_required(pool, store_id).await?;
+                return Err(missing_reindex_index());
+            }
         }
     }
-    let stale: Vec<Uuid> = engine
+    if !engine.index_exists(store_code).await? {
+        mark_rebuild_required(pool, store_id).await?;
+        return Err(missing_reindex_index());
+    }
+    let listed: BTreeSet<Uuid> = engine
         .list_document_ids(store_code)
         .await?
         .into_iter()
-        .filter(|id| !kept.contains(id))
         .collect();
+    let missing = if can_inspect {
+        still_listable_missing(pool, &store, &kept, &listed).await?
+    } else {
+        Vec::new()
+    };
+    if !missing.is_empty() {
+        mark_rebuild_required(pool, store_id).await?;
+        return Err(GelyanError::ServiceUnavailable {
+            message: format!(
+                "store search index lost {} documents during reindex",
+                missing.len()
+            ),
+        });
+    }
+    let stale: Vec<Uuid> = listed.into_iter().filter(|id| !kept.contains(id)).collect();
     for chunk in stale.chunks(500) {
         engine.delete_documents(store_code, chunk).await?;
     }
     replay_product_changes(pool, engine, &context, &store, replay_from).await?;
+    // A write to a missing index (reindex batch or replay) can recreate it with Meilisearch's
+    // defaults. Re-assert the settings, then check that every scanned document survived: a
+    // recreated index has neither the settings nor the earlier batches.
+    let _ = apply_store_settings(pool, engine, store_id, store_code, false).await?;
+    let final_listed: BTreeSet<Uuid> = engine
+        .list_document_ids(store_code)
+        .await?
+        .into_iter()
+        .collect();
+    let missing = if can_inspect {
+        still_listable_missing(pool, &store, &kept, &final_listed).await?
+    } else {
+        Vec::new()
+    };
+    if !missing.is_empty() {
+        mark_rebuild_required(pool, store_id).await?;
+        return Err(GelyanError::ServiceUnavailable {
+            message: format!(
+                "store search index lost {} documents during reindex",
+                missing.len()
+            ),
+        });
+    }
     record_documents_indexed(pool, store_id, &settings.filterable_attributes).await?;
 
     Ok(StoreReindexSummary {
@@ -1285,6 +1351,87 @@ async fn reindex_store_locked(
         searchable_attributes: settings.searchable_attributes,
         filterable_attributes: settings.filterable_attributes,
     })
+}
+
+fn missing_reindex_index() -> GelyanError {
+    GelyanError::ServiceUnavailable {
+        message: "store search index disappeared during reindex".to_owned(),
+    }
+}
+
+async fn mark_rebuild_required(pool: &PgPool, store_id: Uuid) -> Result<(), GelyanError> {
+    sqlx::query!(
+        r#"
+        INSERT INTO search_index_states (store_id, rebuild_required)
+        VALUES ($1, TRUE)
+        ON CONFLICT (store_id) DO UPDATE
+        SET rebuild_required = TRUE,
+            document_schema = 0
+        "#,
+        store_id,
+    )
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Documents that the scan wrote and that are still expected to exist. A product archived,
+/// hidden or disabled during the reindex is legitimately removed by its incremental job and
+/// replayed state; only a missing product that SQL still lists means the index lost documents.
+async fn still_listable_missing(
+    pool: &PgPool,
+    store: &ActiveStoreRow,
+    kept: &BTreeSet<Uuid>,
+    listed: &BTreeSet<Uuid>,
+) -> Result<Vec<Uuid>, GelyanError> {
+    let missing: Vec<Uuid> = kept.difference(listed).copied().collect();
+    if missing.is_empty() {
+        return Ok(missing);
+    }
+    sqlx::query_scalar!(
+        r#"
+        SELECT p.id
+        FROM products p
+        WHERE p.id = ANY($1)
+          AND p.status = 'active'
+          AND p.visibility IN ('catalog_search', 'search', 'catalog')
+          AND EXISTS (
+              SELECT 1 FROM product_channels pc
+              WHERE pc.product_id = p.id AND pc.channel_id = $2 AND pc.is_enabled = TRUE
+          )
+          AND EXISTS (
+              SELECT 1 FROM product_translations pt
+              WHERE pt.product_id = p.id AND pt.store_id = $3
+          )
+          -- A missing document with a pending search job is expected: the retry will write
+          -- it (a replay may have removed it while a reactivation job was in flight). Only a
+          -- missing document with no repair job proves that the index lost data.
+          AND NOT EXISTS (
+              SELECT 1
+              FROM async_jobs j
+              WHERE j.job_type = ANY ($4::text[])
+                AND j.status IN ('pending', 'processing')
+                AND j.payload->>'product_id' ~ '^[0-9a-fA-F-]{36}$'
+                AND (
+                    (j.payload->>'product_id')::uuid = p.id
+                    OR (j.payload->>'product_id')::uuid IN (
+                        SELECT child.id FROM products child WHERE child.parent_id = p.id
+                    )
+                )
+          )
+        "#,
+        &missing[..],
+        store.channel_id,
+        store.store_id,
+        &[
+            JOB_TYPE_SEARCH_UPSERT_PRODUCT.to_owned(),
+            JOB_TYPE_SEARCH_DELETE_PRODUCT.to_owned(),
+        ][..],
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)
 }
 
 /// Rewrite, from their current state, the products whose search jobs were enqueued since
@@ -1342,6 +1489,11 @@ async fn replay_product_changes(
         let result = write_current_documents(pool, engine, context, store, batch).await;
         lock.release().await;
         result?;
+        // The same guard as the scan: a replay must not silently write into a missing index.
+        if !engine.index_exists(&store.store_code).await? {
+            mark_rebuild_required(pool, store.store_id).await?;
+            return Err(missing_reindex_index());
+        }
     }
     Ok(())
 }
@@ -1471,6 +1623,11 @@ pub async fn search_storefront_products(
     let settings =
         crate::listing::load_store_listing_settings(pool, store.channel_id, store.store_id).await?;
     let index_state = load_search_index_state(pool, store.store_id).await?;
+    if index_state.rebuild_required {
+        return Err(GelyanError::ServiceUnavailable {
+            message: "store search index is being rebuilt".to_owned(),
+        });
+    }
     let hide_sold_out = !settings.show_out_of_stock_products;
     let clamped_limit = limit.clamp(1, 50);
     let outcome = engine
@@ -1513,13 +1670,48 @@ pub async fn search_storefront_products(
     let ids: Vec<Uuid> = results.hits.iter().map(|hit| hit.product_id).collect();
     let searchable: BTreeSet<Uuid> = sqlx::query_scalar!(
         r#"
-        SELECT id
-        FROM products
-        WHERE id = ANY ($1)
-          AND status = 'active'
-          AND visibility IN ('catalog_search', 'search')
+        SELECT p.id
+        FROM products p
+        LEFT JOIN inventory_items inv
+          ON inv.product_id = p.id AND inv.source_code = 'default'
+        LEFT JOIN LATERAL (
+            SELECT BOOL_OR(COALESCE(
+                       ch_inv.manage_stock = FALSE OR ch_inv.allow_backorder
+                       OR ch_inv.quantity - ch_inv.reserved_qty > 0, FALSE
+                   )) AS any_in_stock
+            FROM products ch
+            JOIN product_channels ch_pc
+              ON ch_pc.product_id = ch.id
+             AND ch_pc.channel_id = $2
+             AND ch_pc.is_enabled = TRUE
+            JOIN product_prices ch_pp
+              ON ch_pp.product_id = ch.id
+             AND ch_pp.channel_id = $2
+             AND ch_pp.customer_group_id IS NULL
+             AND ch_pp.currency_code = $3
+             AND ch_pp.min_qty = 1
+             AND ch_pp.valid_period @> now()
+            LEFT JOIN inventory_items ch_inv
+              ON ch_inv.product_id = ch.id AND ch_inv.source_code = 'default'
+            WHERE ch.parent_id = p.id AND ch.status = 'active'
+        ) cfg ON p.product_type = 'configurable'
+        WHERE p.id = ANY ($1)
+          AND p.status = 'active'
+          AND p.visibility IN ('catalog_search', 'search')
+          -- Header suggestions read current stock from SQL, never the possibly delayed index.
+          AND (
+              NOT $4::boolean
+              OR CASE WHEN p.product_type = 'configurable'
+                   THEN COALESCE(cfg.any_in_stock, FALSE)
+                   ELSE COALESCE(inv.manage_stock = FALSE OR inv.allow_backorder
+                       OR inv.quantity - inv.reserved_qty > 0, FALSE)
+                 END
+          )
         "#,
         &ids[..],
+        store.channel_id,
+        store.currency_code.trim(),
+        hide_sold_out,
     )
     .fetch_all(pool)
     .await
@@ -1529,7 +1721,7 @@ pub async fn search_storefront_products(
     let before = results.hits.len();
     results
         .hits
-        .retain(|hit| searchable.contains(&hit.product_id) && (!hide_sold_out || hit.in_stock));
+        .retain(|hit| searchable.contains(&hit.product_id));
     // « Voir tous les résultats (N) » must not count the hits dropped here.
     let dropped = before - results.hits.len();
     results.estimated_total_hits = results.estimated_total_hits.saturating_sub(dropped);

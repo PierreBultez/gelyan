@@ -60,12 +60,12 @@ describe('SSR HTML cache policy', () => {
 });
 
 describe('listing normalization by redirect (P14F-040)', () => {
-  it('never redirects a search with terms, so no header echoes them', () => {
+  it('never redirects a listing with terms, so no header echoes them (R2-010)', () => {
     expect(normalizesByRedirect('/recherche', '?q=sonde+confidentielle&tri=nom')).toBe(false);
     expect(normalizesByRedirect('/recherche', '?q=%20&tri=nom')).toBe(true);
     expect(normalizesByRedirect('/recherche', '')).toBe(true);
-    expect(normalizesByRedirect('/c/vetements/pulls', '?q=x')).toBe(true);
+    expect(normalizesByRedirect('/c/vetements/pulls', '?q=x')).toBe(false);
+    expect(normalizesByRedirect('/c/vetements/pulls', '?page=2&tri=nom')).toBe(true);
     expect(normalizesByRedirect('/p/pull', '?a=1')).toBe(false);
   });
 });
-

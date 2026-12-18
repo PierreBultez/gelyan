@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO search_index_states\n            (store_id, filterable_attributes, populated_attributes, document_schema, rebuild_required)\n        VALUES ($1, '{}', '{}', 0, TRUE)\n        ON CONFLICT (store_id) DO UPDATE\n        SET filterable_attributes = '{}',\n            populated_attributes = '{}',\n            document_schema = 0,\n            rebuild_required = TRUE\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8fb5370162a4903a2483470d82097b73bad3e7ec598f9237df50575af748b970"
+}

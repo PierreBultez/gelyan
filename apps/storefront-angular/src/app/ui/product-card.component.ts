@@ -31,6 +31,8 @@ export interface ProductCardData {
   overline?: string | null;
   unit_price_display?: string | null;
   tax_included?: boolean;
+  /** URL-encoded axes of the filtered variant that supplied this card's displayed price. */
+  variant_query?: string | null;
 }
 
 const DESKTOP_SWATCH_CAP = 4;
@@ -108,6 +110,7 @@ const MOBILE_SWATCH_CAP = 2;
             <a
               class="kp-csw__more kp-d"
               [routerLink]="['/p', product().path]"
+              [queryParams]="titleQueryParams()"
               [attr.aria-label]="'Et ' + row.desktopOverflow + ' autres variantes'"
               data-testid="card-swatch-more-desktop"
               >+{{ row.desktopOverflow }}</a
@@ -117,6 +120,7 @@ const MOBILE_SWATCH_CAP = 2;
             <a
               class="kp-csw__more kp-m"
               [routerLink]="['/p', product().path]"
+              [queryParams]="titleQueryParams()"
               [attr.aria-label]="'Et ' + row.mobileOverflow + ' autres variantes'"
               data-testid="card-swatch-more-mobile"
               >+{{ row.mobileOverflow }}</a
@@ -206,11 +210,11 @@ export class ProductCardComponent {
   });
 
   protected readonly titleQueryParams = computed<Record<string, string> | null>(() => {
-    const query = this.selectedSwatch()?.target_query;
-    if (!query) {
-      return null;
+    const params = new URLSearchParams(this.product().variant_query ?? '');
+    const selected = this.selectedSwatch()?.target_query;
+    if (selected) {
+      new URLSearchParams(selected).forEach((value, key) => params.set(key, value));
     }
-    const params = new URLSearchParams(query);
     const out: Record<string, string> = {};
     params.forEach((value, key) => {
       out[key] = value;

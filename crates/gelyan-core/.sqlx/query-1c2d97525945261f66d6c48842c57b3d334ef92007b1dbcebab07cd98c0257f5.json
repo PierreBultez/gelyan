@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO search_index_states\n            (store_id, filterable_attributes, settings_applied_at, rebuild_required)\n        VALUES ($1, $2, now(), $4)\n        ON CONFLICT (store_id) DO UPDATE\n        SET filterable_attributes = EXCLUDED.filterable_attributes,\n            settings_applied_at = EXCLUDED.settings_applied_at,\n            -- A field dropped from the settings is no longer filled by later writes.\n            populated_attributes = CASE WHEN $3 THEN '{}'::text[] ELSE ARRAY(\n                SELECT field\n                FROM unnest(search_index_states.populated_attributes) AS f(field)\n                WHERE field = ANY (EXCLUDED.filterable_attributes)\n                ORDER BY field\n            ) END,\n            document_schema = CASE WHEN $3 THEN 0 ELSE search_index_states.document_schema END,\n            -- A settings push that creates the index (first start, loss without a report) or\n            -- a known loss keeps the store unavailable until a full reindex has filled it.\n            rebuild_required = search_index_states.rebuild_required OR $4\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c2d97525945261f66d6c48842c57b3d334ef92007b1dbcebab07cd98c0257f5"
+}

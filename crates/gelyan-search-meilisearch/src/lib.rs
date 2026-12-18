@@ -224,7 +224,7 @@ fn build_multi_search(index: &str, query: &SearchQuery) -> (serde_json::Value, V
         roles.push(QueryRole::Counts(group));
     }
     if offers::needed(query) {
-        queries = offers::requests(queries, &roles, &full);
+        queries = offers::requests(queries, &roles, &full, query);
     }
     (serde_json::json!({ "queries": queries }), roles)
 }
@@ -820,6 +820,10 @@ impl SearchEngine for MeilisearchEngine {
         }
     }
 
+    fn supports_document_listing(&self) -> bool {
+        true
+    }
+
     async fn index_exists(&self, store_code: &str) -> Result<bool, GelyanError> {
         let index = Self::index_name(store_code);
         let url = format!(
@@ -982,6 +986,45 @@ mod tests {
         let price = &queries[3];
         assert_eq!(price["facets"], serde_json::json!(["price_minor"]));
         assert!(!price["filter"].to_string().contains("price_minor"));
+    }
+
+    #[test]
+    fn offer_projection_requests_only_the_fields_the_query_uses() {
+        let query = SearchQuery {
+            offer_facets: true,
+            filters: SearchFilters {
+                attributes: vec![AttributeFilter {
+                    attribute: code("color"),
+                    values: vec!["noir".to_owned()],
+                }],
+                ..SearchFilters::default()
+            },
+            facets: FacetRequest {
+                attributes: vec![code("color"), code("size")],
+                ..FacetRequest::default()
+            },
+            page: Some(SearchPage {
+                page: 1,
+                hits_per_page: 24,
+            }),
+            ..SearchQuery::default()
+        };
+        let (body, _) = build_multi_search("idx", &query);
+        let attributes: Vec<&str> = body["queries"]
+            .as_array()
+            .expect("queries")
+            .iter()
+            .filter_map(|query| query["attributesToRetrieve"].as_array())
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        assert!(attributes.contains(&"offers.id"));
+        assert!(attributes.contains(&"offers.price_minor"));
+        assert!(attributes.contains(&"offers.in_stock"));
+        assert!(attributes.contains(&"offers.fields.f_color"));
+        assert!(attributes.contains(&"offers.fields.f_size"));
+        assert!(!attributes.contains(&"offers.fields.f_season"));
+        assert!(!attributes.contains(&"offers.fields.f_material"));
     }
 
     #[test]

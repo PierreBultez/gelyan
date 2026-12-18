@@ -1053,6 +1053,13 @@ pub async fn run_listing(
         None => None,
     };
 
+    // A lost index recreated empty by a settings push or a document write must never be read
+    // as an empty catalogue. Only a completed full reindex clears this state (the category
+    // page below keeps its SQL fallback through `documents_current`).
+    if kind == ListingKind::Search && index_state.rebuild_required {
+        return Err(ListingError::SearchUnavailable);
+    }
+
     if let Some(cat) = &category
         && !index_state.documents_current()
     {
@@ -1186,6 +1193,7 @@ pub async fn run_listing(
         .unwrap_or(u64::MAX);
     let cap = u64::try_from(SEARCH_MAX_TOTAL_HITS).unwrap_or(u64::MAX);
     let total = total_raw.min(cap);
+    let total_capped = total_raw >= cap || results.projection_truncated;
     let page_count = u32::try_from(total.div_ceil(u64::from(valid.page_size))).unwrap_or(u32::MAX);
     if valid.page > 1 && valid.page > page_count {
         return Err(ListingError::NotFound(GelyanError::NotFound {
@@ -1201,6 +1209,7 @@ pub async fn run_listing(
         &results.hit_ids,
         CardVisibility::from(scope),
         Some(&results.matching_variants),
+        !settings.show_out_of_stock_products || valid.in_stock_only,
     )
     .await?;
     // A hit no longer listable here (archived, visibility changed since its last indexing) is
@@ -1394,7 +1403,7 @@ pub async fn run_listing(
         query: (kind == ListingKind::Search).then(|| valid.query.clone()),
         items,
         total,
-        total_capped: total_raw >= cap,
+        total_capped,
         page: valid.page,
         page_size: valid.page_size,
         page_count,
@@ -1503,6 +1512,7 @@ async fn sql_fallback(
         &ids,
         CardVisibility::Catalog,
         None,
+        false,
     )
     .await?;
     Ok(ListingPage {
