@@ -104,6 +104,48 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/privacy-request-detail-page.component').then(m => m.PrivacyRequestDetailPageComponent),
   },
   {
+    path: 'messages',
+    title: 'Messages · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/contact-messages-page.component').then((m) => m.ContactMessagesPageComponent),
+  },
+  {
+    path: 'content/pages',
+    title: 'Pages · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/content-pages-page.component').then((m) => m.ContentPagesPageComponent),
+  },
+  {
+    path: 'content/pages/new',
+    title: 'Nouvelle page · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/content-page-edit-page.component').then((m) => m.ContentPageEditPageComponent),
+  },
+  {
+    path: 'content/pages/:id',
+    title: 'Page · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/content-page-edit-page.component').then((m) => m.ContentPageEditPageComponent),
+  },
+  {
+    path: 'content/terms',
+    title: 'Conditions générales de vente · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/content-terms-page.component').then((m) => m.ContentTermsPageComponent),
+  },
+  {
+    path: 'settings/legal',
+    title: 'Informations légales · Gelyan Admin',
+    canActivate: [adminAuthGuard],
+    loadComponent: () =>
+      import('./pages/legal-info-page.component').then((m) => m.LegalInfoPageComponent),
+  },
+  {
     path: 'mail',
     title: 'E-mails · Gelyan Admin',
     canActivate: [adminAuthGuard],

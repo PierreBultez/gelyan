@@ -1,0 +1,166 @@
+# Sprint P1.4g — Legal CMS, seller information, sitemap, robots.txt and contact
+
+This walkthrough uses a disposable database (`gelyan_p14g_manual`), native PostgreSQL 18, Meilisearch CE, the Admin on `http://127.0.0.1:8090/admin/` and the Kopang storefront on `http://127.0.0.1:4200/`. Port `8080` is not used. Every command runs from the repository root and touches only the disposable database dropped at the end.
+
+The default `npm run dev -- --fresh` stack runs in demo mode. The walkthrough then starts the built server directly, without `GELYAN_TERMS_VERSION`, to exercise the Admin-managed sale terms and real-store robots/sitemap, and finally restarts it with `GELYAN_TERMS_VERSION` to exercise the deployment-managed path.
+
+1. **Automated gate (terminal 1).**
+
+   ```bash
+   ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.`
+
+2. **Start the disposable demo stack (terminal 1).** Keep the terminal open until step 9.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14g_manual GELYAN_DEV_LOG_FILE=.gelyan-dev/p14g.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The summary lists `http://127.0.0.1:4200/`, `http://127.0.0.1:8090/admin/` and `Search http://127.0.0.1:7700 (Meilisearch CE, indexed)`.
+
+3. **Migration 36 and the seven system pages (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14g_manual" -Atc "SELECT p.page_key || '|' || r.path FROM cms_pages p JOIN route_aliases r ON r.target_id = p.id AND r.target_type = 'cms_page' WHERE p.store_id = (SELECT id FROM stores ORDER BY is_default DESC, id LIMIT 1) ORDER BY p.page_key;"
+   ```
+
+   ✅ Prints exactly the seven system pages: `contact|aide/contact`, `cookies|legal/cookies`, `delivery_returns|aide/livraison-retours`, `legal_guarantees|aide/garanties-legales`, `legal_notice|legal/mentions-legales`, `privacy_policy|legal/donnees-personnelles`, `terms_of_sale|legal/cgv`.
+
+4. **Generated P1.3d blocks survive the CMS wrapper (terminal 2).**
+
+   ```bash
+   python3 - <<'PY'
+   import urllib.request
+   pages = {
+       '/legal/mentions-legales': ['SIREN · 000000000', 'Direction de la publication'],
+       '/legal/cgv': ['Version demo-v2.0-fr', 'Conditions générales de vente — boutique de démonstration'],
+       '/legal/donnees-personnelles': ['Responsable du traitement', 'Comptes clients et sessions', 'Messages de contact'],
+       '/legal/cookies': ['Cookie de session client'],
+       '/aide/livraison-retours': ['14 jours', 'Déclarer une rétractation'],
+       '/aide/garanties-legales': ['Garantie légale de conformité', 'Les vendeurs sont responsables'],
+       '/aide/contact': ['Formulaire de contact', 'Médiation'],
+   }
+   for path, texts in pages.items():
+       html = urllib.request.urlopen('http://127.0.0.1:4200' + path).read().decode()
+       missing = [text for text in texts if text not in html]
+       assert not missing, (path, missing)
+       print('OK', path)
+   PY
+   ```
+
+   ✅ Prints `OK` for all seven paths: every generated block is still rendered and the footer pages resolve through the CMS.
+
+5. **Publish merchant text and create a free page with a 301 slug (browser + terminal 2).** In the browser open `http://127.0.0.1:8090/admin/` and sign in as `owner@gelyan.local` / `OwnerPassword!2026`.
+
+   - **Contenu › Pages**: open *Données personnelles*, add `Texte marchand P1.4g` in the editor, **Enregistrer le brouillon**, then **Publier**. The generated block stays visible above the editor and is never editable.
+   - **Contenu › Pages › Nouvelle page**: title `Notre histoire`, slug `notre-histoire`, body `Texte marchand libre`, create then publish. Change the slug to `notre-histoire-modifiee` and save.
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Accept: text/html' http://127.0.0.1:4200/notre-histoire
+   python3 - <<'PY'
+   import urllib.request
+   html = urllib.request.urlopen('http://127.0.0.1:4200/legal/donnees-personnelles').read().decode()
+   for text in ['Responsable du traitement', 'Comptes clients et sessions', 'Texte marchand P1.4g']:
+       assert text in html, text
+   print('OK generated block + merchant text')
+   PY
+   ```
+
+   ✅ Prints `301 http://127.0.0.1:4200/notre-histoire-modifiee` and `OK generated block + merchant text`. A draft page is not reachable (404) and `/sitemap.xml` never lists it.
+
+6. **Contact form and Admin messages (browser + terminal 2).** In the storefront open `http://127.0.0.1:4200/aide/contact`, fill name, a real-format test address, subject *Un produit*, message `Bonjour, une question manuelle P1.4g.`, wait at least three seconds and send. The form shows the confirmation and no second acknowledgement is sent to the shopper.
+
+   Open **Ventes › Messages**, search the address, check the subject, message and order reference, then **Marquer comme traité**. Keep the message in the disposable database for the next command.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14g_manual" -Atc "SELECT name || '|' || email || '|' || subject || '|' || (handled_at IS NOT NULL) FROM contact_messages ORDER BY created_at DESC LIMIT 1;"
+   ```
+
+   ✅ Prints the sender, address, `product` and `true`. The merchant email is queued with the shopper address as Reply-To; the housekeeping worker deletes messages after the store retention deadline. The API/core tests cover the honeypot, the sixth message, the rate limits, masking without the customer-data permission, the P1.3c export (`contact_messages`, format `2.4`) and erasure.
+
+7. **Demo robots.txt and no sitemap (terminal 2).**
+
+   ```bash
+   curl -s http://127.0.0.1:4200/robots.txt
+   curl -s -o /dev/null -w 'sitemap.xml %{http_code}\n' http://127.0.0.1:4200/sitemap.xml
+   ```
+
+   ✅ Prints `User-agent: *` / `Disallow: /`, then `sitemap.xml 404`. The same 404 is returned for `/sitemaps/<file>`.
+
+8. **Complete the seller record before leaving demo mode (browser).** In **Paramètres › Informations légales**, replace the demo placeholders so the live start-up guard accepts the seller:
+
+   - Raison sociale: `Atelier Nord SAS`
+   - SIREN: `123456789`
+   - SIRET: `12345678900011`
+   - Adresse e-mail de contact: `contact@atelier-nord.fr`
+
+   Save. The validation summary is empty. (The other seller fields already carry valid demo values; in a real shop verify the full table from the [consumer runbook](../consumer-operations.md).) In demo mode the dashboard hides legal alerts because the seller is synthetic; step 11 checks them in live mode.
+
+9. **Stop the demo stack and start the live stack without `GELYAN_TERMS_VERSION` (terminal 1).** Press `Ctrl+C` in terminal 1 until the three services have stopped.
+
+   ```bash
+   env -u GELYAN_TERMS_VERSION -u GELYAN_PREPRODUCTION -u GELYAN_TERMS_FILE DATABASE_URL='postgres://gelyan_app:gelyan_app_dev@127.0.0.1:5432/gelyan_p14g_manual' GELYAN_PRIVACY_DATABASE_URL='postgres://gelyan_privacy:gelyan_privacy_dev@127.0.0.1:5432/gelyan_p14g_manual' GELYAN_MASTER_KEY='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff' GELYAN_DEMO_MODE=false GELYAN_BANK_TRANSFER_ENABLED=false GELYAN_COOKIE_SECURE=false GELYAN_BIND_ADDR=127.0.0.1:8090 GELYAN_STOREFRONT_ORIGINS='http://127.0.0.1:4200,http://localhost:4200' GELYAN_ADMIN_STATIC_DIR=dist/admin/browser GELYAN_MEDIA_DIR=.gelyan-dev/media GELYAN_CATALOG_IMPORT_DIR=.gelyan-dev/catalog-imports GELYAN_WITHDRAWAL_URL='https://boutique.example.test/retractation-en-ligne' GELYAN_EXPIRY_SWEEP_SECS=5 GELYAN_LOG_FORMAT=pretty GELYAN_MEDIATOR_NAME='Médiateur de la consommation Exemple' GELYAN_MEDIATOR_CONTACT='1 rue Exemple, 75001 Paris — mediation@example.org' GELYAN_MEDIATOR_URL='https://mediation.example.org/' target/debug/gelyan-server
+   ```
+
+   In a second terminal:
+
+   ```bash
+   GELYAN_API_INTERNAL_URL='http://127.0.0.1:8090' GELYAN_PUBLIC_ORIGIN='http://127.0.0.1:4200' PORT=4200 node dist/storefront-angular/server/server.mjs
+   ```
+
+   ✅ The API log shows `gelyan-server started ... demo_mode=false` and accepts the seller and the previously registered demo terms. `GELYAN_WITHDRAWAL_URL` is only a local placeholder for this live start; in production configure the real withdrawal destination.
+
+10. **Admin-managed CGV without restart (browser + terminal 2).** Open `http://127.0.0.1:8090/admin/` and sign in again if needed. The current version is `demo-v2.0-fr`. Open **Contenu › Conditions générales de vente**, set version `cgv-manuelle-v2` and text `Conditions générales de vente manuelles P1.4g.`, publish.
+
+    ```bash
+    curl -s http://127.0.0.1:4200/api/store/v1/bootstrap | jq -r '.terms_version'
+    curl -s http://127.0.0.1:4200/api/store/v1/terms | head -c 220; echo
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14g_manual" -Atc "SELECT version || '|' || kind FROM contract_documents ORDER BY created_at DESC LIMIT 1;"
+    ```
+
+    ✅ Without a restart, bootstrap prints `cgv-manuelle-v2`, `/terms` returns the new text followed by the Gelyan mediation block, and the newest `contract_documents` row is `cgv-manuelle-v2|terms`. Copies of the old version stay immutable; a checkout carrying the old version is refused with `terms_version_mismatch` and orders already placed keep their frozen version (covered by `cargo test -p gelyan-api --test p1_4g_legal_cms_http admin_terms_publication`).
+
+11. **Seller information and dashboard alert in live mode (browser).** In **Paramètres › Informations légales**, clear *Directeur de la publication* and save, then open the dashboard: an alert names the missing field. Fill it with `Léa Martin` and save again; the alert disappears. The change is logged with the actor and field names, never the values.
+
+12. **Real-store robots.txt and sitemap (terminal 2).**
+
+    ```bash
+    curl -s http://127.0.0.1:4200/robots.txt
+    curl -s -o /dev/null -w 'sitemap.xml %{http_code}\n' http://127.0.0.1:4200/sitemap.xml
+    curl -s http://127.0.0.1:4200/sitemap.xml
+    ```
+
+    ✅ `robots.txt` keeps the real-store `Disallow:` block and ends with `Sitemap: http://127.0.0.1:4200/sitemap.xml`; `sitemap.xml` is `200` and is a sitemap index. Open the child URL it lists and check the published legal pages and products are present while drafts are absent. The worker’s `cms.sitemap_build` job splits at 45,000 URLs / 50 MiB, writes children before the index, replaces the previous children only after success, and runs at most once every 15 minutes per store (API/core tests cover the failed-run, noindex and path-traversal cases).
+
+13. **Deployment-managed CGV with `GELYAN_TERMS_VERSION` (terminal 1).** Stop the API and storefront from step 9. Create the local terms file, then start the same live API with the deployment version:
+
+    ```bash
+    printf 'Conditions générales de vente déployées P1.4g.\n' > /tmp/gelyan-cgv-p14g.txt
+    ```
+
+    ```bash
+    env -u GELYAN_PREPRODUCTION DATABASE_URL='postgres://gelyan_app:gelyan_app_dev@127.0.0.1:5432/gelyan_p14g_manual' GELYAN_PRIVACY_DATABASE_URL='postgres://gelyan_privacy:gelyan_privacy_dev@127.0.0.1:5432/gelyan_p14g_manual' GELYAN_MASTER_KEY='00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff' GELYAN_DEMO_MODE=false GELYAN_BANK_TRANSFER_ENABLED=false GELYAN_COOKIE_SECURE=false GELYAN_BIND_ADDR=127.0.0.1:8090 GELYAN_STOREFRONT_ORIGINS='http://127.0.0.1:4200,http://localhost:4200' GELYAN_ADMIN_STATIC_DIR=dist/admin/browser GELYAN_MEDIA_DIR=.gelyan-dev/media GELYAN_CATALOG_IMPORT_DIR=.gelyan-dev/catalog-imports GELYAN_WITHDRAWAL_URL='https://boutique.example.test/retractation-en-ligne' GELYAN_TERMS_VERSION='cgv-deploy-v1' GELYAN_TERMS_FILE='/tmp/gelyan-cgv-p14g.txt' GELYAN_EXPIRY_SWEEP_SECS=5 GELYAN_LOG_FORMAT=pretty GELYAN_MEDIATOR_NAME='Médiateur de la consommation Exemple' GELYAN_MEDIATOR_CONTACT='1 rue Exemple, 75001 Paris — mediation@example.org' GELYAN_MEDIATOR_URL='https://mediation.example.org/' target/debug/gelyan-server
+    ```
+
+    Start the storefront again with the same command as step 9:
+
+    ```bash
+    GELYAN_API_INTERNAL_URL='http://127.0.0.1:8090' GELYAN_PUBLIC_ORIGIN='http://127.0.0.1:4200' PORT=4200 node dist/storefront-angular/server/server.mjs
+    ```
+
+    ```bash
+    curl -s http://127.0.0.1:4200/api/store/v1/bootstrap | jq -r '.terms_version'
+    ```
+
+    ✅ Prints `cgv-deploy-v1`. In **Contenu › Conditions générales de vente**, the screen says the terms are managed by the server configuration, shows `cgv-deploy-v1` and has no publish button. A direct Admin publication answers `409 terms_managed_by_deployment` (covered by the HTTP test and reproduced with the Admin API).
+
+14. **Cleanup.** Stop the API and storefront, then drop the disposable database and remove the temporary terms file.
+
+    ```bash
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS gelyan_p14g_manual'
+    rm -f /tmp/gelyan-cgv-p14g.txt
+    ```
+
+    ✅ The database is gone; no service remains on ports `4200` or `8090`. The repository's working database was never touched.

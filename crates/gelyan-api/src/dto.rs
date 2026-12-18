@@ -312,6 +312,24 @@ pub struct StorefrontBootstrapDto {
     /// storefront offers while search is unavailable.
     #[serde(default)]
     pub main_categories: Vec<crate::listing::ListingCategoryLinkDto>,
+    /// Contact message retention used by the GDPR notice under the form (P1.4g).
+    #[serde(default)]
+    pub contact_retention_handled_days: i64,
+    #[serde(default)]
+    pub contact_retention_unhandled_days: i64,
+    /// Enabled relay carriers as recipients of contact/order data (only activated ones).
+    #[serde(default)]
+    pub enabled_relay_carriers: Vec<String>,
+    /// Enabled shipping methods and destination countries for the generated delivery block.
+    #[serde(default)]
+    pub shipping_methods: Vec<StorefrontShippingMethodDto>,
+}
+
+/// One enabled shipping method listed in the generated delivery and returns page.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontShippingMethodDto {
+    pub title: String,
+    pub countries: Vec<String>,
 }
 
 /// Attribute codes usable as listing filters: URL parameter `<code>` on the storefront, API
@@ -368,6 +386,10 @@ impl StorefrontBootstrapDto {
             native_withdrawal: false,
             listing_filters: StorefrontListingFiltersDto::default(),
             main_categories: Vec::new(),
+            contact_retention_handled_days: 365,
+            contact_retention_unhandled_days: 548,
+            enabled_relay_carriers: Vec::new(),
+            shipping_methods: Vec::new(),
             withdrawal_contact_email: None,
             registered_office: None,
             seller_siren: None,
@@ -663,6 +685,50 @@ pub struct ResolveRouteResponseDto {
     pub product: Option<StorefrontProductDetailDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<StorefrontCategoryDetailDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cms_page: Option<StorefrontCmsPageDto>,
+}
+
+/// Public representation of a resolved CMS page (never a draft).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StorefrontCmsPageDto {
+    pub id: Uuid,
+    /// Fixed system page key (`legal_notice`, `terms_of_sale`, …) or `null` for a free page.
+    pub page_key: Option<String>,
+    pub title: String,
+    /// Sanitized merchant rich text (absent for a system page without merchant text or for
+    /// the terms page, whose frozen text is served by `/terms`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta_description: Option<String>,
+    pub noindex: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_number: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub published_at: Option<String>,
+}
+
+impl From<gelyan_core::cms::CmsRenderPage> for StorefrontCmsPageDto {
+    fn from(v: gelyan_core::cms::CmsRenderPage) -> Self {
+        Self {
+            id: v.id,
+            page_key: v.page_key,
+            title: v.title,
+            body_html: v.body_html,
+            body_text: v.body_text,
+            meta_title: v.meta_title,
+            meta_description: v.meta_description,
+            noindex: v.noindex,
+            version_number: v.version_number,
+            published_at: v.published_at.map(format_rfc3339),
+        }
+    }
 }
 
 impl From<ResolvedStorefrontRoute> for ResolveRouteResponseDto {
@@ -680,6 +746,7 @@ impl From<ResolvedStorefrontRoute> for ResolveRouteResponseDto {
                 redirect_target_type: None,
                 product: Some((*product).into()),
                 category: None,
+                cms_page: None,
             },
             ResolvedStorefrontRoute::Category {
                 http_status,
@@ -693,6 +760,21 @@ impl From<ResolvedStorefrontRoute> for ResolveRouteResponseDto {
                 redirect_target_type: None,
                 product: None,
                 category: Some((*category).into()),
+                cms_page: None,
+            },
+            ResolvedStorefrontRoute::CmsPage {
+                http_status,
+                canonical_path,
+                page,
+            } => Self {
+                kind: "cms_page".to_owned(),
+                http_status,
+                canonical_path: Some(canonical_path),
+                redirect_to: None,
+                redirect_target_type: None,
+                product: None,
+                category: None,
+                cms_page: Some((*page).into()),
             },
             ResolvedStorefrontRoute::Redirect {
                 http_status,
@@ -706,6 +788,7 @@ impl From<ResolvedStorefrontRoute> for ResolveRouteResponseDto {
                 redirect_target_type: Some(target_type),
                 product: None,
                 category: None,
+                cms_page: None,
             },
         }
     }
@@ -2811,7 +2894,42 @@ pub struct AdminDashboardDto {
     /// Install-wide count of unacknowledged payment anomaly alerts.
     #[schema(example = 1)]
     pub payment_alerts_open: i64,
+    /// Legal entities whose generated legal blocks still miss a field (empty in demo mode).
+    #[serde(default)]
+    pub legal_alerts: Vec<AdminLegalAlertDto>,
     pub services: AdminDashboardServicesDto,
+}
+
+/// One missing seller field of a legal entity.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminSellerGapDto {
+    pub field: String,
+    pub label: String,
+}
+
+/// Seller fields still missing for one legal entity (P1.4g dashboard alert).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminLegalAlertDto {
+    pub legal_entity_id: Uuid,
+    pub legal_entity_name: String,
+    pub missing_fields: Vec<AdminSellerGapDto>,
+}
+
+impl From<gelyan_core::dashboard::AdminLegalAlertView> for AdminLegalAlertDto {
+    fn from(v: gelyan_core::dashboard::AdminLegalAlertView) -> Self {
+        Self {
+            legal_entity_id: v.legal_entity_id,
+            legal_entity_name: v.legal_entity_name,
+            missing_fields: v
+                .missing_fields
+                .into_iter()
+                .map(|g| AdminSellerGapDto {
+                    field: g.field,
+                    label: g.label,
+                })
+                .collect(),
+        }
+    }
 }
 
 impl From<AdminDashboardView> for AdminDashboardDto {
@@ -2827,6 +2945,7 @@ impl From<AdminDashboardView> for AdminDashboardDto {
             incomplete_products: v.incomplete_products.into_iter().map(Into::into).collect(),
             payment_alerts: v.payment_alerts.into_iter().map(Into::into).collect(),
             payment_alerts_open: v.payment_alerts_open,
+            legal_alerts: v.legal_alerts.into_iter().map(Into::into).collect(),
             services: v.services.into(),
         }
     }

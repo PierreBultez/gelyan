@@ -259,6 +259,65 @@ async function proxyApiRequest(
   res.end(bodyBuf.byteLength > 0 ? bodyBuf : undefined);
 }
 
+const SITEMAP_CHILD = /^sitemap-[0-9a-f]{32}-[1-9][0-9]{0,5}\.xml$/;
+
+/**
+ * P1.4g: `robots.txt`, `/sitemap.xml` and `/sitemaps/<file>` belong to the store matching the
+ * request host. The files live in the API's public media storage; this server only validates the
+ * closed child-file names and forwards the request. No path can escape `/sitemaps/`.
+ */
+async function proxyStorefrontSeoFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'GET, HEAD' });
+    res.end();
+    return;
+  }
+  const host = (req.headers.host ?? '').trim();
+  if (!host) {
+    res.writeHead(404, { 'content-type': 'application/problem+json' });
+    res.end();
+    return;
+  }
+  let target: string;
+  if (pathname === '/robots.txt') {
+    target = '/api/store/v1/storefront/robots.txt';
+  } else if (pathname === '/sitemap.xml') {
+    target = '/api/store/v1/storefront/sitemap-index';
+  } else {
+    const file = pathname.slice('/sitemaps/'.length);
+    if (!SITEMAP_CHILD.test(file)) {
+      res.writeHead(404, { 'content-type': 'application/problem+json' });
+      res.end(JSON.stringify({
+        type: 'urn:gelyan:error:not_found',
+        title: 'Not Found',
+        status: 404,
+        detail: 'unknown sitemap file',
+      }));
+      return;
+    }
+    target = `/api/store/v1/storefront/sitemaps/${file}`;
+  }
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${internalApiOrigin}${target}?host=${encodeURIComponent(host)}`);
+  } catch {
+    sendUnavailableProblem(res);
+    return;
+  }
+  const body = Buffer.from(await upstream.arrayBuffer());
+  const headers: Record<string, string> = {};
+  for (const name of ['content-type', 'cache-control', 'retry-after']) {
+    const value = upstream.headers.get(name);
+    if (value) headers[name] = value;
+  }
+  res.writeHead(upstream.status, headers);
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
 async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const rawUrl = req.url ?? '/';
 
@@ -307,6 +366,16 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
         detail: 'admin API is not exposed on the storefront server',
       }),
     );
+    return;
+  }
+
+  // P1.4g: storefront SEO files of the store matching the request host.
+  if (
+    normalizedPathname === '/robots.txt' ||
+    normalizedPathname === '/sitemap.xml' ||
+    normalizedPathname.startsWith('/sitemaps/')
+  ) {
+    await proxyStorefrontSeoFile(req, res, normalizedPathname);
     return;
   }
 

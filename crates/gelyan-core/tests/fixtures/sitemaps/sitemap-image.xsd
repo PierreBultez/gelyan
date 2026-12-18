@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Minimal local stand-in for the Google image-sitemap extension namespace, written for Gelyan
+  (MIT OR Apache-2.0). Only the required <image:loc> element emitted by the P1.4g sitemap job is
+  declared; the official 2010 file carries no open licence and is not shipped.
+  Namespace and element documented at
+  https://developers.google.com/search/docs/crawling-indexing/sitemaps/image-sitemaps
+-->
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+            targetNamespace="http://www.google.com/schemas/sitemap-image/1.1"
+            xmlns="http://www.google.com/schemas/sitemap-image/1.1"
+            elementFormDefault="qualified">
+  <xsd:element name="image">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:element name="loc" type="xsd:anyURI"/>
+      </xsd:sequence>
+    </xsd:complexType>
+  </xsd:element>
+</xsd:schema>

@@ -1,11 +1,12 @@
-import { Component, inject } from '@angular/core';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { Component, computed, inject, input } from '@angular/core';
+import { RouterLink } from '@angular/router';
+import type { StorefrontCmsPageDto } from '@gelyan/sdk-angular';
 import { getStorefrontTermsResource } from '@gelyan/sdk-angular';
 
-import { SeoService } from '../core/seo.service';
 import { StoreContextService } from '../core/store-context.service';
-import { MediatorComponent } from '../ui/mediator.component';
 import { TrackerChoices } from '../core/tracker-choices';
+import { ContactFormComponent } from '../ui/contact-form.component';
+import { MediatorComponent } from '../ui/mediator.component';
 
 @Component({
   selector: 'kp-terms',
@@ -29,14 +30,19 @@ class TermsComponent {
   protected readonly terms = getStorefrontTermsResource();
 }
 
+/**
+ * Generated legal blocks of P1.3d, unchanged, followed by the merchant's published CMS text.
+ * The page key comes from the CMS resolution (`/resolve`): system keys keep their generated
+ * block, a free page renders only its merchant text (handled by the CMS page component).
+ */
 @Component({
   selector: 'kp-legal-page',
-  imports: [RouterLink, MediatorComponent, TermsComponent],
+  imports: [RouterLink, MediatorComponent, TermsComponent, ContactFormComponent],
   template: `
     <article class="kp-section kp-stack mx-auto max-w-[42rem] gap-5 [overflow-wrap:anywhere]">
-      <h1 class="kp-h1">{{ title }}</h1>
-      @switch (path) {
-        @case ('legal/cgv') {
+      <h1 class="kp-h1">{{ heading() }}</h1>
+      @switch (pageKey()) {
+        @case ('terms_of_sale') {
           @if (store.termsVersion()) {
             <kp-terms />
             @if (store.value()?.mediator; as mediator) {
@@ -49,7 +55,7 @@ class TermsComponent {
           }
           <a class="kp-link self-start" routerLink="/aide/garanties-legales">Notice de garantie légale</a>
         }
-        @case ('legal/mentions-legales') {
+        @case ('legal_notice') {
           <h2 class="kp-h2">Éditeur de la boutique {{ store.storeName() }}</h2>
           <p>{{ store.legalEntityName() }}</p>
           @if (store.value()?.registered_office; as address) {
@@ -79,7 +85,7 @@ class TermsComponent {
           <a class="kp-link self-start" routerLink="/aide/contact">Contact et médiation</a>
           <a class="kp-link self-start" routerLink="/legal/cgv">Conditions générales de vente</a>
         }
-        @case ('legal/donnees-personnelles') {
+        @case ('privacy_policy') {
           <h2 class="kp-h2">Responsable du traitement</h2>
           <p>{{ store.legalEntityName() }} · {{ store.value()?.registered_office }} · {{ store.withdrawalContact() }}</p>
           @if (store.value()?.seller_notice; as seller) {
@@ -90,8 +96,16 @@ class TermsComponent {
               La facturation, les rétractations et les demandes relatives à vos droits répondent à nos obligations légales.
               Notre intérêt légitime à sécuriser la boutique justifie les contrôles contre les abus.
               La mesure facultative repose sur votre consentement, que vous pouvez retirer à tout moment pour l’avenir.</p>
+            <h2 class="kp-h2">Comptes clients et sessions</h2>
+            <p>Si vous créez un compte, nous conservons votre identité, votre adresse e-mail, vos adresses et vos commandes.
+              Votre mot de passe est stocké sous forme de condensat. Les sessions ouvertes expirent et peuvent être révoquées ;
+              les liens de vérification, de réinitialisation et de changement d’adresse sont à usage unique et limités dans le temps.</p>
             <h2 class="kp-h2">Destinataires et transferts</h2>
             <p>{{ seller.privacy_recipients }}</p>
+            @if (store.enabledRelayCarriers().length) {
+              <p>Lorsque vous choisissez un point relais, les transporteurs relais activés ({{ store.enabledRelayCarriers().join(', ') }})
+                reçoivent les données nécessaires à la livraison : nom, adresse, téléphone et point de retrait.</p>
+            }
             <p>{{ seller.privacy_transfers }}</p>
             <h2 class="kp-h2">Durées de conservation</h2>
             <p>Panier actif · expiration après 14 jours, puis suppression sous 7 jours.
@@ -101,6 +115,10 @@ class TermsComponent {
               pour un dossier traité et {{ seller.unmatched_days }} jours pour un dossier non identifié.
               Les demandes relatives aux données sont conservées {{ seller.privacy_days }} jours.
               Les liens de vérification expirent après 30 minutes et les exports après 24 heures.</p>
+            <h2 class="kp-h2">Messages de contact</h2>
+            <p>Les messages envoyés depuis le formulaire de contact sont conservés {{ store.contactRetentionHandledDays() }} jours
+              après leur traitement, ou {{ store.contactRetentionUnhandledDays() }} jours après leur réception
+              lorsqu’ils ne sont pas traités, puis supprimés.</p>
             <h3 class="kp-h3">Copie de votre adresse e-mail pour les envois</h3>
             <p>Pour suivre chaque envoi, nous conservons une copie de l’adresse du destinataire.
               Nous la supprimons 30 jours après l’acceptation du message par le serveur d’envoi.
@@ -117,9 +135,13 @@ class TermsComponent {
           <a class="kp-link self-start" routerLink="/confidentialite">Exercer mes droits sur mes données</a>
           <a class="kp-link self-start" routerLink="/legal/cookies">Cookies et préférences</a>
         }
-        @case ('legal/cookies') {
+        @case ('cookies') {
           <p>Le stockage indispensable permet de conserver votre panier et de sécuriser la connexion.
             Votre choix est mémorisé sur ce navigateur pendant six mois. Vous pouvez le modifier à tout moment.</p>
+          <h2 class="kp-h2">Cookie de session client</h2>
+          <p>Lorsque vous vous connectez à votre compte, un cookie de session indispensable
+            (__Host-gelyan_customer, HttpOnly, Secure, SameSite=Lax) maintient votre connexion.
+            Il expire à la fin de la session ou après la durée de vie de la session côté serveur et ne sert à aucune mesure d’audience.</p>
           @if (choices.purposes().length) {
             @for (purpose of choices.purposes(); track purpose.id) {
               <h2 class="kp-h2">{{ purpose.label }}</h2>
@@ -135,9 +157,23 @@ class TermsComponent {
             <p>Aucun traceur facultatif n’est activé.</p>
           }
         }
-        @case ('aide/livraison-retours') {
+        @case ('delivery_returns') {
           <p>Le panier et le récapitulatif de commande indiquent les modes de livraison disponibles et leur prix.
             Les articles immatériels ne nécessitent pas d’expédition.</p>
+          @if (store.shippingMethods().length) {
+            <h2 class="kp-h2">Modes de livraison</h2>
+            <table class="kp-table w-full border-collapse text-left" data-testid="shipping-methods">
+              <caption class="kp-sm text-left">Modes de livraison activés et pays desservis.</caption>
+              <thead>
+                <tr><th scope="col" class="border-b border-border py-2 pr-3">Mode</th><th scope="col" class="border-b border-border py-2">Pays desservis</th></tr>
+              </thead>
+              <tbody>
+                @for (method of store.shippingMethods(); track method.title) {
+                  <tr><td class="border-b border-border py-2 pr-3">{{ method.title }}</td><td class="border-b border-border py-2">{{ method.countries.join(', ') }}</td></tr>
+                }
+              </tbody>
+            </table>
+          }
           <p>Pour les biens éligibles, vous disposez de 14 jours après réception du dernier bien pour
             déclarer votre rétractation. Vous pouvez aussi envoyer au vendeur le formulaire reçu avec la commande.</p>
           @if (store.withdrawalUrl() || store.nativeWithdrawal()) {
@@ -145,7 +181,7 @@ class TermsComponent {
           }
           <a class="kp-link self-start" routerLink="/legal/cgv">Conditions générales de vente</a>
         }
-        @default {
+        @case ('contact') {
           <p>Pour une question ou une réclamation, écrivez au vendeur. Précisez la référence de votre commande si vous la connaissez.</p>
           <kp-mediator />
           @if (store.value()?.mediator) {
@@ -154,9 +190,15 @@ class TermsComponent {
           <a class="kp-link self-start" routerLink="/legal/cgv">Conditions générales de vente</a>
         }
       }
+      @if (merchantHtml(); as html) {
+        <section class="kp-stack gap-4" data-testid="cms-merchant-text" [innerHTML]="html"></section>
+      }
+      @if (pageKey() === 'contact') {
+        <kp-contact-form />
+      }
       <div class="kp-sm border-t border-border pt-4">
         <p>Vendeur · {{ store.legalEntityName() }}</p>
-        @if (path !== 'legal/mentions-legales' && store.withdrawalContact(); as email) {
+        @if (pageKey() !== 'legal_notice' && store.withdrawalContact(); as email) {
           <a class="kp-link" [href]="'mailto:' + email">{{ email }}</a>
         }
       </div>
@@ -164,15 +206,12 @@ class TermsComponent {
   `,
 })
 export class LegalPageComponent {
+  readonly pageKey = input<string | null>(null);
+  readonly page = input<StorefrontCmsPageDto | null>(null);
   protected readonly store = inject(StoreContextService);
   protected readonly choices = inject(TrackerChoices);
-  private readonly route = inject(ActivatedRoute).snapshot;
-  protected readonly title = String(this.route.data['title']);
-  protected readonly path = this.route.routeConfig?.path;
-
-  constructor() {
-    inject(SeoService).setPage({ title: this.title });
-  }
+  protected readonly heading = computed(() => this.page()?.title ?? '');
+  protected readonly merchantHtml = computed(() => this.page()?.body_html ?? null);
 
   protected download(): void {
     const mediator = this.store.value()?.mediator;

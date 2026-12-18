@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus,
+    CarrierErrorCategory, ConfigResolver, DeliveryMethodSummary, GelyanModule, PickupCarrierStatus,
     PickupConnectionOutcome, PickupPoint, PickupPointSearch, ShippingCarrier, ShippingRateQuote,
     ShippingRateRequest, carrier_error,
 };
@@ -275,6 +275,31 @@ impl ShippingCarrier for MondialRelayCarrier {
     ) -> Result<bool, GelyanError> {
         let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
         Ok(cfg.is_effectively_enabled())
+    }
+
+    async fn delivery_methods(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Result<Vec<DeliveryMethodSummary>, GelyanError> {
+        let cfg = self.resolve_config_for_scope(channel_id, store_id).await?;
+        if !cfg.is_effectively_enabled() {
+            return Ok(Vec::new());
+        }
+        let mut methods = Vec::new();
+        if cfg.relay_enabled {
+            methods.push(DeliveryMethodSummary {
+                title: cfg.relay_title.clone(),
+                countries: cfg.eligible_countries(METHOD_RELAY, 0),
+            });
+        }
+        if cfg.relay_xl_enabled {
+            methods.push(DeliveryMethodSummary {
+                title: cfg.relay_xl_title.clone(),
+                countries: cfg.eligible_countries(METHOD_RELAY_XL, 0),
+            });
+        }
+        Ok(methods)
     }
 
     async fn quote_rates(

@@ -225,11 +225,15 @@ pub async fn get_bootstrap(
             });
         }
     }
+    let terms_version = state
+        .current_terms_version()
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
     let mut dto = StorefrontBootstrapDto::from_core(
         bootstrap,
         state.demo_mode,
         payment_methods,
-        state.terms_version.clone(),
+        terms_version,
         state.withdrawal_url.clone(),
     );
     dto.mediator = state.mediator.clone();
@@ -248,6 +252,31 @@ pub async fn get_bootstrap(
         .collect();
     dto.native_withdrawal =
         state.native_withdrawal && state.withdrawal_url.is_none() && query.store.is_none();
+    let cms_settings = gelyan_core::cms::load_cms_settings_for_store(&state.db, dto.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+    dto.contact_retention_handled_days = cms_settings.contact_retention_handled_days;
+    dto.contact_retention_unhandled_days = cms_settings.contact_retention_unhandled_days;
+    for carrier in state.registry.shipping_carriers_vec() {
+        let enabled = carrier
+            .is_enabled_for_scope(dto.channel_id, dto.store_id)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+        if enabled && carrier.supports_pickup_points() {
+            dto.enabled_relay_carriers.push(carrier.title().to_owned());
+        }
+        let methods = carrier
+            .delivery_methods(dto.channel_id, dto.store_id)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+        for method in methods {
+            dto.shipping_methods
+                .push(crate::dto::StorefrontShippingMethodDto {
+                    title: method.title,
+                    countries: method.countries,
+                });
+        }
+    }
     let (contact, office, siren): (String, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT le.contact_email,
                 NULLIF(concat_ws(', ', le.legal_address->>'street_line1', le.legal_address->>'street_line2',
@@ -308,20 +337,15 @@ pub async fn get_terms(
         })
         .with_instance(path)
     };
-    let version = state.terms_version.ok_or_else(missing)?;
-    let text = sqlx::query_scalar(
-        "SELECT content_text FROM contract_documents WHERE kind='terms' AND version=$1",
-    )
-    .bind(&version)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|_| {
-        ApiError::from(GelyanError::Internal {
-            message: "terms lookup failed".into(),
-        })
-        .with_instance(path)
-    })?
-    .ok_or_else(missing)?;
+    let version = state
+        .current_terms_version()
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(path))?
+        .ok_or_else(missing)?;
+    let text = gelyan_core::terms::load_terms_text(&state.db, &version)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(path))?
+        .ok_or_else(missing)?;
     public_cacheable_json(&headers, &crate::dto::StorefrontTermsDto { version, text })
         .map_err(|err| err.with_instance(path))
 }
@@ -1056,7 +1080,11 @@ pub async fn post_place_order(
     };
 
     // A closed pre-production storefront cannot be bypassed with a fabricated version.
-    let expected = state.terms_version.as_deref().ok_or_else(|| {
+    let current_terms = state
+        .current_terms_version()
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
+    let expected = current_terms.as_deref().ok_or_else(|| {
         ApiError::from(GelyanError::Conflict {
             code: "checkout_closed".into(),
             message: "checkout is closed".into(),

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Nouveau message de contact</title></head>
+<body>
+<p>Nouveau message reçu depuis le formulaire de contact de {{ shop.name }}.</p>
+<p>
+  Sujet : {{ contact.subject_label }}<br>
+  Nom : {{ contact.name }}<br>
+  E-mail : {{ contact.email }}<br>
+  Commande : {{ contact.order_reference }}<br>
+  Reçu le : {{ contact.created_at_display }}
+</p>
+<p>Message :</p>
+<p>{{ contact.message }}</p>
+<p>Répondez à ce message pour répondre directement à l’adresse indiquée ci-dessus.</p>
+</body>
+</html>

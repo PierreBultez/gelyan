@@ -48,12 +48,17 @@ import type {
   AdminStoreSearchVocabularyDto,
   AdminTaxClassesResponseDto,
   AdminTaxRulesResponseDto,
+  AdminTermsDto,
   AttachableVariantCandidatesResponseDto,
   CartResponseDto,
   CartShippingRatesResponseDto,
   CatalogImportDto,
   CatalogImportListDto,
   CatalogImportReportPageDto,
+  CmsPageDetailDto,
+  CmsPageSummaryDto,
+  ContactFormTokenDto,
+  ContactMessagePageDto,
   CustomerOrderDetailDto,
   CustomerOrdersPageDto,
   CustomerProfileDto,
@@ -63,17 +68,25 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
+  GetAdminLegalInfoParams,
   GetAdminOrderViewCountsParams,
   GetAdminPickupCarriersStatusParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
+  GetAdminTermsParams,
   GetCartParams,
+  GetContactFormTokenParams,
   GetStorefrontBootstrapParams,
+  GetStorefrontRobotsParams,
+  GetStorefrontSitemapIndexParams,
+  GetStorefrontSitemapParams,
   HealthResponse,
   KulamailDomainDto,
   KulamailOverviewDto,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCatalogImportsParams,
+  ListAdminCmsPagesParams,
+  ListAdminContactMessagesParams,
   ListAdminCreditMemosParams,
   ListAdminCustomersParams,
   ListAdminInvoicesParams,
@@ -103,6 +116,7 @@ import type {
   SavedAddressDto,
   SearchPickupPointsParams,
   SearchStorefrontProductsParams,
+  SellerInfoDto,
   StorefrontBootstrapDto,
   StorefrontListingDto,
   StorefrontSearchResponseDto,
@@ -416,6 +430,37 @@ export function getAdminCategoryTreeResource(params: Signal<GetAdminCategoryTree
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function listAdminCmsPagesResource(params: Signal<ListAdminCmsPagesParams | undefined>,
+  options: OrvalHttpResourceOptions<CmsPageSummaryDto[], unknown> & { defaultValue: NoInfer<CmsPageSummaryDto[]> }): HttpResourceRef<CmsPageSummaryDto[]>;
+export function listAdminCmsPagesResource(params: Signal<ListAdminCmsPagesParams | undefined>,
+  options?: OrvalHttpResourceOptions<CmsPageSummaryDto[], unknown>): HttpResourceRef<CmsPageSummaryDto[] | undefined>;
+export function listAdminCmsPagesResource(params: Signal<ListAdminCmsPagesParams | undefined>,
+  options?: OrvalHttpResourceOptions<CmsPageSummaryDto[], unknown>): HttpResourceRef<CmsPageSummaryDto[] | undefined> {
+  return httpResource<CmsPageSummaryDto[]>(() => {
+    if (params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/cms/pages`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminCmsPageResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<CmsPageDetailDto, unknown> & { defaultValue: NoInfer<CmsPageDetailDto> }): HttpResourceRef<CmsPageDetailDto>;
+export function getAdminCmsPageResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<CmsPageDetailDto, unknown>): HttpResourceRef<CmsPageDetailDto | undefined>;
+export function getAdminCmsPageResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<CmsPageDetailDto, unknown>): HttpResourceRef<CmsPageDetailDto | undefined> {
+  return httpResource<CmsPageDetailDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/cms/pages/${id()}`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getAdminConfigSchemaResource(options: OrvalHttpResourceOptions<AdminConfigSchemaResponseDto, unknown> & { defaultValue: NoInfer<AdminConfigSchemaResponseDto> }): HttpResourceRef<AdminConfigSchemaResponseDto>;
 export function getAdminConfigSchemaResource(options?: OrvalHttpResourceOptions<AdminConfigSchemaResponseDto, unknown>): HttpResourceRef<AdminConfigSchemaResponseDto | undefined>;
 export function getAdminConfigSchemaResource(options?: OrvalHttpResourceOptions<AdminConfigSchemaResponseDto, unknown>): HttpResourceRef<AdminConfigSchemaResponseDto | undefined> {
@@ -435,6 +480,25 @@ export function getAdminConfigValuesResource(params?: Signal<GetAdminConfigValue
     if (params && params() === undefined) return undefined;
     const request = ({
       url: `/api/admin/v1/config/values`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminContactMessagesResource(params: Signal<ListAdminContactMessagesParams | undefined>,
+  options: OrvalHttpResourceOptions<ContactMessagePageDto, unknown> & { defaultValue: NoInfer<ContactMessagePageDto> }): HttpResourceRef<ContactMessagePageDto>;
+export function listAdminContactMessagesResource(params: Signal<ListAdminContactMessagesParams | undefined>,
+  options?: OrvalHttpResourceOptions<ContactMessagePageDto, unknown>): HttpResourceRef<ContactMessagePageDto | undefined>;
+export function listAdminContactMessagesResource(params: Signal<ListAdminContactMessagesParams | undefined>,
+  options?: OrvalHttpResourceOptions<ContactMessagePageDto, unknown>): HttpResourceRef<ContactMessagePageDto | undefined> {
+  return httpResource<ContactMessagePageDto>(() => {
+    if (params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/contact-messages`,
       params: filterParams(params?.() ?? {}, new Set<string>([]))
     });
     return applyOrvalRequestExtension(request, options);
@@ -585,6 +649,25 @@ export function downloadAdminInvoicePdfResource(id: Signal<string | undefined>,
 export function downloadAdminInvoicePdfResource(id: Signal<string | undefined>,
   options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
   return httpResource.blob<Blob>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/invoices/${id()}/pdf`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminLegalInfoResource(params: Signal<GetAdminLegalInfoParams | undefined>,
+  options: OrvalHttpResourceOptions<SellerInfoDto, unknown> & { defaultValue: NoInfer<SellerInfoDto> }): HttpResourceRef<SellerInfoDto>;
+export function getAdminLegalInfoResource(params: Signal<GetAdminLegalInfoParams | undefined>,
+  options?: OrvalHttpResourceOptions<SellerInfoDto, unknown>): HttpResourceRef<SellerInfoDto | undefined>;
+export function getAdminLegalInfoResource(params: Signal<GetAdminLegalInfoParams | undefined>,
+  options?: OrvalHttpResourceOptions<SellerInfoDto, unknown>): HttpResourceRef<SellerInfoDto | undefined> {
+  return httpResource<SellerInfoDto>(() => {
+    if (params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/legal-info`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
 }
 
 /**
@@ -1179,6 +1262,25 @@ export function getAdminOssStatusResource(options?: OrvalHttpResourceOptions<Adm
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getAdminTermsResource(params: Signal<GetAdminTermsParams | undefined>,
+  options: OrvalHttpResourceOptions<AdminTermsDto, unknown> & { defaultValue: NoInfer<AdminTermsDto> }): HttpResourceRef<AdminTermsDto>;
+export function getAdminTermsResource(params: Signal<GetAdminTermsParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminTermsDto, unknown>): HttpResourceRef<AdminTermsDto | undefined>;
+export function getAdminTermsResource(params: Signal<GetAdminTermsParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminTermsDto, unknown>): HttpResourceRef<AdminTermsDto | undefined> {
+  return httpResource<AdminTermsDto>(() => {
+    if (params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/terms`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listAdminWithdrawalsResource(params: Signal<ListAdminWithdrawalsParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<WithdrawalSummaryDto[], unknown> & { defaultValue: NoInfer<WithdrawalSummaryDto[]> }): HttpResourceRef<WithdrawalSummaryDto[]>;
 export function listAdminWithdrawalsResource(params?: Signal<ListAdminWithdrawalsParams | undefined>,
@@ -1271,6 +1373,25 @@ export function listStorefrontCategoryProductsResource(id: Signal<string | undef
     if (params && params() === undefined) return undefined;
     const request = ({
       url: `/api/store/v1/categories/${id()}/products`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getContactFormTokenResource(params: Signal<GetContactFormTokenParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<ContactFormTokenDto, unknown> & { defaultValue: NoInfer<ContactFormTokenDto> }): HttpResourceRef<ContactFormTokenDto>;
+export function getContactFormTokenResource(params?: Signal<GetContactFormTokenParams | undefined>,
+  options?: OrvalHttpResourceOptions<ContactFormTokenDto, unknown>): HttpResourceRef<ContactFormTokenDto | undefined>;
+export function getContactFormTokenResource(params?: Signal<GetContactFormTokenParams | undefined>,
+  options?: OrvalHttpResourceOptions<ContactFormTokenDto, unknown>): HttpResourceRef<ContactFormTokenDto | undefined> {
+  return httpResource<ContactFormTokenDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/contact-form-token`,
       params: filterParams(params?.() ?? {}, new Set<string>([]))
     });
     return applyOrvalRequestExtension(request, options);
@@ -1430,6 +1551,67 @@ export function searchStorefrontProductsResource(params?: Signal<SearchStorefron
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getStorefrontRobotsResource(params: Signal<GetStorefrontRobotsParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<string, string> & { defaultValue: NoInfer<string> }): HttpResourceRef<string>;
+export function getStorefrontRobotsResource(params?: Signal<GetStorefrontRobotsParams | undefined>,
+  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined>;
+export function getStorefrontRobotsResource(params?: Signal<GetStorefrontRobotsParams | undefined>,
+  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined> {
+  return httpResource.text<string>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/storefront/robots.txt`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getStorefrontSitemapIndexResource(params: Signal<GetStorefrontSitemapIndexParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<string, string> & { defaultValue: NoInfer<string> }): HttpResourceRef<string>;
+export function getStorefrontSitemapIndexResource(params?: Signal<GetStorefrontSitemapIndexParams | undefined>,
+  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined>;
+export function getStorefrontSitemapIndexResource(params?: Signal<GetStorefrontSitemapIndexParams | undefined>,
+  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined> {
+  return httpResource.text<string>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/storefront/sitemap-index`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getStorefrontSitemapResource(file: Signal<string | undefined>,
+    params: Signal<GetStorefrontSitemapParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<string, string> & { defaultValue: NoInfer<string> }): HttpResourceRef<string>;
+export function getStorefrontSitemapResource(file: Signal<string | undefined>,
+    params?: Signal<GetStorefrontSitemapParams | undefined>,
+  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined>;
+export function getStorefrontSitemapResource(file: Signal<string | undefined>,
+    params?: Signal<GetStorefrontSitemapParams | undefined>,
+  options?: OrvalHttpResourceOptions<string, string>): HttpResourceRef<string | undefined> {
+  return httpResource.text<string>(() => {
+    if (file() === undefined) return undefined;
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/storefront/sitemaps/${file()}`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getStorefrontTermsResource(options: OrvalHttpResourceOptions<StorefrontTermsDto, unknown> & { defaultValue: NoInfer<StorefrontTermsDto> }): HttpResourceRef<StorefrontTermsDto>;
 export function getStorefrontTermsResource(options?: OrvalHttpResourceOptions<StorefrontTermsDto, unknown>): HttpResourceRef<StorefrontTermsDto | undefined>;
 export function getStorefrontTermsResource(options?: OrvalHttpResourceOptions<StorefrontTermsDto, unknown>): HttpResourceRef<StorefrontTermsDto | undefined> {
@@ -1455,8 +1637,11 @@ export type GetAdminCatalogImportResourceResult = NonNullable<CatalogImportDto>
 export type GetAdminCatalogImportReportResourceResult = NonNullable<CatalogImportReportPageDto>
 export type DownloadAdminCatalogImportReportResourceResult = NonNullable<string>
 export type GetAdminCategoryTreeResourceResult = NonNullable<AdminCategoryTreeResponseDto>
+export type ListAdminCmsPagesResourceResult = NonNullable<CmsPageSummaryDto[]>
+export type GetAdminCmsPageResourceResult = NonNullable<CmsPageDetailDto>
 export type GetAdminConfigSchemaResourceResult = NonNullable<AdminConfigSchemaResponseDto>
 export type GetAdminConfigValuesResourceResult = NonNullable<AdminConfigValuesResponseDto>
+export type ListAdminContactMessagesResourceResult = NonNullable<ContactMessagePageDto>
 export type ListAdminCreditMemosResourceResult = NonNullable<AdminCreditMemoListResponseDto>
 export type GetAdminCreditMemoResourceResult = NonNullable<AdminCreditMemoDetailDto>
 export type DownloadAdminCreditMemoPdfResourceResult = NonNullable<Blob>
@@ -1467,6 +1652,7 @@ export type GetAdminDashboardResourceResult = NonNullable<AdminDashboardDto>
 export type ListAdminInvoicesResourceResult = NonNullable<AdminInvoiceListResponseDto>
 export type GetAdminInvoiceResourceResult = NonNullable<AdminInvoiceDetailDto>
 export type DownloadAdminInvoicePdfResourceResult = NonNullable<Blob>
+export type GetAdminLegalInfoResourceResult = NonNullable<SellerInfoDto>
 export type GetAdminMailHealthResourceResult = NonNullable<AdminMailHealthDto>
 export type GetAdminKulamailResourceResult = NonNullable<KulamailOverviewDto>
 export type GetAdminKulamailDomainsResourceResult = NonNullable<KulamailDomainDto[]>
@@ -1507,12 +1693,14 @@ export type GetAdminStoreSearchVocabularyResourceResult = NonNullable<AdminStore
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>
 export type ListAdminTaxRulesResourceResult = NonNullable<AdminTaxRulesResponseDto>
 export type GetAdminOssStatusResourceResult = NonNullable<AdminOssStatusResponseDto>
+export type GetAdminTermsResourceResult = NonNullable<AdminTermsDto>
 export type ListAdminWithdrawalsResourceResult = NonNullable<WithdrawalSummaryDto[]>
 export type GetAdminWithdrawalResourceResult = NonNullable<WithdrawalDetailDto>
 export type GetStorefrontBootstrapResourceResult = NonNullable<StorefrontBootstrapDto>
 export type GetCartResourceResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesResourceResult = NonNullable<CartShippingRatesResponseDto>
 export type ListStorefrontCategoryProductsResourceResult = NonNullable<StorefrontListingDto>
+export type GetContactFormTokenResourceResult = NonNullable<ContactFormTokenDto>
 export type ListCustomerAddressesResourceResult = NonNullable<SavedAddressDto[]>
 export type DownloadCustomerCreditMemoPdfResourceResult = NonNullable<Blob>
 export type DownloadCustomerInvoicePdfResourceResult = NonNullable<Blob>
@@ -1523,6 +1711,9 @@ export type LookupTrackedOrderResourceResult = NonNullable<CustomerOrderDetailDt
 export type SearchPickupPointsResourceResult = NonNullable<PickupPointSearchResponseDto>
 export type ResolveStorefrontPathResourceResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsResourceResult = NonNullable<StorefrontSearchResponseDto>
+export type GetStorefrontRobotsResourceResult = NonNullable<string>
+export type GetStorefrontSitemapIndexResourceResult = NonNullable<string>
+export type GetStorefrontSitemapResourceResult = NonNullable<string>
 export type GetStorefrontTermsResourceResult = NonNullable<StorefrontTermsDto>
 export type GetHealthResourceResult = NonNullable<HealthResponse>
 

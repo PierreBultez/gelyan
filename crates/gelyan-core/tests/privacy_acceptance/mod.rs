@@ -1901,7 +1901,7 @@ async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
         .unwrap();
     let text = String::from_utf8(file.bytes.clone()).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
-    assert_eq!(doc["format_version"], json!("2.3"));
+    assert_eq!(doc["format_version"], json!("2.4"));
     // P14A-027: the account's own messages are listed (metadata only).
     let messages = doc["access"]["messages"].as_array().unwrap();
     let verification: Vec<_> = messages
@@ -2022,5 +2022,136 @@ async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
         .await,
         0
     );
+    let _ = std::fs::remove_dir_all(media_dir);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool) {
+    gelyan_core::install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let privacy = connect_as_privacy(&pool).await;
+    register_terms(&app, "v1.0-fr", TERMS_V1).await;
+    let admin = create_test_admin(&pool).await;
+    grant(&privacy, admin).await;
+    let h = Handler { admin_id: admin };
+    let store_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM stores WHERE is_active ORDER BY is_default DESC, created_at, id LIMIT 1",
+    )
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let lea_message = Uuid::now_v7();
+    let other_message = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO contact_messages (id, store_id, name, email, subject, message, created_at)
+         VALUES ($1, $2, 'Léa', 'lea@example.invalid', 'product', 'Question export E2E', now()),
+                ($3, $2, 'Hugo', 'hugo@example.invalid', 'other', 'Autre message', now())",
+    )
+    .bind(lea_message)
+    .bind(store_id)
+    .bind(other_message)
+    .execute(&app)
+    .await
+    .unwrap();
+    let media_dir = std::env::temp_dir().join(format!("gelyan-privacy-p14g-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
+
+    submit_request(
+        &privacy,
+        request(
+            &[PrivacyRight::Access],
+            "Léa",
+            "Martin",
+            "lea@example.invalid",
+        ),
+    )
+    .await
+    .unwrap();
+    let access_id = latest_request(&pool, "lea@example.invalid").await;
+    handling::verify_assisted(
+        &privacy,
+        h,
+        access_id,
+        revision(&privacy, access_id).await,
+        "Synthetic assisted identity evidence",
+    )
+    .await
+    .unwrap();
+    handling::verify_reply_address(
+        &privacy,
+        h,
+        access_id,
+        revision(&privacy, access_id).await,
+        "Synthetic confirmation of the reply mailbox",
+    )
+    .await
+    .unwrap();
+    let export_id = export::prepare_export(
+        &privacy,
+        storage.as_ref(),
+        h,
+        access_id,
+        revision(&privacy, access_id).await,
+    )
+    .await
+    .unwrap();
+    let key = gelyan_core::privacy::CapabilityKey::new([9; 32]);
+    let token = key.issue(gelyan_core::privacy::CapabilityPurpose::Download, export_id);
+    let file = export::download_export(&privacy, storage.as_ref(), &key, &token)
+        .await
+        .unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
+    let messages = document["access"]["contact_messages"]
+        .as_array()
+        .expect("contact_messages array");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["email"], json!("lea@example.invalid"));
+    assert_eq!(messages[0]["message"], json!("Question export E2E"));
+    assert_eq!(
+        document["format_version"],
+        json!(gelyan_core::privacy::export::FORMAT_VERSION)
+    );
+
+    submit_request(
+        &privacy,
+        request(
+            &[PrivacyRight::Erasure],
+            "Léa",
+            "Martin",
+            "lea@example.invalid",
+        ),
+    )
+    .await
+    .unwrap();
+    let erasure_id = sqlx::query_scalar(
+        "SELECT id FROM privacy_requests WHERE reply_email = 'lea@example.invalid'
+         ORDER BY received_at DESC, id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    handling::verify_assisted(
+        &privacy,
+        h,
+        erasure_id,
+        revision(&privacy, erasure_id).await,
+        "Synthetic assisted identity evidence",
+    )
+    .await
+    .unwrap();
+    handling::execute_erasure(
+        &privacy,
+        h,
+        erasure_id,
+        revision(&privacy, erasure_id).await,
+    )
+    .await
+    .unwrap();
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM contact_messages ORDER BY email")
+            .fetch_all(&app)
+            .await
+            .unwrap();
+    assert_eq!(remaining, vec!["hugo@example.invalid".to_owned()]);
     let _ = std::fs::remove_dir_all(media_dir);
 }

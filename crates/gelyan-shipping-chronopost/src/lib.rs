@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    CarrierErrorCategory, ConfigResolver, GelyanModule, PickupCarrierStatus,
+    CarrierErrorCategory, ConfigResolver, DeliveryMethodSummary, GelyanModule, PickupCarrierStatus,
     PickupConnectionOutcome, PickupPoint, PickupPointSearch, PickupSearchProfile, ProfileSecret,
     ShippingCarrier, ShippingRateQuote, ShippingRateRequest, carrier_error,
     is_closed_for_coming_week,
@@ -668,6 +668,24 @@ impl ShippingCarrier for ChronopostCarrier {
         store_id: Uuid,
     ) -> Result<bool, GelyanError> {
         Ok(self.ready_for_scope(channel_id, store_id).await?.is_some())
+    }
+
+    async fn delivery_methods(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Result<Vec<DeliveryMethodSummary>, GelyanError> {
+        let Some(ReadyConfig { config, .. }) = self.ready_for_scope(channel_id, store_id).await?
+        else {
+            return Ok(Vec::new());
+        };
+        if !config.is_complete() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![DeliveryMethodSummary {
+            title: config.title.clone(),
+            countries: config.eligible_countries(0),
+        }])
     }
 
     async fn quote_rates(

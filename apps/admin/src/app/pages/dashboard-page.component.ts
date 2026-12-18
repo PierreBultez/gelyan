@@ -48,6 +48,7 @@ export class DashboardPageComponent {
     this.dashboard.hasValue() ? this.dashboard.value() : null,
   );
   protected readonly failed = this.dashboard.error;
+  protected readonly legalAlerts = computed(() => this.data()?.legal_alerts ?? []);
   protected readonly today = formatAdminDate(new Date());
   protected readonly firstName = computed(() => this.auth.admin()?.first_name ?? '');
   protected readonly relative = formatAdminRelative;
@@ -110,6 +111,10 @@ export class DashboardPageComponent {
 
   protected ossBarValue(percent: number): number {
     return Math.max(0, Math.min(100, percent));
+  }
+
+  protected missingLabels(fields: readonly { label: string }[]): string {
+    return fields.map((field) => field.label).join(', ');
   }
 
   protected reload(): void {

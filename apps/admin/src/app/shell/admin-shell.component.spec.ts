@@ -198,7 +198,7 @@ describe('AdminShellComponent (README §4)', () => {
 
   it('builds groups from extensions only when they have entries', () => {
     const groups = buildShellNav([]);
-    expect(groups.map((g) => g.id)).toEqual(['home', 'sales', 'catalog', 'marketing', 'customers', 'settings']);
+    expect(groups.map((g) => g.id)).toEqual(['home', 'sales', 'catalog', 'marketing', 'customers', 'content', 'settings']);
   });
 
   it('hides marketing cart price rules from roles without MARKETING_RULES_ROLES', () => {

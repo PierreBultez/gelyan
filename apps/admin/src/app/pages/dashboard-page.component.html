@@ -21,6 +21,20 @@
         @if (dash.payment_alerts_open > 0) {
           <gelyan-admin-payment-alerts-panel [dashboard]="dash" (acknowledged)="reload()" />
         }
+        @if (legalAlerts().length) {
+          <section class="rounded-lg border border-warn-line bg-warn-surface p-4" aria-labelledby="dashboard-legal-alerts" data-testid="legal-alerts">
+            <h2 id="dashboard-legal-alerts" class="font-semibold">Informations légales à compléter</h2>
+            <ul class="mt-2 space-y-1 text-sm">
+              @for (alert of legalAlerts(); track alert.legal_entity_id) {
+                <li>
+                  <strong>{{ alert.legal_entity_name }}</strong> :
+                  {{ missingLabels(alert.missing_fields) }}
+                  — <a class="text-link underline" routerLink="/settings/legal">compléter dans Paramètres › Informations légales</a>
+                </li>
+              }
+            </ul>
+          </section>
+        }
         <section class="rounded-lg border border-line bg-surface" aria-labelledby="dashboard-todo">
           <h2 class="border-b border-line px-4 py-3 font-semibold" id="dashboard-todo">
             À traiter

@@ -211,7 +211,7 @@ describe('mail outbox labels (P1.3a)', () => {
     expect(mailCheckLabel('kulamail_rate_limited')).toContain('patienter');
   });
 
-  it('labels the eleven queue message templates, offers each as a filter, and the failure categories', () => {
+  it('labels the twelve queue message templates, offers each as a filter, and the failure categories', () => {
     const queued = [
       'guest_tracking_link',
       'invoice',
@@ -224,6 +224,7 @@ describe('mail outbox labels (P1.3a)', () => {
       'email_change_verification',
       'email_change_notice',
       'password_changed',
+      'contact_message',
     ].sort();
     expect(Object.keys(MAIL_TEMPLATE_LABELS).sort()).toEqual(queued);
     expect(MAIL_TEMPLATE_OPTIONS.map((o) => o.value).sort()).toEqual(queued);
@@ -242,6 +243,7 @@ describe('mail outbox labels (P1.3a)', () => {
   it('labels recipient roles, transports, contexts, failure codes and health without raw codes', () => {
     expect(mailRecipientRoleLabel('order_contact')).toBe('Contact de la commande');
     expect(mailRecipientRoleLabel('declared_guest')).toBe('Invité déclaré');
+    expect(mailRecipientRoleLabel('merchant_contact')).toBe('Contact du commerçant');
     expect(mailRecipientRoleLabel('x_y')).toBe('Destinataire');
     expect(mailTransportLabel('capture')).toBe('Simulation (capture locale)');
     expect(mailTransportLabel('smtp')).toBe('Serveur SMTP');

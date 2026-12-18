@@ -225,7 +225,7 @@ pub async fn register_contract_document(
     text: &str,
 ) -> Result<ContractDocumentRef, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let reference = register_tx(&mut tx, kind, version, text).await?;
+    let reference = register_contract_document_tx(&mut tx, kind, version, text).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(reference)
 }
@@ -243,7 +243,7 @@ pub async fn freeze_contract_documents_tx(
     has_goods: bool,
 ) -> Result<serde_json::Value, GelyanError> {
     let (version, text, guarantee) = if has_goods {
-        let artwork = register_tx(
+        let artwork = register_contract_document_tx(
             tx,
             ContractDocumentKind::GuaranteePdf,
             GUARANTEE_VERSION,
@@ -262,14 +262,14 @@ pub async fn freeze_contract_documents_tx(
             None,
         )
     };
-    let info = register_tx(
+    let info = register_contract_document_tx(
         tx,
         ContractDocumentKind::ContractInformation,
         version,
         &text,
     )
     .await?;
-    let form = register_tx(
+    let form = register_contract_document_tx(
         tx,
         ContractDocumentKind::WithdrawalForm,
         WITHDRAWAL_FORM_VERSION,
@@ -295,7 +295,7 @@ pub async fn freeze_contract_documents_tx(
     }))
 }
 
-async fn register_tx(
+pub async fn register_contract_document_tx(
     tx: &mut Transaction<'_, Postgres>,
     kind: ContractDocumentKind,
     version: &str,

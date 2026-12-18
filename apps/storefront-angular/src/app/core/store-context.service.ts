@@ -3,6 +3,7 @@ import {
   type ListingCategoryLinkDto,
   type StorefrontBootstrapDto,
   type StorefrontPaymentMethodDto,
+  type StorefrontShippingMethodDto,
   type StorefrontSwatchConfigDto,
   getStorefrontBootstrapResource,
 } from '@gelyan/sdk-angular';
@@ -56,5 +57,20 @@ export class StoreContextService {
   /** Store-wide swatch display behavior (`core_catalog_swatches`). */
   readonly swatchConfig = computed<StorefrontSwatchConfigDto>(
     () => this.value()?.swatch_config ?? DEFAULT_SWATCH_CONFIG,
+  );
+  /** Contact message retention (days) used by the GDPR notice and generated privacy block. */
+  readonly contactRetentionHandledDays = computed(
+    () => this.value()?.contact_retention_handled_days ?? 365,
+  );
+  readonly contactRetentionUnhandledDays = computed(
+    () => this.value()?.contact_retention_unhandled_days ?? 548,
+  );
+  /** Enabled relay carriers only: never list a carrier that is not activated for this store. */
+  readonly enabledRelayCarriers = computed<readonly string[]>(
+    () => this.value()?.enabled_relay_carriers ?? [],
+  );
+  /** Enabled shipping methods and their destination countries (generated delivery block). */
+  readonly shippingMethods = computed<readonly StorefrontShippingMethodDto[]>(
+    () => this.value()?.shipping_methods ?? [],
   );
 }

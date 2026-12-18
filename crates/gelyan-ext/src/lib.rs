@@ -654,6 +654,14 @@ pub struct ShippingRateQuote {
     pub pickup_countries: Vec<String>,
 }
 
+/// One enabled shipping method and the destination countries it serves, used by the generated
+/// delivery and returns legal block (P1.4g). No price is exposed here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryMethodSummary {
+    pub title: String,
+    pub countries: Vec<String>,
+}
+
 /// Shipping carrier extension trait (implemented by `gelyan-shipping-*` crates).
 ///
 /// Label generation methods (`supports_labels`, `create_label`) are intentionally reserved for
@@ -686,6 +694,15 @@ pub trait ShippingCarrier: Send + Sync {
         _store_id: Uuid,
     ) -> Result<bool, GelyanError> {
         Ok(true)
+    }
+
+    /// Enabled shipping methods and their destination countries for the generated legal page.
+    async fn delivery_methods(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<Vec<DeliveryMethodSummary>, GelyanError> {
+        Ok(Vec::new())
     }
 
     /// Compute selectable shipping rate quotes for a cart/checkout destination and weight.

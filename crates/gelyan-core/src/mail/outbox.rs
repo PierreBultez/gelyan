@@ -73,10 +73,12 @@ pub enum EmailTemplateId {
     EmailChangeNotice,
     /// P1.4a: notice that the password was changed or reset.
     PasswordChanged,
+    /// P1.4g: a message sent from the storefront contact form, addressed to the merchant.
+    ContactMessage,
 }
 
 impl EmailTemplateId {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::OrderConfirmation,
         Self::Invoice,
         Self::ShipmentTracking,
@@ -91,6 +93,7 @@ impl EmailTemplateId {
         Self::EmailChangeVerification,
         Self::EmailChangeNotice,
         Self::PasswordChanged,
+        Self::ContactMessage,
     ];
 
     #[must_use]
@@ -110,6 +113,7 @@ impl EmailTemplateId {
             Self::EmailChangeVerification => "email_change_verification",
             Self::EmailChangeNotice => "email_change_notice",
             Self::PasswordChanged => "password_changed",
+            Self::ContactMessage => "contact_message",
         }
     }
 
@@ -175,6 +179,8 @@ pub enum RecipientRole {
     AccountHolder,
     /// The reply address filed on a data subject request (P1.3c).
     PrivacyRequester,
+    /// The merchant's configured contact address receiving a contact-form message (P1.4g).
+    MerchantContact,
 }
 
 impl RecipientRole {
@@ -185,6 +191,7 @@ impl RecipientRole {
             Self::DeclaredGuest => "declared_guest",
             Self::AccountHolder => "account_holder",
             Self::PrivacyRequester => "privacy_requester",
+            Self::MerchantContact => "merchant_contact",
         }
     }
 }

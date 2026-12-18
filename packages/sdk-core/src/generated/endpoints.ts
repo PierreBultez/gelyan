@@ -77,6 +77,7 @@ import type {
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
+  AdminTermsDto,
   AdminVariantAxesResponseDto,
   ApplyCartCouponRequestDto,
   ArchiveDocumentRequestDto,
@@ -93,10 +94,21 @@ import type {
   CatalogImportListDto,
   CatalogImportReportPageDto,
   ChangeCustomerPasswordParams,
+  CmsDraftRequestDto,
+  CmsPageDetailDto,
+  CmsPageSummaryDto,
+  CmsPageVersionDto,
+  CmsPublishRequestDto,
   ConfirmBankTransferRequestDto,
   ConfirmCustomerEmailChangeParams,
   ConfirmCustomerPasswordResetParams,
   ConfirmPaymentRefundRequestDto,
+  ContactFormTokenDto,
+  ContactHandledRequestDto,
+  ContactMessageAcceptedDto,
+  ContactMessageDto,
+  ContactMessagePageDto,
+  ContactMessageRequestDto,
   CreateAdminAttributeOptionRequestDto,
   CreateAdminAttributeRequestDto,
   CreateAdminAttributeSetRequestDto,
@@ -107,6 +119,7 @@ import type {
   CreateAdminProductRequestDto,
   CreateAdminShipmentRequestDto,
   CreateAdminTaxRuleRequestDto,
+  CreateCmsPageRequestDto,
   CreatePaymentAttemptRequestDto,
   CustomerOrderDetailDto,
   CustomerOrdersPageDto,
@@ -122,12 +135,18 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
+  GetAdminLegalInfoParams,
   GetAdminOrderViewCountsParams,
   GetAdminPickupCarriersStatusParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
+  GetAdminTermsParams,
   GetCartParams,
+  GetContactFormTokenParams,
   GetStorefrontBootstrapParams,
+  GetStorefrontRobotsParams,
+  GetStorefrontSitemapIndexParams,
+  GetStorefrontSitemapParams,
   HealthResponse,
   HoldOrderRequestDto,
   IssueAdminInvoiceRequestDto,
@@ -143,6 +162,8 @@ import type {
   KulamailWebhookSecretRequest,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCatalogImportsParams,
+  ListAdminCmsPagesParams,
+  ListAdminContactMessagesParams,
   ListAdminCreditMemosParams,
   ListAdminCustomersParams,
   ListAdminInvoicesParams,
@@ -197,6 +218,8 @@ import type {
   ProblemDetails,
   ProductMediaDto,
   ProfilePatchDto,
+  PublishTermsRequestDto,
+  PublishedTermsDto,
   RecordLateWireRefundRequestDto,
   RegisterCustomerParams,
   RegistrationRequestDto,
@@ -216,6 +239,7 @@ import type {
   SearchPickupPointsParams,
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
+  SellerInfoDto,
   SetProductVariantAxesRequestDto,
   SetStoreRootCategoryRequestDto,
   ShipmentTrackInputDto,
@@ -243,7 +267,9 @@ import type {
   UpdateCartDestinationRequestDto,
   UpdateCartItemRequestDto,
   UpdateCatalogImportMappingsDto,
+  UpdateCmsPageSettingsRequestDto,
   UpdateLegalEntityTaxRegimeRequestDto,
+  UpdateSellerInfoRequestDto,
   UploadAdminProductMediaFormDto,
   UploadCatalogImportFormDto,
   UploadSwatchImageFormDto,
@@ -2229,6 +2255,445 @@ export const moveAdminCategory = async (id: string,
 
 
 
+export type listAdminCmsPagesResponse200 = {
+  data: CmsPageSummaryDto[]
+  status: 200
+}
+
+export type listAdminCmsPagesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminCmsPagesResponseSuccess = (listAdminCmsPagesResponse200) & {
+  headers: Headers;
+};
+export type listAdminCmsPagesResponseError = (listAdminCmsPagesResponse401) & {
+  headers: Headers;
+};
+
+export type listAdminCmsPagesResponse = (listAdminCmsPagesResponseSuccess | listAdminCmsPagesResponseError)
+
+export const getListAdminCmsPagesUrl = (params: ListAdminCmsPagesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/cms/pages?${stringifiedParams}` : `/api/admin/v1/cms/pages`
+}
+
+/**
+ * @summary List the CMS pages of a store (system and free pages).
+ */
+export const listAdminCmsPages = async (params: ListAdminCmsPagesParams, options?: RequestInit): Promise<listAdminCmsPagesResponse> => {
+
+  const res = await fetch(getListAdminCmsPagesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminCmsPagesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminCmsPagesResponse
+}
+
+
+
+export type createAdminCmsPageResponse201 = {
+  data: CmsPageDetailDto
+  status: 201
+}
+
+export type createAdminCmsPageResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createAdminCmsPageResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminCmsPageResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createAdminCmsPageResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminCmsPageResponseSuccess = (createAdminCmsPageResponse201) & {
+  headers: Headers;
+};
+export type createAdminCmsPageResponseError = (createAdminCmsPageResponse401 | createAdminCmsPageResponse403 | createAdminCmsPageResponse409 | createAdminCmsPageResponse422) & {
+  headers: Headers;
+};
+
+export type createAdminCmsPageResponse = (createAdminCmsPageResponseSuccess | createAdminCmsPageResponseError)
+
+export const getCreateAdminCmsPageUrl = () => {
+
+
+
+
+  return `/api/admin/v1/cms/pages`
+}
+
+/**
+ * @summary Create a free CMS page with its first draft version.
+ */
+export const createAdminCmsPage = async (createCmsPageRequestDto: CreateCmsPageRequestDto, options?: RequestInit): Promise<createAdminCmsPageResponse> => {
+
+  const res = await fetch(getCreateAdminCmsPageUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(createCmsPageRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminCmsPageResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminCmsPageResponse
+}
+
+
+
+export type getAdminCmsPageResponse200 = {
+  data: CmsPageDetailDto
+  status: 200
+}
+
+export type getAdminCmsPageResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminCmsPageResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminCmsPageResponseSuccess = (getAdminCmsPageResponse200) & {
+  headers: Headers;
+};
+export type getAdminCmsPageResponseError = (getAdminCmsPageResponse401 | getAdminCmsPageResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminCmsPageResponse = (getAdminCmsPageResponseSuccess | getAdminCmsPageResponseError)
+
+export const getGetAdminCmsPageUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/cms/pages/${id}`
+}
+
+/**
+ * @summary Open one CMS page with its version history.
+ */
+export const getAdminCmsPage = async (id: string, options?: RequestInit): Promise<getAdminCmsPageResponse> => {
+
+  const res = await fetch(getGetAdminCmsPageUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminCmsPageResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminCmsPageResponse
+}
+
+
+
+export type updateAdminCmsPageResponse200 = {
+  data: CmsPageSummaryDto
+  status: 200
+}
+
+export type updateAdminCmsPageResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type updateAdminCmsPageResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateAdminCmsPageResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type updateAdminCmsPageResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateAdminCmsPageResponseSuccess = (updateAdminCmsPageResponse200) & {
+  headers: Headers;
+};
+export type updateAdminCmsPageResponseError = (updateAdminCmsPageResponse401 | updateAdminCmsPageResponse403 | updateAdminCmsPageResponse409 | updateAdminCmsPageResponse422) & {
+  headers: Headers;
+};
+
+export type updateAdminCmsPageResponse = (updateAdminCmsPageResponseSuccess | updateAdminCmsPageResponseError)
+
+export const getUpdateAdminCmsPageUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/cms/pages/${id}`
+}
+
+/**
+ * @summary Change the slug (creating the 301 alias) and/or the noindex flag.
+ */
+export const updateAdminCmsPage = async (id: string,
+    updateCmsPageSettingsRequestDto: UpdateCmsPageSettingsRequestDto, options?: RequestInit): Promise<updateAdminCmsPageResponse> => {
+
+  const res = await fetch(getUpdateAdminCmsPageUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(updateCmsPageSettingsRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateAdminCmsPageResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateAdminCmsPageResponse
+}
+
+
+
+export type createAdminCmsDraftResponse201 = {
+  data: CmsPageVersionDto
+  status: 201
+}
+
+export type createAdminCmsDraftResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createAdminCmsDraftResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminCmsDraftResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createAdminCmsDraftResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminCmsDraftResponseSuccess = (createAdminCmsDraftResponse201) & {
+  headers: Headers;
+};
+export type createAdminCmsDraftResponseError = (createAdminCmsDraftResponse401 | createAdminCmsDraftResponse403 | createAdminCmsDraftResponse409 | createAdminCmsDraftResponse422) & {
+  headers: Headers;
+};
+
+export type createAdminCmsDraftResponse = (createAdminCmsDraftResponseSuccess | createAdminCmsDraftResponseError)
+
+export const getCreateAdminCmsDraftUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/cms/pages/${id}/versions`
+}
+
+/**
+ * @summary Save a new draft version of a page (never rewrites history).
+ */
+export const createAdminCmsDraft = async (id: string,
+    cmsDraftRequestDto: CmsDraftRequestDto, options?: RequestInit): Promise<createAdminCmsDraftResponse> => {
+
+  const res = await fetch(getCreateAdminCmsDraftUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(cmsDraftRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminCmsDraftResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminCmsDraftResponse
+}
+
+
+
+export type copyAdminCmsVersionResponse201 = {
+  data: CmsPageVersionDto
+  status: 201
+}
+
+export type copyAdminCmsVersionResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type copyAdminCmsVersionResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type copyAdminCmsVersionResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type copyAdminCmsVersionResponseSuccess = (copyAdminCmsVersionResponse201) & {
+  headers: Headers;
+};
+export type copyAdminCmsVersionResponseError = (copyAdminCmsVersionResponse401 | copyAdminCmsVersionResponse403 | copyAdminCmsVersionResponse404) & {
+  headers: Headers;
+};
+
+export type copyAdminCmsVersionResponse = (copyAdminCmsVersionResponseSuccess | copyAdminCmsVersionResponseError)
+
+export const getCopyAdminCmsVersionUrl = (id: string,
+    versionId: string,) => {
+
+
+
+
+  return `/api/admin/v1/cms/pages/${id}/versions/${versionId}/copy`
+}
+
+/**
+ * @summary Copy an older version into a new draft.
+ */
+export const copyAdminCmsVersion = async (id: string,
+    versionId: string, options?: RequestInit): Promise<copyAdminCmsVersionResponse> => {
+
+  const res = await fetch(getCopyAdminCmsVersionUrl(id,versionId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: copyAdminCmsVersionResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as copyAdminCmsVersionResponse
+}
+
+
+
+export type publishAdminCmsVersionResponse200 = {
+  data: CmsPageDetailDto
+  status: 200
+}
+
+export type publishAdminCmsVersionResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type publishAdminCmsVersionResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type publishAdminCmsVersionResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type publishAdminCmsVersionResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type publishAdminCmsVersionResponseSuccess = (publishAdminCmsVersionResponse200) & {
+  headers: Headers;
+};
+export type publishAdminCmsVersionResponseError = (publishAdminCmsVersionResponse401 | publishAdminCmsVersionResponse403 | publishAdminCmsVersionResponse409 | publishAdminCmsVersionResponse422) & {
+  headers: Headers;
+};
+
+export type publishAdminCmsVersionResponse = (publishAdminCmsVersionResponseSuccess | publishAdminCmsVersionResponseError)
+
+export const getPublishAdminCmsVersionUrl = (id: string,
+    versionId: string,) => {
+
+
+
+
+  return `/api/admin/v1/cms/pages/${id}/versions/${versionId}/publish`
+}
+
+/**
+ * @summary Publish a draft as the page's current version.
+ */
+export const publishAdminCmsVersion = async (id: string,
+    versionId: string,
+    cmsPublishRequestDto: CmsPublishRequestDto, options?: RequestInit): Promise<publishAdminCmsVersionResponse> => {
+
+  const res = await fetch(getPublishAdminCmsVersionUrl(id,versionId),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(cmsPublishRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: publishAdminCmsVersionResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as publishAdminCmsVersionResponse
+}
+
+
+
 export type getAdminConfigSchemaResponse200 = {
   data: AdminConfigSchemaResponseDto
   status: 200
@@ -2413,6 +2878,130 @@ export const updateAdminConfigValues = async (updateAdminConfigValuesRequestDto:
 
   const data: updateAdminConfigValuesResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as updateAdminConfigValuesResponse
+}
+
+
+
+export type listAdminContactMessagesResponse200 = {
+  data: ContactMessagePageDto
+  status: 200
+}
+
+export type listAdminContactMessagesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminContactMessagesResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type listAdminContactMessagesResponseSuccess = (listAdminContactMessagesResponse200) & {
+  headers: Headers;
+};
+export type listAdminContactMessagesResponseError = (listAdminContactMessagesResponse401 | listAdminContactMessagesResponse403) & {
+  headers: Headers;
+};
+
+export type listAdminContactMessagesResponse = (listAdminContactMessagesResponseSuccess | listAdminContactMessagesResponseError)
+
+export const getListAdminContactMessagesUrl = (params: ListAdminContactMessagesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/contact-messages?${stringifiedParams}` : `/api/admin/v1/contact-messages`
+}
+
+/**
+ * @summary List the contact messages of a store; addresses are masked without the customer-data
+permission.
+ */
+export const listAdminContactMessages = async (params: ListAdminContactMessagesParams, options?: RequestInit): Promise<listAdminContactMessagesResponse> => {
+
+  const res = await fetch(getListAdminContactMessagesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminContactMessagesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminContactMessagesResponse
+}
+
+
+
+export type markAdminContactMessageHandledResponse200 = {
+  data: ContactMessageDto
+  status: 200
+}
+
+export type markAdminContactMessageHandledResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type markAdminContactMessageHandledResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type markAdminContactMessageHandledResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type markAdminContactMessageHandledResponseSuccess = (markAdminContactMessageHandledResponse200) & {
+  headers: Headers;
+};
+export type markAdminContactMessageHandledResponseError = (markAdminContactMessageHandledResponse401 | markAdminContactMessageHandledResponse403 | markAdminContactMessageHandledResponse404) & {
+  headers: Headers;
+};
+
+export type markAdminContactMessageHandledResponse = (markAdminContactMessageHandledResponseSuccess | markAdminContactMessageHandledResponseError)
+
+export const getMarkAdminContactMessageHandledUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/contact-messages/${id}/handled`
+}
+
+/**
+ * @summary Mark a contact message handled or undo it (logged with the actor).
+ */
+export const markAdminContactMessageHandled = async (id: string,
+    contactHandledRequestDto: ContactHandledRequestDto, options?: RequestInit): Promise<markAdminContactMessageHandledResponse> => {
+
+  const res = await fetch(getMarkAdminContactMessageHandledUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(contactHandledRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: markAdminContactMessageHandledResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as markAdminContactMessageHandledResponse
 }
 
 
@@ -3222,6 +3811,128 @@ export const updateAdminLegalEntityTaxRegime = async (id: string,
 
   const data: updateAdminLegalEntityTaxRegimeResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as updateAdminLegalEntityTaxRegimeResponse
+}
+
+
+
+export type getAdminLegalInfoResponse200 = {
+  data: SellerInfoDto
+  status: 200
+}
+
+export type getAdminLegalInfoResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminLegalInfoResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminLegalInfoResponseSuccess = (getAdminLegalInfoResponse200) & {
+  headers: Headers;
+};
+export type getAdminLegalInfoResponseError = (getAdminLegalInfoResponse401 | getAdminLegalInfoResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminLegalInfoResponse = (getAdminLegalInfoResponseSuccess | getAdminLegalInfoResponseError)
+
+export const getGetAdminLegalInfoUrl = (params: GetAdminLegalInfoParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/legal-info?${stringifiedParams}` : `/api/admin/v1/legal-info`
+}
+
+/**
+ * @summary Read the seller information of the legal entity behind a store.
+ */
+export const getAdminLegalInfo = async (params: GetAdminLegalInfoParams, options?: RequestInit): Promise<getAdminLegalInfoResponse> => {
+
+  const res = await fetch(getGetAdminLegalInfoUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminLegalInfoResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminLegalInfoResponse
+}
+
+
+
+export type updateAdminLegalInfoResponse200 = {
+  data: SellerInfoDto
+  status: 200
+}
+
+export type updateAdminLegalInfoResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type updateAdminLegalInfoResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type updateAdminLegalInfoResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type updateAdminLegalInfoResponseSuccess = (updateAdminLegalInfoResponse200) & {
+  headers: Headers;
+};
+export type updateAdminLegalInfoResponseError = (updateAdminLegalInfoResponse401 | updateAdminLegalInfoResponse403 | updateAdminLegalInfoResponse422) & {
+  headers: Headers;
+};
+
+export type updateAdminLegalInfoResponse = (updateAdminLegalInfoResponseSuccess | updateAdminLegalInfoResponseError)
+
+export const getUpdateAdminLegalInfoUrl = () => {
+
+
+
+
+  return `/api/admin/v1/legal-info`
+}
+
+/**
+ * @summary Update the seller information (settings permission; every change is logged with the actor).
+ */
+export const updateAdminLegalInfo = async (updateSellerInfoRequestDto: UpdateSellerInfoRequestDto, options?: RequestInit): Promise<updateAdminLegalInfoResponse> => {
+
+  const res = await fetch(getUpdateAdminLegalInfoUrl(),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(updateSellerInfoRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: updateAdminLegalInfoResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as updateAdminLegalInfoResponse
 }
 
 
@@ -12553,6 +13264,135 @@ export const getAdminOssStatus = async ( options?: RequestInit): Promise<getAdmi
 
 
 
+export type getAdminTermsResponse200 = {
+  data: AdminTermsDto
+  status: 200
+}
+
+export type getAdminTermsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminTermsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminTermsResponseSuccess = (getAdminTermsResponse200) & {
+  headers: Headers;
+};
+export type getAdminTermsResponseError = (getAdminTermsResponse401 | getAdminTermsResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminTermsResponse = (getAdminTermsResponseSuccess | getAdminTermsResponseError)
+
+export const getGetAdminTermsUrl = (params: GetAdminTermsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/terms?${stringifiedParams}` : `/api/admin/v1/terms`
+}
+
+/**
+ * @summary Read the current terms and the merchant text of the store's terms page.
+ */
+export const getAdminTerms = async (params: GetAdminTermsParams, options?: RequestInit): Promise<getAdminTermsResponse> => {
+
+  const res = await fetch(getGetAdminTermsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminTermsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminTermsResponse
+}
+
+
+
+export type publishAdminTermsResponse201 = {
+  data: PublishedTermsDto
+  status: 201
+}
+
+export type publishAdminTermsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type publishAdminTermsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type publishAdminTermsResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type publishAdminTermsResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type publishAdminTermsResponseSuccess = (publishAdminTermsResponse201) & {
+  headers: Headers;
+};
+export type publishAdminTermsResponseError = (publishAdminTermsResponse401 | publishAdminTermsResponse403 | publishAdminTermsResponse409 | publishAdminTermsResponse422) & {
+  headers: Headers;
+};
+
+export type publishAdminTermsResponse = (publishAdminTermsResponseSuccess | publishAdminTermsResponseError)
+
+export const getPublishAdminTermsUrl = () => {
+
+
+
+
+  return `/api/admin/v1/terms/publications`
+}
+
+/**
+ * @summary Publish a new terms version from the Admin: freezes a new `contract_documents` row and
+publishes the CMS terms version in one transaction. Refused with `409
+terms_managed_by_deployment` when the deployment manages the terms.
+ */
+export const publishAdminTerms = async (publishTermsRequestDto: PublishTermsRequestDto, options?: RequestInit): Promise<publishAdminTermsResponse> => {
+
+  const res = await fetch(getPublishAdminTermsUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(publishTermsRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: publishAdminTermsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as publishAdminTermsResponse
+}
+
+
+
 export type listAdminWithdrawalsResponse200 = {
   data: WithdrawalSummaryDto[]
   status: 200
@@ -13603,6 +14443,131 @@ export const placeOrder = async (placeOrderRequestDto: PlaceOrderRequestDto, opt
 
   const data: placeOrderResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as placeOrderResponse
+}
+
+
+
+export type getContactFormTokenResponse200 = {
+  data: ContactFormTokenDto
+  status: 200
+}
+
+export type getContactFormTokenResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getContactFormTokenResponseSuccess = (getContactFormTokenResponse200) & {
+  headers: Headers;
+};
+export type getContactFormTokenResponseError = (getContactFormTokenResponse404) & {
+  headers: Headers;
+};
+
+export type getContactFormTokenResponse = (getContactFormTokenResponseSuccess | getContactFormTokenResponseError)
+
+export const getGetContactFormTokenUrl = (params?: GetContactFormTokenParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/contact-form-token?${stringifiedParams}` : `/api/store/v1/contact-form-token`
+}
+
+/**
+ * @summary Issue a signed minimum-fill token for the contact form. Never cached.
+ */
+export const getContactFormToken = async (params?: GetContactFormTokenParams, options?: RequestInit): Promise<getContactFormTokenResponse> => {
+
+  const res = await fetch(getGetContactFormTokenUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getContactFormTokenResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getContactFormTokenResponse
+}
+
+
+
+export type createContactMessageResponse202 = {
+  data: ContactMessageAcceptedDto
+  status: 202
+}
+
+export type createContactMessageResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createContactMessageResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createContactMessageResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createContactMessageResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type createContactMessageResponseSuccess = (createContactMessageResponse202) & {
+  headers: Headers;
+};
+export type createContactMessageResponseError = (createContactMessageResponse403 | createContactMessageResponse409 | createContactMessageResponse422 | createContactMessageResponse429) & {
+  headers: Headers;
+};
+
+export type createContactMessageResponse = (createContactMessageResponseSuccess | createContactMessageResponseError)
+
+export const getCreateContactMessageUrl = () => {
+
+
+
+
+  return `/api/store/v1/contact-messages`
+}
+
+/**
+ * A honeypot submission is silently accepted (`202`) and stores nothing. The minimum fill time
+ * is proven by the signed token, never by a client timestamp. Counters are keyed by one-way
+ * hashes of the IP and address, never by the clear value.
+ * @summary Store one contact message and enqueue the merchant email intent in the same transaction.
+ */
+export const createContactMessage = async (contactMessageRequestDto: ContactMessageRequestDto, options?: RequestInit): Promise<createContactMessageResponse> => {
+
+  const res = await fetch(getCreateContactMessageUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(contactMessageRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createContactMessageResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createContactMessageResponse
 }
 
 
@@ -15579,6 +16544,180 @@ export const searchStorefrontProducts = async (params?: SearchStorefrontProducts
 
   const data: searchStorefrontProductsResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as searchStorefrontProductsResponse
+}
+
+
+
+export type getStorefrontRobotsResponse200 = {
+  data: string
+  status: 200
+}
+
+export type getStorefrontRobotsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getStorefrontRobotsResponseSuccess = (getStorefrontRobotsResponse200) & {
+  headers: Headers;
+};
+export type getStorefrontRobotsResponseError = (getStorefrontRobotsResponse404) & {
+  headers: Headers;
+};
+
+export type getStorefrontRobotsResponse = (getStorefrontRobotsResponseSuccess | getStorefrontRobotsResponseError)
+
+export const getGetStorefrontRobotsUrl = (params?: GetStorefrontRobotsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/storefront/robots.txt?${stringifiedParams}` : `/api/store/v1/storefront/robots.txt`
+}
+
+/**
+ * @summary `robots.txt` for the store matching the request host.
+ */
+export const getStorefrontRobots = async (params?: GetStorefrontRobotsParams, options?: RequestInit): Promise<getStorefrontRobotsResponse> => {
+
+  const res = await fetch(getGetStorefrontRobotsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getStorefrontRobotsResponse['data'] = body ? (contentType.includes('json') ? JSON.parse(body) : body) : body !== null && contentType && !contentType.includes('json') ? body : {}
+  return { data, status: res.status, headers: res.headers } as getStorefrontRobotsResponse
+}
+
+
+
+export type getStorefrontSitemapIndexResponse200 = {
+  data: string
+  status: 200
+}
+
+export type getStorefrontSitemapIndexResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getStorefrontSitemapIndexResponseSuccess = (getStorefrontSitemapIndexResponse200) & {
+  headers: Headers;
+};
+export type getStorefrontSitemapIndexResponseError = (getStorefrontSitemapIndexResponse404) & {
+  headers: Headers;
+};
+
+export type getStorefrontSitemapIndexResponse = (getStorefrontSitemapIndexResponseSuccess | getStorefrontSitemapIndexResponseError)
+
+export const getGetStorefrontSitemapIndexUrl = (params?: GetStorefrontSitemapIndexParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/storefront/sitemap-index?${stringifiedParams}` : `/api/store/v1/storefront/sitemap-index`
+}
+
+/**
+ * @summary Sitemap index (`/sitemap.xml`) for the store matching the request host. Unavailable in demo.
+ */
+export const getStorefrontSitemapIndex = async (params?: GetStorefrontSitemapIndexParams, options?: RequestInit): Promise<getStorefrontSitemapIndexResponse> => {
+
+  const res = await fetch(getGetStorefrontSitemapIndexUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getStorefrontSitemapIndexResponse['data'] = body ? (contentType.includes('json') ? JSON.parse(body) : body) : body !== null && contentType && !contentType.includes('json') ? body : {}
+  return { data, status: res.status, headers: res.headers } as getStorefrontSitemapIndexResponse
+}
+
+
+
+export type getStorefrontSitemapResponse200 = {
+  data: string
+  status: 200
+}
+
+export type getStorefrontSitemapResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getStorefrontSitemapResponseSuccess = (getStorefrontSitemapResponse200) & {
+  headers: Headers;
+};
+export type getStorefrontSitemapResponseError = (getStorefrontSitemapResponse404) & {
+  headers: Headers;
+};
+
+export type getStorefrontSitemapResponse = (getStorefrontSitemapResponseSuccess | getStorefrontSitemapResponseError)
+
+export const getGetStorefrontSitemapUrl = (file: string,
+    params?: GetStorefrontSitemapParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/storefront/sitemaps/${file}?${stringifiedParams}` : `/api/store/v1/storefront/sitemaps/${file}`
+}
+
+/**
+ * @summary Child sitemap (`/sitemaps/<file>`) for the store matching the request host. The file name is
+checked against the closed list generated by the job; no path can escape the store folder.
+ */
+export const getStorefrontSitemap = async (file: string,
+    params?: GetStorefrontSitemapParams, options?: RequestInit): Promise<getStorefrontSitemapResponse> => {
+
+  const res = await fetch(getGetStorefrontSitemapUrl(file,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getStorefrontSitemapResponse['data'] = body ? (contentType.includes('json') ? JSON.parse(body) : body) : body !== null && contentType && !contentType.includes('json') ? body : {}
+  return { data, status: res.status, headers: res.headers } as getStorefrontSitemapResponse
 }
 
 

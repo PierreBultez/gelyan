@@ -1,0 +1,12 @@
+Nouveau message reçu depuis le formulaire de contact de {{ shop.name }}.
+
+Sujet : {{ contact.subject_label }}
+Nom : {{ contact.name }}
+E-mail : {{ contact.email }}
+Commande : {{ contact.order_reference }}
+Reçu le : {{ contact.created_at_display }}
+
+Message :
+{{ contact.message }}
+
+Répondez à ce message pour répondre directement à l’adresse indiquée ci-dessus.

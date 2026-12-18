@@ -510,6 +510,7 @@ export const MAIL_TEMPLATE_LABELS: Readonly<Record<string, string>> = {
   email_change_verification: 'Confirmation de la nouvelle adresse e-mail',
   email_change_notice: 'Avis de changement d’adresse (ancienne adresse)',
   password_changed: 'Avis de mot de passe modifié',
+  contact_message: 'Message de contact',
 };
 
 /** Every message the queue shows can be filtered (privacy messages stay in the RGPD file). */
@@ -532,6 +533,7 @@ export const MAIL_RECIPIENT_ROLE_LABELS: Readonly<Record<string, string>> = {
   order_contact: 'Contact de la commande',
   declared_guest: 'Invité déclaré',
   account_holder: 'Titulaire du compte',
+  merchant_contact: 'Contact du commerçant',
 };
 
 export function mailRecipientRoleLabel(code: string): string {
@@ -551,6 +553,7 @@ export const MAIL_CONTEXT_KIND_LABELS: Readonly<Record<string, string>> = {
   invoice: 'Facture',
   shipment: 'Expédition',
   withdrawal: 'Rétractation',
+  contact: 'Message de contact',
 };
 
 export function mailContextLabel(context: {
@@ -1095,3 +1098,20 @@ export function searchReindexStatusLabel(code: string): AdminStatusLabel {
     SEARCH_REINDEX_STATUS_LABELS[code as AdminSearchReindexStateDto] ?? { label: 'Statut inconnu', family: 'neutral' }
   );
 }
+
+
+/** P1.4g — CMS page publication status. */
+export const CMS_PAGE_STATUS_LABELS: Readonly<Record<'draft' | 'published', AdminStatusLabel>> = {
+  draft: { label: 'Brouillon', family: 'neutral' },
+  published: { label: 'Publiée', family: 'done' },
+};
+
+export function cmsPageStatusLabel(code: string): AdminStatusLabel {
+  return CMS_PAGE_STATUS_LABELS[code as 'draft' | 'published'] ?? { label: 'Statut inconnu', family: 'neutral' };
+}
+
+/** P1.4g — contact message handled flag. */
+export const CONTACT_MESSAGE_HANDLED_LABELS: Readonly<Record<'pending' | 'handled', AdminStatusLabel>> = {
+  pending: { label: 'À traiter', family: 'todo' },
+  handled: { label: 'Traitée', family: 'done' },
+};

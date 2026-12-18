@@ -2210,6 +2210,503 @@
         }
       }
     },
+    "/api/admin/v1/cms/pages": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the CMS pages of a store (system and free pages).",
+        "operationId": "listAdminCmsPages",
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pages of the store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CmsPageSummaryDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create a free CMS page with its first draft version.",
+        "operationId": "createAdminCmsPage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCmsPageRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CmsPageDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Slug already used",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid slug or content",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/cms/pages/{id}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Open one CMS page with its version history.",
+        "operationId": "getAdminCmsPage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "CMS page id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CmsPageDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Page not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change the slug (creating the 301 alias) and/or the noindex flag.",
+        "operationId": "updateAdminCmsPage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "CMS page id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCmsPageSettingsRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated page summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CmsPageSummaryDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Slug already used",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid slug",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/cms/pages/{id}/versions": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Save a new draft version of a page (never rewrites history).",
+        "operationId": "createAdminCmsDraft",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "CMS page id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CmsDraftRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "New draft version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CmsPageVersionDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The terms page has its own publication screen",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid content",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/cms/pages/{id}/versions/{version_id}/copy": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Copy an older version into a new draft.",
+        "operationId": "copyAdminCmsVersion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "CMS page id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "description": "CMS version id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "New draft copied from the version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CmsPageVersionDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Page or version not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/cms/pages/{id}/versions/{version_id}/publish": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Publish a draft as the page's current version.",
+        "operationId": "publishAdminCmsVersion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "CMS page id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "version_id",
+            "in": "path",
+            "description": "CMS version id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CmsPublishRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Published page detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CmsPageDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Stale publication (cms_publish_conflict) or already published version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not a draft version",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/config/schema": {
       "get": {
         "tags": [
@@ -2405,6 +2902,156 @@
           },
           "422": {
             "description": "Schema validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/contact-messages": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the contact messages of a store; addresses are masked without the customer-data\npermission.",
+        "operationId": "listAdminContactMessages",
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "handled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contact messages, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactMessagePageDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/contact-messages/{id}/handled": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Mark a contact message handled or undo it (logged with the actor).",
+        "operationId": "markAdminContactMessageHandled",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Contact message id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactHandledRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactMessageDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Message not found",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3782,6 +4429,117 @@
           },
           "422": {
             "description": "Validation error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/legal-info": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Read the seller information of the legal entity behind a store.",
+        "operationId": "getAdminLegalInfo",
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Seller information and missing fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerInfoDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Store or legal entity not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Update the seller information (settings permission; every change is logged with the actor).",
+        "operationId": "updateAdminLegalInfo",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSellerInfoRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated seller information and missing fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SellerInfoDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid seller field",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -22573,6 +23331,129 @@
         }
       }
     },
+    "/api/admin/v1/terms": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Read the current terms and the merchant text of the store's terms page.",
+        "operationId": "getAdminTerms",
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current terms and edit state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTermsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Store not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/terms/publications": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Publish a new terms version from the Admin: freezes a new `contract_documents` row and\npublishes the CMS terms version in one transaction. Refused with `409\nterms_managed_by_deployment` when the deployment manages the terms.",
+        "operationId": "publishAdminTerms",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublishTermsRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "New terms version published",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishedTermsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "terms_managed_by_deployment, or contract_document_version_reused",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid version or text",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/withdrawals": {
       "get": {
         "tags": [
@@ -23680,6 +24561,120 @@
           },
           "503": {
             "description": "Order created but payment initiation failed (retryable; includes order_id, order_number, tracking_token)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/contact-form-token": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Issue a signed minimum-fill token for the contact form. Never cached.",
+        "operationId": "getContactFormToken",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Signed form token and minimum fill delay (never cached)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactFormTokenDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Store not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/contact-messages": {
+      "post": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Store one contact message and enqueue the merchant email intent in the same transaction.",
+        "description": "A honeypot submission is silently accepted (`202`) and stores nothing. The minimum fill time\nis proven by the signed token, never by a client timestamp. Counters are keyed by one-way\nhashes of the IP and address, never by the clear value.",
+        "operationId": "createContactMessage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactMessageRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Message received (or silently discarded when the honeypot is filled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactMessageAcceptedDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin not allowed (csrf)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The merchant has no valid contact address (merchant_contact_email_unavailable)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid message, token or fill time",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many messages (per IP or per email address)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25908,6 +26903,141 @@
         }
       }
     },
+    "/api/store/v1/storefront/robots.txt": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "`robots.txt` for the store matching the request host.",
+        "operationId": "getStorefrontRobots",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Public host of the request (`host[:port]`), matched against `stores.base_url`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "robots.txt of the store matching the host",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown host or store",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/storefront/sitemap-index": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Sitemap index (`/sitemap.xml`) for the store matching the request host. Unavailable in demo.",
+        "operationId": "getStorefrontSitemapIndex",
+        "parameters": [
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Public host of the request (`host[:port]`), matched against `stores.base_url`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sitemap index of the store matching the host",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown host, demo store or missing sitemap",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/v1/storefront/sitemaps/{file}": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Child sitemap (`/sitemaps/<file>`) for the store matching the request host. The file name is\nchecked against the closed list generated by the job; no path can escape the store folder.",
+        "operationId": "getStorefrontSitemap",
+        "parameters": [
+          {
+            "name": "file",
+            "in": "path",
+            "description": "Generated sitemap file name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "host",
+            "in": "query",
+            "description": "Public host of the request (`host[:port]`), matched against `stores.base_url`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Child sitemap of the store matching the host",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown host, demo store, invalid or missing file",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/terms": {
       "get": {
         "tags": [
@@ -27727,6 +28857,13 @@
               "$ref": "#/components/schemas/AdminDashboardIncompleteProductDto"
             }
           },
+          "legal_alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminLegalAlertDto"
+            },
+            "description": "Legal entities whose generated legal blocks still miss a field (empty in demo mode)."
+          },
           "low_stock": {
             "type": "array",
             "items": {
@@ -28319,6 +29456,30 @@
           }
         }
       },
+      "AdminLegalAlertDto": {
+        "type": "object",
+        "description": "Seller fields still missing for one legal entity (P1.4g dashboard alert).",
+        "required": [
+          "legal_entity_id",
+          "legal_entity_name",
+          "missing_fields"
+        ],
+        "properties": {
+          "legal_entity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "legal_entity_name": {
+            "type": "string"
+          },
+          "missing_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminSellerGapDto"
+            }
+          }
+        }
+      },
       "AdminLegalEntityTaxRegimeDto": {
         "type": "object",
         "required": [
@@ -28437,7 +29598,7 @@
         "properties": {
           "kind": {
             "type": "string",
-            "description": "`order` | `invoice` | `shipment` | `withdrawal`."
+            "description": "`order` | `invoice` | `shipment` | `withdrawal` | `contact`."
           },
           "order_id": {
             "type": [
@@ -31793,6 +32954,22 @@
           }
         }
       },
+      "AdminSellerGapDto": {
+        "type": "object",
+        "description": "One missing seller field of a legal entity.",
+        "required": [
+          "field",
+          "label"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
       "AdminShipmentDetailDto": {
         "type": "object",
         "required": [
@@ -32354,6 +33531,58 @@
             "items": {
               "$ref": "#/components/schemas/AdminTaxRuleDto"
             }
+          }
+        }
+      },
+      "AdminTermsDto": {
+        "type": "object",
+        "required": [
+          "managed_by_deployment",
+          "read_only"
+        ],
+        "properties": {
+          "cms_version_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "frozen_text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Full frozen contract text (includes the generated mediation block)."
+          },
+          "managed_by_deployment": {
+            "type": "boolean",
+            "description": "`true` when `GELYAN_TERMS_VERSION` (or demo synthetic terms) wins."
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "read_only": {
+            "type": "boolean",
+            "description": "`true` when no terms can be published by the Admin."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Merchant text editable in the Admin (mediation block removed), or the frozen text when\nit cannot be split safely."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Current published version, `null` when no terms are registered."
           }
         }
       },
@@ -33818,6 +35047,233 @@
           "pound"
         ]
       },
+      "CmsDraftRequestDto": {
+        "type": "object",
+        "required": [
+          "title",
+          "body_html"
+        ],
+        "properties": {
+          "body_html": {
+            "type": "string"
+          },
+          "meta_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meta_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CmsPageDetailDto": {
+        "type": "object",
+        "required": [
+          "summary",
+          "versions"
+        ],
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/CmsPageSummaryDto"
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CmsPageVersionDto"
+            }
+          }
+        }
+      },
+      "CmsPageSummaryDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "store_id",
+          "is_system",
+          "is_terms_page",
+          "status",
+          "noindex",
+          "display_title",
+          "last_modified_at"
+        ],
+        "properties": {
+          "current_published_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "current_version_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "display_title": {
+            "type": "string"
+          },
+          "display_version_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_system": {
+            "type": "boolean"
+          },
+          "is_terms_page": {
+            "type": "boolean"
+          },
+          "last_author_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_modified_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "noindex": {
+            "type": "boolean"
+          },
+          "page_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          },
+          "store_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "CmsPageVersionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "page_id",
+          "version_number",
+          "title",
+          "created_at",
+          "is_current"
+        ],
+        "properties": {
+          "body_html": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "body_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contract_document_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by_admin_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "created_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_current": {
+            "type": "boolean"
+          },
+          "meta_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meta_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "page_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version_number": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "CmsPublishRequestDto": {
+        "type": "object",
+        "properties": {
+          "expected_current_version_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Current version the editor loaded; a different value means a concurrent publication."
+          }
+        },
+        "additionalProperties": false
+      },
       "ConfigFieldSchema": {
         "type": "object",
         "description": "Declarative definition of a single configuration setting field.",
@@ -34116,6 +35572,212 @@
             ]
           }
         }
+      },
+      "ContactFormTokenDto": {
+        "type": "object",
+        "description": "Signed duration token served when the contact form is displayed.",
+        "required": [
+          "token",
+          "min_fill_seconds"
+        ],
+        "properties": {
+          "min_fill_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Minimum fill time in seconds before the server accepts the submission."
+          },
+          "token": {
+            "type": "string",
+            "description": "Server-signed token proving when the form was served (never an editable timestamp)."
+          }
+        }
+      },
+      "ContactHandledRequestDto": {
+        "type": "object",
+        "required": [
+          "store_id",
+          "handled"
+        ],
+        "properties": {
+          "handled": {
+            "type": "boolean"
+          },
+          "store_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContactMessageAcceptedDto": {
+        "type": "object",
+        "description": "Accepted contact submission (same response for a stored message and a silently discarded\nhoneypot hit).",
+        "required": [
+          "accepted"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ContactMessageDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "store_id",
+          "name",
+          "email",
+          "email_masked",
+          "subject",
+          "subject_label",
+          "message",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "email": {
+            "type": "string"
+          },
+          "email_masked": {
+            "type": "boolean"
+          },
+          "handled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "handled_by_admin_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "handled_by_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "order_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "store_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "subject_label": {
+            "type": "string"
+          }
+        }
+      },
+      "ContactMessagePageDto": {
+        "type": "object",
+        "required": [
+          "messages",
+          "total",
+          "page",
+          "page_size",
+          "can_see_addresses"
+        ],
+        "properties": {
+          "can_see_addresses": {
+            "type": "boolean"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContactMessageDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "page_size": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ContactMessageRequestDto": {
+        "type": "object",
+        "description": "Submitted contact form.",
+        "required": [
+          "name",
+          "email",
+          "subject",
+          "message"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "form_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Signed token returned by `GET /contact-form-token`."
+          },
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "order_reference": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": "string",
+            "description": "`order`, `product`, `return_withdrawal` or `other`."
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Honeypot field: real visitors leave it empty."
+          }
+        },
+        "additionalProperties": false
       },
       "CouponNotApplicableReasonDto": {
         "oneOf": [
@@ -34792,6 +36454,43 @@
             "format": "date-time"
           }
         }
+      },
+      "CreateCmsPageRequestDto": {
+        "type": "object",
+        "required": [
+          "store_id",
+          "slug",
+          "title",
+          "body_html"
+        ],
+        "properties": {
+          "body_html": {
+            "type": "string"
+          },
+          "meta_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meta_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          },
+          "store_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "CreatePaymentAttemptRequestDto": {
         "type": "object",
@@ -38366,6 +40065,53 @@
           }
         }
       },
+      "PublishTermsRequestDto": {
+        "type": "object",
+        "required": [
+          "store_id",
+          "version",
+          "text"
+        ],
+        "properties": {
+          "store_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "text": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PublishedTermsDto": {
+        "type": "object",
+        "required": [
+          "version",
+          "contract_document_id",
+          "page_version_id",
+          "version_number"
+        ],
+        "properties": {
+          "contract_document_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "page_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "string"
+          },
+          "version_number": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "RecordLateWireRefundRequestDto": {
         "type": "object",
         "required": [
@@ -38487,6 +40233,16 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/StorefrontCategoryDetailDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cms_page": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StorefrontCmsPageDto"
               },
               {
                 "type": "null"
@@ -38835,6 +40591,173 @@
             "type": "string"
           },
           "swatch_value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "SellerGapDto": {
+        "type": "object",
+        "required": [
+          "field",
+          "label"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "SellerInfoDto": {
+        "type": "object",
+        "required": [
+          "legal_entity_id",
+          "legal_name",
+          "contact_email",
+          "is_vat_exempt",
+          "missing_fields"
+        ],
+        "properties": {
+          "city": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact_email": {
+            "type": "string"
+          },
+          "country_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dpo_contact": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_vat_exempt": {
+            "type": "boolean"
+          },
+          "legal_entity_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "legal_form": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legal_name": {
+            "type": "string"
+          },
+          "missing_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SellerGapDto"
+            },
+            "description": "Fields the generated legal blocks still need (empty when complete)."
+          },
+          "postcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacy_recipients": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacy_transfers": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publication_director": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share_capital_display": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "siren": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "siret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "street_line1": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "street_line2": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vat_exemption_mention": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vat_number": {
             "type": [
               "string",
               "null"
@@ -39240,6 +41163,15 @@
             "type": "string",
             "format": "uuid"
           },
+          "contact_retention_handled_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Contact message retention used by the GDPR notice under the form (P1.4g)."
+          },
+          "contact_retention_unhandled_days": {
+            "type": "integer",
+            "format": "int64"
+          },
           "countries": {
             "type": "array",
             "items": {
@@ -39265,6 +41197,13 @@
           },
           "demo_mode": {
             "type": "boolean"
+          },
+          "enabled_relay_carriers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Enabled relay carriers as recipients of contact/order data (only activated ones)."
           },
           "featured_products": {
             "type": "array",
@@ -39337,6 +41276,13 @@
               "string",
               "null"
             ]
+          },
+          "shipping_methods": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontShippingMethodDto"
+            },
+            "description": "Enabled shipping methods and destination countries for the generated delivery block."
           },
           "store_code": {
             "type": "string"
@@ -39510,6 +41456,73 @@
             "type": "integer",
             "format": "int64",
             "description": "Visible products in the whole category subtree (every page)."
+          }
+        }
+      },
+      "StorefrontCmsPageDto": {
+        "type": "object",
+        "description": "Public representation of a resolved CMS page (never a draft).",
+        "required": [
+          "id",
+          "title",
+          "noindex"
+        ],
+        "properties": {
+          "body_html": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sanitized merchant rich text (absent for a system page without merchant text or for\nthe terms page, whose frozen text is served by `/terms`)."
+          },
+          "body_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "meta_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meta_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "noindex": {
+            "type": "boolean"
+          },
+          "page_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fixed system page key (`legal_notice`, `terms_of_sale`, …) or `null` for a free page."
+          },
+          "published_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version_number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -40293,6 +42306,25 @@
             }
           }
         ]
+      },
+      "StorefrontShippingMethodDto": {
+        "type": "object",
+        "description": "One enabled shipping method listed in the generated delivery and returns page.",
+        "required": [
+          "title",
+          "countries"
+        ],
+        "properties": {
+          "countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        }
       },
       "StorefrontSwatchConfigDto": {
         "type": "object",
@@ -41166,6 +43198,24 @@
           }
         }
       },
+      "UpdateCmsPageSettingsRequestDto": {
+        "type": "object",
+        "properties": {
+          "noindex": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "UpdateLegalEntityTaxRegimeRequestDto": {
         "type": "object",
         "required": [
@@ -41182,6 +43232,141 @@
             ]
           }
         }
+      },
+      "UpdateSellerInfoRequestDto": {
+        "type": "object",
+        "required": [
+          "store_id",
+          "legal_name",
+          "contact_email"
+        ],
+        "properties": {
+          "city": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact_email": {
+            "type": "string"
+          },
+          "country_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dpo_contact": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosting_provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legal_form": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "legal_name": {
+            "type": "string"
+          },
+          "postcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacy_recipients": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "privacy_transfers": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "publication_director": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "registration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share_capital_display": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "siren": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "siret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "store_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "street_line1": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "street_line2": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vat_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "UploadAdminProductMediaFormDto": {
         "type": "object",

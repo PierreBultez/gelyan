@@ -95,3 +95,24 @@ The owner's real Magento export and image folder are used only for the local I7 
 
 Product photos are not shipped as third-party files: simple demo products use the Design System placeholder (concrete + 24 px grid), and the P1.1 demo fixtures (`crates/gelyan-core/src/demo.rs`) procedurally generate original granite-texture swatch PNGs and minimalist 4:5 color-card PNGs in Rust (project licence, `MIT OR Apache-2.0`).
 Any future external image must be original or CC0, with its licence recorded per file here.
+
+## ProseMirror editor (P1.4g)
+
+The Admin content editor is built only from the official ProseMirror packages, all MIT licensed and
+covered by the npm license audit (`npm run audit:licenses`): `prosemirror-state`, `prosemirror-view`,
+`prosemirror-model`, `prosemirror-history`, `prosemirror-commands`, `prosemirror-keymap`,
+`prosemirror-schema-basic`, `prosemirror-schema-list` and `prosemirror-tables`. No commercial editor
+extension, subscription or hosted editor service is used. The schema is restricted to the shared
+rich-text allow-list (`crates/gelyan-core/src/rich_text.rs`): the server sanitises every saved
+version, so the editor is a convenience, never the security boundary.
+
+## Sitemaps.org schemas (test fixtures)
+
+`crates/gelyan-core/tests/fixtures/sitemaps/sitemap.xsd` and `siteindex.xsd` are unmodified copies of
+the Sitemaps.org protocol 0.9 schemas (`https://www.sitemaps.org/schemas/sitemap/0.9/`). The protocol
+specification is © its sponsors and licensed under
+[Creative Commons Attribution-ShareAlike 2.5](https://creativecommons.org/licenses/by-sa/2.5/)
+([terms](https://www.sitemaps.org/terms.html)). They are used only by the local XSD validation test,
+which never downloads a schema. `sitemap-image.xsd` and `sitemap-with-image.xsd` are Gelyan-authored
+minimal schemas (project licence) so the test validates the `<image:loc>` extension without shipping
+a file that carries no open licence. See the fixture README for the full source and licence table.

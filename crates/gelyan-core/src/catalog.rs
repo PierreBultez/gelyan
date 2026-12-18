@@ -337,6 +337,11 @@ pub enum ResolvedStorefrontRoute {
         canonical_path: String,
         category: Box<StorefrontCategoryDetail>,
     },
+    CmsPage {
+        http_status: u16,
+        canonical_path: String,
+        page: Box<crate::cms::CmsRenderPage>,
+    },
     Redirect {
         http_status: u16,
         redirect_to: String,
@@ -884,6 +889,22 @@ pub async fn resolve_storefront_path_page(
             http_status: alias.http_status as u16,
             redirect_to,
             target_type: alias.target_type,
+        });
+    }
+
+    if alias.target_type == "cms_page" {
+        let page_id = alias.target_id.ok_or_else(|| GelyanError::NotFound {
+            resource: format!("CMS page for route '{path}'"),
+        })?;
+        let page = crate::cms::resolve_cms_page(pool, store.store_id, page_id)
+            .await?
+            .ok_or_else(|| GelyanError::NotFound {
+                resource: format!("CMS page for route '{path}'"),
+            })?;
+        return Ok(ResolvedStorefrontRoute::CmsPage {
+            http_status: 200,
+            canonical_path: path,
+            page: Box::new(page),
         });
     }
 

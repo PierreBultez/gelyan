@@ -6,12 +6,14 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { StorefrontCategoryDetailDto } from './storefrontCategoryDetailDto';
+import type { StorefrontCmsPageDto } from './storefrontCmsPageDto';
 import type { StorefrontProductDetailDto } from './storefrontProductDetailDto';
 
 export interface ResolveRouteResponseDto {
   /** @nullable */
   canonical_path?: string | null;
   category?: StorefrontCategoryDetailDto | null;
+  cms_page?: StorefrontCmsPageDto | null;
   /** @minimum 0 */
   http_status: number;
   /** Route resolution kind: `"product"`, `"category"`, or `"redirect"`. */

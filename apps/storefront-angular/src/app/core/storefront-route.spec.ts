@@ -10,7 +10,7 @@ describe('storefront route helpers', () => {
   it('builds page URLs from the entity kind', () => {
     expect(storefrontUrlFor('product', 'hoodie')).toBe('/p/hoodie');
     expect(storefrontUrlFor('category', '/vetements/chaussures')).toBe('/c/vetements/chaussures');
-    expect(storefrontUrlFor('cms_page', 'cgv')).toBeNull();
+    expect(storefrontUrlFor('cms_page', 'cgv')).toBe('/cgv');
   });
 
   it('follows redirects with the prefix of the TARGET entity, not of the current page', () => {

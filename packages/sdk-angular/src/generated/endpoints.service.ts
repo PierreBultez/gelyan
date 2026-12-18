@@ -95,6 +95,7 @@ import type {
   AdminTaxClassesResponseDto,
   AdminTaxRuleDto,
   AdminTaxRulesResponseDto,
+  AdminTermsDto,
   AdminVariantAxesResponseDto,
   ApplyCartCouponRequestDto,
   ArchiveDocumentRequestDto,
@@ -111,10 +112,21 @@ import type {
   CatalogImportListDto,
   CatalogImportReportPageDto,
   ChangeCustomerPasswordParams,
+  CmsDraftRequestDto,
+  CmsPageDetailDto,
+  CmsPageSummaryDto,
+  CmsPageVersionDto,
+  CmsPublishRequestDto,
   ConfirmBankTransferRequestDto,
   ConfirmCustomerEmailChangeParams,
   ConfirmCustomerPasswordResetParams,
   ConfirmPaymentRefundRequestDto,
+  ContactFormTokenDto,
+  ContactHandledRequestDto,
+  ContactMessageAcceptedDto,
+  ContactMessageDto,
+  ContactMessagePageDto,
+  ContactMessageRequestDto,
   CreateAdminAttributeOptionRequestDto,
   CreateAdminAttributeRequestDto,
   CreateAdminAttributeSetRequestDto,
@@ -125,6 +137,7 @@ import type {
   CreateAdminProductRequestDto,
   CreateAdminShipmentRequestDto,
   CreateAdminTaxRuleRequestDto,
+  CreateCmsPageRequestDto,
   CreatePaymentAttemptRequestDto,
   CustomerOrderDetailDto,
   CustomerOrdersPageDto,
@@ -140,12 +153,18 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
+  GetAdminLegalInfoParams,
   GetAdminOrderViewCountsParams,
   GetAdminPickupCarriersStatusParams,
   GetAdminProductParams,
   GetAdminProductViewCountsParams,
+  GetAdminTermsParams,
   GetCartParams,
+  GetContactFormTokenParams,
   GetStorefrontBootstrapParams,
+  GetStorefrontRobotsParams,
+  GetStorefrontSitemapIndexParams,
+  GetStorefrontSitemapParams,
   HealthResponse,
   HoldOrderRequestDto,
   IssueAdminInvoiceRequestDto,
@@ -161,6 +180,8 @@ import type {
   KulamailWebhookSecretRequest,
   ListAdminAttachableVariantCandidatesParams,
   ListAdminCatalogImportsParams,
+  ListAdminCmsPagesParams,
+  ListAdminContactMessagesParams,
   ListAdminCreditMemosParams,
   ListAdminCustomersParams,
   ListAdminInvoicesParams,
@@ -214,6 +235,8 @@ import type {
   PrivacyVerificationResultDto,
   ProductMediaDto,
   ProfilePatchDto,
+  PublishTermsRequestDto,
+  PublishedTermsDto,
   RecordLateWireRefundRequestDto,
   RegisterCustomerParams,
   RegistrationRequestDto,
@@ -233,6 +256,7 @@ import type {
   SearchPickupPointsParams,
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
+  SellerInfoDto,
   SetProductVariantAxesRequestDto,
   SetStoreRootCategoryRequestDto,
   ShipmentTrackInputDto,
@@ -260,7 +284,9 @@ import type {
   UpdateCartDestinationRequestDto,
   UpdateCartItemRequestDto,
   UpdateCatalogImportMappingsDto,
+  UpdateCmsPageSettingsRequestDto,
   UpdateLegalEntityTaxRegimeRequestDto,
+  UpdateSellerInfoRequestDto,
   UploadAdminProductMediaFormDto,
   UploadCatalogImportFormDto,
   UploadSwatchImageFormDto,
@@ -1608,6 +1634,281 @@ paths, and generates automatic 301 redirects for the category and all descendant
   }
 
 /**
+ * @summary List the CMS pages of a store (system and free pages).
+ */
+ listAdminCmsPages<TData = CmsPageSummaryDto[]>(params: ListAdminCmsPagesParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminCmsPages<TData = CmsPageSummaryDto[]>(params: ListAdminCmsPagesParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminCmsPages<TData = CmsPageSummaryDto[]>(params: ListAdminCmsPagesParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminCmsPages<TData = CmsPageSummaryDto[]>(
+    params: ListAdminCmsPagesParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/cms/pages`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/cms/pages`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/cms/pages`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Create a free CMS page with its first draft version.
+ */
+ createAdminCmsPage<TData = CmsPageDetailDto>(createCmsPageRequestDto: CreateCmsPageRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminCmsPage<TData = CmsPageDetailDto>(createCmsPageRequestDto: CreateCmsPageRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminCmsPage<TData = CmsPageDetailDto>(createCmsPageRequestDto: CreateCmsPageRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminCmsPage<TData = CmsPageDetailDto>(
+    createCmsPageRequestDto: CreateCmsPageRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/cms/pages`,
+      createCmsPageRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/cms/pages`,
+      createCmsPageRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/cms/pages`,
+      createCmsPageRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Open one CMS page with its version history.
+ */
+ getAdminCmsPage<TData = CmsPageDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminCmsPage<TData = CmsPageDetailDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminCmsPage<TData = CmsPageDetailDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminCmsPage<TData = CmsPageDetailDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/cms/pages/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/cms/pages/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/cms/pages/${id}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Change the slug (creating the 301 alias) and/or the noindex flag.
+ */
+ updateAdminCmsPage<TData = CmsPageSummaryDto>(id: string,
+    updateCmsPageSettingsRequestDto: UpdateCmsPageSettingsRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateAdminCmsPage<TData = CmsPageSummaryDto>(id: string,
+    updateCmsPageSettingsRequestDto: UpdateCmsPageSettingsRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateAdminCmsPage<TData = CmsPageSummaryDto>(id: string,
+    updateCmsPageSettingsRequestDto: UpdateCmsPageSettingsRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateAdminCmsPage<TData = CmsPageSummaryDto>(
+    id: string,
+    updateCmsPageSettingsRequestDto: UpdateCmsPageSettingsRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.patch<TData>(
+      `/api/admin/v1/cms/pages/${id}`,
+      updateCmsPageSettingsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.patch<TData>(
+      `/api/admin/v1/cms/pages/${id}`,
+      updateCmsPageSettingsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.patch<TData>(
+      `/api/admin/v1/cms/pages/${id}`,
+      updateCmsPageSettingsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Save a new draft version of a page (never rewrites history).
+ */
+ createAdminCmsDraft<TData = CmsPageVersionDto>(id: string,
+    cmsDraftRequestDto: CmsDraftRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminCmsDraft<TData = CmsPageVersionDto>(id: string,
+    cmsDraftRequestDto: CmsDraftRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminCmsDraft<TData = CmsPageVersionDto>(id: string,
+    cmsDraftRequestDto: CmsDraftRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminCmsDraft<TData = CmsPageVersionDto>(
+    id: string,
+    cmsDraftRequestDto: CmsDraftRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions`,
+      cmsDraftRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions`,
+      cmsDraftRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions`,
+      cmsDraftRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Copy an older version into a new draft.
+ */
+ copyAdminCmsVersion<TData = CmsPageVersionDto>(id: string,
+    versionId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ copyAdminCmsVersion<TData = CmsPageVersionDto>(id: string,
+    versionId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ copyAdminCmsVersion<TData = CmsPageVersionDto>(id: string,
+    versionId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  copyAdminCmsVersion<TData = CmsPageVersionDto>(
+    id: string,
+    versionId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions/${versionId}/copy`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions/${versionId}/copy`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions/${versionId}/copy`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Publish a draft as the page's current version.
+ */
+ publishAdminCmsVersion<TData = CmsPageDetailDto>(id: string,
+    versionId: string,
+    cmsPublishRequestDto: CmsPublishRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ publishAdminCmsVersion<TData = CmsPageDetailDto>(id: string,
+    versionId: string,
+    cmsPublishRequestDto: CmsPublishRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ publishAdminCmsVersion<TData = CmsPageDetailDto>(id: string,
+    versionId: string,
+    cmsPublishRequestDto: CmsPublishRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  publishAdminCmsVersion<TData = CmsPageDetailDto>(
+    id: string,
+    versionId: string,
+    cmsPublishRequestDto: CmsPublishRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions/${versionId}/publish`,
+      cmsPublishRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions/${versionId}/publish`,
+      cmsPublishRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/cms/pages/${id}/versions/${versionId}/publish`,
+      cmsPublishRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Return all registered declarative `ConfigSectionSchemaWithMetadata` definitions across Rust modules.
  */
  getAdminConfigSchema<TData = AdminConfigSchemaResponseDto>( options?: HttpClientBodyOptions): Observable<TData>;
@@ -1709,6 +2010,84 @@ paths, and generates automatic 301 redirects for the category and all descendant
     return this.http.put<TData>(
       `/api/admin/v1/config/values`,
       updateAdminConfigValuesRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary List the contact messages of a store; addresses are masked without the customer-data
+permission.
+ */
+ listAdminContactMessages<TData = ContactMessagePageDto>(params: ListAdminContactMessagesParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminContactMessages<TData = ContactMessagePageDto>(params: ListAdminContactMessagesParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminContactMessages<TData = ContactMessagePageDto>(params: ListAdminContactMessagesParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminContactMessages<TData = ContactMessagePageDto>(
+    params: ListAdminContactMessagesParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/contact-messages`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/contact-messages`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/contact-messages`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Mark a contact message handled or undo it (logged with the actor).
+ */
+ markAdminContactMessageHandled<TData = ContactMessageDto>(id: string,
+    contactHandledRequestDto: ContactHandledRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ markAdminContactMessageHandled<TData = ContactMessageDto>(id: string,
+    contactHandledRequestDto: ContactHandledRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ markAdminContactMessageHandled<TData = ContactMessageDto>(id: string,
+    contactHandledRequestDto: ContactHandledRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  markAdminContactMessageHandled<TData = ContactMessageDto>(
+    id: string,
+    contactHandledRequestDto: ContactHandledRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/contact-messages/${id}/handled`,
+      contactHandledRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/contact-messages/${id}/handled`,
+      contactHandledRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/contact-messages/${id}/handled`,
+      contactHandledRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -2144,6 +2523,79 @@ low stock, incomplete products, and live service health).
     return this.http.patch<TData>(
       `/api/admin/v1/legal-entities/${id}/tax-regime`,
       updateLegalEntityTaxRegimeRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Read the seller information of the legal entity behind a store.
+ */
+ getAdminLegalInfo<TData = SellerInfoDto>(params: GetAdminLegalInfoParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminLegalInfo<TData = SellerInfoDto>(params: GetAdminLegalInfoParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminLegalInfo<TData = SellerInfoDto>(params: GetAdminLegalInfoParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminLegalInfo<TData = SellerInfoDto>(
+    params: GetAdminLegalInfoParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/legal-info`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/legal-info`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/legal-info`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Update the seller information (settings permission; every change is logged with the actor).
+ */
+ updateAdminLegalInfo<TData = SellerInfoDto>(updateSellerInfoRequestDto: UpdateSellerInfoRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ updateAdminLegalInfo<TData = SellerInfoDto>(updateSellerInfoRequestDto: UpdateSellerInfoRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ updateAdminLegalInfo<TData = SellerInfoDto>(updateSellerInfoRequestDto: UpdateSellerInfoRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  updateAdminLegalInfo<TData = SellerInfoDto>(
+    updateSellerInfoRequestDto: UpdateSellerInfoRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/legal-info`,
+      updateSellerInfoRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/legal-info`,
+      updateSellerInfoRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/legal-info`,
+      updateSellerInfoRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -6897,6 +7349,81 @@ one PostgreSQL transaction (`WITHOUT OVERLAPS` enforced).
     );
   }
 
+/**
+ * @summary Read the current terms and the merchant text of the store's terms page.
+ */
+ getAdminTerms<TData = AdminTermsDto>(params: GetAdminTermsParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminTerms<TData = AdminTermsDto>(params: GetAdminTermsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminTerms<TData = AdminTermsDto>(params: GetAdminTermsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminTerms<TData = AdminTermsDto>(
+    params: GetAdminTermsParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/terms`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/terms`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/terms`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Publish a new terms version from the Admin: freezes a new `contract_documents` row and
+publishes the CMS terms version in one transaction. Refused with `409
+terms_managed_by_deployment` when the deployment manages the terms.
+ */
+ publishAdminTerms<TData = PublishedTermsDto>(publishTermsRequestDto: PublishTermsRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ publishAdminTerms<TData = PublishedTermsDto>(publishTermsRequestDto: PublishTermsRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ publishAdminTerms<TData = PublishedTermsDto>(publishTermsRequestDto: PublishTermsRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  publishAdminTerms<TData = PublishedTermsDto>(
+    publishTermsRequestDto: PublishTermsRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/terms/publications`,
+      publishTermsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/terms/publications`,
+      publishTermsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/terms/publications`,
+      publishTermsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
  listAdminWithdrawals<TData = WithdrawalSummaryDto[]>(params?: ListAdminWithdrawalsParams, options?: HttpClientBodyOptions): Observable<TData>;
  listAdminWithdrawals<TData = WithdrawalSummaryDto[]>(params?: ListAdminWithdrawalsParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
  listAdminWithdrawals<TData = WithdrawalSummaryDto[]>(params?: ListAdminWithdrawalsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
@@ -7551,6 +8078,82 @@ engine is down, a SQL fallback answers without facets (`facets_unavailable: true
     return this.http.post<TData>(
       `/api/store/v1/checkout/place-order`,
       placeOrderRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Issue a signed minimum-fill token for the contact form. Never cached.
+ */
+ getContactFormToken<TData = ContactFormTokenDto>(params?: GetContactFormTokenParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getContactFormToken<TData = ContactFormTokenDto>(params?: GetContactFormTokenParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getContactFormToken<TData = ContactFormTokenDto>(params?: GetContactFormTokenParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getContactFormToken<TData = ContactFormTokenDto>(
+    params?: GetContactFormTokenParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/contact-form-token`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/contact-form-token`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/contact-form-token`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
+ * A honeypot submission is silently accepted (`202`) and stores nothing. The minimum fill time
+ * is proven by the signed token, never by a client timestamp. Counters are keyed by one-way
+ * hashes of the IP and address, never by the clear value.
+ * @summary Store one contact message and enqueue the merchant email intent in the same transaction.
+ */
+ createContactMessage<TData = ContactMessageAcceptedDto>(contactMessageRequestDto: ContactMessageRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createContactMessage<TData = ContactMessageAcceptedDto>(contactMessageRequestDto: ContactMessageRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createContactMessage<TData = ContactMessageAcceptedDto>(contactMessageRequestDto: ContactMessageRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createContactMessage<TData = ContactMessageAcceptedDto>(
+    contactMessageRequestDto: ContactMessageRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/store/v1/contact-messages`,
+      contactMessageRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/store/v1/contact-messages`,
+      contactMessageRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/store/v1/contact-messages`,
+      contactMessageRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -8753,6 +9356,128 @@ header results when `limit` or `offset` is set.
   }
 
 /**
+ * @summary `robots.txt` for the store matching the request host.
+ */
+ getStorefrontRobots(params?: GetStorefrontRobotsParams, options?: HttpClientBodyOptions): Observable<string>;
+ getStorefrontRobots(params?: GetStorefrontRobotsParams, options?: HttpClientEventOptions): Observable<HttpEvent<string>>;
+ getStorefrontRobots(params?: GetStorefrontRobotsParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<string>>;
+  getStorefrontRobots(
+    params?: GetStorefrontRobotsParams, options?: HttpClientObserveOptions): Observable<string | HttpEvent<string> | AngularHttpResponse<string>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/store/v1/storefront/robots.txt`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    ) as Observable<HttpEvent<string>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/store/v1/storefront/robots.txt`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    ) as Observable<AngularHttpResponse<string>>;
+    }
+
+    return this.http.get(
+      `/api/store/v1/storefront/robots.txt`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    ) as Observable<string>;
+  }
+
+/**
+ * @summary Sitemap index (`/sitemap.xml`) for the store matching the request host. Unavailable in demo.
+ */
+ getStorefrontSitemapIndex(params?: GetStorefrontSitemapIndexParams, options?: HttpClientBodyOptions): Observable<string>;
+ getStorefrontSitemapIndex(params?: GetStorefrontSitemapIndexParams, options?: HttpClientEventOptions): Observable<HttpEvent<string>>;
+ getStorefrontSitemapIndex(params?: GetStorefrontSitemapIndexParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<string>>;
+  getStorefrontSitemapIndex(
+    params?: GetStorefrontSitemapIndexParams, options?: HttpClientObserveOptions): Observable<string | HttpEvent<string> | AngularHttpResponse<string>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/store/v1/storefront/sitemap-index`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    ) as Observable<HttpEvent<string>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/store/v1/storefront/sitemap-index`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    ) as Observable<AngularHttpResponse<string>>;
+    }
+
+    return this.http.get(
+      `/api/store/v1/storefront/sitemap-index`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    ) as Observable<string>;
+  }
+
+/**
+ * @summary Child sitemap (`/sitemaps/<file>`) for the store matching the request host. The file name is
+checked against the closed list generated by the job; no path can escape the store folder.
+ */
+ getStorefrontSitemap(file: string,
+    params?: GetStorefrontSitemapParams, options?: HttpClientBodyOptions): Observable<string>;
+ getStorefrontSitemap(file: string,
+    params?: GetStorefrontSitemapParams, options?: HttpClientEventOptions): Observable<HttpEvent<string>>;
+ getStorefrontSitemap(file: string,
+    params?: GetStorefrontSitemapParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<string>>;
+  getStorefrontSitemap(
+    file: string,
+    params?: GetStorefrontSitemapParams, options?: HttpClientObserveOptions): Observable<string | HttpEvent<string> | AngularHttpResponse<string>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/store/v1/storefront/sitemaps/${file}`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    ) as Observable<HttpEvent<string>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/store/v1/storefront/sitemaps/${file}`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    ) as Observable<AngularHttpResponse<string>>;
+    }
+
+    return this.http.get(
+      `/api/store/v1/storefront/sitemaps/${file}`,{
+        responseType: 'text',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    ) as Observable<string>;
+  }
+
+/**
  * @summary Public, read-only view of the same immutable terms referenced by checkout.
 There is no client-controlled document ID or access to older publications.
  */
@@ -8889,9 +9614,18 @@ export type GetAdminCategoryTreeClientResult = NonNullable<AdminCategoryTreeResp
 export type DeleteAdminCategoryClientResult = NonNullable<void>
 export type UpdateAdminCategoryClientResult = NonNullable<AdminCategoryDetailDto>
 export type MoveAdminCategoryClientResult = NonNullable<AdminCategoryDetailDto>
+export type ListAdminCmsPagesClientResult = NonNullable<CmsPageSummaryDto[]>
+export type CreateAdminCmsPageClientResult = NonNullable<CmsPageDetailDto>
+export type GetAdminCmsPageClientResult = NonNullable<CmsPageDetailDto>
+export type UpdateAdminCmsPageClientResult = NonNullable<CmsPageSummaryDto>
+export type CreateAdminCmsDraftClientResult = NonNullable<CmsPageVersionDto>
+export type CopyAdminCmsVersionClientResult = NonNullable<CmsPageVersionDto>
+export type PublishAdminCmsVersionClientResult = NonNullable<CmsPageDetailDto>
 export type GetAdminConfigSchemaClientResult = NonNullable<AdminConfigSchemaResponseDto>
 export type GetAdminConfigValuesClientResult = NonNullable<AdminConfigValuesResponseDto>
 export type UpdateAdminConfigValuesClientResult = NonNullable<AdminConfigValuesResponseDto>
+export type ListAdminContactMessagesClientResult = NonNullable<ContactMessagePageDto>
+export type MarkAdminContactMessageHandledClientResult = NonNullable<ContactMessageDto>
 export type ListAdminCreditMemosClientResult = NonNullable<AdminCreditMemoListResponseDto>
 export type GetAdminCreditMemoClientResult = NonNullable<AdminCreditMemoDetailDto>
 export type DownloadAdminCreditMemoPdfClientResult = NonNullable<Blob>
@@ -8904,6 +9638,8 @@ export type ListAdminInvoicesClientResult = NonNullable<AdminInvoiceListResponse
 export type GetAdminInvoiceClientResult = NonNullable<AdminInvoiceDetailDto>
 export type DownloadAdminInvoicePdfClientResult = NonNullable<Blob>
 export type UpdateAdminLegalEntityTaxRegimeClientResult = NonNullable<AdminLegalEntityTaxRegimeDto>
+export type GetAdminLegalInfoClientResult = NonNullable<SellerInfoDto>
+export type UpdateAdminLegalInfoClientResult = NonNullable<SellerInfoDto>
 export type GetAdminMailHealthClientResult = NonNullable<AdminMailHealthDto>
 export type GetAdminKulamailClientResult = NonNullable<KulamailOverviewDto>
 export type ConnectAdminKulamailClientResult = NonNullable<KulamailConnectionDto>
@@ -9030,6 +9766,8 @@ export type DeleteAdminTaxRuleClientResult = NonNullable<void>
 export type UpdateAdminTaxRuleClientResult = NonNullable<AdminTaxRuleDto>
 export type ScheduleAdminTaxRateChangeClientResult = NonNullable<ScheduledTaxRateChangeResponseDto>
 export type GetAdminOssStatusClientResult = NonNullable<AdminOssStatusResponseDto>
+export type GetAdminTermsClientResult = NonNullable<AdminTermsDto>
+export type PublishAdminTermsClientResult = NonNullable<PublishedTermsDto>
 export type ListAdminWithdrawalsClientResult = NonNullable<WithdrawalSummaryDto[]>
 export type GetAdminWithdrawalClientResult = NonNullable<WithdrawalDetailDto>
 export type CompleteAdminWithdrawalClientResult = NonNullable<void>
@@ -9048,6 +9786,8 @@ export type SelectCartShippingClientResult = NonNullable<CartResponseDto>
 export type GetCartShippingRatesClientResult = NonNullable<CartShippingRatesResponseDto>
 export type ListStorefrontCategoryProductsClientResult = NonNullable<StorefrontListingDto>
 export type PlaceOrderClientResult = NonNullable<PlaceOrderResponseDto>
+export type GetContactFormTokenClientResult = NonNullable<ContactFormTokenDto>
+export type CreateContactMessageClientResult = NonNullable<ContactMessageAcceptedDto>
 export type ListCustomerAddressesClientResult = NonNullable<SavedAddressDto[]>
 export type CreateCustomerAddressClientResult = NonNullable<SavedAddressDto>
 export type UpdateCustomerAddressClientResult = NonNullable<SavedAddressDto>
@@ -9079,6 +9819,9 @@ export type SubmitPrivacyRequestClientResult = NonNullable<PrivacyAcknowledgemen
 export type ConfirmPrivacyVerificationClientResult = NonNullable<PrivacyVerificationResultDto>
 export type ResolveStorefrontPathClientResult = NonNullable<ResolveRouteResponseDto>
 export type SearchStorefrontProductsClientResult = NonNullable<StorefrontSearchResponseDto>
+export type GetStorefrontRobotsClientResult = NonNullable<string>
+export type GetStorefrontSitemapIndexClientResult = NonNullable<string>
+export type GetStorefrontSitemapClientResult = NonNullable<string>
 export type GetStorefrontTermsClientResult = NonNullable<StorefrontTermsDto>
 export type SubmitWithdrawalClientResult = NonNullable<WithdrawalReceiptDto>
 export type GetHealthClientResult = NonNullable<HealthResponse>

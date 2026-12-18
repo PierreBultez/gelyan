@@ -1,4 +1,4 @@
-# Privacy export format — `gelyan.privacy-export` 2.3
+# Privacy export format — `gelyan.privacy-export` 2.4
 
 Implementation reference for the P1.3c export (GDPR Art. 15 access and Art. 20 portability) defined
 in [withdrawal-privacy-and-transactional-emails.md §3](withdrawal-privacy-and-transactional-emails.md).
@@ -23,7 +23,7 @@ The builder is `gelyan_core::privacy::export::build_document`.
 | Key | Presence | Content |
 | --- | --- | --- |
 | `format` | always | `"gelyan.privacy-export"` |
-| `format_version` | always | `"2.3"`. Additive changes bump the minor version. Renames or removals bump the major version. |
+| `format_version` | always | `"2.4"`. Additive changes bump the minor version. Renames or removals bump the major version. |
 | `generated_at` | always | RFC 3339 UTC timestamp. |
 | `scope` | always | `access`, `portability` or `access_and_portability`, from the rights in the request. |
 | `controller` | always | Merchant name, legal entity contact address and store name. |
@@ -57,6 +57,10 @@ included without a handler's decision.
   browser). Session identifiers, token hashes and IP addresses are left out: they are security data
   of the shop and the IP is not kept as a record of the customer. These dates are observed by the
   shop, not provided by the person, so they are not part of `portability`.
+- `contact_messages` (2.4, P1.4g): messages sent from the storefront contact form whose address is
+  the request reply address or the address of an included account: `name`, `email`, `subject`,
+  free `order_reference`, `message`, `created_at` and `handled_at`. The order reference is never
+  resolved to another person's order.
 - `messages` (2.1; account messages since 2.2): transactional messages about the included records,
   including the account messages of an included account (verification, password reset, address
   change and the password and address-change notices, matched on their `customer_id`). Each has its kind, creation

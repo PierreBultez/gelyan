@@ -126,7 +126,7 @@ pub struct AdminMailActionsDto {
 /// Business record an intent belongs to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AdminMailContextDto {
-    /// `order` | `invoice` | `shipment` | `withdrawal`.
+    /// `order` | `invoice` | `shipment` | `withdrawal` | `contact`.
     pub kind: String,
     /// Order, invoice or shipment number.
     pub reference: Option<String>,

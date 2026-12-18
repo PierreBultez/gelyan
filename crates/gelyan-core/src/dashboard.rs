@@ -141,6 +141,14 @@ pub struct AdminDashboardServices {
     pub last_webhook_at: Option<OffsetDateTime>,
 }
 
+/// Missing seller fields of one legal entity, shown as a dashboard alert outside demo mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminLegalAlertView {
+    pub legal_entity_id: Uuid,
+    pub legal_entity_name: String,
+    pub missing_fields: Vec<crate::seller::SellerGap>,
+}
+
 /// Full Admin dashboard aggregate (`GET /api/admin/v1/dashboard`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminDashboardView {
@@ -156,6 +164,8 @@ pub struct AdminDashboardView {
     pub payment_alerts: Vec<AdminPaymentAlertView>,
     /// Install-wide count of unacknowledged payment anomaly alerts.
     pub payment_alerts_open: i64,
+    /// Legal entities whose generated legal blocks still miss a field (empty in demo mode).
+    pub legal_alerts: Vec<AdminLegalAlertView>,
     pub services: AdminDashboardServices,
 }
 
@@ -210,6 +220,22 @@ pub async fn get_admin_dashboard(
         load_dashboard_catalog(&mut tx, DASHBOARD_CATALOG_WATCH_LIMIT).await?;
     tx.commit().await.map_err(db_err)?;
 
+    let mut legal_alerts = Vec::new();
+    if !ctx.demo_mode {
+        for entity_id in crate::seller::active_legal_entity_ids(pool).await? {
+            let gaps = crate::seller::seller_gaps(pool, entity_id).await?;
+            if gaps.is_empty() {
+                continue;
+            }
+            let info = crate::seller::load_seller_info(pool, entity_id).await?;
+            legal_alerts.push(AdminLegalAlertView {
+                legal_entity_id: entity_id,
+                legal_entity_name: info.legal_name,
+                missing_fields: gaps,
+            });
+        }
+    }
+
     let (oss, services, alerts) = tokio::try_join!(
         list_oss_status(pool),
         load_services_status(pool, ctx),
@@ -234,6 +260,7 @@ pub async fn get_admin_dashboard(
         incomplete_products,
         payment_alerts: alerts.items,
         payment_alerts_open: alerts.open_total,
+        legal_alerts,
         services,
     })
 }

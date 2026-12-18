@@ -187,6 +187,7 @@ pub async fn prepare_privacy_context(
         terms: None,
         guarantee_pdf: None,
         invoice: None,
+        reply_to: None,
     })
 }
 

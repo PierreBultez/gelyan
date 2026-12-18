@@ -105,6 +105,18 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   invalid_search_vocabulary:
     'Vérifiez les termes : 64 caractères au plus chacun, 20 termes par synonyme, 500 synonymes et 500 mots vides par boutique.',
   unknown_action: 'Action inconnue.',
+  invalid_seller_info: 'Vérifiez les informations légales saisies (SIREN, SIRET, pays ou adresse e-mail).',
+  terms_managed_by_deployment: 'Conditions gérées par la configuration du serveur : la publication est refusée.',
+  terms_mediator_not_configured: 'Le médiateur de la consommation n’est pas configuré sur ce serveur.',
+  contract_document_version_reused:
+    'Ce libellé de version existe déjà avec un texte différent. Choisissez un nouveau libellé.',
+  cms_publish_conflict:
+    'La page a été publiée ou modifiée dans une autre session. Rechargez la page avant de publier.',
+  cms_version_already_published: 'Cette version est déjà publiée et ne peut plus être modifiée.',
+  terms_publication_requires_terms_screen:
+    'Les conditions générales de vente se publient depuis l’écran Conditions générales de vente.',
+  invalid_cms_content: 'Le contenu de la page est invalide (titre, texte ou longueurs autorisées).',
+  route_path_already_in_use: 'Cette adresse est déjà utilisée par une autre page ou route.',
 };
 
 /**
