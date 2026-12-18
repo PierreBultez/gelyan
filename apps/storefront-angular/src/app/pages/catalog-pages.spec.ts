@@ -359,6 +359,27 @@ describe('CategoryPageComponent', () => {
     expect(document.activeElement).not.toBe(el.querySelector('h1'));
   });
 
+  it('does not re-send a cleared filter when the next change lands before the route query params', async () => {
+    const { el, fixture } = await renderCategory(category(), {
+      query: { prix: '-5900' },
+      listing: listingFixture({
+        applied: [{ facet: 'price', facet_label: 'Prix', value: '5900', label: 'Jusqu’à 59 €' }],
+      }),
+    });
+    const router = TestBed.inject(Router);
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    el.querySelector<HTMLButtonElement>('[data-testid=clear-filters]')!.click();
+    // The next action can arrive before ActivatedRoute publishes the new query params.
+    fixture.detectChanges();
+    const sort = el.querySelector<HTMLSelectElement>('[data-testid=sort-select]')!;
+    sort.value = 'prix-croissant';
+    sort.dispatchEvent(new Event('change'));
+    expect(navigate).toHaveBeenLastCalledWith(
+      [],
+      expect.objectContaining({ queryParams: { tri: 'prix-croissant' }, scroll: 'manual' }),
+    );
+  });
+
   it('keeps the filter panel (and the focused box) while the next listing loads', async () => {
     const query$ = new BehaviorSubject<Record<string, string>>({});
     const { el, fixture } = await renderCategory(category(), { query$ });

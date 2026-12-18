@@ -3,7 +3,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { PLATFORM_ID, RESPONSE_INIT } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { ActivatedRoute, provideRouter } from '@angular/router';
+import { ActivatedRoute, Router, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 
 import { provideGelyanImageLoader } from '../core/media-image';
@@ -73,6 +73,33 @@ describe('SearchPageComponent', () => {
   it('asks for terms when the query is empty (no API call)', async () => {
     const { el } = await renderSearch({}, null);
     expect(el.querySelector('[data-testid=search-empty-query]')).not.toBeNull();
+  });
+
+  it('does not re-send a cleared price when the next change lands before the route query params', async () => {
+    const { el, fixture } = await renderSearch(
+      { q: 'pull', prix: '-5900' },
+      {
+        ...listingFixture({
+          kind: 'search',
+          applied: [{ facet: 'price', facet_label: 'Prix', value: '5900', label: 'Jusqu’à 59 €' }],
+        }),
+        query: 'pull',
+        hits: [],
+        estimated_total_hits: 2,
+      },
+    );
+    const router = TestBed.inject(Router);
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    el.querySelector<HTMLButtonElement>('[data-testid=clear-filters]')!.click();
+    // The next action can arrive before ActivatedRoute publishes the new query params.
+    fixture.detectChanges();
+    const sort = el.querySelector<HTMLSelectElement>('[data-testid=sort-select]')!;
+    sort.value = 'prix-croissant';
+    sort.dispatchEvent(new Event('change'));
+    expect(navigate).toHaveBeenLastCalledWith(
+      [],
+      expect.objectContaining({ queryParams: { q: 'pull', tri: 'prix-croissant' }, scroll: 'manual' }),
+    );
   });
 
   it('shows the terms, spelling advice and the main categories when nothing matches', async () => {
@@ -192,4 +219,3 @@ describe('SearchPageComponent', () => {
     expect(document.activeElement).toBe(el.querySelector('[data-listing-error]'));
   });
 });
-
