@@ -37,6 +37,7 @@ describe('ContactFormComponent (P1.4g)', () => {
     expect(el.textContent).toContain('30 jours');
     expect(el.textContent).toContain('60 jours');
     expect(el.textContent).toContain('Politique de confidentialité');
+    expect(el.querySelector('form')!.nextElementSibling?.textContent).toContain('Les informations saisies');
     el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit'));
     await settle(fixture);
     expect(el.querySelector('#contact-errors')?.textContent).toContain('Vérifiez');

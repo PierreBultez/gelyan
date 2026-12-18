@@ -9,8 +9,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use gelyan_core::cms::{
-    CmsDraftInput, PublishTermsInput, create_cms_page, get_cms_page, publish_cms_version,
-    publish_terms_from_admin, resolve_cms_page, save_cms_draft, update_cms_page_settings,
+    CmsDraftInput, PublishTermsInput, copy_cms_version_to_draft, create_cms_page, get_cms_page,
+    publish_cms_version, publish_terms_from_admin, resolve_cms_page, save_cms_draft,
+    update_cms_page_settings,
 };
 use gelyan_core::contact::{
     ContactMessageInput, ContactSubject, create_contact_message, list_contact_messages,
@@ -522,6 +523,12 @@ async fn terms_published_from_admin_freeze_contract_documents_and_respect_deploy
     .await
     .expect("publish terms");
     assert_eq!(published.version, "cgv-v2");
+    let copied = copy_cms_version_to_draft(&app, published.page_version_id, actor).await;
+    assert!(
+        matches!(copied, Err(GelyanError::Conflict { ref code, .. })
+            if code == "terms_publication_requires_terms_screen"),
+        "terms versions stay on the plain-text terms screen"
+    );
     assert_eq!(
         latest_terms_version(&app).await.expect("latest"),
         Some("cgv-v2".to_owned())
