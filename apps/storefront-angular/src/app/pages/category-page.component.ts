@@ -117,15 +117,22 @@ export class CategoryPageComponent {
   protected readonly category = computed(() =>
     this.resolved.hasValue() ? (this.resolved.value()?.category ?? null) : null,
   );
-  protected readonly state = computed<ListingUrlState>(() =>
+  /** The filters of the committed URL: what the next API request must use. */
+  private readonly routeState = computed<ListingUrlState>(() =>
     parseListingParams(this.queryParams(), this.store.categoryFilterCodes()),
   );
+  /**
+   * The state shown by the controls. Local changes are applied immediately, before the router
+   * publishes the new query params, so a second action (e.g. clearing then sorting) can never
+   * reuse the previous filters while the navigation is still settling.
+   */
+  protected readonly state = linkedSignal<ListingUrlState>(() => this.routeState());
 
   private readonly categoryId = computed(() => this.category()?.id);
   /** Waits for the bootstrap (filter codes) so a shared URL never loses its filters. */
   private readonly apiParams = computed(() =>
     this.store.value()
-      ? (listingApiParams(this.state(), { search: false }) as ListStorefrontCategoryProductsParams)
+      ? (listingApiParams(this.routeState(), { search: false }) as ListStorefrontCategoryProductsParams)
       : undefined,
   );
   protected readonly listing = listStorefrontCategoryProductsResource(this.categoryId, this.apiParams);
@@ -162,7 +169,7 @@ export class CategoryPageComponent {
       if (!category) {
         return;
       }
-      const state = this.state();
+      const state = this.routeState();
       const seo = listingSeo('category', `/c/${category.canonical_path}`, state);
       const title = category.meta_title || category.name;
       this.seo.setPage({
@@ -178,6 +185,7 @@ export class CategoryPageComponent {
 
   /** New filter state: same page, canonical query, no scroll and no focus move. */
   protected navigate(state: ListingUrlState): void {
+    this.state.set(state);
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: listingQueryParams(state),
