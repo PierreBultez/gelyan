@@ -75,7 +75,7 @@ describe('SearchPageComponent', () => {
     expect(el.querySelector('[data-testid=search-empty-query]')).not.toBeNull();
   });
 
-  it('does not re-send a cleared price when the next change lands before the route query params', async () => {
+  it.each([false, true])('does not re-send a cleared price when sorting (intermediate render: %s)', async (render) => {
     const { el, fixture } = await renderSearch(
       { q: 'pull', prix: '-5900' },
       {
@@ -91,8 +91,8 @@ describe('SearchPageComponent', () => {
     const router = TestBed.inject(Router);
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
     el.querySelector<HTMLButtonElement>('[data-testid=clear-filters]')!.click();
-    // The next action can arrive before ActivatedRoute publishes the new query params.
-    fixture.detectChanges();
+    // The router has not published the new params yet, even if a render runs.
+    if (render) fixture.detectChanges();
     const sort = el.querySelector<HTMLSelectElement>('[data-testid=sort-select]')!;
     sort.value = 'prix-croissant';
     sort.dispatchEvent(new Event('change'));

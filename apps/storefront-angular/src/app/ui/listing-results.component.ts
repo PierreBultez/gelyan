@@ -1,6 +1,6 @@
 import { Dialog, DialogRef, DIALOG_DATA } from '@angular/cdk/dialog';
 import { DOCUMENT } from '@angular/common';
-import { Component, DestroyRef, ElementRef, type Signal, computed, effect, inject, input, output, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, type Signal, computed, effect, inject, input, model, viewChild } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type {
   AppliedListingFilterDto,
@@ -172,7 +172,7 @@ export class ListingFilterDialogComponent {
             [facets]="data.facets"
             [state]="state()"
             [currencySymbol]="currencySymbol()"
-            (stateChange)="stateChange.emit($event)"
+            (stateChange)="state.set($event)"
           />
         </aside>
       }
@@ -262,11 +262,12 @@ export class ListingResultsComponent {
   }
 
   readonly listing = input<StorefrontListingDto | null>(null);
-  readonly state = input.required<ListingUrlState>();
+  // A second control can fire before the next render. Update the local value
+  // synchronously and emit stateChange from the same write.
+  readonly state = model.required<ListingUrlState>();
   readonly currencySymbol = input('€');
   /** Accessible name of the pagination (`Pages du rayon`, `Pages de résultats`). */
   readonly paginationLabel = input('Pages de résultats');
-  readonly stateChange = output<ListingUrlState>();
 
   protected readonly sortId = 'kp-listing-sort';
   protected readonly perPageId = 'kp-listing-per-page';
@@ -301,22 +302,22 @@ export class ListingResultsComponent {
 
   protected onSort(event: Event): void {
     const value = (event.target as HTMLSelectElement).value as SortSlug;
-    this.stateChange.emit({ ...this.state(), sort: value, page: 1 });
+    this.state.set({ ...this.state(), sort: value, page: 1 });
   }
 
   protected onPerPage(event: Event): void {
     const value = (event.target as HTMLSelectElement).value;
-    this.stateChange.emit({ ...this.state(), perPage: value === '48' ? 48 : 24, page: 1 });
+    this.state.set({ ...this.state(), perPage: value === '48' ? 48 : 24, page: 1 });
   }
 
   protected remove(chip: AppliedListingFilterDto, event?: Event): void {
     this.keepFocusNear(event?.currentTarget);
-    this.stateChange.emit(withoutFilter(this.state(), chip.facet, chip.value));
+    this.state.set(withoutFilter(this.state(), chip.facet, chip.value));
   }
 
   protected clearAll(): void {
     this.productCount()?.nativeElement.focus({ preventScroll: true });
-    this.stateChange.emit(withoutFilters(this.state()));
+    this.state.set(withoutFilters(this.state()));
   }
 
   /**
@@ -342,7 +343,7 @@ export class ListingResultsComponent {
         listing: this.listing,
         state: this.state,
         currencySymbol: this.currencySymbol,
-        change: (state: ListingUrlState) => this.stateChange.emit(state),
+        change: (state: ListingUrlState) => this.state.set(state),
       } satisfies FilterDialogData,
       ariaLabelledBy: 'kp-filter-dialog-title',
       width: '100vw',

@@ -108,17 +108,11 @@ export class SearchPageComponent {
 
   private readonly queryParams = toSignal(this.route.queryParams, { initialValue: {} });
   /** The filters of the committed URL: what the next API request must use. */
-  private readonly routeState = computed<ListingUrlState>(() =>
+  protected readonly state = computed<ListingUrlState>(() =>
     parseListingParams(this.queryParams(), this.store.searchFilterCodes()),
   );
-  /**
-   * The state shown by the controls. Local changes are applied immediately, before the router
-   * publishes the new query params, so a second action (e.g. clearing then sorting) can never
-   * reuse the previous filters while the navigation is still settling.
-   */
-  protected readonly state = linkedSignal<ListingUrlState>(() => this.routeState());
   private readonly apiParams = computed(() => {
-    const state = this.routeState();
+    const state = this.state();
     if (!state.q || !this.store.value()) {
       return undefined;
     }
@@ -153,7 +147,7 @@ export class SearchPageComponent {
       }
     });
     effect(() => {
-      const state = this.routeState();
+      const state = this.state();
       const seo = listingSeo('search', '/recherche', state);
       this.seo.setPage({
         title: state.q ? `Recherche « ${state.q} »` : 'Recherche',
@@ -164,7 +158,6 @@ export class SearchPageComponent {
   }
 
   protected navigate(state: ListingUrlState): void {
-    this.state.set(state);
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: listingQueryParams(state),
