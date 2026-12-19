@@ -29,7 +29,7 @@ The builder is `gelyan_core::privacy::export::build_document`.
 | `controller` | always | Merchant name, legal entity contact address and store name. |
 | `request` | always | Request reference, rights and reception time. |
 | `notice` | always | A French reminder that the file contains personal data. |
-| `context` | access scopes | Art. 15(1)(a)–(h) and 15(2) information in French: purposes, legal bases, recipients, retention rules, rights (including the CNIL complaint), source and the absence of automated decision-making. |
+| `context` | access scopes | Art. 15(1)(a)–(h) and 15(2) information in French: purposes, legal bases, recipients, retention rules (including the store’s handled and unhandled contact message periods), rights (including the CNIL complaint), source and the absence of automated decision-making. |
 | `access` | access scopes | Every linked record the request includes (see below). |
 | `portability` | portability scopes | The data the person provided, in a reusable structure (see below). |
 
@@ -57,8 +57,8 @@ included without a handler's decision.
   browser). Session identifiers, token hashes and IP addresses are left out: they are security data
   of the shop and the IP is not kept as a record of the customer. These dates are observed by the
   shop, not provided by the person, so they are not part of `portability`.
-- `contact_messages` (2.4, P1.4g): messages sent from the storefront contact form whose address is
-  the request reply address or the address of an included account: `name`, `email`, `subject`,
+- `contact_messages` (2.4, P1.4g): messages from the request’s store that match
+  the verified reply address or the address of an included account: `name`, `email`, `subject`,
   free `order_reference`, `message`, `created_at` and `handled_at`. The order reference is never
   resolved to another person's order.
 - `shipment_labels` (2.5, P1.4h): carrier labels of the included orders with `carrier`, `status`,

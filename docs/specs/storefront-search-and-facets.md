@@ -1,6 +1,6 @@
 # Storefront search and faceted navigation
 
-**P1.4 proposal for owner review · 12 December 2026.** Implementation handoff for Sprint P1.4f. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the functional references. It builds on the Sprint 3 instant search and on the P1.1 aggregated parent documents ([configurable spec](configurable-products-and-swatches.md)), which already index variant options for facets.
+**[P1.4f delivered](../manual-testing/sprint-p1-4f.md) · Original specification of 12 December 2026.** Implementation handoff for Sprint P1.4f. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the functional references. It builds on the Sprint 3 instant search and on the P1.1 aggregated parent documents ([configurable spec](configurable-products-and-swatches.md)), which already index variant options for facets.
 
 ## 1. What must work when the sprint ships
 

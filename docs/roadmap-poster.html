@@ -132,7 +132,7 @@
       flex-wrap: wrap;
       gap: 8px;
     }
-    /* ---- Inventaire v0.3 : fonctionnalités réellement intégrées (aucune case à cocher : n'influe pas sur le compteur) ---- */
+    /* ---- Inventaire : fonctionnalités réellement intégrées (aucune case à cocher : n'influe pas sur le compteur) ---- */
     .inventory {
       background: var(--surface);
       border: 1.5px solid var(--accent);
@@ -205,8 +205,14 @@
       .grid-6 code { font-size: 6.9px; }
       .grid-6 .outcome { font-size: 7.8px; padding: 2px 4px; }
       .grid-3 { grid-template-columns: repeat(3, 1fr) !important; gap: 6px; }
+      .delivery { grid-template-columns: 1.1fr 1fr 1.2fr .8fr !important; }
+      .delivery .card:nth-child(2) { grid-area: 2 / 1; }
+      .delivery .card:nth-child(3), .delivery .card:nth-child(4) { grid-row: 1 / 3; }
+      .delivery .card:nth-child(6) { grid-area: 2 / 4; }
+      .delivery li, .delivery .single-task { font-size: 7.8px; line-height: 1.25; }
+      .delivery ul { gap: 2px; }
       /* Page 1 : roadmap P0 → P3 compactée pour tenir sur une seule page A4 paysage. */
-      .page { gap: 5px; }
+      .page { gap: 5px; zoom: .94; }
       header { padding: 6px 10px; }
       .subtitle { font-size: 8.5px; }
       .badge { font-size: 8.5px; padding: 1px 6px; }
@@ -218,15 +224,15 @@
       li, .single-task { font-size: 8.4px; gap: 4px; }
       code { font-size: 7.8px; padding: 0 2px; }
       input[type="checkbox"] { width: 9px; height: 9px; margin-top: 1px; }
-      /* Page 2 : inventaire détaillé v0.3, jamais de carte coupée. */
-      .inventory { break-before: page; page-break-before: always; padding: 8px 10px; gap: 6px; border-width: 1px; }
+      /* Page 2 : inventaire détaillé, jamais de carte coupée. */
+      .inventory { zoom: 1.06; break-before: page; page-break-before: always; padding: 8px 10px; gap: 6px; border-width: 1px; }
       .inventory-head h2 { font-size: 12.5px; }
       .inventory-head p { font-size: 8.8px; }
       .proof span { font-size: 8px; padding: 1px 6px; }
       .grid-4 { grid-template-columns: repeat(4, 1fr) !important; gap: 6px; }
       .feat-card { break-inside: avoid; page-break-inside: avoid; }
-      .feat li { font-size: 8.3px; padding-left: 11px; }
-      .feat { gap: 2px; }
+      .feat li { font-size: 9.3px; padding-left: 11px; }
+      .feat { gap: 3px; }
       .scope { font-size: 7.4px; }
       .limit { font-size: 8px; padding: 2px 5px; margin-top: 3px; }
       .live { font-size: 8px; }
@@ -370,7 +376,7 @@
       <span>6 Blocs · Spec Clean Room avant chaque migration SQL</span>
     </div>
 
-    <div class="grid-3">
+    <div class="grid-3 delivery">
       <div class="card">
         <div>
           <div class="card-top"><span class="pill p1">P1.1</span><span class="phase-tag">Catalogue Avancé</span></div>
@@ -416,7 +422,7 @@
       <div class="card">
         <div>
           <div class="card-top"><span class="pill p1">P1.4</span><span class="phase-tag">E-Commerce Complet</span></div>
-          <h3>Comptes, Points Relais FR, Import CSV &amp; Facettes</h3>
+          <h3>Comptes, livraison, import, promotions, recherche et CMS</h3>
           <ul class="tasks">
             <li><input type="checkbox" data-id="p1-4-spec" checked /><span>Spécifications rédigées, relues et découpées en sprints</span></li>
             <li><input type="checkbox" data-id="p1-4a" checked /><span><strong>P1.4a</strong> · Comptes clients, sessions, fusion du panier et suivi de commande invité</span></li>
@@ -429,6 +435,7 @@
             <li><input type="checkbox" data-id="p1-4g" checked /><span><strong>P1.4g</strong> · Pages légales CMS, sitemap, robots.txt et formulaire de contact</span></li>
             <li><input type="checkbox" data-id="p1-4h" /><span><strong>P1.4h</strong> · Étiquettes transporteur générées depuis l’Admin <em>(R5e reporté en P1.7)</em></span></li>
             <li><input type="checkbox" data-id="p1-4i" /><span><strong>P1.4i</strong> · Réductions panier annoncées (prix de référence sur 30 jours)</span></li>
+            <li><input type="checkbox" data-id="p1-7-r5e" /><span><strong>P1.7</strong> · Recette réelle des transporteurs (R5e) : étiquette Mondial Relay API2 sandbox + Chronopost réelle et annulation documentée, avant activation des étiquettes en production</span></li>
           </ul>
         </div>
       </div>
@@ -449,13 +456,6 @@
         </div>
       </div>
 
-      <div class="card">
-        <div>
-          <div class="card-top"><span class="pill p1">P1.7</span><span class="phase-tag">Activation Gate</span></div>
-          <h3>Recette réelle des transporteurs &amp; activation des étiquettes</h3>
-          <div class="single-task"><input type="checkbox" data-id="p1-7-r5e" /><span><strong>P1.4h · R5e</strong> · Étiquette Mondial Relay API2 sandbox + étiquette Chronopost réelle et annulation documentée, puis activation des identifiants d’étiquettes en production (R4 Chronopost Pickup : <code>p1-4c-r4</code>).</span></div>
-        </div>
-      </div>
     </div>
 
     <div class="grid-3">
@@ -489,23 +489,23 @@
       <span><strong>DoD :</strong> <code>cargo fmt</code> · <code>clippy -D warnings</code> · <code>cargo deny check licenses advisories</code> · <code>sqlx::test</code> · Orval 8 · Vitest · Playwright/axe</span>
     </footer>
 
-    <!-- Inventaire vérifié dans le code (sprint/p1.4e-coupons f5201e3, 2026-12-16). Volontairement SANS
+    <!-- Inventaire de master après la fusion de P1.4g. Volontairement SANS
          input[type="checkbox"][data-id] : cette section n'entre pas dans le compteur d'avancement. -->
     <section class="inventory" aria-labelledby="inventory-title">
       <div class="inventory-head">
         <div>
-          <h2 id="inventory-title">Ce qui est intégré et fonctionnel aujourd'hui — P0 + P1.1 → P1.4e</h2>
+          <h2 id="inventory-title">Fonctionnalités livrées sur master de P0 à P1.4g</h2>
           <p>
-            Inventaire vérifié dans le code de <code>master</code> (c8b3f6e) + branche P1.4e (f5201e3, PR #64) et par
-            exécution de <code>./scripts/check-all.sh</code> le 16 décembre 2026. ✓ = câblé de bout en bout ·
+            PR #70 fusionnée le 19 décembre 2026 dans <code>master</code> (<code>864053f</code>).
+            Résultats de la CI et de <code>check-all.sh</code> sur <code>637fb61</code> avant fusion. ✓ = livré ·
             ◐ = partiel, limite indiquée · ○ = pas encore livré.
           </p>
         </div>
         <div class="proof" aria-label="Preuves d'exécution">
-          <span>check-all.sh : 14 étapes vertes</span>
-          <span>740 tests Rust (PG 18)</span>
-          <span>519 tests Vitest</span>
-          <span>114 E2E Playwright + axe</span>
+          <span>CI · 3 contrôles réussis</span>
+          <span>CMS · 30 tests cœur et 13 HTTP</span>
+          <span>632 tests Vitest</span>
+          <span>136 scénarios Playwright avec axe</span>
           <span>11 PDF Factur-X validés</span>
         </div>
       </div>
@@ -516,7 +516,7 @@
             <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S0 · S2 · P1.3</span></div>
             <h3>Socle natif, sécurité &amp; RGPD</h3>
             <ul class="feat">
-              <li>Workspace Rust 13 crates, frontières zéro Axum vérifiées, 33 migrations PostgreSQL 18 par sprint<span class="scope">S0</span></li>
+              <li>Workspace Rust 13 crates, frontières zéro Axum vérifiées, 36 migrations PostgreSQL 18<span class="scope">S0</span></li>
               <li>Rôles <code>gelyan_migrator</code> / <code>gelyan_app</code>, journaux append-only, zéro float, arrondi unique<span class="scope">S0</span></li>
               <li>Auth Admin Argon2id, sessions PG, anti-CSRF, rate limiting, RBAC 3 rôles, secrets AES-256-GCM<span class="scope">S2</span></li>
               <li>RGPD à deux vitesses : export JSON, effacement vérifié, archive restreinte, anonymisation à échéance<span class="scope">P1.3c</span></li>
@@ -528,7 +528,7 @@
 
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S3 · P1.1 · P1.4d</span></div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S3 · P1.1 · P1.4d · f</span></div>
             <h3>Catalogue, Omnibus &amp; import</h3>
             <ul class="feat">
               <li>Attributs typés, produits simples, virtuels et configurables (axes de variantes, assistant 4 étapes)<span class="scope">P1.1</span></li>
@@ -536,7 +536,7 @@
               <li>Prix, paliers, promotions datées <code>WITHOUT OVERLAPS</code>, prix de référence Omnibus 30 jours</li>
               <li>Catégories <code>ltree</code> + redirections 301, médias WebP / AVIF responsives</li>
               <li>Import CSV d'export Magento 2.4 + ZIP d'images : vérification à blanc, lots en arrière-plan, réimport sans doublon<span class="scope">P1.4d</span></li>
-              <li class="partial">Recherche instantanée Meilisearch CE<span class="scope">facettes et page de résultats en P1.4f</span></li>
+              <li>Meilisearch CE, recherche instantanée, résultats filtrables, synonymes et mots vides<span class="scope">P1.4f</span></li>
             </ul>
           </div>
         </div>
@@ -588,13 +588,14 @@
 
         <div class="card feat-card">
           <div>
-            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">P1.3 · P1.4a</span></div>
+            <div class="card-top"><span class="live">Actif</span><span class="phase-tag">P1.3 · P1.4a · g</span></div>
             <h3>Clients, e-mails &amp; droits légaux</h3>
             <ul class="feat">
               <li>Comptes clients : e-mail confirmé, mot de passe CNIL, sessions <code>__Host-</code>, carnet d'adresses, fusion du panier<span class="scope">P1.4a</span></li>
               <li>Espace client (commandes, factures scellées) et suivi de commande invité <code>/suivi-commande</code><span class="scope">P1.4a</span></li>
               <li>E-mails transactionnels SMTP ou KulaMail, PDF scellés, suivi de livraison et reprise<span class="scope">P1.3a · e</span></li>
               <li>Rétractation sans compte en 2 étapes (art. D221-5), accusé durable, traitement marchand<span class="scope">P1.3b</span></li>
+              <li>Formulaire de contact, boîte de réception, conservation par boutique et export RGPD<span class="scope">P1.4g</span></li>
               <li>Garantie légale accessible, contrôle des prix publiés par variante<span class="scope">P1.3d</span></li>
             </ul>
           </div>
@@ -608,7 +609,8 @@
               <li>Admin : tableau de bord, commandes, factures, avoirs, rétractations, clients, RGPD, e-mails</li>
               <li>Admin : produits et variantes, catégories, attributs, import CSV, Marketing › Règles panier, fiscalité, réglages</li>
               <li>Storefront SSR : catalogue, panier avec code promo, checkout relais / virement / Stripe, compte client</li>
-              <li>Pages légales et aide statiques, bouton L221-14, cache <code>ETag</code>, page 503</li>
+              <li>Pages CMS, brouillon vendeur et CGV versionnées par boutique<span class="scope">P1.4g</span></li>
+              <li>Sitemap XML et robots.txt par boutique, bouton L221-14, cache <code>ETag</code>, page 503</li>
               <li>OpenAPI 3.1 → Orval 8, Playwright + axe WCAG 2.1 AA à 375 et 1280 px, CI GitHub native</li>
             </ul>
           </div>
@@ -616,11 +618,9 @@
 
         <div class="card feat-card not-yet">
           <div>
-            <div class="card-top"><span class="pill warn">PAS ENCORE</span><span class="phase-tag">P1.4f → P1.7</span></div>
+            <div class="card-top"><span class="pill warn">PAS ENCORE</span><span class="phase-tag">P1.4h → P1.7</span></div>
             <h3>Reste avant la v1.0</h3>
             <ul class="feat">
-              <li>Facettes et page de recherche complète Meilisearch (P1.4f)</li>
-              <li>Pages légales éditables (CMS), sitemap, robots.txt, formulaire de contact (P1.4g)</li>
               <li>Étiquettes transporteur depuis l'Admin (P1.4h) — recette réelle R5e et activation production en P1.7</li>
               <li>Réductions panier annoncées au public avec prix de référence sur 30 jours (P1.4i)</li>
               <li>Boutique démo Kopang finalisée (P1.5)</li>
