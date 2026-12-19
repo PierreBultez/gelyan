@@ -67,6 +67,32 @@ pub const MAIL_QUEUE_ROLES: &[&str] = &["super_admin", "admin"];
 /// Roles allowed to manage Marketing cart price rules, coupon batches, exports, and simulations (P1.4e).
 pub const MARKETING_RULES_ROLES: &[&str] = &["super_admin", "admin"];
 
+/// Permission « Contenu CMS » (P1.4g): edit and publish legal/help page versions. Reading the
+/// page list stays open to every Admin; publishing legal text needs an administrator.
+pub const CMS_CONTENT_ROLES: &[&str] = &["super_admin", "admin"];
+
+/// Whether `role_code` may create, edit and publish CMS content.
+#[must_use]
+pub fn can_manage_cms(role_code: &str) -> bool {
+    CMS_CONTENT_ROLES.contains(&role_code)
+}
+
+/// Roles allowed to read the contact messages of a store. Addresses are masked for roles
+/// without the customer-data permission (`can_manage_customers`).
+pub const CONTACT_MESSAGE_ROLES: &[&str] = &["super_admin", "admin", "operator"];
+
+/// Whether `role_code` may read the contact messages queue.
+#[must_use]
+pub fn can_view_contact_messages(role_code: &str) -> bool {
+    CONTACT_MESSAGE_ROLES.contains(&role_code)
+}
+
+/// Whether `role_code` may mark a contact message handled.
+#[must_use]
+pub fn can_handle_contact_messages(role_code: &str) -> bool {
+    CONTACT_MESSAGE_ROLES.contains(&role_code)
+}
+
 /// Whether `role_code` may read the mail queue and retry a delivery.
 #[must_use]
 pub fn can_manage_mail_queue(role_code: &str) -> bool {

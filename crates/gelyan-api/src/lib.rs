@@ -9,12 +9,14 @@
 pub mod admin;
 pub mod admin_catalog;
 pub mod admin_catalog_import;
+pub mod admin_cms;
 pub mod admin_customers;
 pub mod admin_invoicing;
 pub mod admin_kulamail;
 pub mod admin_mail;
 pub mod admin_promotions;
 pub mod catalog_dto;
+pub mod contact;
 pub mod customer;
 pub mod dto;
 pub mod error;
@@ -29,6 +31,7 @@ pub mod promotions_dto;
 pub mod security;
 pub mod static_admin;
 pub mod storefront;
+pub mod storefront_assets;
 mod withdrawals;
 
 use std::path::PathBuf;
@@ -67,9 +70,17 @@ pub struct AppState {
     pub db: PgPool,
     pub(crate) privacy_db: PgPool,
     pub demo_mode: bool,
-    /// Published CGV version shoppers accept at checkout (`GELYAN_TERMS_VERSION`); `None` = none
-    /// published, so the storefront takes no order (`/bootstrap` exposes it).
+    /// Fixed CGV version when the deployment manages the terms (`GELYAN_TERMS_VERSION`, or the
+    /// demo synthetic terms); `None` when the Admin manages them or no terms are published.
     pub terms_version: Option<String>,
+    /// `true` when the fixed version above wins and Admin publication is refused.
+    pub terms_managed_by_deployment: bool,
+    /// `true` when the current version is read from the database (Admin-managed terms).
+    pub terms_admin_managed: bool,
+    /// Pre-production closes checkout while still allowing the Admin to prepare terms.
+    pub terms_checkout_closed: bool,
+    /// Short in-process cache of the current Admin-published terms version.
+    pub terms_cache: Arc<gelyan_core::terms::TermsCache>,
     /// External online withdrawal page (`GELYAN_WITHDRAWAL_URL`, Art. D221-5 du Code de la
     /// consommation) validated at startup; `None` = the storefront keeps its `/retractation` page.
     pub withdrawal_url: Option<String>,
@@ -108,6 +119,11 @@ pub struct AppState {
     pub pickup_test_limiter: Arc<KeyRateLimiter<Uuid>>,
     /// P1.4d product CSV import (private file store, limits); `None` = routes answer 503.
     pub catalog_import: Option<Arc<gelyan_core::catalog_import::runner::CatalogImportRuntime>>,
+    /// P1.4g contact form: signed minimum-fill tokens and hashed per-address hourly counters.
+    pub contact_token_key: gelyan_core::contact::ContactTokenKey,
+    pub contact_rate_secret: [u8; 32],
+    pub(crate) contact_ip_limiter: Arc<KeyRateLimiter<[u8; 32]>>,
+    pub(crate) contact_email_limiter: Arc<KeyRateLimiter<[u8; 32]>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -128,6 +144,10 @@ pub struct AppStateConfig {
     pub demo_mode: bool,
     /// See [`AppState::terms_version`].
     pub terms_version: Option<String>,
+    /// Read the current CGV version from the database when `terms_version` is unset (P1.4g).
+    pub terms_admin_managed: bool,
+    /// Pre-production closes checkout while still allowing the Admin to prepare terms.
+    pub terms_checkout_closed: bool,
     pub mediator: Option<dto::MediatorDto>,
     /// See [`AppState::withdrawal_url`].
     pub withdrawal_url: Option<String>,
@@ -150,6 +170,8 @@ impl Default for AppStateConfig {
         Self {
             demo_mode: false,
             terms_version: None,
+            terms_admin_managed: false,
+            terms_checkout_closed: false,
             mediator: None,
             withdrawal_url: None,
             trusted_proxies: TrustedProxies::default(),
@@ -175,14 +197,22 @@ impl AppState {
     ) -> Self {
         let db_for_accounts = db.clone();
         let accounts_keys = config_service.account_keys();
+        let contact_token_key = config_service.contact_token_key();
+        let contact_rate_secret = config_service.contact_rate_secret();
+        let terms_version = cfg
+            .terms_version
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        let terms_managed_by_deployment = terms_version.is_some();
         Self {
             privacy_db: db.clone(),
             db,
             demo_mode: cfg.demo_mode,
-            terms_version: cfg
-                .terms_version
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty()),
+            terms_version,
+            terms_managed_by_deployment,
+            terms_admin_managed: cfg.terms_admin_managed,
+            terms_checkout_closed: cfg.terms_checkout_closed,
+            terms_cache: Arc::new(gelyan_core::terms::TermsCache::default()),
             withdrawal_url: cfg
                 .withdrawal_url
                 .map(|v| v.trim().to_owned())
@@ -229,6 +259,16 @@ impl AppState {
             pickup_cart_limiter: Arc::new(KeyRateLimiter::new(30, Duration::from_secs(3600))),
             pickup_test_limiter: Arc::new(KeyRateLimiter::new(10, Duration::from_secs(600))),
             catalog_import: None,
+            contact_token_key,
+            contact_rate_secret,
+            contact_ip_limiter: Arc::new(KeyRateLimiter::new(
+                gelyan_core::contact::CONTACT_MAX_PER_IP_PER_HOUR,
+                Duration::from_secs(3600),
+            )),
+            contact_email_limiter: Arc::new(KeyRateLimiter::new(
+                gelyan_core::contact::CONTACT_MAX_PER_EMAIL_PER_HOUR,
+                Duration::from_secs(3600),
+            )),
         }
     }
 
@@ -240,6 +280,62 @@ impl AppState {
     ) -> Self {
         self.catalog_import = Some(runtime);
         self
+    }
+
+    /// Current CGV version accepted at checkout for the active default store: the
+    /// deployment-managed version, else the store's active Admin publication through the cache.
+    pub async fn current_terms_version(&self) -> Result<Option<String>, gelyan_types::GelyanError> {
+        if self.terms_checkout_closed {
+            return Ok(None);
+        }
+        if self.terms_managed_by_deployment {
+            return Ok(self.terms_version.clone());
+        }
+        if self.terms_admin_managed {
+            return self
+                .terms_cache
+                .current_version_for_active_store(&self.db)
+                .await;
+        }
+        Ok(None)
+    }
+
+    /// Current CGV version for a resolved store, used by storefront handlers that received a
+    /// store selector. Pre-production remains closed.
+    pub async fn current_terms_version_for_store(
+        &self,
+        store_id: uuid::Uuid,
+    ) -> Result<Option<String>, gelyan_types::GelyanError> {
+        if self.terms_checkout_closed {
+            return Ok(None);
+        }
+        if self.terms_managed_by_deployment {
+            return Ok(self.terms_version.clone());
+        }
+        if self.terms_admin_managed {
+            return self.terms_cache.current_version(&self.db, store_id).await;
+        }
+        Ok(None)
+    }
+
+    /// Current CGV version shown by the Admin. Unlike checkout, pre-production can read the
+    /// active version (or the deployment one) while preparing the first merchant terms.
+    pub async fn current_admin_terms_version_for_store(
+        &self,
+        store_id: uuid::Uuid,
+    ) -> Result<Option<String>, gelyan_types::GelyanError> {
+        if self.terms_managed_by_deployment {
+            return Ok(self.terms_version.clone());
+        }
+        if self.terms_admin_managed {
+            return self.terms_cache.current_version(&self.db, store_id).await;
+        }
+        Ok(None)
+    }
+
+    /// Drop this process's cached terms version after a publication.
+    pub fn invalidate_terms_cache(&self, store_id: uuid::Uuid) {
+        self.terms_cache.invalidate_store(store_id);
     }
 
     /// Override the pick-up search cache (e.g. deterministic clock in tests).
@@ -387,6 +483,20 @@ fn storefront_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/bootstrap", get(storefront::get_bootstrap))
         .route("/terms", get(storefront::get_terms))
+        // P1.4g: contact form (signed fill-time token + message) and storefront SEO files.
+        .merge(contact_storefront_routes(state))
+        .route(
+            "/storefront/robots.txt",
+            get(storefront_assets::get_robots_txt),
+        )
+        .route(
+            "/storefront/sitemap-index",
+            get(storefront_assets::get_sitemap_index),
+        )
+        .route(
+            "/storefront/sitemaps/{file}",
+            get(storefront_assets::get_sitemap_child),
+        )
         .route(
             "/withdrawals",
             post(withdrawals::post_withdrawal)
@@ -540,6 +650,20 @@ fn customer_routes(state: &AppState) -> Router<AppState> {
         .layer(middleware::from_fn(customer::customer_response_headers))
 }
 
+/// Public contact form endpoints: signed duration token and submission, never cached and
+/// guarded by the storefront Origin check like every state-changing customer request.
+fn contact_storefront_routes(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/contact-form-token", get(contact::get_contact_form_token))
+        .route("/contact-messages", post(contact::post_contact_message))
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            customer::require_storefront_origin,
+        ))
+        .layer(middleware::from_fn(security::disable_admin_cache))
+}
+
 /// Privacy intake and capability endpoints: small bodies, their own rate limit, never cached,
 /// never leaking a referrer.
 fn privacy_storefront_routes(state: &AppState) -> Router<AppState> {
@@ -645,6 +769,38 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/config/values",
             get(admin::get_config_values).put(admin::put_config_values),
+        )
+        // P1.4g legal CMS, seller information, sale terms and contact messages.
+        .route(
+            "/legal-info",
+            get(admin_cms::get_legal_info).put(admin_cms::put_legal_info),
+        )
+        .route(
+            "/cms/pages",
+            get(admin_cms::get_cms_pages).post(admin_cms::post_cms_page),
+        )
+        .route(
+            "/cms/pages/{id}",
+            get(admin_cms::get_cms_page_detail).patch(admin_cms::patch_cms_page),
+        )
+        .route("/cms/pages/{id}/versions", post(admin_cms::post_cms_draft))
+        .route(
+            "/cms/pages/{id}/versions/{version_id}/publish",
+            post(admin_cms::post_cms_publish),
+        )
+        .route(
+            "/cms/pages/{id}/versions/{version_id}/copy",
+            post(admin_cms::post_cms_copy),
+        )
+        .route("/terms", get(admin_cms::get_admin_terms))
+        .route(
+            "/terms/publications",
+            post(admin_cms::post_terms_publication),
+        )
+        .route("/contact-messages", get(admin_cms::get_contact_messages))
+        .route(
+            "/contact-messages/{id}/handled",
+            post(admin_cms::post_contact_message_handled),
         )
         .route("/customers", get(admin_customers::list_customers))
         .route("/customers/{id}", get(admin_customers::get_customer))

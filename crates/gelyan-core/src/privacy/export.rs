@@ -14,7 +14,7 @@ use gelyan_ext::MediaStorage;
 use gelyan_types::GelyanError;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{Acquire, PgConnection, PgPool, postgres::PgAdvisoryLock};
+use sqlx::{Acquire, PgConnection, PgPool, Row, postgres::PgAdvisoryLock};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
@@ -29,13 +29,58 @@ use crate::mail::EmailTemplateId;
 /// First path segment of every privacy object (never served by the public media route).
 pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
 /// Version of the documented export format (`docs/specs/privacy-export-format.md`).
-pub const FORMAT_VERSION: &str = "2.3";
+pub const FORMAT_VERSION: &str = "2.4";
 
 fn not_ready(message: &str) -> GelyanError {
     GelyanError::Conflict {
         code: "privacy_request_not_ready".to_owned(),
         message: message.to_owned(),
     }
+}
+
+async fn contact_retention_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    store_id: Uuid,
+    channel_id: Uuid,
+) -> Result<(i64, i64), GelyanError> {
+    let rows = sqlx::query(
+        "SELECT scope_type, path, value_json FROM config_values
+         WHERE module_id = 'core_cms'
+           AND path IN ('contact.retention_handled_days', 'contact.retention_unhandled_days')
+           AND ((scope_type = 'store' AND scope_id = $2)
+             OR (scope_type = 'channel' AND scope_id = $1)
+             OR (scope_type = 'global' AND scope_id IS NULL))",
+    )
+    .bind(channel_id)
+    .bind(store_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db_error)?;
+    let mut values: std::collections::HashMap<(String, String), serde_json::Value> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let scope: String = row.try_get("scope_type").map_err(db_error)?;
+        let path: String = row.try_get("path").map_err(db_error)?;
+        let value: Option<serde_json::Value> = row.try_get("value_json").map_err(db_error)?;
+        if let Some(value) = value {
+            values.insert((scope, path), value);
+        }
+    }
+    let lookup = |path: &str| {
+        values
+            .get(&("store".to_owned(), path.to_owned()))
+            .or_else(|| values.get(&("channel".to_owned(), path.to_owned())))
+            .or_else(|| values.get(&("global".to_owned(), path.to_owned())))
+    };
+    let handled = lookup(crate::cms::CONFIG_CONTACT_RETENTION_HANDLED_DAYS)
+        .and_then(serde_json::Value::as_i64)
+        .filter(|n| (1..=3650).contains(n))
+        .unwrap_or(crate::cms::DEFAULT_CONTACT_RETENTION_HANDLED_DAYS);
+    let unhandled = lookup(crate::cms::CONFIG_CONTACT_RETENTION_UNHANDLED_DAYS)
+        .and_then(serde_json::Value::as_i64)
+        .filter(|n| (1..=3650).contains(n))
+        .unwrap_or(crate::cms::DEFAULT_CONTACT_RETENTION_UNHANDLED_DAYS);
+    Ok((handled, unhandled))
 }
 
 fn scope_of(rights: &[String]) -> Option<&'static str> {
@@ -89,6 +134,20 @@ pub fn portable_subset(data: &Value) -> Value {
 /// the statement published by the merchant: the choice of a provider proves no transfer by itself.
 #[must_use]
 pub fn article_15_context(controller_name: &str, transfers: Option<&str>) -> Value {
+    article_15_context_with_retention(controller_name, transfers, None)
+}
+
+fn article_15_context_with_retention(
+    controller_name: &str,
+    transfers: Option<&str>,
+    contact_retention: Option<(i64, i64)>,
+) -> Value {
+    let contact_retention_line = match contact_retention {
+        Some((handled, unhandled)) => format!(
+            "Messages de contact : {handled} jours après leur traitement, ou {unhandled} jours après leur réception lorsqu'ils ne sont pas traités."
+        ),
+        None => "Messages de contact : durée indiquée par le marchand dans sa politique de confidentialité.".to_owned(),
+    };
     json!({
         "controller": controller_name,
         "purposes": [
@@ -111,7 +170,8 @@ pub fn article_15_context(controller_name: &str, transfers: Option<&str>) -> Val
         "retention": [
             "Compte, adresses et paniers : jusqu'à votre demande d'effacement ou la clôture du compte.",
             "Commandes, factures et avoirs : dix ans à compter de la fin de l'exercice comptable (Code de commerce L123-22), prolongés si la livraison est postérieure, en archive restreinte une fois l'usage courant terminé, puis anonymisés.",
-            "Dossiers de rétractation et de demandes RGPD : durée de preuve fixée par le marchand, indiquée dans la réponse à votre demande."
+            "Dossiers de rétractation et de demandes RGPD : durée de preuve fixée par le marchand, indiquée dans la réponse à votre demande.",
+            contact_retention_line
         ],
         "rights": [
             "Accès, rectification, effacement, limitation, portabilité et opposition (RGPD art. 15 à 21), auprès du contact indiqué ci-dessus.",
@@ -133,6 +193,7 @@ fn fmt(ts: OffsetDateTime) -> String {
 pub struct Controller<'a> {
     pub identity: &'a Value,
     pub transfers: Option<&'a str>,
+    pub contact_retention: Option<(i64, i64)>,
 }
 
 /// Build the export document (pure: covered by unit tests).
@@ -161,7 +222,11 @@ pub fn build_document(
         "notice": "Ce fichier contient vos données personnelles. Conservez-le en lieu sûr.",
     });
     if scope != "portability" {
-        doc["context"] = article_15_context(name, controller.transfers);
+        doc["context"] = article_15_context_with_retention(
+            name,
+            controller.transfers,
+            controller.contact_retention,
+        );
         doc["access"] = data.clone();
     }
     if scope != "access" {
@@ -232,16 +297,25 @@ pub async fn prepare_export(
         .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
-    let (received_at, now, name, contact, legal_name, transfers): (
+    data["contact_messages"] =
+        sqlx::query_scalar("SELECT privacy_subject_contact_messages($1, $2)")
+            .bind(id)
+            .bind(handler.admin_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    let (received_at, now, name, contact, legal_name, transfers, store_id, channel_id): (
         OffsetDateTime,
         OffsetDateTime,
         String,
         String,
         String,
         Option<String>,
+        Uuid,
+        Uuid,
     ) = sqlx::query_as(
         "SELECT p.received_at, statement_timestamp(), s.name, le.contact_email, le.legal_name,
-                    le.privacy_transfers
+                    le.privacy_transfers, p.store_id, s.channel_id
              FROM privacy_requests p JOIN stores s ON s.id = p.store_id
              JOIN legal_entities le ON le.id = p.legal_entity_id WHERE p.id = $1",
     )
@@ -249,6 +323,7 @@ pub async fn prepare_export(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
+    let contact_retention = contact_retention_tx(&mut tx, store_id, channel_id).await?;
     let controller = json!({ "name": name, "legal_name": legal_name, "contact_email": contact });
     let doc = build_document(
         scope,
@@ -259,6 +334,7 @@ pub async fn prepare_export(
         &Controller {
             identity: &controller,
             transfers: transfers.as_deref(),
+            contact_retention: Some(contact_retention),
         },
         &data,
     );
@@ -505,6 +581,7 @@ mod tests {
             &Controller {
                 identity: &json!({"name": "Kopang"}),
                 transfers: Some("Support technique au Canada, décision d'adéquation."),
+                contact_retention: None,
             },
             &sample(),
         );
@@ -532,6 +609,7 @@ mod tests {
             &Controller {
                 identity: &json!({"name": "Kopang"}),
                 transfers: Some("Support technique au Canada, décision d'adéquation."),
+                contact_retention: None,
             },
             &sample(),
         );
@@ -558,6 +636,7 @@ mod tests {
             &Controller {
                 identity: &json!({"name": "K"}),
                 transfers: None,
+                contact_retention: None,
             },
             &sample(),
         );
@@ -565,5 +644,13 @@ mod tests {
         for forbidden in ["password", "token", "secret", "provider_reference"] {
             assert!(!text.contains(forbidden), "{forbidden} leaked");
         }
+    }
+
+    #[test]
+    fn access_context_states_the_contact_retention_duration() {
+        let context = article_15_context_with_retention("Kopang", None, Some((30, 60)));
+        let retention = context["retention"].to_string();
+        assert!(retention.contains("30 jours"), "{retention}");
+        assert!(retention.contains("60 jours"), "{retention}");
     }
 }

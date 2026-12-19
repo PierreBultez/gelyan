@@ -1901,7 +1901,7 @@ async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
         .unwrap();
     let text = String::from_utf8(file.bytes.clone()).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
-    assert_eq!(doc["format_version"], json!("2.3"));
+    assert_eq!(doc["format_version"], json!("2.4"));
     // P14A-027: the account's own messages are listed (metadata only).
     let messages = doc["access"]["messages"].as_array().unwrap();
     let verification: Vec<_> = messages
@@ -2023,4 +2023,385 @@ async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
         0
     );
     let _ = std::fs::remove_dir_all(media_dir);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool) {
+    gelyan_core::install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    let privacy = connect_as_privacy(&pool).await;
+    register_terms(&app, "v1.0-fr", TERMS_V1).await;
+    let admin = create_test_admin(&pool).await;
+    grant(&privacy, admin).await;
+    let h = Handler { admin_id: admin };
+    let store_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM stores WHERE is_active ORDER BY is_default DESC, created_at, id LIMIT 1",
+    )
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let _included_account = account(&pool, "compte@example.invalid", "Léa", "Martin").await;
+    let lea_message = Uuid::now_v7();
+    let other_message = Uuid::now_v7();
+    let account_message = Uuid::now_v7();
+    let second_store: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, 'p14g_privacy_second_store', name, locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let other_store_message = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO contact_messages (id, store_id, name, email, subject, message, created_at)
+         VALUES ($1, $2, 'Léa', 'lea@example.invalid', 'product', 'Question export E2E', now()),
+                ($3, $2, 'Hugo', 'hugo@example.invalid', 'other', 'Autre message', now()),
+                ($4, $2, 'Léa', 'compte@example.invalid', 'other', 'Question compte E2E', now()),
+                ($5, $6, 'Léa', 'lea@example.invalid', 'other', 'Autre vendeur', now())",
+    )
+    .bind(lea_message)
+    .bind(store_id)
+    .bind(other_message)
+    .bind(account_message)
+    .bind(other_store_message)
+    .bind(second_store)
+    .execute(&app)
+    .await
+    .unwrap();
+    let direct_delete = sqlx::query("DELETE FROM contact_messages WHERE id = $1")
+        .bind(lea_message)
+        .execute(&privacy)
+        .await;
+    assert!(
+        direct_delete.is_err(),
+        "the privacy role deletes contact messages only through the journaled helper"
+    );
+    let direct_purge = sqlx::query_scalar::<_, i64>("SELECT contact_purge_messages($1)")
+        .bind(store_id)
+        .fetch_one(&privacy)
+        .await;
+    assert!(
+        direct_purge.is_err(),
+        "the privacy role cannot invoke the unjournaled housekeeping purge"
+    );
+    let helper_exists: bool = sqlx::query_scalar(
+        "SELECT to_regprocedure('privacy_erase_contact_messages(uuid,text[])') IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !helper_exists,
+        "the unguarded, caller-supplied-address helper must not exist"
+    );
+    let null_request = sqlx::query("SELECT privacy_execute_erasure(NULL, $1)")
+        .bind(admin)
+        .execute(&privacy)
+        .await;
+    assert!(
+        null_request.is_err(),
+        "the privacy role cannot erase without an authorised request"
+    );
+    let media_dir = std::env::temp_dir().join(format!("gelyan-privacy-p14g-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
+
+    submit_request(
+        &privacy,
+        request(
+            &[PrivacyRight::Access],
+            "Léa",
+            "Martin",
+            "lea@example.invalid",
+        ),
+    )
+    .await
+    .unwrap();
+    let access_id = latest_request(&pool, "lea@example.invalid").await;
+    handling::verify_assisted(
+        &privacy,
+        h,
+        access_id,
+        revision(&privacy, access_id).await,
+        "Synthetic assisted identity evidence",
+    )
+    .await
+    .unwrap();
+    handling::verify_reply_address(
+        &privacy,
+        h,
+        access_id,
+        revision(&privacy, access_id).await,
+        "Synthetic confirmation of the reply mailbox",
+    )
+    .await
+    .unwrap();
+    let export_id = export::prepare_export(
+        &privacy,
+        storage.as_ref(),
+        h,
+        access_id,
+        revision(&privacy, access_id).await,
+    )
+    .await
+    .unwrap();
+    let key = gelyan_core::privacy::CapabilityKey::new([9; 32]);
+    let token = key.issue(gelyan_core::privacy::CapabilityPurpose::Download, export_id);
+    let file = export::download_export(&privacy, storage.as_ref(), &key, &token)
+        .await
+        .unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
+    let messages = document["access"]["contact_messages"]
+        .as_array()
+        .expect("contact_messages array");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["email"], json!("lea@example.invalid"));
+    assert_eq!(messages[0]["message"], json!("Question export E2E"));
+    assert_eq!(
+        document["format_version"],
+        json!(gelyan_core::privacy::export::FORMAT_VERSION)
+    );
+
+    submit_request(
+        &privacy,
+        request(
+            &[PrivacyRight::Erasure],
+            "Léa",
+            "Martin",
+            "lea@example.invalid",
+        ),
+    )
+    .await
+    .unwrap();
+    let erasure_id = sqlx::query_scalar(
+        "SELECT id FROM privacy_requests WHERE reply_email = 'lea@example.invalid'
+         ORDER BY received_at DESC, id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    handling::verify_assisted(
+        &privacy,
+        h,
+        erasure_id,
+        revision(&privacy, erasure_id).await,
+        "Synthetic assisted identity evidence",
+    )
+    .await
+    .unwrap();
+    handling::verify_reply_address(
+        &privacy,
+        h,
+        erasure_id,
+        revision(&privacy, erasure_id).await,
+        "Synthetic confirmation of the reply mailbox for erasure",
+    )
+    .await
+    .unwrap();
+    handling::add_record(
+        &privacy,
+        h,
+        erasure_id,
+        revision(&privacy, erasure_id).await,
+        "customer",
+        "compte@example.invalid",
+        "Included account of the same requester",
+    )
+    .await
+    .unwrap();
+    handling::execute_erasure(
+        &privacy,
+        h,
+        erasure_id,
+        revision(&privacy, erasure_id).await,
+    )
+    .await
+    .unwrap();
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM contact_messages WHERE store_id = $1 ORDER BY email")
+            .bind(store_id)
+            .fetch_all(&app)
+            .await
+            .unwrap();
+    assert_eq!(remaining, vec!["hugo@example.invalid".to_owned()]);
+    let other_store_remaining: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM contact_messages WHERE store_id = $1 ORDER BY email")
+            .bind(second_store)
+            .fetch_all(&app)
+            .await
+            .unwrap();
+    assert_eq!(
+        other_store_remaining,
+        vec!["lea@example.invalid".to_owned()],
+        "erasure in one store must not erase the same address at another store"
+    );
+
+    // Simulate a restore from a backup taken before the erasure: the messages come back, the
+    // journal replay must erase them again and report the state satisfied.
+    sqlx::query(
+        "INSERT INTO contact_messages (id, store_id, name, email, subject, message, created_at)
+         VALUES ($1, $2, 'Léa', 'lea@example.invalid', 'product', 'Question export E2E', now()),
+                ($3, $2, 'Léa', 'compte@example.invalid', 'other', 'Question compte E2E', now())",
+    )
+    .bind(lea_message)
+    .bind(store_id)
+    .bind(account_message)
+    .execute(&app)
+    .await
+    .unwrap();
+    let contact_journal: Vec<_> = disposal::read_journal(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.action == "contact_message_deleted")
+        .collect();
+    assert_eq!(contact_journal.len(), 2, "both addresses are journaled");
+    let applied = disposal::replay_journal(&pool, storage.as_ref(), &contact_journal)
+        .await
+        .unwrap();
+    assert_eq!(applied, 2);
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM contact_messages WHERE store_id = $1 ORDER BY email")
+            .bind(store_id)
+            .fetch_all(&app)
+            .await
+            .unwrap();
+    assert_eq!(remaining, vec!["hugo@example.invalid".to_owned()]);
+    let other_store_remaining: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM contact_messages WHERE store_id = $1 ORDER BY email")
+            .bind(second_store)
+            .fetch_all(&app)
+            .await
+            .unwrap();
+    assert_eq!(
+        other_store_remaining,
+        vec!["lea@example.invalid".to_owned()],
+        "journal replay also stays inside the request store"
+    );
+
+    // An assisted identity check proves the person, not the reply address. Erasing an unverified
+    // reply address must not delete a third party's messages.
+    let unverified_email = "sans-preuve-adresse@example.invalid";
+    let unverified_message = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO contact_messages (id, store_id, name, email, subject, message, created_at)
+         VALUES ($1, $2, 'Léa', $3, 'other', 'Adresse non vérifiée', now())",
+    )
+    .bind(unverified_message)
+    .bind(store_id)
+    .bind(unverified_email)
+    .execute(&app)
+    .await
+    .unwrap();
+    submit_request(
+        &privacy,
+        request(&[PrivacyRight::Erasure], "Léa", "Martin", unverified_email),
+    )
+    .await
+    .unwrap();
+    let unverified_id = latest_request(&pool, unverified_email).await;
+    handling::verify_assisted(
+        &privacy,
+        h,
+        unverified_id,
+        revision(&privacy, unverified_id).await,
+        "Identity assistance without proof of control of the reply address",
+    )
+    .await
+    .unwrap();
+    let reply_verified: Option<time::OffsetDateTime> =
+        sqlx::query_scalar("SELECT reply_verified_at FROM privacy_requests WHERE id = $1")
+            .bind(unverified_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        reply_verified.is_none(),
+        "assisted identity verification does not verify the reply address"
+    );
+    handling::execute_erasure(
+        &privacy,
+        h,
+        unverified_id,
+        revision(&privacy, unverified_id).await,
+    )
+    .await
+    .unwrap();
+    let unverified_still_there: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM contact_messages WHERE id = $1)")
+            .bind(unverified_message)
+            .fetch_one(&app)
+            .await
+            .unwrap();
+    assert!(
+        unverified_still_there,
+        "an unverified reply address must not cause third-party deletion"
+    );
+    let _ = std::fs::remove_dir_all(media_dir);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn p1_4g_contact_order_link_is_scoped_to_store_and_address(pool: PgPool) {
+    gelyan_core::install_demo_data(&pool).await.unwrap();
+    let app = connect_as_gelyan_app(&pool).await;
+    register_terms(&app, "v1.0-fr", TERMS_V1).await;
+    let store_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM stores WHERE is_active ORDER BY is_default DESC, created_at, id LIMIT 1",
+    )
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let second_store: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, 'p14g_privacy_second', name, locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let (order_id, order_number, _) =
+        place_named_order(&app, "commande@example.invalid", "Léa", "Martin").await;
+    sqlx::query(
+        "INSERT INTO contact_messages (id, store_id, name, email, subject, order_reference, message, created_at)
+         VALUES (uuidv7(), $1, 'Léa', 'commande@example.invalid', 'order', $2, 'Bonne commande', now()),
+                (uuidv7(), $1, 'Léa', 'autre@example.invalid', 'order', $2, 'Même référence, autre adresse', now()),
+                (uuidv7(), $3, 'Léa', 'commande@example.invalid', 'order', $2, 'Autre boutique', now())",
+    )
+    .bind(store_id)
+    .bind(&order_number)
+    .bind(second_store)
+    .execute(&app)
+    .await
+    .unwrap();
+
+    let default_page =
+        gelyan_core::contact::list_contact_messages(&app, store_id, "admin", 1, None, None)
+            .await
+            .unwrap();
+    let linked = default_page
+        .messages
+        .iter()
+        .find(|m| m.email == "commande@example.invalid")
+        .expect("linked message");
+    assert_eq!(linked.order_id, Some(order_id));
+    let other_address = default_page
+        .messages
+        .iter()
+        .find(|m| m.email == "autre@example.invalid")
+        .expect("other address message");
+    assert_eq!(
+        other_address.order_id, None,
+        "another address is never linked"
+    );
+    let other_store =
+        gelyan_core::contact::list_contact_messages(&app, second_store, "admin", 1, None, None)
+            .await
+            .unwrap();
+    assert_eq!(other_store.messages.len(), 1);
+    assert_eq!(
+        other_store.messages[0].order_id, None,
+        "an order in another store is never linked"
+    );
 }

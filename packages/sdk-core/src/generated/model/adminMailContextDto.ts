@@ -10,7 +10,7 @@
  * Business record an intent belongs to.
  */
 export interface AdminMailContextDto {
-  /** `order` | `invoice` | `shipment` | `withdrawal`. */
+  /** `order` | `invoice` | `shipment` | `withdrawal` | `contact`. */
   kind: string;
   /** @nullable */
   order_id?: string | null;

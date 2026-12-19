@@ -356,7 +356,10 @@ impl MailService {
         let message = EmailMessage {
             scope: Scope::Store(row.store_id),
             from: settings.from_header(),
-            reply_to: settings.reply_to.clone(),
+            reply_to: prepared
+                .reply_to
+                .clone()
+                .or_else(|| settings.reply_to.clone()),
             to: prepared.recipient.clone(),
             subject: prepared
                 .ctx
@@ -824,6 +827,14 @@ fn subject_for(template: EmailTemplateId, ctx: &serde_json::Value) -> String {
             format!("Demande de changement d'adresse e-mail — {shop}")
         }
         EmailTemplateId::PasswordChanged => format!("Votre mot de passe a été modifié — {shop}"),
+        EmailTemplateId::ContactMessage => {
+            let subject = ctx
+                .get("contact")
+                .and_then(|c| c.get("subject_label"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Autre");
+            format!("Nouveau message de contact « {subject} » — {shop}")
+        }
         EmailTemplateId::PrivacyResponse => {
             if ctx.get("kind").and_then(|k| k.as_str()) == Some("extension") {
                 format!("Prolongation du délai de réponse à votre demande — {shop}")
@@ -928,7 +939,7 @@ pub struct EmailOutboxFilter {
 /// Business reference of the record an intent belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailContext {
-    /// `order` | `invoice` | `shipment` | `withdrawal`.
+    /// `order` | `invoice` | `shipment` | `withdrawal` | `contact`.
     pub kind: String,
     /// Order, invoice or shipment number (never a UUID).
     pub reference: Option<String>,
@@ -1095,6 +1106,7 @@ fn item_from_row(r: &sqlx::postgres::PgRow) -> Result<EmailOutboxListItem, Gelya
         "invoice" => ("invoice", invoice_number),
         "shipment_tracking" => ("shipment", shipment_number),
         "withdrawal_acknowledgment" => ("withdrawal", None),
+        "contact_message" => ("contact", None),
         _ => ("order", order_number),
     };
     let context = EmailContext {

@@ -552,6 +552,20 @@ pub async fn cart_channel(pool: &PgPool, token: &str) -> Result<Option<Uuid>, Ge
     .map_err(db_err)
 }
 
+/// Store that owns the cart designated by an opaque cart token, if it exists. Used by checkout
+/// to read the terms version of the store the shopper is actually buying from.
+pub async fn cart_store_id(pool: &PgPool, token: &str) -> Result<Option<Uuid>, GelyanError> {
+    let token = token.trim();
+    if token.is_empty() || token.len() > 128 {
+        return Ok(None);
+    }
+    sqlx::query_scalar("SELECT store_id FROM carts WHERE guest_token_hash = $1")
+        .bind(hash_opaque_token(token))
+        .fetch_optional(pool)
+        .await
+        .map_err(db_err)
+}
+
 /// Whether a cart token designates an account's cart, and which account.
 pub async fn cart_owner(pool: &PgPool, token: &str) -> Result<Option<Uuid>, GelyanError> {
     let token = token.trim();

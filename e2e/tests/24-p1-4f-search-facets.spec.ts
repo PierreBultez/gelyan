@@ -161,7 +161,9 @@ test('S3: shared filtered URL rendered by SSR, canonical 301, robots and public 
   await noJs.close();
 
   const plain = await (await request.get(PULLS, { headers: { Accept: 'text/html' } })).text();
-  expect(plain).not.toMatch(/<meta name="robots"/);
+  // The E2E stack runs in demo mode: every page is noindex, including an otherwise
+  // indexable category. The real-store Vitest fixture checks the absence of this meta.
+  expect(plain).toMatch(/<meta name="robots" content="noindex">/);
   expect(plain).toMatch(/<link rel="canonical" href="[^"]*\/c\/vetements\/pulls">/);
 
   const search = await request.get('/recherche?q=pull', { headers: { Accept: 'text/html' } });

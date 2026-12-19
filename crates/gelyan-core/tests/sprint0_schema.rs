@@ -122,7 +122,28 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
         assert!(exists, "P1.4e table `{table}` must exist");
     }
 
-    let forbidden_tables = ["cms_pages"];
+    let p1_4g_phase: i64 = sqlx::query_scalar(
+        "SELECT min(version) FROM _sqlx_migrations_core WHERE description = 'p1 4g legal cms'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("p1.4g migration recorded");
+    assert_eq!(p1_4g_phase, 20260101000036);
+    for table in [
+        "cms_pages",
+        "cms_page_versions",
+        "contact_messages",
+        "sitemap_runs",
+    ] {
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{table}"))
+            .fetch_one(&pool)
+            .await
+            .expect("to_regclass query failed");
+        assert!(exists, "P1.4g table `{table}` must exist");
+    }
+
+    let forbidden_tables = ["shipment_labels"];
 
     for table in forbidden_tables {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")

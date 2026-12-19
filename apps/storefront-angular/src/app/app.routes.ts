@@ -3,11 +3,6 @@ import { type Routes } from '@angular/router';
 const authPages = () => import('./pages/account/auth-pages.component');
 const areaPages = () => import('./pages/account/account-area.component');
 
-const legal = (title: string) => ({
-  loadComponent: () => import('./pages/legal-page.component').then((m) => m.LegalPageComponent),
-  data: { title },
-});
-
 export const routes: Routes = [
   {
     path: '',
@@ -91,16 +86,12 @@ export const routes: Routes = [
     loadComponent: () =>
       import('./pages/account/tracking-page.component').then((m) => m.TrackingPageComponent),
   },
-  { path: 'legal/mentions-legales', ...legal('Mentions légales') },
-  { path: 'legal/cgv', ...legal('Conditions générales de vente') },
-  { path: 'legal/donnees-personnelles', ...legal('Données personnelles') },
-  { path: 'legal/cookies', ...legal('Cookies') },
-  { path: 'aide/livraison-retours', ...legal('Livraison et retours') },
-  { path: 'aide/garanties-legales', loadComponent: () => import('./pages/guarantee-page.component').then((m) => m.GuaranteePageComponent) },
-  { path: 'aide/contact', ...legal('Nous contacter') },
+  // P1.4g: footer legal/help pages, free merchant pages and old CMS slugs all resolve through
+  // the CMS (`/resolve`, target_type = cms_page); the component renders the P1.3d generated block
+  // and the merchant text, and answers 301 after a slug change.
   {
     path: '**',
     loadComponent: () =>
-      import('./pages/not-found-page.component').then((m) => m.NotFoundPageComponent),
+      import('./pages/cms-page.component').then((m) => m.CmsPageComponent),
   },
 ];

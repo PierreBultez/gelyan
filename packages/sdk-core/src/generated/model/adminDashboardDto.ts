@@ -10,6 +10,7 @@ import type { AdminDashboardIncompleteProductDto } from './adminDashboardIncompl
 import type { AdminDashboardLowStockItemDto } from './adminDashboardLowStockItemDto';
 import type { AdminDashboardServicesDto } from './adminDashboardServicesDto';
 import type { AdminDashboardTodoItemDto } from './adminDashboardTodoItemDto';
+import type { AdminLegalAlertDto } from './adminLegalAlertDto';
 import type { AdminOrderSummaryDto } from './adminOrderSummaryDto';
 import type { AdminOssLegalEntityStatusDto } from './adminOssLegalEntityStatusDto';
 import type { AdminPaymentAlertDto } from './adminPaymentAlertDto';
@@ -18,6 +19,8 @@ export interface AdminDashboardDto {
   activity_7d: AdminDashboardActivity7dDto;
   demo_mode: boolean;
   incomplete_products: AdminDashboardIncompleteProductDto[];
+  /** Legal entities whose generated legal blocks still miss a field (empty in demo mode). */
+  legal_alerts?: AdminLegalAlertDto[];
   low_stock: AdminDashboardLowStockItemDto[];
   oss: AdminOssLegalEntityStatusDto[];
   /** Newest unacknowledged payment anomaly alerts (at most 5). */

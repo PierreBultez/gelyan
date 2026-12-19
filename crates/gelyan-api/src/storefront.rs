@@ -101,9 +101,13 @@ fn parse_qty(raw: &str) -> Result<Decimal, ApiError> {
     })
 }
 
-/// `Cache-Control` shared by the cookieless SSR endpoints (`/bootstrap`, `/resolve`), on both
-/// `200 OK` and `304 Not Modified` (NEVER `no-store`, `private`, or `Set-Cookie`).
+/// `Cache-Control` shared by the cookieless resolve endpoint, on both `200 OK` and `304 Not
+/// Modified` (NEVER `no-store`, `private`, or `Set-Cookie`); `/bootstrap` and `/terms` use
+/// `TERMS_SENSITIVE_CACHE_CONTROL` so a freshly published CGV version is revalidated.
 const PUBLIC_SSR_CACHE_CONTROL: &str = "public, max-age=60";
+/// Responses carrying the current terms version or terms text must be revalidated so a freshly
+/// published version is never hidden behind a previous public cache entry.
+const TERMS_SENSITIVE_CACHE_CONTROL: &str = "no-cache";
 
 /// Strong entity tag for a serialized JSON body: `"<sha256-hex>"` (`m23`). Deterministic for
 /// identical bytes, so every API node and every revalidation of the same payload agree.
@@ -140,7 +144,7 @@ pub(crate) fn if_none_match_matches(headers: &HeaderMap, current_etag: &str) -> 
 
 /// Serialize `payload` once, tag it with a SHA-256 `ETag`, and answer `304 Not Modified` (empty
 /// body) when the request's `If-None-Match` already holds that representation (`m23`). Both
-/// statuses carry `ETag` + `Cache-Control: public, max-age=60` so a reverse proxy / CDN can
+/// statuses carry `ETag` + the requested `Cache-Control` so a reverse proxy / CDN can
 /// revalidate instead of refetching; nothing here ever sets a cookie.
 fn public_cacheable_json<T: serde::Serialize>(
     request_headers: &HeaderMap,
@@ -195,7 +199,7 @@ pub(crate) fn public_cacheable_json_with<T: serde::Serialize>(
     tag = "storefront",
     params(StoreQuery),
     responses(
-        (status = 200, description = "Storefront bootstrap metadata (strong SHA-256 `ETag`, `Cache-Control: public, max-age=60`)", body = StorefrontBootstrapDto),
+        (status = 200, description = "Storefront bootstrap metadata (strong SHA-256 `ETag`, `Cache-Control: no-cache` because it carries the active terms version)", body = StorefrontBootstrapDto),
         (status = 304, description = "Not Modified: `If-None-Match` matches the current `ETag` (empty body)"),
         (status = 404, description = "Store not found", body = ProblemDetails, content_type = "application/problem+json"),
     )
@@ -225,11 +229,15 @@ pub async fn get_bootstrap(
             });
         }
     }
+    let terms_version = state
+        .current_terms_version_for_store(bootstrap.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
     let mut dto = StorefrontBootstrapDto::from_core(
         bootstrap,
         state.demo_mode,
         payment_methods,
-        state.terms_version.clone(),
+        terms_version,
         state.withdrawal_url.clone(),
     );
     dto.mediator = state.mediator.clone();
@@ -248,6 +256,31 @@ pub async fn get_bootstrap(
         .collect();
     dto.native_withdrawal =
         state.native_withdrawal && state.withdrawal_url.is_none() && query.store.is_none();
+    let cms_settings = gelyan_core::cms::load_cms_settings_for_store(&state.db, dto.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+    dto.contact_retention_handled_days = cms_settings.contact_retention_handled_days;
+    dto.contact_retention_unhandled_days = cms_settings.contact_retention_unhandled_days;
+    for carrier in state.registry.shipping_carriers_vec() {
+        let enabled = carrier
+            .is_enabled_for_scope(dto.channel_id, dto.store_id)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+        if enabled && carrier.supports_pickup_points() {
+            dto.enabled_relay_carriers.push(carrier.title().to_owned());
+        }
+        let methods = carrier
+            .delivery_methods(dto.channel_id, dto.store_id)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+        for method in methods {
+            dto.shipping_methods
+                .push(crate::dto::StorefrontShippingMethodDto {
+                    title: method.title,
+                    countries: method.countries,
+                });
+        }
+    }
     let (contact, office, siren): (String, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT le.contact_email,
                 NULLIF(concat_ws(', ', le.legal_address->>'street_line1', le.legal_address->>'street_line2',
@@ -283,7 +316,7 @@ pub async fn get_bootstrap(
             })
         })?,
     );
-    public_cacheable_json(&headers, &dto)
+    public_cacheable_json_with(&headers, &dto, TERMS_SENSITIVE_CACHE_CONTROL)
         .map_err(|err| err.with_instance("/api/store/v1/bootstrap"))
 }
 
@@ -291,15 +324,17 @@ pub async fn get_bootstrap(
 /// There is no client-controlled document ID or access to older publications.
 #[utoipa::path(
     get, path = "/api/store/v1/terms", operation_id = "getStorefrontTerms", tag = "storefront",
+    params(StoreQuery),
     responses(
         (status = 200, description = "Published sale terms", body = crate::dto::StorefrontTermsDto),
         (status = 304, description = "Not modified"),
-        (status = 404, description = "No published terms", body = ProblemDetails, content_type = "application/problem+json")
+        (status = 404, description = "Store not found or no published terms for that store", body = ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn get_terms(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<StoreQuery>,
 ) -> Result<Response, ApiError> {
     let path = "/api/store/v1/terms";
     let missing = || {
@@ -308,22 +343,24 @@ pub async fn get_terms(
         })
         .with_instance(path)
     };
-    let version = state.terms_version.ok_or_else(missing)?;
-    let text = sqlx::query_scalar(
-        "SELECT content_text FROM contract_documents WHERE kind='terms' AND version=$1",
+    let store_id = gelyan_core::catalog::resolve_active_store_id(&state.db, query.store.as_deref())
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(path))?;
+    let version = state
+        .current_terms_version_for_store(store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(path))?
+        .ok_or_else(missing)?;
+    let text = gelyan_core::terms::load_terms_text(&state.db, &version)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(path))?
+        .ok_or_else(missing)?;
+    public_cacheable_json_with(
+        &headers,
+        &crate::dto::StorefrontTermsDto { version, text },
+        TERMS_SENSITIVE_CACHE_CONTROL,
     )
-    .bind(&version)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|_| {
-        ApiError::from(GelyanError::Internal {
-            message: "terms lookup failed".into(),
-        })
-        .with_instance(path)
-    })?
-    .ok_or_else(missing)?;
-    public_cacheable_json(&headers, &crate::dto::StorefrontTermsDto { version, text })
-        .map_err(|err| err.with_instance(path))
+    .map_err(|err| err.with_instance(path))
 }
 
 /// Cookieless storefront route resolver backed by `route_aliases`.
@@ -1056,7 +1093,15 @@ pub async fn post_place_order(
     };
 
     // A closed pre-production storefront cannot be bypassed with a fabricated version.
-    let expected = state.terms_version.as_deref().ok_or_else(|| {
+    let cart_store = gelyan_core::accounts::cart_merge::cart_store_id(&state.db, token)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
+    let current_terms = match cart_store {
+        Some(store_id) => state.current_terms_version_for_store(store_id).await,
+        None => state.current_terms_version().await,
+    }
+    .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
+    let expected = current_terms.as_deref().ok_or_else(|| {
         ApiError::from(GelyanError::Conflict {
             code: "checkout_closed".into(),
             message: "checkout is closed".into(),

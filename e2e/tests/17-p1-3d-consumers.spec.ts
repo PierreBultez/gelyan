@@ -142,6 +142,10 @@ for (const viewport of VIEWPORTS) {
     await page.getByRole('button', { name: 'Commande avec obligation de paiement' }).click();
     await expect(page.getByTestId('order-number')).toBeVisible();
     await page.goto(origin + '/retractation');
+    // Let Angular hydrate before filling: a field filled just before hydration can be reset
+    // by the hydrated signal form (observed first-name loss at 375 px). This test is not about
+    // hydration; the form then has its full client-side behavior.
+    await page.waitForLoadState('networkidle');
     await page.getByLabel('Prénom', { exact: true }).fill('Léa');
     await page.getByLabel('Nom', { exact: true }).fill('Martin');
     await page.getByLabel(/Référence de commande ou autres éléments/).fill('L1');

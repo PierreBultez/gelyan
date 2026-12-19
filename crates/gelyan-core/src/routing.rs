@@ -42,6 +42,34 @@ pub(crate) async fn sync_canonical_route_alias_tx(
     target_id: Uuid,
     new_path: &str,
 ) -> Result<Option<String>, GelyanError> {
+    sync_canonical_route_alias_tx_mode(tx, store_id, target_type, target_id, new_path, true).await
+}
+
+/// Move a canonical route without publishing a 301 from the old path.
+///
+/// Used for a free CMS page that has never been published: its path is not public yet, so
+/// changing it must not reveal the new path through a redirect. Once the page goes live the
+/// normal [`sync_canonical_route_alias_tx`] takes over and creates redirects from then on.
+pub(crate) async fn move_canonical_route_alias_without_redirect_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    store_id: Uuid,
+    target_type: &str,
+    target_id: Uuid,
+    new_path: &str,
+) -> Result<(), GelyanError> {
+    sync_canonical_route_alias_tx_mode(tx, store_id, target_type, target_id, new_path, false)
+        .await
+        .map(|_| ())
+}
+
+async fn sync_canonical_route_alias_tx_mode(
+    tx: &mut Transaction<'_, Postgres>,
+    store_id: Uuid,
+    target_type: &str,
+    target_id: Uuid,
+    new_path: &str,
+    create_redirect: bool,
+) -> Result<Option<String>, GelyanError> {
     let existing_canonical: Option<(Uuid, String)> = sqlx::query_as!(
         CanonicalRow,
         r#"
@@ -83,8 +111,10 @@ pub(crate) async fn sync_canonical_route_alias_tx(
     .await
     .map_err(db_err)?;
 
+    // Any alias, canonical or redirect, that belongs to another entity is a historical public
+    // path. It must not be silently overwritten: a free CMS page could otherwise capture the
+    // old /legal/cgv redirect and break the checkout link. The owner may reclaim its own path.
     if let Some(ref occ) = occupant
-        && occ.http_status == 200
         && (occ.target_type != target_type || occ.target_id != Some(target_id))
     {
         return Err(GelyanError::Conflict {
@@ -96,26 +126,62 @@ pub(crate) async fn sync_canonical_route_alias_tx(
     }
 
     // Convert old canonical 200 row into a 301 redirect pointing to `new_path`.
-    let old_path_turned_redirect = if let Some((old_id, old_path)) = existing_canonical {
-        sqlx::query!(
-            r#"
+    if !create_redirect {
+        if let Some((old_id, _)) = existing_canonical {
+            if let Some(occ) = occupant {
+                sqlx::query("DELETE FROM route_aliases WHERE id = $1")
+                    .bind(occ.id)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(db_err)?;
+            }
+            sqlx::query(
+                "UPDATE route_aliases SET path = $2, redirect_to = NULL, http_status = 200,
+                        is_system_managed = TRUE WHERE id = $1",
+            )
+            .bind(old_id)
+            .bind(new_path)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
+            return Ok(None);
+        }
+        if let Some(occ) = occupant {
+            sqlx::query(
+                "UPDATE route_aliases SET target_type = $2, target_id = $3, redirect_to = NULL,
+                        http_status = 200, is_system_managed = TRUE WHERE id = $1",
+            )
+            .bind(occ.id)
+            .bind(target_type)
+            .bind(target_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
+            return Ok(None);
+        }
+    }
+
+    let old_path_turned_redirect =
+        if create_redirect && let Some((old_id, old_path)) = existing_canonical {
+            sqlx::query!(
+                r#"
             UPDATE route_aliases
             SET http_status = 301,
                 redirect_to = $2,
                 is_system_managed = TRUE
             WHERE id = $1
             "#,
-            old_id,
-            new_path,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(db_err)?;
+                old_id,
+                new_path,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
 
-        // Flatten any existing system redirects that pointed to `old_path` -> point straight to `new_path`
-        // (and avoid self-redirect if `path == new_path`, which will be overwritten below).
-        sqlx::query!(
-            r#"
+            // Flatten any existing system redirects that pointed to `old_path` -> point straight to `new_path`
+            // (and avoid self-redirect if `path == new_path`, which will be overwritten below).
+            sqlx::query!(
+                r#"
             UPDATE route_aliases
             SET redirect_to = $3
             WHERE store_id = $1
@@ -123,18 +189,18 @@ pub(crate) async fn sync_canonical_route_alias_tx(
               AND redirect_to = $2
               AND path <> $3
             "#,
-            store_id,
-            old_path,
-            new_path,
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(db_err)?;
+                store_id,
+                old_path,
+                new_path,
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(db_err)?;
 
-        Some(old_path)
-    } else {
-        None
-    };
+            Some(old_path)
+        } else {
+            None
+        };
 
     // Upsert canonical 200 alias at `new_path` (replaces any prior 301/302 at `new_path` so zero loops).
     if let Some(occ) = occupant {

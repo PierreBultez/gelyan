@@ -130,6 +130,8 @@ pub struct PreparedContext {
     pub guarantee_pdf: Option<ContractDocument>,
     /// Invoice whose sealed PDF must be attached, with the digest checked at dispatch.
     pub invoice: Option<(Uuid, String)>,
+    /// Optional message-specific Reply-To (contact form: the shopper's address).
+    pub reply_to: Option<String>,
 }
 
 struct OrderSource {
@@ -293,6 +295,74 @@ async fn withdrawal_receipt<'e>(
     .await
 }
 
+async fn contact_message_context(
+    pool: &PgPool,
+    settings: &MailSettings,
+    row: &EmailOutboxRow,
+) -> Result<Option<(String, JsonValue, String)>, sqlx::Error> {
+    let Some(message_id) = row.payload_uuid("contact_message_id") else {
+        return Ok(None);
+    };
+    let Some(message) = sqlx::query(
+        "SELECT m.name, m.email, m.subject, m.order_reference, m.message, m.created_at,
+                le.contact_email, le.timezone
+         FROM contact_messages m
+         JOIN stores s ON s.id = m.store_id
+         JOIN channels c ON c.id = s.channel_id
+         JOIN legal_entities le ON le.id = c.legal_entity_id
+         WHERE m.id = $1 AND m.store_id = $2 AND c.id = $3 AND c.legal_entity_id = $4",
+    )
+    .bind(message_id)
+    .bind(row.store_id)
+    .bind(row.channel_id)
+    .bind(row.legal_entity_id)
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let merchant_email: String = message.try_get("contact_email")?;
+    if !super::settings::is_valid_email(&merchant_email) || row.recipient_role != "merchant_contact"
+    {
+        return Ok(None);
+    }
+    let copy: Option<String> = sqlx::query_scalar(
+        "SELECT recipient_email FROM email_outbox_recipients WHERE email_id = $1",
+    )
+    .bind(row.id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    if copy.as_deref() != Some(merchant_email.as_str()) {
+        return Ok(None);
+    }
+    let name: String = message.try_get("name")?;
+    let email: String = message.try_get("email")?;
+    let subject: String = message.try_get("subject")?;
+    let order_reference: Option<String> = message.try_get("order_reference")?;
+    let body: String = message.try_get("message")?;
+    let created_at: OffsetDateTime = message.try_get("created_at")?;
+    let timezone: String = message.try_get("timezone")?;
+    if !super::settings::is_valid_email(&email) {
+        return Ok(None);
+    }
+    let subject_label = crate::contact::ContactSubject::parse(&subject)
+        .map(crate::contact::ContactSubject::label_fr)
+        .unwrap_or("Autre");
+    let mut ctx = common_ctx(pool, settings, row)
+        .await
+        .map_err(|_| sqlx::Error::RowNotFound)?;
+    ctx["contact"] = json!({
+        "name": name,
+        "email": email,
+        "subject_label": subject_label,
+        "order_reference": order_reference.unwrap_or_else(|| "Non renseignée".to_owned()),
+        "message": body,
+        "created_at_display": format_datetime_display(created_at, &timezone),
+    });
+    Ok(Some((merchant_email, ctx, email)))
+}
+
 /// Build the eligible render context of an intent.
 pub async fn prepare_context(
     pool: &PgPool,
@@ -303,6 +373,21 @@ pub async fn prepare_context(
 ) -> Result<PreparedContext, PrepareError> {
     let template =
         EmailTemplateId::parse(&row.template_id).ok_or(PrepareError::Failed("unknown_template"))?;
+    if template == EmailTemplateId::ContactMessage {
+        let (recipient, ctx, reply_to) = contact_message_context(pool, settings, row)
+            .await
+            .map_err(db_err)?
+            .ok_or(PrepareError::Blocked("source_missing"))?;
+        return Ok(PreparedContext {
+            template,
+            ctx,
+            recipient,
+            terms: None,
+            guarantee_pdf: None,
+            invoice: None,
+            reply_to: Some(reply_to),
+        });
+    }
     if template == EmailTemplateId::WithdrawalAcknowledgment {
         let (recipient, ctx) = withdrawal_receipt(pool, row)
             .await
@@ -318,6 +403,7 @@ pub async fn prepare_context(
             terms: None,
             guarantee_pdf: None,
             invoice: None,
+            reply_to: None,
         });
     }
     let order_id = row
@@ -517,6 +603,7 @@ pub async fn prepare_context(
                 terms: Some(terms),
                 guarantee_pdf,
                 invoice: None,
+                reply_to: None,
             })
         }
         EmailTemplateId::Invoice => {
@@ -573,6 +660,7 @@ pub async fn prepare_context(
                 terms: None,
                 guarantee_pdf: None,
                 invoice: Some((invoice_id, digest)),
+                reply_to: None,
             })
         }
         EmailTemplateId::ShipmentTracking => {
@@ -669,6 +757,7 @@ pub async fn prepare_context(
                 terms: None,
                 guarantee_pdf: None,
                 invoice: None,
+                reply_to: None,
             })
         }
         // Defined in P1.3a; its live trigger is the P1.3b withdrawal service.
@@ -686,7 +775,8 @@ pub async fn prepare_context(
         | EmailTemplateId::AccountExists
         | EmailTemplateId::EmailChangeVerification
         | EmailTemplateId::EmailChangeNotice
-        | EmailTemplateId::PasswordChanged => Err(PrepareError::Blocked("template_not_live")),
+        | EmailTemplateId::PasswordChanged
+        | EmailTemplateId::ContactMessage => Err(PrepareError::Blocked("template_not_live")),
     }
 }
 
@@ -765,6 +855,37 @@ pub async fn final_eligibility_tx(
     }
     if EmailTemplateId::parse(&row.template_id).is_some_and(EmailTemplateId::is_account) {
         return super::account::account_final_eligibility_tx(tx, row, recipient).await;
+    }
+    if row.template_id == EmailTemplateId::ContactMessage.as_str() {
+        let Some(message_id) = row.payload_uuid("contact_message_id") else {
+            return Ok(Some("invalid_payload"));
+        };
+        let source: Option<(String, String)> = sqlx::query_as(
+            "SELECT le.contact_email, m.email
+             FROM contact_messages m
+             JOIN stores s ON s.id = m.store_id
+             JOIN channels c ON c.id = s.channel_id
+             JOIN legal_entities le ON le.id = c.legal_entity_id
+             WHERE m.id = $1 AND m.store_id = $2 AND c.id = $3 AND c.legal_entity_id = $4",
+        )
+        .bind(message_id)
+        .bind(row.store_id)
+        .bind(row.channel_id)
+        .bind(row.legal_entity_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(gdb_err)?;
+        let Some((merchant_email, _sender)) = source else {
+            return Ok(Some("source_missing"));
+        };
+        let copy = super::outbox::recipient_of_tx(tx, row.id).await?;
+        return Ok(match copy {
+            None => Some("recipient_erased"),
+            Some(copy) if copy != merchant_email || merchant_email != recipient => {
+                Some("recipient_mismatch")
+            }
+            Some(_) => None,
+        });
     }
     if row.template_id == EmailTemplateId::WithdrawalAcknowledgment.as_str() {
         let Some((source, _)) = withdrawal_receipt(&mut **tx, row).await.map_err(gdb_err)? else {
@@ -855,6 +976,16 @@ pub fn synthetic_context(template: EmailTemplateId, settings: &MailSettings) -> 
         t if t.is_account() => {
             let base = ctx.clone();
             return super::account::synthetic_account_context(t, &base, &settings.links_base_url);
+        }
+        EmailTemplateId::ContactMessage => {
+            ctx["contact"] = json!({
+                "name": "Léa Martin",
+                "email": "lea@example.invalid",
+                "subject_label": "Un produit",
+                "order_reference": "Non renseignée",
+                "message": "Bonjour, une question sur un produit.",
+                "created_at_display": "lundi 19 octobre 2026 à 17:26 (UTC+02:00)",
+            });
         }
         EmailTemplateId::WithdrawalAcknowledgment => {
             ctx["case"] = json!({

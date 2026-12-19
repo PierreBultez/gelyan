@@ -7,16 +7,17 @@ import type { ResolveRouteResponseDto } from '@gelyan/sdk-angular';
 import { canonicalListingSearch, canonicalListingSearchWithoutTerms } from './listing-url';
 
 /** Storefront entity kinds that own a page prefix. */
-export type StorefrontPageKind = 'product' | 'category';
+export type StorefrontPageKind = 'product' | 'category' | 'cms_page';
 
 const PAGE_PREFIX: Record<StorefrontPageKind, string> = {
   product: '/p/',
   category: '/c/',
+  cms_page: '/',
 };
 
 /** Public URL of a canonical storefront path for an entity kind, or `null` if the kind has no page. */
 export function storefrontUrlFor(kind: string | null | undefined, path: string): string | null {
-  if (kind !== 'product' && kind !== 'category') {
+  if (kind !== 'product' && kind !== 'category' && kind !== 'cms_page') {
     return null;
   }
   return `${PAGE_PREFIX[kind]}${path.replace(/^\/+/, '')}`;

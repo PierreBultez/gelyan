@@ -18,6 +18,7 @@ describe('SSR HTML cache policy', () => {
     expect(htmlCacheControl('/c/vetements/chaussures', 200)).toBe(CATALOG_HTML_CACHE_CONTROL);
     expect(htmlCacheControl('/checkout', 200)).toBe('no-cache');
     expect(htmlCacheControl('/cart', 200)).toBe('no-cache');
+    expect(htmlCacheControl('/legal/cgv', 200)).toBe('no-cache');
     expect(htmlCacheControl('/p/old-slug', 301)).toBe('public, max-age=3600');
     expect(htmlCacheControl('/nope', 404)).toBe('public, max-age=60');
     expect(htmlCacheControl('/', 503)).toBe('no-store');

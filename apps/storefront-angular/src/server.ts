@@ -13,6 +13,7 @@ import type { SsrRequestContext } from './app/core/api-origin';
 import { buildForwardedFor } from './app/core/forwarded-for';
 import { clientResponseHeaders, forwardableRequestHeaders } from './proxy-headers';
 import { LISTING_CACHE_HEADER, canonicalListingSearch } from './app/core/listing-url';
+import { pipeUpstreamBody } from './proxy-stream';
 import {
   DEGRADED_LISTING_HTML_CACHE_CONTROL,
   RETRY_AFTER_SECONDS,
@@ -259,6 +260,84 @@ async function proxyApiRequest(
   res.end(bodyBuf.byteLength > 0 ? bodyBuf : undefined);
 }
 
+const SITEMAP_CHILD = /^sitemap-[0-9a-f]{32}-[1-9][0-9]{0,5}\.xml$/;
+
+/**
+ * P1.4g: `robots.txt`, `/sitemap.xml` and the root-level child sitemap files belong to the store
+ * matching the request host. The sitemaps.org protocol requires a sitemap to list URLs located
+ * in the same directory or below it, so children are served at the root, not under `/sitemaps/`.
+ * The files live in the API's public media storage; this server only validates the closed
+ * child-file names and forwards the request without reading the sidecar metadata on HEAD.
+ */
+async function proxyStorefrontSeoFile(
+  req: IncomingMessage,
+  res: ServerResponse,
+  pathname: string,
+): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'GET, HEAD' });
+    res.end();
+    return;
+  }
+  const host = (req.headers.host ?? '').trim();
+  if (!host) {
+    res.writeHead(404, { 'content-type': 'application/problem+json' });
+    res.end();
+    return;
+  }
+  let target: string;
+  if (pathname === '/robots.txt') {
+    target = '/api/store/v1/storefront/robots.txt';
+  } else if (pathname === '/sitemap.xml') {
+    target = '/api/store/v1/storefront/sitemap-index';
+  } else {
+    const file = pathname.slice(1);
+    if (!SITEMAP_CHILD.test(file)) {
+      res.writeHead(404, { 'content-type': 'application/problem+json' });
+      res.end(JSON.stringify({
+        type: 'urn:gelyan:error:not_found',
+        title: 'Not Found',
+        status: 404,
+        detail: 'unknown sitemap file',
+      }));
+      return;
+    }
+    target = `/api/store/v1/storefront/sitemaps/${file}`;
+  }
+  const method = req.method ?? 'GET';
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${internalApiOrigin}${target}?host=${encodeURIComponent(host)}`, {
+      method,
+      signal: controller.signal,
+    });
+  } catch {
+    sendUnavailableProblem(res);
+    return;
+  }
+  const headers: Record<string, string> = {};
+  for (const name of ['content-type', 'cache-control', 'retry-after', 'content-length']) {
+    const value = upstream.headers.get(name);
+    if (value) headers[name] = value;
+  }
+  res.writeHead(upstream.status, headers);
+  const body = upstream.body;
+  if (method === 'HEAD' || !body) {
+    res.end();
+    return;
+  }
+  try {
+    await pipeUpstreamBody(body, res, controller.signal);
+  } catch {
+    controller.abort();
+    if (!res.destroyed) res.destroy();
+  }
+}
+
 async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const rawUrl = req.url ?? '/';
 
@@ -307,6 +386,17 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
         detail: 'admin API is not exposed on the storefront server',
       }),
     );
+    return;
+  }
+
+  // P1.4g: storefront SEO files of the store matching the request host.
+  if (
+    normalizedPathname === '/robots.txt' ||
+    normalizedPathname === '/sitemap.xml' ||
+    SITEMAP_CHILD.test(normalizedPathname.slice(1)) ||
+    normalizedPathname.startsWith('/sitemaps/')
+  ) {
+    await proxyStorefrontSeoFile(req, res, normalizedPathname);
     return;
   }
 

@@ -96,27 +96,67 @@ impl MailSettings {
 #[must_use]
 pub fn is_valid_email(raw: &str) -> bool {
     let raw = raw.trim();
+    if raw.len() > 254 || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
     let Some((local, domain)) = raw.split_once('@') else {
         return false;
     };
+    if domain.contains('@') {
+        return false;
+    }
     if local.is_empty()
         || local.len() > 64
-        || !local
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || !local.split('.').all(|atom| {
+            !atom.is_empty()
+                && atom.bytes().all(|b| {
+                    b.is_ascii_alphanumeric()
+                        || matches!(
+                            b,
+                            b'!' | b'#'
+                                | b'$'
+                                | b'%'
+                                | b'&'
+                                | b'\''
+                                | b'*'
+                                | b'+'
+                                | b'/'
+                                | b'='
+                                | b'?'
+                                | b'^'
+                                | b'_'
+                                | b'`'
+                                | b'{'
+                                | b'|'
+                                | b'}'
+                                | b'~'
+                                | b'-'
+                        )
+                })
+        })
     {
         return false;
     }
     if domain.is_empty()
         || domain.len() > 255
         || !domain.contains('.')
-        || !domain
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || !domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
     {
         return false;
     }
-    !raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    true
 }
 
 /// Plain-text SMTP is only allowed towards a LITERAL loopback IP address: the value must

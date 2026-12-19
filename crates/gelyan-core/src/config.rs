@@ -542,6 +542,18 @@ impl ConfigService {
         crate::accounts::ThrottleKey::new(self.master_key.derive_key("gelyan/login-throttle/v1"))
     }
 
+    /// Key that signs the contact form minimum-fill duration tokens (P1.4g).
+    pub fn contact_token_key(&self) -> crate::contact::ContactTokenKey {
+        crate::contact::ContactTokenKey::new(
+            self.master_key.derive_key("gelyan/contact-form-token/v1"),
+        )
+    }
+
+    /// Key that hashes the per-address contact-form rate-limit counters.
+    pub fn contact_rate_secret(&self) -> [u8; 32] {
+        self.master_key.derive_key("gelyan/contact-rate/v1")
+    }
+
     /// Both account keys.
     pub fn account_keys(&self) -> crate::accounts::AccountKeys {
         crate::accounts::AccountKeys {
@@ -877,6 +889,12 @@ impl ConfigService {
                     .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
                     .await?;
                 validator.validate_config(scope, &merged)?;
+            }
+            if module_id == crate::cms::CMS_MODULE_ID {
+                let merged = self
+                    .load_effective_module_values_tx(&mut tx, channel_id, store_id, module_id)
+                    .await?;
+                crate::cms::validate_cms_config(&merged)?;
             }
             if module_id == crate::mail::MAIL_MODULE_ID {
                 let merged = self

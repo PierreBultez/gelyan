@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    ConfigResolver, GelyanModule, ShippingCarrier, ShippingRateQuote, ShippingRateRequest,
+    ConfigResolver, DeliveryMethodSummary, GelyanModule, ShippingCarrier, ShippingRateQuote,
+    ShippingRateRequest,
 };
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
@@ -1169,6 +1170,45 @@ impl ShippingCarrier for StandardShippingCarrier {
     ) -> Result<bool, GelyanError> {
         let cfg = self.resolve_config_for_channel(channel_id).await?;
         Ok(cfg.enabled)
+    }
+
+    async fn delivery_methods(
+        &self,
+        channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<Vec<DeliveryMethodSummary>, GelyanError> {
+        let cfg = self.resolve_config_for_channel(channel_id).await?;
+        if !cfg.enabled {
+            return Ok(Vec::new());
+        }
+        let mut methods = Vec::new();
+        if cfg.flat_rate_enabled {
+            methods.push(DeliveryMethodSummary {
+                title: cfg.flat_rate_title.clone(),
+                countries: cfg.flat_rate_allowed_countries.clone(),
+            });
+        }
+        if cfg.free_shipping_enabled {
+            methods.push(DeliveryMethodSummary {
+                title: cfg.free_shipping_title.clone(),
+                countries: cfg.free_shipping_allowed_countries.clone(),
+            });
+        }
+        if cfg.table_rates_enabled {
+            let mut grouped: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+            for row in &cfg.table_rates {
+                let entry = grouped
+                    .entry(row.method_code.clone())
+                    .or_insert_with(|| (row.title.clone(), Vec::new()));
+                if !entry.1.iter().any(|c| c == &row.country_code) {
+                    entry.1.push(row.country_code.clone());
+                }
+            }
+            for (_, (title, countries)) in grouped {
+                methods.push(DeliveryMethodSummary { title, countries });
+            }
+        }
+        Ok(methods)
     }
 
     async fn quote_rates(

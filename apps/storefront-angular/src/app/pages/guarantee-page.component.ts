@@ -1,7 +1,6 @@
 import { Component, computed, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { StoreContextService } from '../core/store-context.service';
-import { SeoService } from '../core/seo.service';
 
 @Component({
   selector: 'kp-guarantee-page',
@@ -39,7 +38,4 @@ export class GuaranteePageComponent {
   protected readonly store = inject(StoreContextService);
   protected readonly paragraphs = computed(() => this.store.value()?.guarantee_text?.trim().split('\n\n') ?? []);
   protected readonly artwork = '/garantie-legale-ue-fr-2025-1960.png';
-  constructor() {
-    inject(SeoService).setPage({ title: 'Garantie légale de conformité' });
-  }
 }

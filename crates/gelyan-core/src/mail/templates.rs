@@ -30,7 +30,7 @@ impl MailTemplateVariant {
 }
 
 /// All template base names (without extension), one per message contract.
-pub const TEMPLATE_NAMES: [&str; 14] = [
+pub const TEMPLATE_NAMES: [&str; 15] = [
     "order_confirmation",
     "invoice",
     "shipment_tracking",
@@ -45,6 +45,7 @@ pub const TEMPLATE_NAMES: [&str; 14] = [
     "email_change_verification",
     "email_change_notice",
     "password_changed",
+    "contact_message",
 ];
 
 macro_rules! template {
@@ -147,6 +148,8 @@ impl MailTemplates {
             ),
             ("password_changed.txt", template!("password_changed.txt")),
             ("password_changed.html", template!("password_changed.html")),
+            ("contact_message.txt", template!("contact_message.txt")),
+            ("contact_message.html", template!("contact_message.html")),
         ];
         Self {
             env: Self::compile(sources),

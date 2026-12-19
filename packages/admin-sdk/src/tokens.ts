@@ -6,7 +6,7 @@ import type { Route } from '@angular/router';
  *
  * Entries omitting `group` default to `'extensions'` (`DEFAULT_ADMIN_NAV_GROUP`).
  */
-export type AdminNavGroup = 'sales' | 'catalog' | 'marketing' | 'customers' | 'settings' | 'extensions';
+export type AdminNavGroup = 'sales' | 'catalog' | 'marketing' | 'customers' | 'content' | 'settings' | 'extensions';
 
 /** Default navigation group applied when an [`AdminNavRouteExtension`] omits `group`. */
 export const DEFAULT_ADMIN_NAV_GROUP: AdminNavGroup = 'extensions';

@@ -657,6 +657,14 @@ pub struct ShippingRateQuote {
     pub pickup_countries: Vec<String>,
 }
 
+/// One enabled shipping method and the destination countries it serves, used by the generated
+/// delivery and returns legal block (P1.4g). No price is exposed here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryMethodSummary {
+    pub title: String,
+    pub countries: Vec<String>,
+}
+
 /// Shipping carrier extension trait (implemented by `gelyan-shipping-*` crates).
 ///
 /// Label generation methods (`supports_labels`, `create_label`) are intentionally reserved for
@@ -689,6 +697,15 @@ pub trait ShippingCarrier: Send + Sync {
         _store_id: Uuid,
     ) -> Result<bool, GelyanError> {
         Ok(true)
+    }
+
+    /// Enabled shipping methods and their destination countries for the generated legal page.
+    async fn delivery_methods(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<Vec<DeliveryMethodSummary>, GelyanError> {
+        Ok(Vec::new())
     }
 
     /// Compute selectable shipping rate quotes for a cart/checkout destination and weight.
@@ -976,6 +993,26 @@ pub trait MediaStorage: Send + Sync {
     async fn get(&self, storage_key: &str) -> Result<Option<Vec<u8>>, GelyanError>;
 
     async fn delete(&self, storage_key: &str) -> Result<(), GelyanError>;
+
+    /// Size of one stored object without reading its body, when the backend can provide it.
+    /// Backends without metadata support fall back to reading the object.
+    async fn metadata(&self, storage_key: &str) -> Result<Option<u64>, GelyanError> {
+        Ok(self
+            .get(storage_key)
+            .await?
+            .map(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX)))
+    }
+
+    /// Open one stored object for streaming. The default wraps the in-memory body; local and
+    /// object stores can override it with a real reader.
+    async fn open(
+        &self,
+        storage_key: &str,
+    ) -> Result<Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>, GelyanError> {
+        Ok(self.get(storage_key).await?.map(|bytes| {
+            Box::new(std::io::Cursor::new(bytes)) as Box<dyn tokio::io::AsyncRead + Send + Unpin>
+        }))
+    }
 }
 
 /// A validated MIME type for an [`EmailAttachment`] (`type/subtype`, no parameters).

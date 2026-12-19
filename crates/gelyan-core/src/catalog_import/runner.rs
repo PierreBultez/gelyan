@@ -1918,6 +1918,27 @@ impl CatalogImportRuntime {
             failed = counts.failed,
             "catalog import finished"
         );
+        if !stopped {
+            // A large catalogue change refreshes every store's sitemap (deduplicated per store).
+            let stores: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT s.id FROM stores s JOIN channels c ON c.id = s.channel_id
+                 WHERE s.is_active AND c.is_active",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap_or_default();
+            for store_id in stores {
+                if let Err(err) = crate::sitemap::enqueue_sitemap_build(
+                    &self.pool,
+                    store_id,
+                    time::OffsetDateTime::now_utc(),
+                )
+                .await
+                {
+                    tracing::warn!(error = %err, %store_id, "could not enqueue sitemap after import");
+                }
+            }
+        }
         Ok(if stopped {
             SliceEnd::Stopped
         } else {

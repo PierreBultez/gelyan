@@ -13,6 +13,7 @@ import type { StorefrontCountryDto } from './storefrontCountryDto';
 import type { StorefrontListingFiltersDto } from './storefrontListingFiltersDto';
 import type { StorefrontPaymentMethodDto } from './storefrontPaymentMethodDto';
 import type { StorefrontProductSummaryDto } from './storefrontProductSummaryDto';
+import type { StorefrontShippingMethodDto } from './storefrontShippingMethodDto';
 import type { StorefrontSwatchConfigDto } from './storefrontSwatchConfigDto';
 
 export interface StorefrontBootstrapDto {
@@ -23,6 +24,9 @@ export interface StorefrontBootstrapDto {
   base_url: string;
   channel_code: string;
   channel_id: string;
+  /** Contact message retention used by the GDPR notice under the form (P1.4g). */
+  contact_retention_handled_days?: number;
+  contact_retention_unhandled_days?: number;
   countries: StorefrontCountryDto[];
   currency_code: CurrencyCode;
   /** @minimum 0 */
@@ -31,6 +35,8 @@ export interface StorefrontBootstrapDto {
   default_country: string;
   default_tax_included: boolean;
   demo_mode: boolean;
+  /** Enabled relay carriers as recipients of contact/order data (only activated ones). */
+  enabled_relay_carriers?: string[];
   featured_products: StorefrontProductSummaryDto[];
   guarantee_text: string;
   is_vat_exempt: boolean;
@@ -58,6 +64,8 @@ export interface StorefrontBootstrapDto {
   seller_notice?: SellerNoticeDto | null;
   /** @nullable */
   seller_siren?: string | null;
+  /** Enabled shipping methods and destination countries for the generated delivery block. */
+  shipping_methods?: StorefrontShippingMethodDto[];
   store_code: string;
   store_id: string;
   store_name: string;

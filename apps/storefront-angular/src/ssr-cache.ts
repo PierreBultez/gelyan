@@ -14,7 +14,9 @@ import { createHash } from 'node:crypto';
  */
 export const CATALOG_HTML_CACHE_CONTROL = 'public, max-age=60, s-maxage=300, stale-while-revalidate=600';
 export const SHELL_HTML_CACHE_CONTROL = 'no-cache';
-export const INFO_HTML_CACHE_CONTROL = 'public, max-age=300';
+// Legal, help and account documents can carry a contract version or personal state. They must
+// be revalidated on every open; the ETag still makes an unchanged page a cheap 304.
+export const INFO_HTML_CACHE_CONTROL = 'no-cache';
 export const REDIRECT_CACHE_CONTROL = 'public, max-age=3600';
 export const NOT_FOUND_CACHE_CONTROL = 'public, max-age=60';
 export const ERROR_CACHE_CONTROL = 'no-store';

@@ -180,6 +180,13 @@ def rehearse(directory, relay, full_retry_window):
         assert boot["withdrawal_url"] == external and not boot["native_withdrawal"]
         assert all(field in call("terms")["text"] for field in boot["mediator"].values())
     print("External destination wins, published terms match the mediator")
+    # P1.4g: with no GELYAN_TERMS_VERSION the live guard accepts the terms already registered in
+    # the database (the last deployment-managed version) and the storefront reads it from there.
+    with server(directory, GELYAN_TERMS_VERSION="", GELYAN_TERMS_FILE="") as call:
+        boot = call("bootstrap")
+        assert boot["terms_version"] == "l2-1", boot.get("terms_version")
+        assert call("terms")["version"] == "l2-1"
+    print("Admin-managed terms start from the last registered database version")
     with server(directory, error="different text", GELYAN_MEDIATOR_NAME="Other"):
         pass
     sql("REVOKE INSERT ON withdrawal_requests FROM gelyan_app")

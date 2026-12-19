@@ -22,9 +22,10 @@ use gelyan_core::mail::kulamail::{
     self, KULAMAIL_TRANSPORT, KulamailClient, KulamailEmailTransport, KulamailService,
 };
 use gelyan_core::mail::{
-    ContractDocumentKind, MailJobHandler, MailService, SmtpEmailTransport, SmtpProfileSource,
-    WithdrawalDestination, register_contract_document, resolve_mail_settings,
+    MailJobHandler, MailService, SmtpEmailTransport, SmtpProfileSource, WithdrawalDestination,
+    resolve_mail_settings,
 };
+use gelyan_core::terms::{DEMO_TERMS_VERSION, MediatorBlock};
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_EMAIL_DELIVER,
     JOB_TYPE_PAYMENT_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXECUTE_REFUND,
@@ -243,11 +244,6 @@ where
     parse_bool_env(get_env("GELYAN_COOKIE_SECURE"), !demo_mode)
 }
 
-/// Published CGV version (`GELYAN_TERMS_VERSION`). The demo store ships synthetic terms
-/// and accepts orders against [`DEMO_TERMS_VERSION`]; a real store takes no order until the
-/// merchant publishes its CGV and sets the variable.
-const DEMO_TERMS_VERSION: &str = "demo-v2.0-fr";
-
 fn resolve_terms_version<F>(demo_mode: bool, get_env: F) -> Option<String>
 where
     F: Fn(&str) -> Option<String>,
@@ -287,6 +283,12 @@ where
     let Some(version) = terms_version else {
         return Ok(None);
     };
+    if gelyan_core::terms::is_reserved_demo_terms_label(version, demo_mode) {
+        return Err(configuration_error(
+            "reserved_terms_version",
+            "The demo-v2.0-fr label is reserved for the synthetic demonstration terms: use a merchant version label",
+        ));
+    }
     let invalid = |message: String| GelyanError::Validation {
         code: "invalid_terms_file".to_owned(),
         message,
@@ -363,63 +365,50 @@ fn mediator(demo: bool, get: impl Fn(&str) -> Option<String>) -> Result<Mediator
 
 /// Terms and mediation are process-wide. Reject ambiguous live deployments.
 async fn validate_live_seller(pool: &sqlx::PgPool) -> Result<(), GelyanError> {
-    let sellers = sqlx::query_as::<_, (String, bool)>(
-        r"SELECT le.contact_email, COALESCE(
-           lower(trim(le.legal_name)) NOT IN ('','default legal entity','kopang — démonstration')
-           AND le.siren ~ '^[0-9]{9}$' AND le.siren <> '000000000'
-           AND (le.siret IS NULL OR (le.siret ~ '^[0-9]{14}$' AND left(le.siret,9)=le.siren))
-           AND (le.is_vat_exempt OR nullif(trim(le.vat_number),'') IS NOT NULL)
-           AND (le.legal_form IN ('EI','Entrepreneur individuel') OR nullif(trim(le.share_capital_display),'') IS NOT NULL)
-           AND EXISTS (SELECT FROM countries WHERE code=le.legal_address->>'country_code')
-           AND NOT EXISTS (SELECT FROM unnest(ARRAY[le.legal_address->>'street_line1',le.legal_address->>'postcode',
-               le.legal_address->>'city',le.legal_form,le.registration,le.public_phone,le.publication_director,
-               le.hosting_provider,le.hosting_address,le.hosting_phone,le.privacy_recipients,le.privacy_transfers]) f
-               WHERE f IS NULL OR f !~ '[^[:space:]]'), false)
-         FROM legal_entities le WHERE EXISTS (SELECT FROM channels c JOIN stores s ON s.channel_id=c.id
-             WHERE c.is_active AND s.is_active AND c.legal_entity_id=le.id)",
-    ).fetch_all(pool).await.map_err(|_| configuration_error("seller_unavailable", "Apply the public seller migrations"))?;
-    let [(email, complete)] = sellers.as_slice() else {
+    let entities = gelyan_core::seller::active_legal_entity_ids(pool)
+        .await
+        .map_err(|_| {
+            configuration_error("seller_unavailable", "Apply the public seller migrations")
+        })?;
+    let [entity_id] = entities.as_slice() else {
         return Err(configuration_error(
             "seller_scope",
             "Live checkout requires exactly one active selling entity",
         ));
     };
-    let email = email.to_ascii_lowercase();
-    if !complete
-        || !gelyan_core::mail::settings::is_valid_email(&email)
-        || [
-            ".invalid",
-            ".example",
-            ".test",
-            ".localhost",
-            ".local",
-            "@example.org",
-            "@example.com",
-            "@example.net",
-        ]
-        .iter()
-        .any(|suffix| email.ends_with(suffix))
-    {
+    let gaps = gelyan_core::seller::seller_gaps(pool, *entity_id)
+        .await
+        .map_err(|_| {
+            configuration_error("seller_unavailable", "Apply the public seller migrations")
+        })?;
+    if !gaps.is_empty() {
+        let missing: Vec<&str> = gaps.iter().map(|g| g.field.as_str()).collect();
         return Err(configuration_error(
             "seller_incomplete",
-            "Complete the live seller identity, office, contact, registration, host and privacy disclosures (docs/consumer-operations.md)",
+            format!(
+                "Complete the live seller identity, office, contact, registration, host and privacy disclosures (missing: {}; docs/consumer-operations.md)",
+                missing.join(", ")
+            ),
         ));
     }
     Ok(())
 }
 
 fn published_terms(text: &str, mediator: &MediatorDto) -> String {
-    format!(
-        "{text}\n\nMédiation de la consommation\nSi votre réclamation écrite auprès du vendeur reste sans solution, vous pouvez saisir gratuitement le médiateur de la consommation.\n{}\n{}\n{}{}\n",
-        mediator.name,
-        mediator.contact,
-        if mediator.website == "https://www.economie.gouv.fr/mediation-conso" {
-            "Information sur la médiation : "
-        } else {
-            ""
-        },
-        mediator.website
+    gelyan_core::terms::append_mediator_block(
+        text,
+        &mediator.name,
+        &mediator.contact,
+        &mediator.website,
     )
+}
+
+fn mediator_block_of(mediator: &MediatorDto) -> MediatorBlock {
+    MediatorBlock {
+        name: mediator.name.clone(),
+        contact: mediator.contact.clone(),
+        website: mediator.website.clone(),
+    }
 }
 
 fn resolve_withdrawal_url(
@@ -721,23 +710,40 @@ async fn serve() -> Result<(), GelyanError> {
     }
     let preproduction = !demo_mode && parse_bool_env(env("GELYAN_PREPRODUCTION"), false);
     let withdrawal_url = resolve_withdrawal_url(env)?;
-    let (terms_version, mediator, terms_document) = if preproduction {
+    if preproduction {
         tracing::warn!("Pre-production: storefront checkout is closed");
-        (None, None, None)
+    }
+    let terms_checkout_closed = preproduction;
+    // Pre-production closes checkout but still honours GELYAN_TERMS_VERSION: the deployed
+    // document remains registered/read-only and has priority over the Admin.
+    let version = resolve_terms_version(demo_mode, env);
+    let mediator = if preproduction {
+        mediator(demo_mode, env).ok()
     } else {
-        let version = resolve_terms_version(demo_mode, env).ok_or_else(|| {
-            configuration_error(
-                "missing_terms_version",
-                "Set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE before opening checkout",
-            )
-        })?;
-        let mediator = mediator(demo_mode, env)?;
-        let document = resolve_terms_document(demo_mode, Some(&version), env, |path| {
-            std::fs::read_to_string(path)
-        })?
-        .map(|(version, text)| (version, published_terms(&text, &mediator)));
-        (Some(version), Some(mediator), document)
+        Some(mediator(demo_mode, env)?)
     };
+    if version.is_some() && mediator.is_none() {
+        return Err(configuration_error(
+            "invalid_mediator",
+            "GELYAN_MEDIATOR_NAME, GELYAN_MEDIATOR_CONTACT and GELYAN_MEDIATOR_URL are required when a sale terms version is registered",
+        ));
+    }
+    let terms_document: Option<(String, String, String)> =
+        match (version.as_deref(), mediator.as_ref()) {
+            (Some(version), Some(mediator)) => {
+                resolve_terms_document(demo_mode, Some(version), env, |path| {
+                    std::fs::read_to_string(path)
+                })?
+                .map(|(version, source)| {
+                    let frozen = published_terms(&source, mediator);
+                    (version, source, frozen)
+                })
+            }
+            _ => None,
+        };
+    let terms_admin_managed = version.is_none() && !demo_mode;
+    let (terms_version, mediator, terms_document, terms_admin_managed) =
+        (version, mediator, terms_document, terms_admin_managed);
     let bank_transfer_base = build_bank_transfer_provider(demo_mode, |k| std::env::var(k).ok())?;
     let stripe_base = build_stripe_provider(demo_mode, |k| std::env::var(k).ok())?;
     if demo_mode && std::env::var("GELYAN_BANK_TRANSFER_IBAN").is_err() {
@@ -759,6 +765,16 @@ async fn serve() -> Result<(), GelyanError> {
     );
 
     let pool = gelyan_core::connect_pool(&database_url, 16).await?;
+    if terms_admin_managed && let Some(mediator) = mediator.as_ref() {
+        let block = mediator_block_of(mediator);
+        // Databases created before P1.4g have no per-store reference. Adopt the last
+        // deployment-registered document for every selling store that has none (never an Admin
+        // publication of another store).
+        gelyan_core::terms::adopt_legacy_terms_for_selling_stores(&pool, &block).await?;
+        if !preproduction {
+            gelyan_core::terms::validate_admin_terms_for_selling_stores(&pool, &block).await?;
+        }
+    }
     let privacy_database_url =
         std::env::var("GELYAN_PRIVACY_DATABASE_URL").map_err(|_| GelyanError::Validation {
             code: "missing_privacy_database_url".to_owned(),
@@ -858,10 +874,21 @@ async fn serve() -> Result<(), GelyanError> {
         )
     });
 
-    if let Some((version, text)) = &terms_document {
-        let reference =
-            register_contract_document(&pool, ContractDocumentKind::Terms, version, text).await?;
+    if let Some((version, source, frozen)) = &terms_document {
+        let mediator = mediator.as_ref().map(mediator_block_of).ok_or_else(|| {
+            configuration_error(
+                "invalid_mediator",
+                "the terms mediator is required to synchronise the published sale terms",
+            )
+        })?;
+        let reference = gelyan_core::terms::apply_startup_terms(
+            &pool, version, source, frozen, &mediator, demo_mode,
+        )
+        .await?;
         tracing::info!(version = %reference.version, sha256 = %reference.sha256, "published CGV frozen");
+        if demo_mode {
+            tracing::info!("demo mode: merchant store terms bindings are left untouched");
+        }
     }
 
     // P1.3a transactional mail transports. The capture transport is registered under
@@ -951,6 +978,7 @@ async fn serve() -> Result<(), GelyanError> {
         poll_interval: Duration::from_millis(poll_ms),
         expiry_sweep_interval: Duration::from_secs(expiry_sweep_secs),
         privacy_disposal,
+        sitemap_builds: !demo_mode,
         ..WorkerConfig::default()
     };
 
@@ -1049,6 +1077,8 @@ async fn serve() -> Result<(), GelyanError> {
         AppStateConfig {
             demo_mode,
             terms_version,
+            terms_admin_managed,
+            terms_checkout_closed,
             mediator,
             withdrawal_url,
             trusted_proxies,
@@ -1286,6 +1316,13 @@ mod tests {
         let no_env = |_: &str| None;
         let unreadable =
             |_: &str| -> std::io::Result<String> { Err(std::io::ErrorKind::NotFound.into()) };
+        assert_eq!(
+            code_of(
+                resolve_terms_document(false, Some(DEMO_TERMS_VERSION), no_env, unreadable)
+                    .expect_err("reserved demo label")
+            ),
+            "reserved_terms_version"
+        );
         // No CGV published: nothing to freeze (orders are closed elsewhere).
         assert_eq!(
             resolve_terms_document(false, None, no_env, unreadable).expect("ok"),
@@ -1340,6 +1377,23 @@ mod tests {
                 "Conditions générales de vente…".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn live_admin_managed_start_refuses_the_synthetic_demo_terms() {
+        assert_eq!(
+            code_of(
+                gelyan_core::terms::validate_admin_terms_start(Some(DEMO_TERMS_VERSION))
+                    .unwrap_err(),
+            ),
+            "demo_terms_not_valid_live"
+        );
+        assert_eq!(
+            code_of(gelyan_core::terms::validate_admin_terms_start(None).unwrap_err()),
+            "missing_terms_version"
+        );
+        gelyan_core::terms::validate_admin_terms_start(Some("cgv-2027-01"))
+            .expect("merchant terms");
     }
 
     #[test]

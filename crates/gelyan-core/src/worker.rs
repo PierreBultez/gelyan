@@ -110,6 +110,8 @@ pub struct WorkerConfig {
     /// the main worker does; a worker dedicated to another queue (P1.4d `catalog_import`)
     /// runs its jobs only.
     pub run_maintenance: bool,
+    /// Build sitemap files from the worker (disabled in demo mode, which serves no sitemap).
+    pub sitemap_builds: bool,
 }
 
 impl Default for WorkerConfig {
@@ -126,6 +128,7 @@ impl Default for WorkerConfig {
             housekeeping_retention: StdDuration::from_secs(7 * 86_400),
             privacy_disposal: crate::privacy::disposal::DisposalConfig::default(),
             run_maintenance: true,
+            sitemap_builds: true,
         }
     }
 }
@@ -580,6 +583,8 @@ pub struct HousekeepingReport {
     pub purged_customer_tokens: u64,
     /// P1.4a: throttle rows untouched for 24 hours whose block is over.
     pub purged_login_throttles: u64,
+    /// P1.4g: contact messages past their store's retention deadline.
+    pub purged_contact_messages: u64,
 }
 
 /// Purge `completed` jobs, expired/revoked `sessions`, aged `webhook_events` (90-day GDPR
@@ -689,10 +694,21 @@ pub async fn purge_housekeeping(
             }
         })?;
 
+    let purged_contact_messages =
+        crate::contact::purge_contact_messages(pool)
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "contact message housekeeping failed");
+                GelyanError::Internal {
+                    message: "contact message housekeeping failed".to_owned(),
+                }
+            })?;
+
     Ok(HousekeepingReport {
         purged_unverified_customers,
         purged_customer_tokens,
         purged_login_throttles,
+        purged_contact_messages,
         purged_jobs,
         purged_sessions,
         purged_webhook_events: u64::try_from(purged_webhook_events_i64).unwrap_or(0),
@@ -849,7 +865,15 @@ impl AsyncWorker {
                 JOB_TYPE_MEDIA_CLEANUP.to_owned(),
                 Arc::new(MediaCleanupJobHandler {
                     pool: pool.clone(),
+                    storage: Arc::clone(&storage),
+                }),
+            );
+            handlers.insert(
+                crate::sitemap::JOB_TYPE_CMS_SITEMAP_BUILD.to_owned(),
+                Arc::new(crate::sitemap::SitemapJobHandler {
+                    pool: pool.clone(),
                     storage,
+                    enabled: config.sitemap_builds,
                 }),
             );
         }
@@ -1153,6 +1177,15 @@ impl AsyncWorker {
                         tracing::info!(?report, "async_jobs / sessions / carts housekeeping done")
                     }
                     Err(err) => tracing::error!(error = %err, "housekeeping failed"),
+                }
+                if self.config.sitemap_builds
+                    && let Err(err) = crate::sitemap::schedule_daily_sitemaps(
+                        &self.pool,
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await
+                {
+                    tracing::warn!(error = %err, "daily sitemap scheduling failed");
                 }
                 if let Some(storage) = &self.media_storage {
                     match crate::accounting::facturx::sweep_orphaned_facturx_blobs(
