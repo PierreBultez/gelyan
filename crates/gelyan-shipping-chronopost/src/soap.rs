@@ -36,7 +36,7 @@ pub const SOAP_ACTION: &str = "";
 pub const SERVICE_LABEL: &str = "chronopost PointRelaisServiceWS";
 pub const TEST_ORIGIN_ENV: &str = "GELYAN_CHRONOPOST_TEST_ORIGIN";
 
-const SOAP_ENVELOPE_NAMESPACE: &str = "http://schemas.xmlsoap.org/soap/envelope/";
+pub(crate) const SOAP_ENVELOPE_NAMESPACE: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const SEARCH_OPERATION: &str = "recherchePointChronopostInter";
 const DETAIL_OPERATION: &str = "rechercheDetailPointChronopost";
 
@@ -312,7 +312,7 @@ fn fold(text: &str) -> String {
 
 /// The carrier's message folded, without the text the shopper typed and without idioms that
 /// name no account and no product.
-fn clean_text(message: &str, echoed_input: Option<&str>) -> String {
+pub(crate) fn clean_text(message: &str, echoed_input: Option<&str>) -> String {
     let mut text = fold(message);
     if let Some(input) = echoed_input.map(fold).filter(|i| !i.trim().is_empty()) {
         text = text.replace(&input, " ");
@@ -335,7 +335,7 @@ fn clean_text(message: &str, echoed_input: Option<&str>) -> String {
 /// Error codes are undocumented, so the message is the only hint. It only ever turns one refusal
 /// into a more precise one: the words never produce a success nor an outage. A shopper's request
 /// never withdraws the method on this hint alone (see `ChronopostCarrier::confirm`).
-fn refusal_from_text(text: &str, operation: Operation) -> Option<Refusal> {
+pub(crate) fn refusal_from_text(text: &str, operation: Operation) -> Option<Refusal> {
     let has = |words: &[&str]| words.iter().any(|w| text.contains(&format!(" {w} ")));
     // An explicit refusal wins over any technical word: « Incident technique : mot de passe
     // invalide » refuses the password.

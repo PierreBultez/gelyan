@@ -5,7 +5,10 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminLabelCapabilityDto } from './adminLabelCapabilityDto';
+import type { AdminLabelRecipientDto } from './adminLabelRecipientDto';
 import type { AdminShipmentItemDto } from './adminShipmentItemDto';
+import type { AdminShipmentLabelDto } from './adminShipmentLabelDto';
 import type { AdminShipmentTrackDto } from './adminShipmentTrackDto';
 import type { PickupPointSnapshotDto } from './pickupPointSnapshotDto';
 import type { ShipmentStatusDto } from './shipmentStatusDto';
@@ -18,6 +21,11 @@ export interface AdminShipmentDetailDto {
   delivered_at?: string | null;
   id: string;
   items: AdminShipmentItemDto[];
+  /** Label readiness and current-Admin permission for this shipment's carrier. */
+  label_capability: AdminLabelCapabilityDto;
+  label_recipient?: AdminLabelRecipientDto | null;
+  /** Carrier labels of this shipment, newest first (P1.4h). */
+  labels: AdminShipmentLabelDto[];
   legal_entity_id: string;
   method_code: string;
   order_id: string;
@@ -28,6 +36,8 @@ export interface AdminShipmentDetailDto {
   shipping_address_snapshot: Value;
   source_code: string;
   status: ShipmentStatusDto;
+  /** Parcel weight suggested from the shipment items (0 when unknown). */
+  suggested_label_weight_grams: number;
   tracks: AdminShipmentTrackDto[];
   updated_at: string;
 }

@@ -11,6 +11,8 @@ import {
   ProductCompletenessIssueDto,
   ProductTypeDto,
   SearchServiceStatusDto,
+  ShipmentLabelFormatDto,
+  ShipmentLabelStatusDto,
   ShipmentStatusDto,
   StripeServiceModeDto,
   SwatchDisplayModeDto,
@@ -21,6 +23,9 @@ import { PAYMENT_ALERT_REASON_LABELS } from './payment-alerts-panel.component';
 
 import {
   BANK_TRANSFER_PENDING_LABEL,
+  BULK_LABEL_OUTCOME_LABELS,
+  LABEL_CARRIER_STATUS_LABELS,
+  LABEL_VOID_MODE_LABELS,
   MAIL_FAILURE_CATEGORY_LABELS,
   MAIL_STATE_LABELS,
   MAIL_STATE_OPTIONS,
@@ -41,12 +46,18 @@ import {
   PRODUCT_VISIBILITY_LABELS,
   REFUND_STATUS_LABELS,
   SEARCH_SERVICE_LABELS,
+  SHIPMENT_LABEL_FORMAT_LABELS,
+  SHIPMENT_LABEL_JOB_STATUS_LABELS,
+  SHIPMENT_LABEL_STATUS_LABELS,
   SHIPMENT_STATUS_LABELS,
   STOCK_STATE_LABELS,
   STRIPE_MODE_LABELS,
   SWATCH_DISPLAY_MODE_LABELS,
   WORKER_SERVICE_LABELS,
   fulfillmentStatusLabel,
+  bulkLabelOutcomeLabel,
+  labelCarrierStatusLabel,
+  labelVoidModeLabel,
   mailFailureCategoryLabel,
   MAIL_FAILURE_CODE_LABELS,
   mailContextLabel,
@@ -65,6 +76,9 @@ import {
   productStatusLabel,
   refundStatusLabel,
   shipmentStatusLabel,
+  shipmentLabelFormatLabel,
+  shipmentLabelJobStatusLabel,
+  shipmentLabelStatusLabel,
   shippingCarrierLabel,
 } from './admin-status-labels';
 
@@ -88,6 +102,8 @@ describe('admin-status-labels (README §5.1)', () => {
     ['PaymentAlertReasonDto', PaymentAlertReasonDto, PAYMENT_ALERT_REASON_LABELS],
     ['ShipmentStatusDto', ShipmentStatusDto, SHIPMENT_STATUS_LABELS],
     ['PaymentRefundStatus', PaymentRefundStatus, REFUND_STATUS_LABELS],
+    ['ShipmentLabelStatusDto', ShipmentLabelStatusDto, SHIPMENT_LABEL_STATUS_LABELS],
+    ['ShipmentLabelFormatDto', ShipmentLabelFormatDto, SHIPMENT_LABEL_FORMAT_LABELS],
   ];
 
   for (const [name, sdkEnum, labels] of cases) {
@@ -155,6 +171,69 @@ describe('admin-status-labels (README §5.1)', () => {
     expect(paymentStatusLabel('pending', 'bank_transfer')).toBe(BANK_TRANSFER_PENDING_LABEL);
     expect(paymentStatusLabel('pending', 'stripe').label).toBe('Paiement attendu');
     expect(paymentStatusLabel('paid', 'bank_transfer').label).toBe('Payée');
+  });
+
+  it('labels every shipping label state, format, job status and bulk outcome in French', () => {
+    expect(SHIPMENT_LABEL_STATUS_LABELS.requested).toEqual({ label: 'Demandée', family: 'todo' });
+    expect(SHIPMENT_LABEL_STATUS_LABELS.created).toEqual({ label: 'Créée', family: 'done' });
+    expect(SHIPMENT_LABEL_STATUS_LABELS.failed).toEqual({ label: 'Échec', family: 'danger' });
+    expect(SHIPMENT_LABEL_STATUS_LABELS.uncertain).toEqual({ label: 'Incertaine', family: 'warn' });
+    expect(SHIPMENT_LABEL_STATUS_LABELS.voided).toEqual({ label: 'Annulée', family: 'neutral' });
+    expect(shipmentLabelStatusLabel('uncertain')).toBe(SHIPMENT_LABEL_STATUS_LABELS.uncertain);
+    expect(shipmentLabelStatusLabel('nope').label).toBe('Statut inconnu');
+
+    expect(SHIPMENT_LABEL_FORMAT_LABELS).toEqual({ a4: 'A4', a5: 'A5', '10x15': '10 × 15 cm' });
+    expect(shipmentLabelFormatLabel('a4')).toBe('A4');
+    expect(shipmentLabelFormatLabel('a5')).toBe('A5');
+    expect(shipmentLabelFormatLabel('10x15')).toBe('10 × 15 cm');
+    expect(shipmentLabelFormatLabel(null)).toBe('A4');
+    expect(shipmentLabelFormatLabel('x')).toBe('A4');
+
+    expect(SHIPMENT_LABEL_JOB_STATUS_LABELS['pending']).toBe("En file d'attente");
+    expect(SHIPMENT_LABEL_JOB_STATUS_LABELS['processing']).toBe('En cours de génération…');
+    expect(SHIPMENT_LABEL_JOB_STATUS_LABELS['dead']).toBe('Échec de la préparation');
+    expect(shipmentLabelJobStatusLabel('dead')).toBe('Échec de la préparation');
+    expect(shipmentLabelJobStatusLabel('pending')).toBe("En file d'attente");
+    expect(shipmentLabelJobStatusLabel(null)).toBeNull();
+    expect(shipmentLabelJobStatusLabel('nope')).toBeNull();
+    for (const label of Object.values(SHIPMENT_LABEL_JOB_STATUS_LABELS)) {
+      expect(label).not.toMatch(/_/);
+    }
+
+    expect(BULK_LABEL_OUTCOME_LABELS['requested']).toEqual({
+      label: 'Étiquette demandée',
+      family: 'info',
+    });
+    expect(BULK_LABEL_OUTCOME_LABELS['already_exists'].label).toBe('Étiquette déjà existante');
+    expect(BULK_LABEL_OUTCOME_LABELS['not_supported'].label).toBe('Non prise en charge');
+    expect(BULK_LABEL_OUTCOME_LABELS['rejected']).toEqual({ label: 'Refusée', family: 'danger' });
+    expect(bulkLabelOutcomeLabel('requested').label).toBe('Étiquette demandée');
+    expect(bulkLabelOutcomeLabel('nope').label).toBe('Statut inconnu');
+    for (const label of Object.values(BULK_LABEL_OUTCOME_LABELS)) {
+      expect(label.label).not.toMatch(/_/);
+    }
+
+    expect(LABEL_CARRIER_STATUS_LABELS['ready'].label).toBe('Prêt');
+    expect(LABEL_CARRIER_STATUS_LABELS['demo'].label).toBe('Démo');
+    expect(LABEL_CARRIER_STATUS_LABELS['missing_credentials'].label).toBe(
+      'Identifiants manquants',
+    );
+    expect(LABEL_CARRIER_STATUS_LABELS['invalid_credentials'].label).toBe(
+      'Identifiants invalides',
+    );
+    expect(LABEL_CARRIER_STATUS_LABELS['missing_sender'].label).toBe('Expéditeur manquant');
+    expect(LABEL_CARRIER_STATUS_LABELS['missing_product_code'].label).toBe(
+      'Code produit manquant',
+    );
+    expect(LABEL_CARRIER_STATUS_LABELS['unavailable'].label).toBe('Indisponible');
+    expect(labelCarrierStatusLabel('nope').label).toBe('Statut inconnu');
+
+    expect(LABEL_VOID_MODE_LABELS.carrier).toBe('Annulée auprès du transporteur');
+    expect(LABEL_VOID_MODE_LABELS.portal).toBe('Annulée sur le portail du transporteur');
+    expect(labelVoidModeLabel('carrier')).toBe('Annulée auprès du transporteur');
+    expect(labelVoidModeLabel('portal')).toBe('Annulée sur le portail du transporteur');
+    expect(labelVoidModeLabel('nope')).toBeNull();
+    expect(labelVoidModeLabel(null)).toBeNull();
   });
 });
 

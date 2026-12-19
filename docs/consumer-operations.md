@@ -4,7 +4,7 @@ Use this checklist for the default active storefront before accepting a first or
 
 ## Publish the merchant's information
 
-1. Apply migrations through 36 with the migrator, following [the upgrade steps](#upgrade-to-migration-29) on a shop already in service. Give the API its ordinary login and the separate privacy connection described in [development setup](development-setup.md). Configure the actual legal entity, registered address, SIREN, contact mailbox, timezone, channel and HTTPS store origin. Review the rendered pages with the merchant, including any publisher, host and privacy disclosures specific to the business. Replace all seed values. While terms and mediation are process-wide, live mode requires exactly one selling entity across active channels with active stores. Recheck this before enabling any new store.
+1. Apply migrations through 37 with the migrator, following [the upgrade steps](#upgrade-to-migration-29) on a shop already in service. Give the API its ordinary login and the separate privacy connection described in [development setup](development-setup.md). Configure the actual legal entity, registered address, SIREN, contact mailbox, timezone, channel and HTTPS store origin. Review the rendered pages with the merchant, including any publisher, host and privacy disclosures specific to the business. Replace all seed values. While terms and mediation are process-wide, live mode requires exactly one selling entity across active channels with active stores. Recheck this before enabling any new store.
 
    From P1.4g the seller fields are edited in **Admin › Configuration › Informations légales** (role `admin` or `super_admin`). Provisioning the selling row of `legal_entities` with the migrator is only an initial bootstrap or recovery path. Every change is logged with its author and changed field names, computed on the locked row. In live mode an incomplete edition is a draft: the public legal blocks keep the last complete record and the dashboard lists the missing fields; pre-production and demo apply the values directly. The live start-up guard checks the public row, not the draft. Compare the public fields in `/api/store/v1/bootstrap` with `/legal/mentions-legales` and `/legal/donnees-personnelles`.
 
@@ -257,13 +257,9 @@ Before creating an order, Gelyan re-checks the chosen pick-up point against Mond
 - In Admin (**Commandes → Détail** and **Expéditions**), such orders carry the **Point non revérifié** warning badge alongside the frozen point address and selection timestamp (`fr-FR`).
 - Before dispatching the parcel, verify on the Mondial Relay merchant portal that the copied `point_id` is still open and able to receive the parcel weight; if the point has closed permanently, contact the buyer to agree on a replacement point.
 
-### 3. Creating labels until P1.4h
+### 3. Creating labels
 
-Automatic carrier label generation (`shipment_labels` via Mondial Relay API2) lands in **P1.4h**. Until P1.4h:
-
-1. Open the paid order in Gelyan Admin (**Commandes → Détail**) and use the **Copier** button next to the frozen pick-up point identifier (`point_id`).
-2. Generate the shipping label manually in your Mondial Relay merchant portal using the recipient's name, E.164 mobile phone number, and copied `point_id`.
-3. Create the shipment in Gelyan Admin (**Nouvelle expédition**) with carrier `Mondial Relay` and paste the parcel tracking number so the buyer receives the tracking e-mail and sees the tracking number in their account or guest tracking page.
+From P1.4h, generate the Mondial Relay label directly from the order's shipment: see [Carrier labels (P1.4h)](#carrier-labels-p14h). The manual portal procedure remains available if you do not configure API2 credentials: copy the frozen `point_id` from the order, create the label on the Mondial Relay portal, then create the shipment in the Admin with the parcel number.
 
 ## Chronopost Pickup (P1.4c)
 
@@ -302,11 +298,78 @@ When Chronopost refuses the account or the product, the method leaves the checko
 
 Both can be active. Each has its own points, prices and refusals, so one can fail without the other. Customers who switch choose a point again. Search limits are shared: 30 per cart and 60 per IP address in one hour.
 
-### 4. Orders and labels until P1.4h
+### 4. Orders and labels
 
 - « Point non revérifié » means Chronopost did not answer when the order was placed. Check the point on the Chronopost site before you ship. This only happens for a point chosen less than 24 hours before, under the settings still in force: after you save the Chronopost settings, a point chosen before is refused during an outage, and the customer chooses again.
-- Create the label on your Chronopost customer site with the recipient's name, mobile number and the point id copied from the order. Then create the shipment in Gelyan with carrier `Chronopost` and the parcel number.
-- Gelyan never creates a Chronopost shipment or label by itself in this version.
+- From P1.4h, configure the Chronopost label credentials and generate the label from the shipment: see [Carrier labels (P1.4h)](#carrier-labels-p14h). Without label credentials, create the shipment and label on your Chronopost customer site as before.
+
+## Carrier labels (P1.4h)
+
+Gelyan creates Mondial Relay (API2) and Chronopost (`ShippingServiceWS`) labels from the order's shipment. **The real service has not been exercised yet in this build (R5e pending).** One sandbox Mondial Relay label and one Chronopost label must be generated and the Chronopost letter of transport cancelled with the owner before enabling real labels in production; until then, the Admin marks the feature as built and the PR stays in draft. Automated and local tests use local fake carriers only.
+
+### 1. Obtain and export the credentials (server environment only)
+
+The label credentials are read **only from the server environment** at start-up. They are never typed in the Admin, never stored in the database, never returned by an API and never written to logs. The Admin only reports whether they are present. Export the names below in the shell or service manager that launches `gelyan-server` (names only in `.env.example`; never commit values):
+
+| Carrier | Variables | Where to obtain them |
+| --- | --- | --- |
+| Mondial Relay API2 | `GELYAN_MONDIAL_RELAY_API2_LOGIN`, `GELYAN_MONDIAL_RELAY_API2_PASSWORD`, `GELYAN_MONDIAL_RELAY_API2_CUSTOMER_ID`, `GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT` | In your Mondial Relay Connect space, request API2 (shipment) access; the login, password and 8-character customer id are issued there. `GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT` is `sandbox` by default; set it to `production` only when you are ready to create real parcels. The sandbox endpoint is `connect-api-sandbox.mondialrelay.com`; production is `connect-api.mondialrelay.com`. |
+| Chronopost | `GELYAN_CHRONOPOST_ACCOUNT_NUMBER`, `GELYAN_CHRONOPOST_PASSWORD` | The 8-digit account number and 6-digit web-service password issued with your Chronopost contract for `ShippingServiceWS`. Chronopost publishes no sandbox: these credentials create real, billable shipments. |
+
+The Chronopost **product code** of your contract stays in the Admin settings (see below). Mondial Relay API1 (point search) credentials in the Admin remain separate from API2 label credentials.
+
+After changing an environment variable, restart `gelyan-server`. The service refuses to start if `GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT` is neither `sandbox` nor `production`; any other malformed value makes the Admin show « Identifiants invalides » and hides the label button until fixed.
+
+### 2. Configure the sender and the label format
+
+1. In Gelyan Admin, open **Paramètres → Livraison**, select the **Canal** scope, and open the **Mondial Relay** or **Chronopost** section.
+2. In the label settings, choose **Format d’étiquette** (`A4`, `A5` or `10×15` for Mondial Relay). Chronopost records the chosen format for display, but its published WSDL has no format selector: the PDF returned by Chronopost is used as-is.
+3. Fill in the **expéditeur** (first name, last name, company if any, street, postcode, city, country, phone and e-mail). Only the fields needed by the carrier are sent; the sender address is never shown publicly.
+4. For Chronopost, enter the **code produit** of your contract (it is already used for point search) and save.
+5. The label readiness panel on the same page shows, without calling any carrier: **Prêt**, **Démo** (local synthetic label, no network), **Identifiants manquants/invalides**, **Expéditeur manquant/invalide**, **Code produit manquant/invalide** or **Indisponible**, plus whether credentials are present and whether the carrier has a cancellation service. A missing credential or sender hides the **Générer l’étiquette** button and explains why; nothing is sent.
+
+### 3. Generate and download a label
+
+1. Open the paid order (**Commandes → Détail**), confirm or create its shipment, and click **Générer l’étiquette** under the shipment. The dialog shows the recipient (masked for a role without the customer-data permission), the frozen pick-up point, the format, and the **weight prefilled from the shipment items**.
+2. Confirm or correct the weight in grams (1 to 30 000 g; a carrier may refuse a weight above its own limit) and validate. The label enters **Demandée**; a background job creates it. The request itself never calls the carrier and the shipment is **not** marked shipped.
+3. One label may be requested, created or uncertain per shipment. A second click or a concurrent request answers `label_already_exists` and shows the existing label.
+4. When the job ends, the dialog/list refreshes: **Créée** shows the parcel number, the format and **Télécharger l’étiquette**; **Échec** shows the French reason (weight above the limit, closed point, refused credentials…); **Incertaine** is handled below. The panel also announces the change in a live region for keyboard and screen-reader users.
+5. Downloading the label PDF is checked against the recorded SHA-256 before any byte is sent. A mismatch refuses the download and logs an alert. Before creation the API answers `409 label_not_ready`; after file deletion it answers `409 label_file_deleted`.
+6. From the **Commandes** list, select several orders and click **Générer les étiquettes**. One label and one job are created per eligible shipment of the selected orders, never one grouped carrier call. The report shows, per shipment: **Étiquette demandée**, **Étiquette déjà existante**, **Non prise en charge** or **Refusée** with its reason. Orders without a shipment, or shipments whose item weight is unknown, are reported as refused; open the order to enter the weight.
+
+### 4. Mark the shipment shipped (the label does not do it)
+
+Generating a label leaves the shipment status under the merchant's control. When you are ready to dispatch, click **Expédier** on the shipment. The parcel number was added as the shipment's tracking number when the label was created; the P1.3a shipment e-mail then includes the parcel number and the carrier's tracking link, and the customer area and guest tracking page show the same number and link. A tracking number or URL typed by hand is never turned into a link in the e-mail.
+
+### 5. Handle an uncertain label
+
+A timeout after the request was sent, a truncated answer, a server error, an invalid PDF, a storage failure or a worker crash between the carrier call and the result save leaves the label **Incertaine**. Gelyan **never retries an uncertain label automatically**: a second carrier call could register a second billable parcel. The maintenance loop also marks any attempt left open by a crash as uncertain; a lost lease or a restarted server never re-calls the carrier.
+
+1. Open the shipment. The label shows its **carrier reference** (`LBL-…`, the reference sent to the carrier) and **Vérifier sur le portail du transporteur**: `connect.mondialrelay.com` for Mondial Relay (search by shipment number, customer reference or order number) or `chronopost.fr` for Chronopost. Check whether a parcel exists for the reference before deciding.
+2. If no parcel exists at the carrier and you accept the duplicate risk, click **Relancer quand même**, read the confirmation and optionally enter a reason. The retry is recorded with your administrator account and timestamp on the label and in the order history; it creates a new job and a new attempt with the same label and carrier reference.
+3. If the label was in fact created at the carrier, do not retry: cancel the letter of transport (below) and create a new label only after the previous one is voided.
+
+### 6. Cancel a letter of transport
+
+Click **Annuler l’étiquette** on a **Créée** or **Incertaine** label and confirm explicitly.
+
+- **Chronopost (Créée):** Gelyan calls the published `TrackingServiceWS.cancelSkybill` service outside any transaction. The Chronopost guide recommends waiting a few minutes after label creation and says only letters not yet taken in charge can be cancelled. If the carrier refuses or does not answer in time, the label **stays Créée** (the tracking number and file remain) and the Admin says so: an unconfirmed cancellation is never recorded. If the carrier confirms, the label becomes **Annulée**, its file is deleted and its tracking row removed.
+- **Mondial Relay (Créée), and any Incertaine label:** the approved Mondial Relay sources publish no cancellation service. Cancel the letter of transport on the Mondial Relay portal or the Chronopost portal, then confirm in Gelyan that you cancelled it; the label becomes **Annulée**, its file is deleted and its tracking row removed. An uncertain label can only be voided through this portal confirmation, never through a carrier API call.
+
+A cancelled label releases the active-label slot, so a new label can be requested for the shipment. The `shipment_labels` row keeps the parcel number and the SHA-256 digest for audit. If the shipment was already marked shipped, its status is not changed automatically: inform the customer separately and follow your own process.
+
+### 7. Retention, erasure and RGPD
+
+- The label PDF is personal data. It is stored privately under `shipping-labels/{legal_entity_id}/{shipment_id}/{label_id}-a{attempt}.pdf` and never served by the public `/media` route; the attempt suffix keeps a stale worker from touching a newer retry's file.
+- Housekeeping deletes the file **90 days after the shipment is delivered, returned or cancelled**, then clears the storage key and stamps `file_deleted_at`. The row keeps the parcel number and the SHA-256 digest. Voiding and erasure delete the file at once.
+- P1.3c erasure deletes the label files of the erased customer's orders immediately after the erasure transaction commits. The RGPD export (`gelyan.privacy-export` 2.5) lists the parcel numbers and label statuses, including a voided label whose tracking row was removed.
+- If a label file cannot be deleted when the erasure commits, the erasure itself has succeeded and the Admin answers `503 erasure_label_files_pending` with a message saying so: the detail page then offers **Relancer la suppression des fichiers** (idempotent replay), or the housekeeping sweep retries. The sweep also retries private files whose deletion failed after a carrier-confirmed void or a worker crash; it reaches erased customers' restricted archive through a dedicated `SECURITY DEFINER` helper. A file already recorded in `label_orphan_files` for an order erased later is cleared by the next sweep (up to one hour), not by the erasure call itself.
+- Two concurrent carrier-mode void confirmations can both reach the cancellation service; the database keeps one winner and the Admin disables the button while the action runs. This is an accepted low-risk residual.
+- An operator without the customer-data permission never sees the recipient's address or phone in the label screens, and cannot generate, retry, void or download labels: those actions require the **Expéditions — étiquettes** permission (`super_admin` or `admin`).
+
+### 8. Demo mode and local fake carriers
+
+In demo mode (`GELYAN_DEMO_MODE=true`), Gelyan never calls a real carrier for labels. With `--mondial-relay-mock`/`--chronopost-mock` (or the E2E stack), labels go to the local fake servers, which simulate success, weight/point refusal, invalid credentials, quota, timeout, truncated answer, invalid PDF and cancellation outcomes. Without a mock, the carriers produce a synthetic PDF clearly marked **« DÉMO »** with a `DEMO-…` parcel number and no network call; the readiness panel shows **Démo**.
 
 ## Import products from Magento (P1.4d)
 
@@ -400,7 +463,7 @@ Under French Code de la consommation **Art. L112-1-1** (transposing Directive 98
 - **100 % discounts**: a rule may bring a cart to `0 €`, but no payment module can collect a zero amount, so Gelyan refuses such an order (*« Une commande à 0 € ne peut pas être payée en ligne »*) without reserving stock or the code. Prefer a fixed amount that leaves something to pay.
 - **Stacking**: a code placed after a rule with *Arrêter les règles suivantes* is shown as *« ne se cumule pas avec une offre déjà appliquée »*. Summaries always list discounts as already deducted from line totals, subtotal and shipping.
 - **Deactivating vs deleting**: once a rule has been referenced by any order (`sales_rule_usages`), it can no longer be deleted — only deactivated (`Désactiver`) to preserve accounting and audit history.
-- **Brute-force protection & privacy**: entering wrong codes is limited to **10 per cart per hour** and **30 per IP per hour** (`429 too_many_attempts`). Unknown, other-channel, inactive, future, and wrong-group codes return the exact same `422 coupon_invalid` response so callers cannot probe codes. Submitted codes, guest addresses, and HMACs are never written to logs. Customer GDPR exports (format `2.4`, which retains the 2.3 coupon fields) include `coupon_code` and `applied_rules` (with `sales_rule_id`) on the person's orders, `coupon_code` on their carts, and the contact messages sent from their address.
+- **Brute-force protection & privacy**: entering wrong codes is limited to **10 per cart per hour** and **30 per IP per hour** (`429 too_many_attempts`). Unknown, other-channel, inactive, future, and wrong-group codes return the exact same `422 coupon_invalid` response so callers cannot probe codes. Submitted codes, guest addresses, and HMACs are never written to logs. Customer GDPR exports (format `2.5`, which retains the 2.3 coupon and 2.4 contact-message fields) include `coupon_code` and `applied_rules` (with `sales_rule_id`) on the person's orders, `coupon_code` on their carts, contact messages sent from their address, and the parcel numbers of their carrier labels.
 
 ## Search and filters (P1.4f)
 

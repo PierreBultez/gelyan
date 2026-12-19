@@ -62,6 +62,15 @@ export class AdminAuthService {
   });
 
   /**
+   * « Expéditions — étiquettes » permission (`SHIPMENT_LABEL_ROLES`): `super_admin` and `admin`
+   * may generate, retry, void and download carrier labels.
+   */
+  readonly canManageShipmentLabels = computed(() => {
+    const role = this._admin()?.role_code;
+    return role === 'super_admin' || role === 'admin';
+  });
+
+  /**
    * Verify whether the browser already holds a valid `HttpOnly` Admin session cookie.
    * Deduplicates concurrent route-guard invocations.
    */

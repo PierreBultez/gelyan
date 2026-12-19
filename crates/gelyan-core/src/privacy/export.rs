@@ -29,7 +29,7 @@ use crate::mail::EmailTemplateId;
 /// First path segment of every privacy object (never served by the public media route).
 pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
 /// Version of the documented export format (`docs/specs/privacy-export-format.md`).
-pub const FORMAT_VERSION: &str = "2.4";
+pub const FORMAT_VERSION: &str = "2.5";
 
 fn not_ready(message: &str) -> GelyanError {
     GelyanError::Conflict {
@@ -126,6 +126,11 @@ pub fn portable_subset(data: &Value) -> Value {
             let mut out = pick(o, &["order_number", "placed_at", "contact", "billing_address", "shipping_address", "pickup_point", "coupon_code"]);
             out["items"] = map_array(&o["items"], |i| pick(i, &["sku", "name", "qty_ordered", "selected_options"]));
             out
+        }),
+        // P1.4h: parcel numbers are personal data linked to the order (including voided labels
+        // whose tracking row was removed). Only the carrier, number, status and date are portable.
+        "shipment_labels": map_array(&data["shipment_labels"], |l| {
+            pick(l, &["carrier", "parcel_number", "status", "created_at"])
         }),
     })
 }
@@ -304,6 +309,12 @@ pub async fn prepare_export(
             .fetch_one(&mut *tx)
             .await
             .map_err(db_error)?;
+    data["shipment_labels"] = sqlx::query_scalar("SELECT privacy_subject_shipment_labels($1, $2)")
+        .bind(id)
+        .bind(handler.admin_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
     let (received_at, now, name, contact, legal_name, transfers, store_id, channel_id): (
         OffsetDateTime,
         OffsetDateTime,

@@ -1,6 +1,11 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use gelyan_ext::{LabelFormat, LabelParty};
+use gelyan_shipping_support::{
+    DEFAULT_LABEL_SENDER_COUNTRY, is_valid_country_code, is_valid_email, is_valid_phone,
+    is_xml_safe_text,
+};
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
     ConfigSectionSchemaWithMetadata, ConfigSelectOptionWithMetadata, GelyanError, ScopeLevel,
@@ -27,6 +32,17 @@ pub const CONFIG_FREE_SHIPPING_THRESHOLD: &str = "free_shipping_threshold";
 pub const CONFIG_MAX_WEIGHT_GRAMS: &str = "max_weight_grams";
 pub const CONFIG_MAX_RESULTS: &str = "max_results";
 pub const CONFIG_WEIGHT_BANDS: &str = "weight_bands";
+pub const CONFIG_LABEL_FORMAT: &str = "label.format";
+pub const CONFIG_LABEL_SENDER_FIRST_NAME: &str = "label.sender.first_name";
+pub const CONFIG_LABEL_SENDER_LAST_NAME: &str = "label.sender.last_name";
+pub const CONFIG_LABEL_SENDER_COMPANY: &str = "label.sender.company";
+pub const CONFIG_LABEL_SENDER_STREET_LINE1: &str = "label.sender.street_line1";
+pub const CONFIG_LABEL_SENDER_STREET_LINE2: &str = "label.sender.street_line2";
+pub const CONFIG_LABEL_SENDER_POSTCODE: &str = "label.sender.postcode";
+pub const CONFIG_LABEL_SENDER_CITY: &str = "label.sender.city";
+pub const CONFIG_LABEL_SENDER_COUNTRY_CODE: &str = "label.sender.country_code";
+pub const CONFIG_LABEL_SENDER_PHONE: &str = "label.sender.phone";
+pub const CONFIG_LABEL_SENDER_EMAIL: &str = "label.sender.email";
 
 /// Published Chronopost limit for relay offers: 20 kg per parcel.
 pub const MAX_PARCEL_WEIGHT_GRAMS: i64 = 20_000;
@@ -127,6 +143,107 @@ pub struct Credentials {
     pub password: AccountPassword,
 }
 
+/// Sender address used on shipping labels (merchant settings, never a secret).
+///
+/// All fields are optional in configuration validation; `label_readiness` reports missing or
+/// malformed values. The address is never printed in `Debug`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LabelSenderConfig {
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub company: Option<String>,
+    pub street_line1: Option<String>,
+    pub street_line2: Option<String>,
+    pub postcode: Option<String>,
+    pub city: Option<String>,
+    pub country_code: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+}
+
+impl LabelSenderConfig {
+    /// Whether any label-relevant sender field was configured (the default country alone does
+    /// not count as a sender).
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        [
+            &self.first_name,
+            &self.last_name,
+            &self.company,
+            &self.street_line1,
+            &self.street_line2,
+            &self.postcode,
+            &self.city,
+            &self.phone,
+            &self.email,
+        ]
+        .into_iter()
+        .any(|value| value.as_deref().is_some_and(|v| !v.trim().is_empty()))
+    }
+
+    /// Build the contract [`LabelParty`]. The country defaults to `FR`.
+    #[must_use]
+    pub fn to_party(&self) -> LabelParty {
+        let country = self
+            .country_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .unwrap_or(DEFAULT_LABEL_SENDER_COUNTRY)
+            .to_ascii_uppercase();
+        LabelParty {
+            first_name: self.first_name.clone().unwrap_or_default(),
+            last_name: self.last_name.clone().unwrap_or_default(),
+            company: self.company.clone(),
+            street_line1: self.street_line1.clone().unwrap_or_default(),
+            street_line2: self.street_line2.clone(),
+            postcode: self.postcode.clone().unwrap_or_default(),
+            city: self.city.clone().unwrap_or_default(),
+            country_code: country,
+            phone: self.phone.clone(),
+            email: self.email.clone(),
+        }
+    }
+}
+
+/// Resolution of the configured sender address for label readiness and settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelSenderState {
+    Missing,
+    Invalid,
+    Complete(Box<LabelParty>),
+}
+
+/// Validate a label party for Chronopost labels.
+///
+/// The WSDL publishes no length or e-mail/phone format constraint, so this only checks the
+/// mandatory postal fields plus XML safety and the shared conservative country/phone/e-mail
+/// syntax used by configuration validation. It never invents a carrier limit.
+#[must_use]
+pub fn is_valid_chronopost_party(party: &LabelParty) -> bool {
+    if !party.is_complete() {
+        return false;
+    }
+    let text_ok = |raw: &str| is_xml_safe_text(raw);
+    let optional_ok =
+        |raw: Option<&str>| raw.is_none_or(|text| text.trim().is_empty() || text_ok(text));
+    fn non_blank(raw: Option<&str>) -> Option<&str> {
+        raw.filter(|text| !text.trim().is_empty())
+    }
+    text_ok(party.first_name.trim())
+        && text_ok(party.last_name.trim())
+        && optional_ok(party.company.as_deref())
+        && optional_ok(party.street_line2.as_deref())
+        && text_ok(party.street_line1.trim())
+        && text_ok(party.postcode.trim())
+        && text_ok(party.city.trim())
+        && optional_ok(party.phone.as_deref())
+        && optional_ok(party.email.as_deref())
+        && is_valid_country_code(party.country_code.trim())
+        && non_blank(party.phone.as_deref()).is_none_or(is_valid_phone)
+        && non_blank(party.email.as_deref()).is_none_or(is_valid_email)
+}
+
 /// One weight-band price per destination country.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeightBandRow {
@@ -169,6 +286,12 @@ pub struct ChronopostConfig {
     pub max_weight_grams: i64,
     pub max_results: u8,
     pub weight_bands: Vec<WeightBandRow>,
+    /// Recorded label format (`label.format`, default A4). Chronopost's published WSDL exposes no
+    /// format selector; the value is stored/returned for consistency and the carrier PDF is used
+    /// as-is.
+    pub label_format: LabelFormat,
+    /// Merchant sender address used on shipping labels (`label.sender.*`).
+    pub label_sender: LabelSenderConfig,
 }
 
 impl std::fmt::Debug for ChronopostConfig {
@@ -183,6 +306,11 @@ impl std::fmt::Debug for ChronopostConfig {
             .field("max_results", &self.max_results)
             .field("free_shipping_threshold", &self.free_shipping_threshold)
             .field("weight_bands_count", &self.weight_bands.len())
+            .field("label_format", &self.label_format)
+            .field(
+                "label_sender_configured",
+                &self.label_sender.is_configured(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -200,6 +328,8 @@ impl Default for ChronopostConfig {
             max_weight_grams: MAX_PARCEL_WEIGHT_GRAMS,
             max_results: DEFAULT_MAX_RESULTS,
             weight_bands: default_weight_bands(),
+            label_format: LabelFormat::A4,
+            label_sender: LabelSenderConfig::default(),
         }
     }
 }
@@ -236,7 +366,41 @@ fn optional_text(value: &Value) -> Option<Option<String>> {
     }
 }
 
+fn set_optional_text(target: &mut Option<String>, value: &Value) -> Option<&'static str> {
+    match optional_text(value) {
+        Some(text) => {
+            *target = text;
+            None
+        }
+        None => Some("must be a string or null"),
+    }
+}
+
+fn set_optional_country(target: &mut Option<String>, value: &Value) -> Option<&'static str> {
+    match optional_text(value) {
+        Some(text) => {
+            *target = text.map(|country| country.to_ascii_uppercase());
+            None
+        }
+        None => Some("must be a string or null"),
+    }
+}
+
 impl ChronopostConfig {
+    /// Resolution of the configured label sender: missing, malformed or complete.
+    #[must_use]
+    pub fn label_sender_state(&self) -> LabelSenderState {
+        if !self.label_sender.is_configured() {
+            return LabelSenderState::Missing;
+        }
+        let party = self.label_sender.to_party();
+        if is_valid_chronopost_party(&party) {
+            LabelSenderState::Complete(Box::new(party))
+        } else {
+            LabelSenderState::Invalid
+        }
+    }
+
     /// Both secrets when present and well-formed.
     #[must_use]
     pub fn valid_credentials(&self) -> Option<Credentials> {
@@ -385,6 +549,33 @@ impl ChronopostConfig {
                 );
             }
         }
+        if let Some(raw) = self.label_sender.country_code.as_deref()
+            && !is_valid_country_code(raw)
+        {
+            reject(
+                &mut fields,
+                CONFIG_LABEL_SENDER_COUNTRY_CODE,
+                "must be a two-letter ISO 3166-1 alpha-2 country code",
+            );
+        }
+        if let Some(raw) = self.label_sender.email.as_deref()
+            && !is_valid_email(raw)
+        {
+            reject(
+                &mut fields,
+                CONFIG_LABEL_SENDER_EMAIL,
+                "must be a valid e-mail address",
+            );
+        }
+        if let Some(raw) = self.label_sender.phone.as_deref()
+            && !is_valid_phone(raw)
+        {
+            reject(
+                &mut fields,
+                CONFIG_LABEL_SENDER_PHONE,
+                "must be a valid phone number: optional +, 6 to 15 digits, at most 20 characters",
+            );
+        }
         finish(fields)
     }
 
@@ -490,6 +681,44 @@ impl ChronopostConfig {
                         ),
                     }
                 }
+                CONFIG_LABEL_FORMAT => match value {
+                    Value::Null => {
+                        cfg.label_format = LabelFormat::A4;
+                        None
+                    }
+                    Value::String(raw) => match LabelFormat::parse(raw) {
+                        Some(format) => {
+                            cfg.label_format = format;
+                            None
+                        }
+                        None => Some("must be one of a4, a5, 10x15"),
+                    },
+                    _ => Some("must be one of a4, a5, 10x15"),
+                },
+                CONFIG_LABEL_SENDER_FIRST_NAME => {
+                    set_optional_text(&mut cfg.label_sender.first_name, value)
+                }
+                CONFIG_LABEL_SENDER_LAST_NAME => {
+                    set_optional_text(&mut cfg.label_sender.last_name, value)
+                }
+                CONFIG_LABEL_SENDER_COMPANY => {
+                    set_optional_text(&mut cfg.label_sender.company, value)
+                }
+                CONFIG_LABEL_SENDER_STREET_LINE1 => {
+                    set_optional_text(&mut cfg.label_sender.street_line1, value)
+                }
+                CONFIG_LABEL_SENDER_STREET_LINE2 => {
+                    set_optional_text(&mut cfg.label_sender.street_line2, value)
+                }
+                CONFIG_LABEL_SENDER_POSTCODE => {
+                    set_optional_text(&mut cfg.label_sender.postcode, value)
+                }
+                CONFIG_LABEL_SENDER_CITY => set_optional_text(&mut cfg.label_sender.city, value),
+                CONFIG_LABEL_SENDER_COUNTRY_CODE => {
+                    set_optional_country(&mut cfg.label_sender.country_code, value)
+                }
+                CONFIG_LABEL_SENDER_PHONE => set_optional_text(&mut cfg.label_sender.phone, value),
+                CONFIG_LABEL_SENDER_EMAIL => set_optional_text(&mut cfg.label_sender.email, value),
                 _ => None,
             };
             if let Some(message) = problem {
@@ -698,6 +927,174 @@ pub fn config_section_schema_with_defaults(
                 ),
             })
         },
+        ConfigFieldSchemaWithMetadata {
+            required: true,
+            default_value: Some(json!(defaults.label_format.as_str())),
+            options: vec![
+                ConfigSelectOptionWithMetadata {
+                    value: "a4".to_owned(),
+                    label: "A4".to_owned(),
+                    i18n: BTreeMap::from([(
+                        "fr-FR".to_owned(),
+                        ConfigI18nText::new("A4", None::<String>),
+                    )]),
+                },
+                ConfigSelectOptionWithMetadata {
+                    value: "a5".to_owned(),
+                    label: "A5".to_owned(),
+                    i18n: BTreeMap::from([(
+                        "fr-FR".to_owned(),
+                        ConfigI18nText::new("A5", None::<String>),
+                    )]),
+                },
+                ConfigSelectOptionWithMetadata {
+                    value: "10x15".to_owned(),
+                    label: "10 × 15 cm".to_owned(),
+                    i18n: BTreeMap::from([(
+                        "fr-FR".to_owned(),
+                        ConfigI18nText::new("10 × 15 cm", None::<String>),
+                    )]),
+                },
+            ],
+            ..field(FieldSpec {
+                path: CONFIG_LABEL_FORMAT,
+                field_type: ConfigFieldType::Select,
+                en: (
+                    "Label format",
+                    "Format recorded for shipping labels. Chronopost's published shipping service exposes no format selector: the carrier PDF is used as-is and this value is stored with the label.",
+                ),
+                fr: (
+                    "Format de l’étiquette",
+                    "Format enregistré pour les étiquettes. Le service d’expédition public de Chronopost n’expose aucun sélecteur de format : le PDF du transporteur est utilisé tel quel et cette valeur est enregistrée avec l’étiquette.",
+                ),
+            })
+        },
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_FIRST_NAME,
+            field_type: ConfigFieldType::Text,
+            en: (
+                "Sender first name",
+                "First name of the merchant sender printed on shipping labels.",
+            ),
+            fr: (
+                "Prénom de l’expéditeur",
+                "Prénom de l’expéditeur imprimé sur les étiquettes de transport.",
+            ),
+        }),
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_LAST_NAME,
+            field_type: ConfigFieldType::Text,
+            en: (
+                "Sender last name",
+                "Last name of the merchant sender printed on shipping labels.",
+            ),
+            fr: (
+                "Nom de l’expéditeur",
+                "Nom de l’expéditeur imprimé sur les étiquettes de transport.",
+            ),
+        }),
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_COMPANY,
+            field_type: ConfigFieldType::Text,
+            en: (
+                "Sender company",
+                "Optional company name of the sender printed on shipping labels.",
+            ),
+            fr: (
+                "Société de l’expéditeur",
+                "Nom de société facultatif de l’expéditeur imprimé sur les étiquettes.",
+            ),
+        }),
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_STREET_LINE1,
+            field_type: ConfigFieldType::Text,
+            en: (
+                "Sender street",
+                "Sender street and house number, e.g. 12 rue de la Paix.",
+            ),
+            fr: (
+                "Adresse de l’expéditeur",
+                "Numéro et rue de l’expéditeur (ex. 12 rue de la Paix).",
+            ),
+        }),
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_STREET_LINE2,
+            field_type: ConfigFieldType::Text,
+            en: (
+                "Sender address complement",
+                "Optional second address line (building, floor, locality).",
+            ),
+            fr: (
+                "Complément d’adresse de l’expéditeur",
+                "Deuxième ligne d’adresse facultative (bâtiment, étage, lieu-dit).",
+            ),
+        }),
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_POSTCODE,
+            field_type: ConfigFieldType::Text,
+            en: (
+                "Sender postcode",
+                "Sender postcode printed on shipping labels.",
+            ),
+            fr: (
+                "Code postal de l’expéditeur",
+                "Code postal de l’expéditeur imprimé sur les étiquettes.",
+            ),
+        }),
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_CITY,
+            field_type: ConfigFieldType::Text,
+            en: ("Sender city", "Sender city printed on shipping labels."),
+            fr: (
+                "Ville de l’expéditeur",
+                "Ville de l’expéditeur imprimée sur les étiquettes.",
+            ),
+        }),
+        ConfigFieldSchemaWithMetadata {
+            default_value: Some(json!(
+                defaults
+                    .label_sender
+                    .country_code
+                    .as_deref()
+                    .unwrap_or(DEFAULT_LABEL_SENDER_COUNTRY)
+            )),
+            ..field(FieldSpec {
+                path: CONFIG_LABEL_SENDER_COUNTRY_CODE,
+                field_type: ConfigFieldType::Text,
+                en: (
+                    "Sender country code",
+                    "Two-letter ISO 3166-1 country code of the sender (default FR).",
+                ),
+                fr: (
+                    "Pays de l’expéditeur",
+                    "Code pays ISO 3166-1 à deux lettres de l’expéditeur (FR par défaut).",
+                ),
+            })
+        },
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_PHONE,
+            field_type: ConfigFieldType::Text,
+            en: (
+                "Sender phone",
+                "Optional sender phone number used by the carrier for delivery notifications.",
+            ),
+            fr: (
+                "Téléphone de l’expéditeur",
+                "Numéro de téléphone facultatif de l’expéditeur, utilisé par le transporteur pour les notifications.",
+            ),
+        }),
+        field(FieldSpec {
+            path: CONFIG_LABEL_SENDER_EMAIL,
+            field_type: ConfigFieldType::Text,
+            en: (
+                "Sender e-mail",
+                "Optional sender e-mail address used by the carrier for notifications.",
+            ),
+            fr: (
+                "E-mail de l’expéditeur",
+                "Adresse e-mail facultative de l’expéditeur, utilisée par le transporteur pour les notifications.",
+            ),
+        }),
     ];
 
     ConfigSectionSchemaWithMetadata {
@@ -705,7 +1102,7 @@ pub fn config_section_schema_with_defaults(
         section_id: "chronopost".to_owned(),
         label: "Chronopost Pickup".to_owned(),
         description: Some(
-            "Deliver to Chronopost Pickup points (Chrono Relais) with weight-band pricing."
+            "Deliver to Chronopost Pickup points (Chrono Relais) with weight-band pricing and labels generated from the Admin."
                 .to_owned(),
         ),
         scope_level: ScopeLevel::Channel,
@@ -713,7 +1110,7 @@ pub fn config_section_schema_with_defaults(
         order: 30,
         i18n: i18n(
             "Chronopost — Relais Pickup",
-            "Livraison en relais Pickup (Chrono Relais), tarifée par tranches de poids. Les étiquettes se créent pour l’instant dans votre espace Chronopost.",
+            "Livraison en relais Pickup (Chrono Relais), tarifée par tranches de poids. Les étiquettes sont générées depuis l’Admin.",
         ),
         fields,
     }

@@ -24,6 +24,7 @@ import type {
   AdminDashboardDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
+  AdminLabelCarriersStatusResponseDto,
   AdminMailHealthDto,
   AdminMailOutboxDetailDto,
   AdminMailOutboxListResponseDto,
@@ -68,6 +69,7 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
+  GetAdminLabelCarriersStatusParams,
   GetAdminLegalInfoParams,
   GetAdminOrderViewCountsParams,
   GetAdminPickupCarriersStatusParams,
@@ -1185,6 +1187,37 @@ export function listAdminScopesResource(options?: OrvalHttpResourceOptions<Admin
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function downloadAdminShipmentLabelFileResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<Blob, Blob> & { defaultValue: NoInfer<Blob> }): HttpResourceRef<Blob>;
+export function downloadAdminShipmentLabelFileResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined>;
+export function downloadAdminShipmentLabelFileResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
+  return httpResource.blob<Blob>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/shipment-labels/${id()}/file`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminLabelCarriersStatusResource(params: Signal<GetAdminLabelCarriersStatusParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminLabelCarriersStatusResponseDto, unknown> & { defaultValue: NoInfer<AdminLabelCarriersStatusResponseDto> }): HttpResourceRef<AdminLabelCarriersStatusResponseDto>;
+export function getAdminLabelCarriersStatusResource(params?: Signal<GetAdminLabelCarriersStatusParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminLabelCarriersStatusResponseDto, unknown>): HttpResourceRef<AdminLabelCarriersStatusResponseDto | undefined>;
+export function getAdminLabelCarriersStatusResource(params?: Signal<GetAdminLabelCarriersStatusParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminLabelCarriersStatusResponseDto, unknown>): HttpResourceRef<AdminLabelCarriersStatusResponseDto | undefined> {
+  return httpResource<AdminLabelCarriersStatusResponseDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/shipping/label-carriers/status`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function getAdminPickupCarriersStatusResource(params: Signal<GetAdminPickupCarriersStatusParams | undefined> | undefined,
   options: OrvalHttpResourceOptions<AdminPickupCarriersStatusResponseDto, unknown> & { defaultValue: NoInfer<AdminPickupCarriersStatusResponseDto> }): HttpResourceRef<AdminPickupCarriersStatusResponseDto>;
 export function getAdminPickupCarriersStatusResource(params?: Signal<GetAdminPickupCarriersStatusParams | undefined>,
@@ -1699,6 +1732,8 @@ export type GetAdminProductResourceResult = NonNullable<AdminProductDetailDto>
 export type ListAdminAttachableVariantCandidatesResourceResult = NonNullable<AttachableVariantCandidatesResponseDto>
 export type ListAdminProductVariantsResourceResult = NonNullable<AdminProductVariantsResponseDto>
 export type ListAdminScopesResourceResult = NonNullable<AdminScopesResponseDto>
+export type DownloadAdminShipmentLabelFileResourceResult = NonNullable<Blob>
+export type GetAdminLabelCarriersStatusResourceResult = NonNullable<AdminLabelCarriersStatusResponseDto>
 export type GetAdminPickupCarriersStatusResourceResult = NonNullable<AdminPickupCarriersStatusResponseDto>
 export type GetAdminStoreSearchVocabularyResourceResult = NonNullable<AdminStoreSearchVocabularyDto>
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>

@@ -869,6 +869,14 @@ impl AsyncWorker {
                 }),
             );
             handlers.insert(
+                crate::shipment_labels::JOB_TYPE_SHIPPING_CREATE_LABEL.to_owned(),
+                Arc::new(crate::shipment_labels::ShipmentLabelJobHandler::new(
+                    pool.clone(),
+                    crate::shipment_labels::LabelCarriers::from_registry(registry),
+                    Arc::clone(&storage),
+                )),
+            );
+            handlers.insert(
                 crate::sitemap::JOB_TYPE_CMS_SITEMAP_BUILD.to_owned(),
                 Arc::new(crate::sitemap::SitemapJobHandler {
                     pool: pool.clone(),
@@ -1118,6 +1126,17 @@ impl AsyncWorker {
                 }
             }
 
+            // P1.4h: a label attempt still open after a crash (or a pending request whose job is
+            // gone) is recovered on every maintenance tick; no carrier call is ever retried here.
+            if let Err(err) = crate::shipment_labels::recover_label_attempts(
+                &self.pool,
+                time::OffsetDateTime::now_utc(),
+            )
+            .await
+            {
+                tracing::error!(error = %err, "shipment label crash recovery failed");
+            }
+
             // Expired privacy exports leave storage on the next tick.
             if let Some(pool) = &self.privacy_pool {
                 let mut report = crate::privacy::disposal::DisposalReport::default();
@@ -1177,6 +1196,26 @@ impl AsyncWorker {
                         tracing::info!(?report, "async_jobs / sessions / carts housekeeping done")
                     }
                     Err(err) => tracing::error!(error = %err, "housekeeping failed"),
+                }
+                if let Some(storage) = &self.media_storage {
+                    match crate::shipment_labels::purge_due_label_files(
+                        &self.pool,
+                        storage.as_ref(),
+                        time::OffsetDateTime::now_utc(),
+                    )
+                    .await
+                    {
+                        Ok(report) if report.failures > 0 => {
+                            tracing::warn!(
+                                ?report,
+                                "shipment label file retention completed with failures"
+                            )
+                        }
+                        Ok(report) => tracing::info!(?report, "shipment label file retention done"),
+                        Err(err) => {
+                            tracing::error!(error = %err, "shipment label file retention failed")
+                        }
+                    }
                 }
                 if self.config.sitemap_builds
                     && let Err(err) = crate::sitemap::schedule_daily_sitemaps(

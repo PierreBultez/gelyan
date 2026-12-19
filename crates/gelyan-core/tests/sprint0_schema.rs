@@ -143,7 +143,26 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
         assert!(exists, "P1.4g table `{table}` must exist");
     }
 
-    let forbidden_tables = ["shipment_labels"];
+    let p1_4h_phase: i64 = sqlx::query_scalar(
+        "SELECT min(version) FROM _sqlx_migrations_core WHERE description = 'p1 4h carrier labels'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("p1.4h migration recorded");
+    assert_eq!(p1_4h_phase, 20260101000037);
+    let shipment_labels_exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.shipment_labels') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .expect("to_regclass query failed");
+    assert!(
+        shipment_labels_exists,
+        "P1.4h table `shipment_labels` must exist"
+    );
+
+    // P1.6 tables stay forbidden until their own approved migration: the first sprint of P1
+    // must never create them ahead of time.
+    let forbidden_tables = ["admin_audit_logs"];
 
     for table in forbidden_tables {
         let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
@@ -153,7 +172,7 @@ async fn migrations_create_dedicated_core_table_and_exclude_future_sprint_tables
             .expect("to_regclass query failed");
         assert!(
             !exists,
-            "Future P1.3+ table `{table}` must NOT exist before its sprint"
+            "Future P1.6+ table `{table}` must NOT exist before its sprint"
         );
     }
 }

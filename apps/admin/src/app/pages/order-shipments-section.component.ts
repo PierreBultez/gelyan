@@ -1,7 +1,9 @@
+import { DOCUMENT } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import {
   Component,
   computed,
+  effect,
   inject,
   input,
   output,
@@ -18,6 +20,7 @@ import { MatSnackBar } from '@angular/material/snack-bar';
 import {
   type AdminOrderDetailDto,
   type AdminShipmentDetailDto,
+  type ShipmentLabelStatusDto,
   type ShipmentStatusDto,
   GelyanAPIService,
   listAdminOrderShipmentsResource,
@@ -39,6 +42,7 @@ import {
   type ConfirmActionDialogResult,
 } from './confirm-action-dialog.component';
 import { OrderShipmentDialogComponent } from './order-shipment-dialog.component';
+import { ShipmentLabelPanelComponent } from './shipment-label-panel.component';
 
 /** An order line shown in the shipment dialog (physical lines are shippable). */
 export interface ShippableLine {
@@ -67,10 +71,19 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
   canceled: "Annuler l'expédition",
 };
 
+/** A `requested` label waits for the worker: the shipment list is refreshed every 2 s until it ends. */
+const LABEL_POLL_INTERVAL_MS = 2_000;
+
+interface LabelStateSnapshot {
+  readonly status: ShipmentLabelStatusDto;
+  readonly job: string | null;
+}
+
 /**
  * « Expéditions » panel of the order detail (spec §10.1): shipment list with French status badges,
  * tracking numbers (add/remove before delivery), status transitions and the « Nouvelle expédition »
- * dialog.
+ * dialog. Each shipment also shows its carrier labels (P1.4h): generation, download, portal
+ * verification, confirmed retry and void; the list polls while a label is `requested`.
  */
 @Component({
   selector: 'gelyan-admin-order-shipments-section',
@@ -85,6 +98,7 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
     MatSelectModule,
     AdminAlertComponent,
     AdminStatusBadgeComponent,
+    ShipmentLabelPanelComponent,
   ],
   template: `
     <section
@@ -92,6 +106,15 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
       class="rounded-lg border border-line bg-surface"
       aria-labelledby="order-shipments-heading"
     >
+      <p
+        class="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="shipment-live-region"
+      >
+        {{ announcement() }}
+      </p>
       <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <h2 id="order-shipments-heading" class="font-semibold">Expéditions</h2>
         @if (canCreate()) {
@@ -266,6 +289,11 @@ const TRANSITION_LABELS: Readonly<Record<ShipmentStatusDto, string>> = {
                     }
                   }
                 </div>
+                <gelyan-admin-shipment-label-panel
+                  [shipment]="shipment"
+                  (changed)="onLabelsChanged()"
+                  (announce)="announceLabel($event)"
+                />
               </li>
             }
           </ul>
@@ -289,6 +317,7 @@ export class OrderShipmentsSectionComponent {
   private readonly api = inject(GelyanAPIService);
   private readonly dialog = inject(MatDialog);
   private readonly snackbar = inject(MatSnackBar);
+  private readonly document = inject(DOCUMENT);
 
   protected readonly shipmentsResource = listAdminOrderShipmentsResource(this.orderId);
   protected readonly shipments = computed(() =>
@@ -297,6 +326,8 @@ export class OrderShipmentsSectionComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly addingTrackFor = signal<string | null>(null);
+  /** Polite live region text: job completion and action feedback. */
+  protected readonly announcement = signal('');
 
   private readonly trackModel = signal({ carrier: '', number: '' });
   protected readonly trackForm = form(this.trackModel, (path) => {
@@ -309,6 +340,33 @@ export class OrderShipmentsSectionComponent {
   protected readonly carrierOptions = shippingCarrierOptions;
   protected readonly dateTime = formatAdminDateTime;
   protected readonly pickupVerificationLabels = PICKUP_VERIFICATION_LABELS;
+
+  /** Previous label states, used to announce job completion once without repeating it. */
+  private readonly labelStates = new Map<string, LabelStateSnapshot>();
+
+  private readonly hasRequestedLabel = computed(() =>
+    (this.shipments() ?? []).some((shipment) =>
+      shipment.labels.some((label) => label.status === 'requested'),
+    ),
+  );
+
+  constructor() {
+    // Poll the shipment list while at least one label is `requested`. The effect stops the timer
+    // as soon as no label is requested and clears it on destroy.
+    effect((onCleanup) => {
+      if (!this.hasRequestedLabel()) return;
+      const timer = setInterval(() => {
+        if (this.document.visibilityState !== 'hidden') {
+          this.shipmentsResource.reload();
+        }
+      }, LABEL_POLL_INTERVAL_MS);
+      onCleanup(() => clearInterval(timer));
+    });
+    // Announce job completion (created / failed / uncertain / dead preparation) in the live region.
+    effect(() => {
+      this.announceLabelTransitions(this.shipments());
+    });
+  }
 
   /** Typed frozen point shared with the order detail projection (P14B-029). */
   protected shipmentPickupPoint(shipment: AdminShipmentDetailDto) {
@@ -457,6 +515,48 @@ export class OrderShipmentsSectionComponent {
       'Numéro de suivi supprimé.',
       'Impossible de supprimer ce numéro de suivi.',
     );
+  }
+
+  /** A label action or dialog changed the server state: reload shipments and the order detail. */
+  protected onLabelsChanged(): void {
+    this.reload();
+  }
+
+  /** Polite live-region announcement (job completion, download, retry, void feedback). */
+  protected announceLabel(message: string): void {
+    this.announcement.set(message);
+  }
+
+  private announceLabelTransitions(shipments: readonly AdminShipmentDetailDto[] | null): void {
+    if (!shipments) return;
+    const next = new Map<string, LabelStateSnapshot>();
+    for (const shipment of shipments) {
+      for (const label of shipment.labels) {
+        next.set(label.id, { status: label.status, job: label.job_status ?? null });
+        const previous = this.labelStates.get(label.id);
+        if (!previous || previous.status !== 'requested') continue;
+        const number = shipment.shipment_number;
+        if (label.status === 'created') {
+          this.announceLabel(`Étiquette prête pour l'expédition ${number}.`);
+        } else if (label.status === 'failed') {
+          this.announceLabel(
+            `La génération de l'étiquette a échoué pour l'expédition ${number}. Le motif est affiché ci-dessous.`,
+          );
+        } else if (label.status === 'uncertain') {
+          this.announceLabel(
+            `L'issue de l'étiquette est incertaine pour l'expédition ${number} : vérifiez le portail du transporteur avant toute relance.`,
+          );
+        } else if (label.status === 'voided') {
+          this.announceLabel(`L'étiquette de l'expédition ${number} est annulée.`);
+        } else if (previous.job !== 'dead' && label.job_status === 'dead') {
+          this.announceLabel(
+            `La préparation de l'étiquette a échoué pour l'expédition ${number}.`,
+          );
+        }
+      }
+    }
+    this.labelStates.clear();
+    for (const [id, state] of next) this.labelStates.set(id, state);
   }
 
   private reload(): void {

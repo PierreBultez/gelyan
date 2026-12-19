@@ -114,4 +114,38 @@ describe('Admin authentication, CSRF interceptor, and route guard', () => {
     );
     expect(allowed).toBe(true);
   });
+
+  it('grants shipment label management to super_admin and admin only', async () => {
+    expect(auth.canManageShipmentLabels()).toBe(false);
+    const cases: readonly [string, boolean][] = [
+      ['super_admin', true],
+      ['admin', true],
+      ['operator', false],
+      ['catalog_manager', false],
+    ];
+    for (const [roleCode, expected] of cases) {
+      const pending = auth.login('admin@gelyan.test', 'StrongPassword!2026');
+      const request = httpMock.expectOne('/api/admin/v1/auth/login');
+      request.flush({
+        admin: {
+          id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b01',
+          email: 'admin@gelyan.test',
+          first_name: 'Ada',
+          last_name: 'Lovelace',
+          role_code: roleCode,
+          is_active: true,
+          created_at: '2026-06-01T10:00:00Z',
+        },
+        session_expires_at: '2026-06-01T22:00:00Z',
+      });
+      await pending;
+      expect(auth.isAuthenticated()).toBe(true);
+      expect(auth.canManageShipmentLabels(), roleCode).toBe(expected);
+      // Label management shares the shipping/payment write role set (`super_admin`, `admin`).
+      expect(auth.canWritePayments(), roleCode).toBe(expected);
+      expect(auth.canWriteConfig(), roleCode).toBe(expected);
+    }
+    auth.clearSession();
+    expect(auth.canManageShipmentLabels()).toBe(false);
+  });
 });

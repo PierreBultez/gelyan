@@ -1625,7 +1625,7 @@ pub struct AdminPickupScopeQuery {
     pub store_id: Option<Uuid>,
 }
 
-async fn resolve_pickup_admin_scope(
+pub(crate) async fn resolve_pickup_admin_scope(
     db: &sqlx::PgPool,
     channel_id: Option<Uuid>,
     store_id: Option<Uuid>,

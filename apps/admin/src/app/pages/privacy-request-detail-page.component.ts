@@ -109,8 +109,12 @@ const ERASURE_LABELS: Readonly<Record<string, string>> = {
                 @if (wantsExport() && current.reply_verified && !liveExport()) {
                   <button mat-stroked-button type="button" [disabled]="busy() || summary.erasure_executed" (click)="prepareExport()">Préparer l’export</button>
                 }
-                @if (summary.rights.includes('erasure') && !summary.erasure_executed) {
-                  <button mat-stroked-button type="button" [disabled]="busy()" (click)="erase()">Exécuter l’effacement</button>
+                @if (summary.rights.includes('erasure')) {
+                  @if (!summary.erasure_executed) {
+                    <button mat-stroked-button type="button" [disabled]="busy()" (click)="erase()">Exécuter l’effacement</button>
+                  } @else {
+                    <button mat-stroked-button type="button" [disabled]="busy()" data-testid="privacy-erasure-retry" (click)="retryErasureFiles()">Relancer la suppression des fichiers</button>
+                  }
                 }
                 <button mat-stroked-button type="button" (click)="choose('notice')">Consigner le suivi d’un destinataire</button>
               }
@@ -462,6 +466,13 @@ export class PrivacyRequestDetailPageComponent {
       destructive: true,
     });
     if (ok) await this.run(() => this.api.executePrivacyErasure(this.id(), { revision: current.revision }));
+  }
+
+  /** Idempotent replay of the erasure file cleanup after a storage outage (503). */
+  protected async retryErasureFiles() {
+    const current = this.request();
+    if (!current) return;
+    await this.run(() => this.api.executePrivacyErasure(this.id(), { revision: current.revision }));
   }
 
   private async run(action: () => import('rxjs').Observable<unknown>) {

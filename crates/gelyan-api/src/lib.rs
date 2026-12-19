@@ -13,6 +13,7 @@ pub mod admin_cms;
 pub mod admin_customers;
 pub mod admin_invoicing;
 pub mod admin_kulamail;
+pub mod admin_labels;
 pub mod admin_mail;
 pub mod admin_promotions;
 pub mod catalog_dto;
@@ -22,6 +23,7 @@ pub mod dto;
 pub mod error;
 pub mod health;
 pub mod invoicing_dto;
+pub mod labels_dto;
 pub mod listing;
 pub mod mail_dto;
 pub mod media_static;
@@ -1002,6 +1004,28 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/shipments/{id}/tracks/{track_id}",
             delete(admin_invoicing::delete_shipment_track_handler),
+        )
+        // Sprint P1.4h — Carrier shipping labels
+        .route(
+            "/shipments/{id}/labels",
+            post(admin_labels::post_shipment_label),
+        )
+        .route(
+            "/shipment-labels/{id}/retry",
+            post(admin_labels::post_shipment_label_retry),
+        )
+        .route(
+            "/shipment-labels/{id}/void",
+            post(admin_labels::post_shipment_label_void),
+        )
+        .route(
+            "/shipment-labels/{id}/file",
+            get(admin_labels::get_shipment_label_file),
+        )
+        .route("/orders/labels", post(admin_labels::post_order_labels_bulk))
+        .route(
+            "/shipping/label-carriers/status",
+            get(admin_labels::get_label_carriers_status),
         )
         .route("/invoices", get(admin_invoicing::get_invoices))
         .route(

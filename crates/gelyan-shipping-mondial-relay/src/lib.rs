@@ -13,6 +13,7 @@
 //!   loopback stub), uppercase MD5 `Security` signature, `quick-xml`, 3 s connect / 6 s total timeout,
 //!   zero automatic retries, zero redirects, bounded response body, and sanitized error categories.
 
+pub mod api2;
 pub mod config;
 pub mod soap;
 
@@ -21,9 +22,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    CarrierErrorCategory, ConfigResolver, DeliveryMethodSummary, GelyanModule, PickupCarrierStatus,
-    PickupConnectionOutcome, PickupPoint, PickupPointSearch, ShippingCarrier, ShippingRateQuote,
-    ShippingRateRequest, carrier_error,
+    CancelLabelRequest, CarrierErrorCategory, ConfigResolver, DeliveryMethodSummary, GelyanModule,
+    LabelError, LabelFailureReason, LabelParty, LabelReadiness, LabelReadinessStatus, LabelRequest,
+    LabelResult, LabelSettings, PickupCarrierStatus, PickupConnectionOutcome, PickupPoint,
+    PickupPointSearch, ShippingCarrier, ShippingRateQuote, ShippingRateRequest, carrier_error,
+};
+use gelyan_shipping_support::{
+    BoundedHttpFailure, MAX_LABEL_PDF_BYTES, MAX_MONDIAL_RELAY_API2_XML_BYTES, REQUEST_TIMEOUT,
+    XmlPostRequest, demo_label_pdf, get_bounded_bytes, is_safe_parcel_number, is_xml_safe_text,
+    origin_of, post_xml_bounded, resolve_mondial_relay_pdf_url, validate_label_pdf,
 };
 use gelyan_types::{
     ConfigSectionSchema, ConfigSectionSchemaWithMetadata, GelyanError, Money, Scope,
@@ -32,17 +39,29 @@ use rust_decimal::Decimal;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub use api2::{
+    API2_REQUEST_NAMESPACE, API2_RESPONSE_NAMESPACE, Api2Environment, MAX_LOCATION_LEN,
+    MAX_ORDER_NO_LEN, OFFICIAL_API2_PRODUCTION_ENDPOINT, OFFICIAL_API2_SANDBOX_ENDPOINT,
+    ShipmentRequest, ShipmentSuccess, build_shipment_request, classify_api2_http_status,
+    delivery_mode, parse_shipment_response, split_house_number,
+};
 pub use config::{
     CONFIG_ALLOWED_COUNTRIES, CONFIG_CREDENTIALS_ENSEIGNE, CONFIG_CREDENTIALS_PRIVATE_KEY,
-    CONFIG_ENABLED, CONFIG_FREE_SHIPPING_THRESHOLD, CONFIG_MAX_RESULTS, CONFIG_MAX_WEIGHT_GRAMS,
+    CONFIG_ENABLED, CONFIG_FREE_SHIPPING_THRESHOLD, CONFIG_LABEL_FORMAT, CONFIG_LABEL_SENDER_CITY,
+    CONFIG_LABEL_SENDER_COMPANY, CONFIG_LABEL_SENDER_COUNTRY_CODE, CONFIG_LABEL_SENDER_EMAIL,
+    CONFIG_LABEL_SENDER_FIRST_NAME, CONFIG_LABEL_SENDER_LAST_NAME, CONFIG_LABEL_SENDER_PHONE,
+    CONFIG_LABEL_SENDER_POSTCODE, CONFIG_LABEL_SENDER_STREET_LINE1,
+    CONFIG_LABEL_SENDER_STREET_LINE2, CONFIG_MAX_RESULTS, CONFIG_MAX_WEIGHT_GRAMS,
     CONFIG_RELAY_ENABLED, CONFIG_RELAY_TITLE, CONFIG_RELAY_XL_ENABLED, CONFIG_RELAY_XL_TITLE,
-    CONFIG_WEIGHT_BANDS, DEFAULT_MAX_RESULTS, DEFAULT_MAX_WEIGHT_GRAMS, METHOD_RELAY,
-    METHOD_RELAY_XL, MONDIAL_RELAY_CARRIER_CODE, MONDIAL_RELAY_MODULE_ID, MondialRelayConfig,
-    WeightBandRow, config_section_schema_with_defaults, default_weight_bands,
+    CONFIG_WEIGHT_BANDS, DEFAULT_MAX_RESULTS, DEFAULT_MAX_WEIGHT_GRAMS, LabelSenderConfig,
+    LabelSenderState, METHOD_RELAY, METHOD_RELAY_XL, MONDIAL_RELAY_CARRIER_CODE,
+    MONDIAL_RELAY_MODULE_ID, MondialRelayConfig, WeightBandRow,
+    config_section_schema_with_defaults, default_weight_bands, is_valid_api2_customer_id,
+    is_valid_api2_party,
 };
 /// Kept for callers of P1.4b, which imported them from this crate (P14C-028). They now live in
 /// `gelyan-shipping-support`, shared by every carrier.
-pub use gelyan_shipping_support::{CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT};
+pub use gelyan_shipping_support::{CONNECT_TIMEOUT, MAX_RESPONSE_BYTES};
 pub use gelyan_shipping_support::{Clock, is_closed_for_coming_week, paris_date_of};
 pub use soap::{
     OFFICIAL_API1_ENDPOINT, Wsi4Outcome, Wsi4SearchParams, build_wsi4_soap_envelope,
@@ -57,6 +76,41 @@ pub struct MondialRelayCarrier {
     http: reqwest::Client,
     endpoint: String,
     clock: Clock,
+    /// Server-injected API2 credentials (never merchant configuration, never printed).
+    api2_credentials: Option<Api2Credentials>,
+    /// API2 environment selected by the server; sandbox unless production is explicit.
+    api2_environment: Api2Environment,
+    /// Exact loopback origin (`scheme://host:port`) when the local test mock is enabled.
+    test_origin: Option<String>,
+    /// Demo mode without a loopback mock: labels are synthetic PDFs, with no network call.
+    demo_synthetic_labels: bool,
+}
+
+/// Server-injected API2 credentials. `Debug` never reveals a value.
+#[derive(Clone, PartialEq, Eq)]
+struct Api2Credentials {
+    login: String,
+    password: String,
+    customer_id: String,
+}
+
+impl std::fmt::Debug for Api2Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Api2Credentials")
+            .field("login_configured", &!self.login.trim().is_empty())
+            .field("password_configured", &!self.password.trim().is_empty())
+            .field(
+                "customer_id_configured",
+                &!self.customer_id.trim().is_empty(),
+            )
+            .finish()
+    }
+}
+
+enum Api2CredentialsState<'a> {
+    Missing,
+    Invalid,
+    Valid(&'a Api2Credentials),
 }
 
 impl std::fmt::Debug for MondialRelayCarrier {
@@ -68,6 +122,10 @@ impl std::fmt::Debug for MondialRelayCarrier {
                 "endpoint_is_official",
                 &(self.endpoint == OFFICIAL_API1_ENDPOINT),
             )
+            .field("api2_environment", &self.api2_environment)
+            .field("api2_credentials", &self.api2_credentials)
+            .field("loopback_test_origin", &self.test_origin.is_some())
+            .field("demo_synthetic_labels", &self.demo_synthetic_labels)
             .finish()
     }
 }
@@ -83,6 +141,10 @@ impl MondialRelayCarrier {
             http,
             endpoint: OFFICIAL_API1_ENDPOINT.to_owned(),
             clock: Arc::new(OffsetDateTime::now_utc),
+            api2_credentials: None,
+            api2_environment: Api2Environment::Sandbox,
+            test_origin: None,
+            demo_synthetic_labels: false,
         })
     }
 
@@ -94,8 +156,46 @@ impl MondialRelayCarrier {
     /// Override the endpoint ONLY with a validated literal loopback URL for local/E2E mock tests.
     pub fn with_loopback_test_origin(mut self, origin: &str) -> Result<Self, GelyanError> {
         self.endpoint = parse_loopback_test_endpoint(origin)?;
+        self.test_origin = origin_of(&self.endpoint);
         self.http = gelyan_shipping_support::build_loopback_http_client()?;
         Ok(self)
+    }
+
+    /// Inject the server-held API2 credentials used for label creation.
+    ///
+    /// They are never read from merchant configuration and never logged or returned. The server
+    /// reads them from its environment and calls this builder during start-up.
+    #[must_use]
+    pub fn with_api2_credentials(
+        mut self,
+        login: impl Into<String>,
+        password: impl Into<String>,
+        customer_id: impl Into<String>,
+    ) -> Self {
+        self.api2_credentials = Some(Api2Credentials {
+            login: login.into(),
+            password: password.into(),
+            customer_id: customer_id.into(),
+        });
+        self
+    }
+
+    /// Select the API2 environment. Sandbox is the default; production must be explicit.
+    ///
+    /// A configured loopback test origin always takes precedence over this switch, so a demo or
+    /// preproduction shop can never reach production API2 even if the switch is misconfigured.
+    #[must_use]
+    pub fn with_api2_environment(mut self, environment: Api2Environment) -> Self {
+        self.api2_environment = environment;
+        self
+    }
+
+    /// Enable demo-synthetic labels: no network at all, a shared « DÉMO » PDF and a synthetic
+    /// parcel number. The server enables it only in demo mode without a loopback mock.
+    #[must_use]
+    pub fn with_demo_synthetic_labels(mut self) -> Self {
+        self.demo_synthetic_labels = true;
+        self
     }
 
     /// Attach a shared `reqwest::Client` (caller must configure timeouts and no-redirect policy).
@@ -124,8 +224,19 @@ impl MondialRelayCarrier {
         channel_id: Uuid,
         store_id: Uuid,
     ) -> Result<MondialRelayConfig, GelyanError> {
+        Ok(self.resolve_config_detailed(channel_id, store_id).await?.0)
+    }
+
+    /// Resolve the scope configuration and report whether stored overrides were invalid (and
+    /// therefore fell back to a disabled default). Searches ignore the flag; label readiness and
+    /// label settings use it to report `Unavailable`/`Misconfigured` instead of trusting defaults.
+    async fn resolve_config_detailed(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Result<(MondialRelayConfig, bool), GelyanError> {
         let Some(resolver) = &self.config_resolver else {
-            return Ok(self.config.clone());
+            return Ok((self.config.clone(), false));
         };
         let scope = Scope::Store(store_id);
         let mut overrides = resolver
@@ -182,14 +293,76 @@ impl MondialRelayCarrier {
         }
 
         match self.config.apply_overrides(&overrides) {
-            Ok(cfg) => Ok(cfg),
+            Ok(cfg) => Ok((cfg, false)),
             Err(_) => {
                 // Invalid stored overrides fail closed (disabled) rather than crashing checkout.
                 let mut disabled = self.config.clone();
                 disabled.enabled = false;
-                Ok(disabled)
+                Ok((disabled, true))
             }
         }
+    }
+
+    fn api2_endpoint(&self) -> String {
+        if let Some(origin) = &self.test_origin {
+            return format!("{origin}/api/shipment");
+        }
+        self.api2_environment.endpoint().to_owned()
+    }
+
+    fn api2_credentials_state(&self) -> Api2CredentialsState<'_> {
+        let Some(credentials) = &self.api2_credentials else {
+            return Api2CredentialsState::Missing;
+        };
+        let present = !credentials.login.trim().is_empty()
+            && !credentials.password.trim().is_empty()
+            && !credentials.customer_id.trim().is_empty();
+        if !present {
+            return Api2CredentialsState::Missing;
+        }
+        let well_formed = is_xml_safe_text(&credentials.login)
+            && is_xml_safe_text(&credentials.password)
+            && is_valid_api2_customer_id(&credentials.customer_id);
+        if well_formed {
+            Api2CredentialsState::Valid(credentials)
+        } else {
+            Api2CredentialsState::Invalid
+        }
+    }
+
+    fn api2_credentials_present(&self) -> bool {
+        !matches!(self.api2_credentials_state(), Api2CredentialsState::Missing)
+    }
+
+    /// Synthetic sender used only when a demo-synthetic label is requested without a configured
+    /// sender. It is never sent to any carrier and never printed on the demo PDF.
+    fn demo_sender() -> LabelParty {
+        LabelParty {
+            first_name: "Gelyan".to_owned(),
+            last_name: "Démonstration".to_owned(),
+            company: Some("Gelyan — démonstration".to_owned()),
+            street_line1: "1 rue de la Démonstration".to_owned(),
+            street_line2: None,
+            postcode: "75001".to_owned(),
+            city: "Paris".to_owned(),
+            country_code: "FR".to_owned(),
+            phone: None,
+            email: None,
+        }
+    }
+
+    fn demo_label_result(&self, request: &LabelRequest) -> Result<LabelResult, LabelError> {
+        let parcel_number = format!("DEMO-{}", request.label_id.simple());
+        let pdf = demo_label_pdf("Mondial Relay", &request.carrier_reference, &parcel_number)
+            .map_err(|_| LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidPdf,
+            })?;
+        Ok(LabelResult {
+            parcel_number,
+            pdf,
+            format: request.format,
+            carrier_reference: request.carrier_reference.clone(),
+        })
     }
 
     fn today_paris(&self) -> time::Date {
@@ -617,6 +790,227 @@ impl ShippingCarrier for MondialRelayCarrier {
             }),
             Wsi4Outcome::PointNotFound => Ok(PickupConnectionOutcome::Ready { points_found: 0 }),
         }
+    }
+
+    fn supports_labels(&self) -> bool {
+        true
+    }
+
+    async fn label_readiness(&self, channel_id: Uuid, store_id: Uuid) -> LabelReadiness {
+        let unknown = |credentials_present: bool| LabelReadiness {
+            status: LabelReadinessStatus::Unavailable,
+            format: None,
+            product_code_configured: false,
+            credentials_present,
+            sender_configured: false,
+        };
+        let credentials_present = self.api2_credentials_present();
+        let (cfg, invalid) = match self.resolve_config_detailed(channel_id, store_id).await {
+            Ok(resolved) => resolved,
+            Err(_) => return unknown(credentials_present),
+        };
+        if invalid {
+            return unknown(credentials_present);
+        }
+        let format = Some(cfg.label_format);
+        let sender_state = cfg.label_sender_state();
+        let sender_configured = matches!(sender_state, LabelSenderState::Complete(_));
+        if self.demo_synthetic_labels {
+            return LabelReadiness {
+                status: LabelReadinessStatus::Demo,
+                format,
+                product_code_configured: false,
+                credentials_present,
+                sender_configured,
+            };
+        }
+        let credentials_valid = matches!(
+            self.api2_credentials_state(),
+            Api2CredentialsState::Valid(_)
+        );
+        if !credentials_valid {
+            return LabelReadiness {
+                status: if credentials_present {
+                    LabelReadinessStatus::InvalidCredentials
+                } else {
+                    LabelReadinessStatus::MissingCredentials
+                },
+                format,
+                product_code_configured: false,
+                credentials_present,
+                sender_configured,
+            };
+        }
+        let status = match sender_state {
+            LabelSenderState::Complete(_) => LabelReadinessStatus::Ready,
+            LabelSenderState::Missing => LabelReadinessStatus::MissingSender,
+            LabelSenderState::Invalid => LabelReadinessStatus::InvalidSender,
+        };
+        LabelReadiness {
+            status,
+            format,
+            product_code_configured: false,
+            credentials_present,
+            sender_configured,
+        }
+    }
+
+    async fn label_settings(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Result<LabelSettings, LabelError> {
+        let (cfg, invalid) = self
+            .resolve_config_detailed(channel_id, store_id)
+            .await
+            .map_err(|_| LabelError::Misconfigured {
+                reason: LabelFailureReason::Unknown,
+            })?;
+        if invalid {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
+        let sender = match cfg.label_sender_state() {
+            LabelSenderState::Complete(party) => *party,
+            LabelSenderState::Missing | LabelSenderState::Invalid if self.demo_synthetic_labels => {
+                Self::demo_sender()
+            }
+            LabelSenderState::Missing | LabelSenderState::Invalid => {
+                return Err(LabelError::Misconfigured {
+                    reason: LabelFailureReason::InvalidSender,
+                });
+            }
+        };
+        Ok(LabelSettings {
+            format: cfg.label_format,
+            sender,
+        })
+    }
+
+    async fn create_label(&self, request: &LabelRequest) -> Result<LabelResult, LabelError> {
+        if self.demo_synthetic_labels {
+            return self.demo_label_result(request);
+        }
+        let (_, invalid) = self
+            .resolve_config_detailed(request.channel_id, request.store_id)
+            .await
+            .map_err(|_| LabelError::UnavailableBeforeSend)?;
+        if invalid {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
+        let credentials = match self.api2_credentials_state() {
+            Api2CredentialsState::Valid(credentials) => credentials,
+            Api2CredentialsState::Missing | Api2CredentialsState::Invalid => {
+                return Err(LabelError::Misconfigured {
+                    reason: LabelFailureReason::CredentialsRefused,
+                });
+            }
+        };
+        let Some(pickup_point) = request.pickup_point.as_ref() else {
+            return Err(LabelError::Rejected {
+                reason: LabelFailureReason::PickupPointUnknown,
+            });
+        };
+        let xml = build_shipment_request(&ShipmentRequest {
+            login: &credentials.login,
+            password: &credentials.password,
+            customer_id: &credentials.customer_id,
+            carrier_reference: &request.carrier_reference,
+            format: request.format,
+            method_code: &request.method_code,
+            weight_grams: request.weight_grams,
+            sender: &request.sender,
+            recipient: &request.recipient,
+            pickup_point,
+        })?;
+        let endpoint = self.api2_endpoint();
+        let reply = post_xml_bounded(
+            &self.http,
+            XmlPostRequest {
+                endpoint: &endpoint,
+                body: xml,
+                timeout: REQUEST_TIMEOUT,
+                max_bytes: MAX_MONDIAL_RELAY_API2_XML_BYTES,
+                service: "mondial_relay API2",
+                soap_action: None,
+                read_error_body: false,
+            },
+        )
+        .await
+        .map_err(|failure| match failure {
+            BoundedHttpFailure::BeforeSend | BoundedHttpFailure::Refused => {
+                LabelError::UnavailableBeforeSend
+            }
+            BoundedHttpFailure::Ambiguous => LabelError::Uncertain {
+                reason: LabelFailureReason::CarrierUnavailable,
+            },
+        })?;
+        if !reply.is_success() {
+            return Err(classify_api2_http_status(reply.status));
+        }
+        let success = parse_shipment_response(&reply.body)?;
+        let pdf_url = resolve_mondial_relay_pdf_url(&success.pdf_url, self.test_origin.as_deref())
+            .map_err(|_| LabelError::Uncertain {
+                reason: LabelFailureReason::InvalidPdf,
+            })?;
+        let pdf_reply = get_bounded_bytes(
+            &self.http,
+            &pdf_url,
+            REQUEST_TIMEOUT,
+            MAX_LABEL_PDF_BYTES,
+            "mondial_relay API2 PDF",
+        )
+        .await
+        .map_err(|failure| match failure {
+            BoundedHttpFailure::Refused => LabelError::Uncertain {
+                reason: LabelFailureReason::InvalidPdf,
+            },
+            BoundedHttpFailure::BeforeSend | BoundedHttpFailure::Ambiguous => {
+                LabelError::Uncertain {
+                    reason: LabelFailureReason::CarrierUnavailable,
+                }
+            }
+        })?;
+        if !pdf_reply.is_success() {
+            return Err(LabelError::Uncertain {
+                reason: LabelFailureReason::CarrierUnavailable,
+            });
+        }
+        validate_label_pdf(&pdf_reply.body, MAX_LABEL_PDF_BYTES).map_err(|_| {
+            LabelError::Uncertain {
+                reason: LabelFailureReason::InvalidPdf,
+            }
+        })?;
+        Ok(LabelResult {
+            parcel_number: success.shipment_number,
+            pdf: pdf_reply.body,
+            format: request.format,
+            carrier_reference: request.carrier_reference.clone(),
+        })
+    }
+
+    fn supports_label_cancellation(&self) -> bool {
+        false
+    }
+
+    async fn cancel_label(&self, _request: &CancelLabelRequest) -> Result<(), LabelError> {
+        // No published cancellation service exists in the approved Mondial Relay sources.
+        Err(LabelError::Rejected {
+            reason: LabelFailureReason::CancelNotSupported,
+        })
+    }
+
+    fn label_tracking_url(&self, parcel_number: &str) -> Option<String> {
+        is_safe_parcel_number(parcel_number).then(|| {
+            format!("https://www.mondialrelay.fr/suivi-de-colis?numeroExpedition={parcel_number}")
+        })
+    }
+
+    fn label_portal_url(&self) -> Option<&'static str> {
+        Some("https://connect.mondialrelay.com")
     }
 }
 
@@ -1662,3 +2056,6 @@ mod tests {
         assert_eq!(fetched.country_code, "FR");
     }
 }
+
+#[cfg(test)]
+mod label_tests;

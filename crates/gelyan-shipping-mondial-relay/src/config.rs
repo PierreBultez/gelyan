@@ -1,6 +1,11 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use gelyan_ext::{LabelFormat, LabelParty};
+use gelyan_shipping_support::{
+    DEFAULT_LABEL_SENDER_COUNTRY, is_valid_country_code, is_valid_email, is_valid_phone,
+    is_xml_safe_text,
+};
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
     ConfigSectionSchemaWithMetadata, ConfigSelectOptionWithMetadata, GelyanError, ScopeLevel,
@@ -8,7 +13,7 @@ use gelyan_types::{
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Stable module identifier registered in `GelyanRegistry` and `config_values`.
 pub const MONDIAL_RELAY_MODULE_ID: &str = "shipping_mondial_relay";
@@ -33,6 +38,17 @@ pub const CONFIG_RELAY_XL_MAX_WEIGHT_GRAMS: &str = "relay_xl.max_weight_grams";
 pub const CONFIG_MAX_RESULTS: &str = "max_results";
 pub const CONFIG_FREE_SHIPPING_THRESHOLD: &str = "free_shipping_threshold";
 pub const CONFIG_WEIGHT_BANDS: &str = "weight_bands";
+pub const CONFIG_LABEL_FORMAT: &str = "label.format";
+pub const CONFIG_LABEL_SENDER_FIRST_NAME: &str = "label.sender.first_name";
+pub const CONFIG_LABEL_SENDER_LAST_NAME: &str = "label.sender.last_name";
+pub const CONFIG_LABEL_SENDER_COMPANY: &str = "label.sender.company";
+pub const CONFIG_LABEL_SENDER_STREET_LINE1: &str = "label.sender.street_line1";
+pub const CONFIG_LABEL_SENDER_STREET_LINE2: &str = "label.sender.street_line2";
+pub const CONFIG_LABEL_SENDER_POSTCODE: &str = "label.sender.postcode";
+pub const CONFIG_LABEL_SENDER_CITY: &str = "label.sender.city";
+pub const CONFIG_LABEL_SENDER_COUNTRY_CODE: &str = "label.sender.country_code";
+pub const CONFIG_LABEL_SENDER_PHONE: &str = "label.sender.phone";
+pub const CONFIG_LABEL_SENDER_EMAIL: &str = "label.sender.email";
 
 /// Published Mondial Relay limit for standard Point Relais® parcels (`24R`, V-5.14 p. 9).
 pub const DEFAULT_MAX_WEIGHT_GRAMS: i64 = 25_000;
@@ -71,6 +87,130 @@ pub struct WeightBandRow {
 
 fn default_method_relay() -> String {
     METHOD_RELAY.to_owned()
+}
+
+/// Sender address used on shipping labels (merchant settings, never a secret).
+///
+/// All fields are optional in configuration validation so the rest of the module can be saved;
+/// [`MondialRelayConfig::label_sender_state`] and `label_readiness` report what is missing or
+/// malformed. The address is not printed in `Debug`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LabelSenderConfig {
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub company: Option<String>,
+    pub street_line1: Option<String>,
+    pub street_line2: Option<String>,
+    pub postcode: Option<String>,
+    pub city: Option<String>,
+    pub country_code: Option<String>,
+    pub phone: Option<String>,
+    pub email: Option<String>,
+}
+
+impl LabelSenderConfig {
+    /// Whether any label-relevant sender field was configured (the default country alone does
+    /// not count as a sender).
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        [
+            &self.first_name,
+            &self.last_name,
+            &self.company,
+            &self.street_line1,
+            &self.street_line2,
+            &self.postcode,
+            &self.city,
+            &self.phone,
+            &self.email,
+        ]
+        .into_iter()
+        .any(|value| value.as_deref().is_some_and(|v| !v.trim().is_empty()))
+    }
+
+    /// Build the contract [`LabelParty`]. The country defaults to `FR`.
+    #[must_use]
+    pub fn to_party(&self) -> LabelParty {
+        let country = self
+            .country_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .unwrap_or(DEFAULT_LABEL_SENDER_COUNTRY)
+            .to_ascii_uppercase();
+        LabelParty {
+            first_name: self.first_name.clone().unwrap_or_default(),
+            last_name: self.last_name.clone().unwrap_or_default(),
+            company: self.company.clone(),
+            street_line1: self.street_line1.clone().unwrap_or_default(),
+            street_line2: self.street_line2.clone(),
+            postcode: self.postcode.clone().unwrap_or_default(),
+            city: self.city.clone().unwrap_or_default(),
+            country_code: country,
+            phone: self.phone.clone(),
+            email: self.email.clone(),
+        }
+    }
+}
+
+/// Resolution of the configured sender address for label readiness and settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelSenderState {
+    /// No sender field was configured.
+    Missing,
+    /// Some sender fields are present, but the address is incomplete or malformed.
+    Invalid,
+    /// The address is complete and satisfies the API2 documented limits.
+    Complete(Box<LabelParty>),
+}
+
+/// Validate a label party against the Mondial Relay API2 address constraints.
+///
+/// Limits come from the Dual Carrier API V-2.7.1 address table: Firstname/Lastname 32,
+/// AddressAdd2/3 30, Streetname (+ HouseNo) 40, PostCode 2–10, City 2–30, phone 20, e-mail 70.
+/// Optional phone/e-mail syntax is checked too, so a malformed sender never reaches the carrier.
+#[must_use]
+pub fn is_valid_api2_party(party: &LabelParty) -> bool {
+    if !party.is_complete() {
+        return false;
+    }
+    let text_ok = |raw: &str, max: usize| is_xml_safe_text(raw) && raw.chars().count() <= max;
+    let optional_text_ok = |raw: Option<&str>, max: usize| {
+        raw.is_none_or(|text| text.trim().is_empty() || text_ok(text, max))
+    };
+    fn non_blank(raw: Option<&str>) -> Option<&str> {
+        raw.filter(|text| !text.trim().is_empty())
+    }
+    let street = party.street_line1.trim();
+    let postcode = party.postcode.trim();
+    let city = party.city.trim();
+    text_ok(party.first_name.trim(), 32)
+        && text_ok(party.last_name.trim(), 32)
+        && optional_text_ok(party.company.as_deref(), 30)
+        && optional_text_ok(party.street_line2.as_deref(), 30)
+        && !street.is_empty()
+        && text_ok(street, 40)
+        && (2..=10).contains(&postcode.chars().count())
+        && text_ok(postcode, 10)
+        && (2..=30).contains(&city.chars().count())
+        && text_ok(city, 30)
+        && is_valid_country_code(party.country_code.trim())
+        && optional_text_ok(party.phone.as_deref(), 20)
+        && non_blank(party.phone.as_deref()).is_none_or(is_valid_phone)
+        && optional_text_ok(party.email.as_deref(), 70)
+        && non_blank(party.email.as_deref()).is_none_or(is_valid_email)
+}
+
+/// Optional text override: `null` or a blank string clears the value; a non-string is an error.
+fn optional_text_override(value: &Value) -> Option<Option<String>> {
+    match value {
+        Value::Null => Some(None),
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            Some((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+        }
+        _ => None,
+    }
 }
 
 /// Default FR / BE / LU weight-band matrix for Mondial Relay.
@@ -166,6 +306,10 @@ pub struct MondialRelayConfig {
     pub max_results: u8,
     pub free_shipping_threshold: Option<Decimal>,
     pub weight_bands: Vec<WeightBandRow>,
+    /// Output format of the shipping label (`label.format`, default A4).
+    pub label_format: LabelFormat,
+    /// Merchant sender address printed on labels (`label.sender.*`).
+    pub label_sender: LabelSenderConfig,
 }
 
 impl std::fmt::Debug for MondialRelayConfig {
@@ -182,6 +326,11 @@ impl std::fmt::Debug for MondialRelayConfig {
             .field("max_results", &self.max_results)
             .field("free_shipping_threshold", &self.free_shipping_threshold)
             .field("weight_bands_count", &self.weight_bands.len())
+            .field("label_format", &self.label_format)
+            .field(
+                "label_sender_configured",
+                &self.label_sender.is_configured(),
+            )
             .finish()
     }
 }
@@ -202,6 +351,8 @@ impl Default for MondialRelayConfig {
             max_results: DEFAULT_MAX_RESULTS,
             free_shipping_threshold: None,
             weight_bands: default_weight_bands(),
+            label_format: LabelFormat::A4,
+            label_sender: LabelSenderConfig::default(),
         }
     }
 }
@@ -211,6 +362,21 @@ impl Default for MondialRelayConfig {
 /// allowed after the first two. Spaces are significant and are signed and sent verbatim.
 #[must_use]
 pub fn is_valid_enseigne(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() == 8
+        && bytes[..2]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        && bytes[2..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase() || *b == b' ')
+}
+
+/// Validate a Mondial Relay API2 `CustomerId` (`^[0-9A-Z]{2}[0-9A-Z ]{6}$`): exactly 8 positions,
+/// two uppercase letters or digits, then six uppercase letters, digits or spaces. Spaces are
+/// significant and sent verbatim.
+#[must_use]
+pub fn is_valid_api2_customer_id(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     bytes.len() == 8
         && bytes[..2]
@@ -240,6 +406,20 @@ pub fn is_valid_private_key(raw: &str) -> bool {
 }
 
 impl MondialRelayConfig {
+    /// Resolution of the configured label sender: missing, malformed or complete.
+    #[must_use]
+    pub fn label_sender_state(&self) -> LabelSenderState {
+        if !self.label_sender.is_configured() {
+            return LabelSenderState::Missing;
+        }
+        let party = self.label_sender.to_party();
+        if is_valid_api2_party(&party) {
+            LabelSenderState::Complete(Box::new(party))
+        } else {
+            LabelSenderState::Invalid
+        }
+    }
+
     /// Returns `(enseigne, private_key)` when both secrets are present and syntactically valid.
     #[must_use]
     pub fn valid_credentials(&self) -> Option<(&str, &str)> {
@@ -471,6 +651,34 @@ impl MondialRelayConfig {
             }
         }
 
+        if let Some(raw) = self.label_sender.country_code.as_deref()
+            && !is_valid_country_code(raw)
+        {
+            fields.insert(
+                CONFIG_LABEL_SENDER_COUNTRY_CODE.to_owned(),
+                vec!["must be a two-letter ISO 3166-1 alpha-2 country code".to_owned()],
+            );
+        }
+        if let Some(raw) = self.label_sender.email.as_deref()
+            && (!is_valid_email(raw) || raw.trim().chars().count() > 70)
+        {
+            fields.insert(
+                CONFIG_LABEL_SENDER_EMAIL.to_owned(),
+                vec!["must be a valid e-mail address of at most 70 characters".to_owned()],
+            );
+        }
+        if let Some(raw) = self.label_sender.phone.as_deref()
+            && !is_valid_phone(raw)
+        {
+            fields.insert(
+                CONFIG_LABEL_SENDER_PHONE.to_owned(),
+                vec![
+                    "must be a valid phone number: optional +, 6 to 15 digits, at most 20 characters"
+                        .to_owned(),
+                ],
+            );
+        }
+
         if !fields.is_empty() {
             return Err(GelyanError::Validation {
                 code: "invalid_shipping_config".to_owned(),
@@ -669,6 +877,58 @@ impl MondialRelayConfig {
                                 .to_owned(),
                         ],
                     );
+                }
+            }
+        }
+        if let Some(v) = overrides.get(CONFIG_LABEL_FORMAT) {
+            match v {
+                Value::Null => cfg.label_format = LabelFormat::A4,
+                Value::String(raw) => match LabelFormat::parse(raw) {
+                    Some(format) => cfg.label_format = format,
+                    None => {
+                        fields.insert(
+                            CONFIG_LABEL_FORMAT.to_owned(),
+                            vec!["must be one of a4, a5, 10x15".to_owned()],
+                        );
+                    }
+                },
+                _ => {
+                    fields.insert(
+                        CONFIG_LABEL_FORMAT.to_owned(),
+                        vec!["must be one of a4, a5, 10x15".to_owned()],
+                    );
+                }
+            }
+        }
+        {
+            let sender = &mut cfg.label_sender;
+            let targets: [(&str, &mut Option<String>); 10] = [
+                (CONFIG_LABEL_SENDER_FIRST_NAME, &mut sender.first_name),
+                (CONFIG_LABEL_SENDER_LAST_NAME, &mut sender.last_name),
+                (CONFIG_LABEL_SENDER_COMPANY, &mut sender.company),
+                (CONFIG_LABEL_SENDER_STREET_LINE1, &mut sender.street_line1),
+                (CONFIG_LABEL_SENDER_STREET_LINE2, &mut sender.street_line2),
+                (CONFIG_LABEL_SENDER_POSTCODE, &mut sender.postcode),
+                (CONFIG_LABEL_SENDER_CITY, &mut sender.city),
+                (CONFIG_LABEL_SENDER_COUNTRY_CODE, &mut sender.country_code),
+                (CONFIG_LABEL_SENDER_PHONE, &mut sender.phone),
+                (CONFIG_LABEL_SENDER_EMAIL, &mut sender.email),
+            ];
+            for (path, target) in targets {
+                let Some(value) = overrides.get(path) else {
+                    continue;
+                };
+                match optional_text_override(value) {
+                    Some(text) => {
+                        *target = if path == CONFIG_LABEL_SENDER_COUNTRY_CODE {
+                            text.map(|country| country.to_ascii_uppercase())
+                        } else {
+                            text
+                        };
+                    }
+                    None => {
+                        fields.insert(path.to_owned(), vec!["must be a string or null".to_owned()]);
+                    }
                 }
             }
         }
@@ -978,6 +1238,237 @@ pub fn config_section_schema_with_defaults(
                     Some(
                         "Tarifs par pays (FR, BE, LU), mode (relay / relay_xl) et poids maximum en grammes. Les prix suivent le réglage TTC/HT du canal.",
                     ),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_FORMAT.to_owned(),
+                label: "Label format".to_owned(),
+                description: Some(
+                    "Paper format requested from Mondial Relay API2 for shipping labels (PdfUrl)."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Select,
+                required: true,
+                default_value: Some(json!(defaults.label_format.as_str())),
+                options: vec![
+                    option("a4", "A4", "A4"),
+                    option("a5", "A5", "A5"),
+                    option("10x15", "10 × 15 cm", "10 × 15 cm"),
+                ],
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Format de l’étiquette",
+                    Some("Format papier demandé à Mondial Relay API2 pour les étiquettes (PDF)."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_FIRST_NAME.to_owned(),
+                label: "Sender first name".to_owned(),
+                description: Some(
+                    "First name of the merchant sender printed on shipping labels."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults.label_sender.first_name.as_ref().map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Prénom de l’expéditeur",
+                    Some("Prénom de l’expéditeur imprimé sur les étiquettes de transport."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_LAST_NAME.to_owned(),
+                label: "Sender last name".to_owned(),
+                description: Some(
+                    "Last name of the merchant sender printed on shipping labels."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults.label_sender.last_name.as_ref().map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Nom de l’expéditeur",
+                    Some("Nom de l’expéditeur imprimé sur les étiquettes de transport."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_COMPANY.to_owned(),
+                label: "Sender company".to_owned(),
+                description: Some(
+                    "Optional company name of the sender (sent as additional name information)."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults.label_sender.company.as_ref().map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Société de l’expéditeur",
+                    Some("Nom de société facultatif de l’expéditeur (information de nom complémentaire)."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_STREET_LINE1.to_owned(),
+                label: "Sender street".to_owned(),
+                description: Some(
+                    "Sender street and house number, at most 40 characters (e.g. 12 rue de la Paix)."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults
+                    .label_sender
+                    .street_line1
+                    .as_ref()
+                    .map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Adresse de l’expéditeur",
+                    Some("Numéro et rue de l’expéditeur, 40 caractères maximum (ex. 12 rue de la Paix)."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_STREET_LINE2.to_owned(),
+                label: "Sender address complement".to_owned(),
+                description: Some(
+                    "Optional second address line (building, floor, locality), at most 30 characters."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults
+                    .label_sender
+                    .street_line2
+                    .as_ref()
+                    .map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Complément d’adresse de l’expéditeur",
+                    Some("Deuxième ligne d’adresse facultative (bâtiment, étage, lieu-dit), 30 caractères maximum."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_POSTCODE.to_owned(),
+                label: "Sender postcode".to_owned(),
+                description: Some("Sender postcode printed on shipping labels.".to_owned()),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults.label_sender.postcode.as_ref().map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Code postal de l’expéditeur",
+                    Some("Code postal de l’expéditeur imprimé sur les étiquettes."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_CITY.to_owned(),
+                label: "Sender city".to_owned(),
+                description: Some("Sender city printed on shipping labels.".to_owned()),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults.label_sender.city.as_ref().map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Ville de l’expéditeur",
+                    Some("Ville de l’expéditeur imprimée sur les étiquettes."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_COUNTRY_CODE.to_owned(),
+                label: "Sender country code".to_owned(),
+                description: Some(
+                    "Two-letter ISO 3166-1 country code of the sender (default FR).".to_owned(),
+                ),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: Some(json!(
+                    defaults
+                        .label_sender
+                        .country_code
+                        .as_deref()
+                        .unwrap_or(DEFAULT_LABEL_SENDER_COUNTRY)
+                )),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Pays de l’expéditeur",
+                    Some("Code pays ISO 3166-1 à deux lettres de l’expéditeur (FR par défaut)."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_PHONE.to_owned(),
+                label: "Sender phone".to_owned(),
+                description: Some(
+                    "Optional sender phone number used by the carrier for delivery notifications."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults.label_sender.phone.as_ref().map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "Téléphone de l’expéditeur",
+                    Some("Numéro de téléphone facultatif de l’expéditeur, utilisé par le transporteur pour les notifications."),
+                ),
+            },
+            ConfigFieldSchemaWithMetadata {
+                path: CONFIG_LABEL_SENDER_EMAIL.to_owned(),
+                label: "Sender e-mail".to_owned(),
+                description: Some(
+                    "Optional sender e-mail address used by the carrier for notifications."
+                        .to_owned(),
+                ),
+                field_type: ConfigFieldType::Text,
+                required: false,
+                default_value: defaults.label_sender.email.as_ref().map(|v| json!(v)),
+                options: Vec::new(),
+                min: None,
+                max: None,
+                advanced: false,
+                unit: None,
+                i18n: fr(
+                    "E-mail de l’expéditeur",
+                    Some("Adresse e-mail facultative de l’expéditeur, utilisée par le transporteur pour les notifications."),
                 ),
             },
         ],

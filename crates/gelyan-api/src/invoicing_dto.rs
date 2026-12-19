@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::dto::format_rfc3339;
+use crate::labels_dto::{AdminLabelCapabilityDto, AdminLabelRecipientDto, AdminShipmentLabelDto};
 
 const ADMIN_LOCALE: &str = "fr-FR";
 
@@ -170,6 +171,15 @@ pub struct AdminShipmentDetailDto {
     pub updated_at: String,
     pub items: Vec<AdminShipmentItemDto>,
     pub tracks: Vec<AdminShipmentTrackDto>,
+    /// Carrier labels of this shipment, newest first (P1.4h).
+    pub labels: Vec<AdminShipmentLabelDto>,
+    /// Label readiness and current-Admin permission for this shipment's carrier.
+    pub label_capability: AdminLabelCapabilityDto,
+    /// Recipient preview for the label dialog; masked server-side for roles without the
+    /// customer-data permission.
+    pub label_recipient: Option<AdminLabelRecipientDto>,
+    /// Parcel weight suggested from the shipment items (0 when unknown).
+    pub suggested_label_weight_grams: i64,
 }
 
 impl From<ShipmentDetail> for AdminShipmentDetailDto {
@@ -195,6 +205,44 @@ impl From<ShipmentDetail> for AdminShipmentDetailDto {
             updated_at: format_rfc3339(s.updated_at),
             items: s.items.into_iter().map(Into::into).collect(),
             tracks: s.tracks.into_iter().map(Into::into).collect(),
+            labels: Vec::new(),
+            label_capability: AdminLabelCapabilityDto {
+                supported: false,
+                ready: false,
+                status: "not_supported".to_owned(),
+                message: "Ce transporteur ne prend pas en charge les étiquettes.".to_owned(),
+                format: None,
+                credentials_present: false,
+                sender_configured: false,
+                product_code_configured: false,
+                demo: false,
+                supports_cancellation: false,
+                can_generate: false,
+                generate_blocked_reason: None,
+            },
+            label_recipient: None,
+            suggested_label_weight_grams: 0,
+        }
+    }
+}
+
+impl AdminShipmentDetailDto {
+    /// Enrich a shipment projection with its labels, label capability and recipient preview
+    /// (`GET /orders/{id}/shipments`, P1.4h).
+    #[must_use]
+    pub fn with_labels(
+        self,
+        labels: Vec<AdminShipmentLabelDto>,
+        label_capability: AdminLabelCapabilityDto,
+        label_recipient: Option<AdminLabelRecipientDto>,
+        suggested_label_weight_grams: i64,
+    ) -> Self {
+        Self {
+            labels,
+            label_capability,
+            label_recipient,
+            suggested_label_weight_grams,
+            ..self
         }
     }
 }
