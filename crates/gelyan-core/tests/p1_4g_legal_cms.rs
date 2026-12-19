@@ -33,14 +33,15 @@ use gelyan_core::seller::{
     update_seller_info,
 };
 use gelyan_core::sitemap::{
-    build_and_store_sitemap, build_sitemap_files, collect_store_urls, enqueue_sitemap_build,
-    is_valid_sitemap_file_name,
+    SitemapUrl, build_and_store_sitemap, build_sitemap_files, collect_store_urls,
+    enqueue_sitemap_build, is_valid_sitemap_file_name,
 };
 use gelyan_core::terms::{
-    MediatorBlock, TermsCache, active_terms_use_mediator, append_mediator_block,
+    DEMO_TERMS_VERSION, MediatorBlock, TermsCache, active_terms_use_mediator,
+    adopt_legacy_terms_for_selling_stores, append_mediator_block, apply_startup_terms,
     current_terms_document_for_store, current_terms_version_for_active_store,
     current_terms_version_for_store, latest_terms_version, load_terms_text,
-    terms_document_for_version,
+    terms_document_for_version, validate_admin_terms_for_selling_stores,
 };
 use gelyan_core::worker::{ClaimedAsyncJob, complete_job};
 use gelyan_core::{
@@ -113,6 +114,20 @@ async fn publish_terms(
     )
     .await
     .expect("publish");
+}
+
+async fn active_store_like(owner: &PgPool, source_store: Uuid, code: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, $2, name, locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1
+         RETURNING id",
+    )
+    .bind(source_store)
+    .bind(code)
+    .fetch_one(owner)
+    .await
+    .expect("active second store")
 }
 
 fn draft(title: &str, body: &str) -> CmsDraftInput {
@@ -942,6 +957,245 @@ async fn inactive_store_terms_do_not_replace_the_active_seller_terms(owner: PgPo
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn live_admin_terms_guard_covers_every_selling_store(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_a = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+    let store_b = active_store_like(&owner, store_a, "p14g_terms_b").await;
+
+    publish_terms(&app, store_a, actor, &block, "a-v1").await;
+    let missing = validate_admin_terms_for_selling_stores(&app, &block)
+        .await
+        .expect_err("second selling store has no terms");
+    assert!(
+        matches!(
+            missing,
+            GelyanError::Validation {
+                ref code,
+                ref message,
+                ..
+            } if code == "missing_terms_version" && message.contains("p14g_terms_b")
+        ),
+        "{missing:?}"
+    );
+
+    publish_terms(&app, store_b, actor, &block, "b-v1").await;
+    validate_admin_terms_for_selling_stores(&app, &block)
+        .await
+        .expect("both selling stores have current terms");
+
+    let other = MediatorBlock {
+        name: "Médiateur concurrent".to_owned(),
+        contact: "2 rue Exemple, 75002 Paris".to_owned(),
+        website: "https://autre-mediateur.example.org".to_owned(),
+    };
+    publish_terms(&app, store_b, actor, &other, "b-other").await;
+    let stale = validate_admin_terms_for_selling_stores(&app, &block)
+        .await
+        .expect_err("second selling store keeps a stale mediator");
+    assert!(
+        matches!(
+            stale,
+            GelyanError::Validation {
+                ref code,
+                ref message,
+                ..
+            } if code == "terms_mediator_mismatch" && message.contains("p14g_terms_b")
+        ),
+        "{stale:?}"
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn legacy_terms_are_adopted_for_every_selling_store(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_a = report.baseline.store_id;
+    let block = mediator();
+    let store_b = active_store_like(&owner, store_a, "p14g_adopt_b").await;
+    let source = "Texte déployé historique";
+    let frozen = append_mediator_block(source, &block.name, &block.contact, &block.website);
+    register_contract_document(&app, ContractDocumentKind::Terms, "deploy-legacy", &frozen)
+        .await
+        .expect("legacy deployment document");
+
+    assert_eq!(
+        adopt_legacy_terms_for_selling_stores(&app, &block)
+            .await
+            .expect("adoption"),
+        2,
+        "both selling stores receive the deployment document"
+    );
+    for store in [store_a, store_b] {
+        assert_eq!(
+            current_terms_version_for_store(&app, store)
+                .await
+                .expect("store terms"),
+            Some("deploy-legacy".to_owned())
+        );
+    }
+    assert_eq!(
+        adopt_legacy_terms_for_selling_stores(&app, &block)
+            .await
+            .expect("second adoption"),
+        0
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn demo_start_does_not_replace_merchant_terms_bindings(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_a = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+    let store_b = active_store_like(&owner, store_a, "p14g_demo_terms_b").await;
+    let demo_source = "Texte de démonstration";
+    let demo_frozen =
+        append_mediator_block(demo_source, &block.name, &block.contact, &block.website);
+
+    apply_startup_terms(
+        &app,
+        DEMO_TERMS_VERSION,
+        demo_source,
+        &demo_frozen,
+        &block,
+        true,
+    )
+    .await
+    .expect("demo start");
+    assert!(
+        current_terms_version_for_store(&app, store_a)
+            .await
+            .expect("store a")
+            .is_none()
+    );
+    assert!(
+        current_terms_version_for_store(&app, store_b)
+            .await
+            .expect("store b")
+            .is_none()
+    );
+
+    publish_terms(&app, store_a, actor, &block, "merchant-a").await;
+    let merchant = current_terms_document_for_store(&app, store_a)
+        .await
+        .expect("merchant terms")
+        .expect("merchant document");
+    let terms_page_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM cms_pages WHERE store_id = $1 AND page_key = 'terms_of_sale'",
+    )
+    .bind(store_a)
+    .fetch_one(&app)
+    .await
+    .expect("terms page");
+    let before = get_cms_page(&app, terms_page_id)
+        .await
+        .expect("terms detail");
+    let before_current = before
+        .versions
+        .iter()
+        .find(|version| version.is_current)
+        .expect("current terms version");
+    assert_eq!(
+        before_current.contract_document_id,
+        Some(merchant.contract_document_id)
+    );
+    assert_eq!(
+        before_current.body_text.as_deref(),
+        Some("Texte merchant-a")
+    );
+
+    apply_startup_terms(
+        &app,
+        DEMO_TERMS_VERSION,
+        demo_source,
+        &demo_frozen,
+        &block,
+        true,
+    )
+    .await
+    .expect("second demo start");
+    assert_eq!(
+        current_terms_version_for_store(&app, store_a)
+            .await
+            .expect("store a"),
+        Some("merchant-a".to_owned())
+    );
+    assert!(
+        current_terms_version_for_store(&app, store_b)
+            .await
+            .expect("store b")
+            .is_none()
+    );
+    let after = get_cms_page(&app, terms_page_id)
+        .await
+        .expect("terms detail");
+    let after_current = after
+        .versions
+        .iter()
+        .find(|version| version.is_current)
+        .expect("current terms version");
+    assert_eq!(
+        after_current.contract_document_id,
+        Some(merchant.contract_document_id),
+        "demo mode must not replace the merchant CMS terms source"
+    );
+    assert_eq!(after_current.body_text.as_deref(), Some("Texte merchant-a"));
+
+    let reserved = apply_startup_terms(
+        &app,
+        DEMO_TERMS_VERSION,
+        "Texte interdit",
+        &demo_frozen,
+        &block,
+        false,
+    )
+    .await
+    .expect_err("reserved label outside demo");
+    assert!(
+        matches!(
+            reserved,
+            GelyanError::Validation { ref code, .. } if code == "reserved_terms_version"
+        ),
+        "{reserved:?}"
+    );
+
+    let deploy_source = "Texte déployé";
+    let deploy_frozen =
+        append_mediator_block(deploy_source, &block.name, &block.contact, &block.website);
+    apply_startup_terms(
+        &app,
+        "deploy-v1",
+        deploy_source,
+        &deploy_frozen,
+        &block,
+        false,
+    )
+    .await
+    .expect("live deployment start");
+    for store in [store_a, store_b] {
+        assert_eq!(
+            current_terms_version_for_store(&app, store)
+                .await
+                .expect("store terms"),
+            Some("deploy-v1".to_owned())
+        );
+    }
+    let deployed = get_cms_page(&app, terms_page_id)
+        .await
+        .expect("terms detail");
+    let deployed_current = deployed
+        .versions
+        .iter()
+        .find(|version| version.is_current)
+        .expect("current terms version");
+    assert_eq!(deployed_current.body_text.as_deref(), Some("Texte déployé"));
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn deployment_terms_sync_hands_the_real_document_to_the_admin(owner: PgPool) {
     let report = install_demo_data(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
@@ -1690,7 +1944,7 @@ async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure
         "generated legal blocks follow the seller update"
     );
     // An unrelated configuration change (mail) and a terms publication do not bump
-    // unrelated CMS pages; the terms page follows the terms document.
+    // unrelated CMS pages; the terms page follows this store's active terms binding.
     let mail_time = future + Duration::hours(1);
     sqlx::query(
         "INSERT INTO config_values (scope_type, module_id, path, value_json, updated_at)
@@ -1716,14 +1970,27 @@ async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure
         .expect("terms page")
         .lastmod;
     let terms_time = mail_time + Duration::hours(1);
-    sqlx::query(
+    let terms_document_id: Uuid = sqlx::query_scalar(
         "INSERT INTO contract_documents (kind, version, content_text, content_sha256, created_at)
-         VALUES ('terms', 'p1_4g_sitemap_terms', 'Texte', encode(sha256(convert_to('Texte', 'UTF8')), 'hex'), $1)",
+         VALUES ('terms', 'p1_4g_sitemap_terms', 'Texte', encode(sha256(convert_to('Texte', 'UTF8')), 'hex'), $1)
+         RETURNING id",
     )
+    .bind(terms_time)
+    .fetch_one(&app)
+    .await
+    .expect("terms publication timestamp");
+    sqlx::query(
+        "INSERT INTO store_terms_current (store_id, contract_document_id, updated_at)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (store_id) DO UPDATE
+         SET contract_document_id = EXCLUDED.contract_document_id, updated_at = EXCLUDED.updated_at",
+    )
+    .bind(store_id)
+    .bind(terms_document_id)
     .bind(terms_time)
     .execute(&app)
     .await
-    .expect("terms publication timestamp");
+    .expect("store terms binding");
     let (_, urls) = collect_store_urls(&app, store_id).await.expect("urls");
     let terms_after = urls
         .iter()
@@ -1994,6 +2261,115 @@ async fn sitemap_product_dates_follow_public_schedule_and_price_eligibility(owne
         urls.iter()
             .all(|url| !url.loc.ends_with(&format!("/p/{path}"))),
         "a simple product without an available public price must leave the sitemap"
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn sitemap_terms_date_follows_each_store_binding_and_identical_restarts(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_a = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+    let store_b = active_store_like(&owner, store_a, "p14g_sitemap_terms_b").await;
+    let terms_lastmod = |urls: &[SitemapUrl]| {
+        urls.iter()
+            .find(|url| url.loc.ends_with("/legal/cgv"))
+            .expect("terms page")
+            .lastmod
+    };
+
+    publish_terms(&app, store_a, actor, &block, "a-v1").await;
+    publish_terms(&app, store_b, actor, &block, "b-v1").await;
+    let (_, urls_a) = collect_store_urls(&app, store_a).await.expect("a urls");
+    let (_, urls_b) = collect_store_urls(&app, store_b).await.expect("b urls");
+    let a_initial = terms_lastmod(&urls_a);
+    let b_initial = terms_lastmod(&urls_b);
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    publish_terms(&app, store_a, actor, &block, "a-v2").await;
+    let (_, urls_a) = collect_store_urls(&app, store_a).await.expect("a urls");
+    let (_, urls_b) = collect_store_urls(&app, store_b).await.expect("b urls");
+    let a_after_publish = terms_lastmod(&urls_a);
+    let binding_a: OffsetDateTime =
+        sqlx::query_scalar("SELECT updated_at FROM store_terms_current WHERE store_id = $1")
+            .bind(store_a)
+            .fetch_one(&app)
+            .await
+            .expect("store A binding");
+    assert!(
+        a_after_publish > a_initial,
+        "store A follows its own publication"
+    );
+    assert_eq!(a_after_publish, binding_a);
+    assert_eq!(
+        terms_lastmod(&urls_b),
+        b_initial,
+        "publishing store A must not change store B's terms date"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    publish_terms(&app, store_b, actor, &block, "b-v2").await;
+    let (_, urls_a) = collect_store_urls(&app, store_a).await.expect("a urls");
+    let (_, urls_b) = collect_store_urls(&app, store_b).await.expect("b urls");
+    let a_after_b = terms_lastmod(&urls_a);
+    let b_after_b = terms_lastmod(&urls_b);
+    assert_eq!(
+        a_after_b, a_after_publish,
+        "publishing store B must not change store A's terms date"
+    );
+    assert!(b_after_b > b_initial);
+
+    let deploy_source = "Texte déployé";
+    let deploy_frozen =
+        append_mediator_block(deploy_source, &block.name, &block.contact, &block.website);
+    let reference = register_contract_document(
+        &app,
+        ContractDocumentKind::Terms,
+        "deploy-sitemap",
+        &deploy_frozen,
+    )
+    .await
+    .expect("deployment document");
+    let updated = sync_deployment_terms(&app, reference.id, deploy_source, &block, None)
+        .await
+        .expect("deployment sync");
+    assert!(updated >= 1);
+    let (_, urls_a) = collect_store_urls(&app, store_a).await.expect("a urls");
+    let (_, urls_b) = collect_store_urls(&app, store_b).await.expect("b urls");
+    let a_deployed = terms_lastmod(&urls_a);
+    let b_deployed = terms_lastmod(&urls_b);
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let unchanged = sync_deployment_terms(&app, reference.id, deploy_source, &block, None)
+        .await
+        .expect("identical deployment restart");
+    assert_eq!(unchanged, 0);
+    let (_, urls_a) = collect_store_urls(&app, store_a).await.expect("a urls");
+    let (_, urls_b) = collect_store_urls(&app, store_b).await.expect("b urls");
+    assert_eq!(
+        terms_lastmod(&urls_a),
+        a_deployed,
+        "an identical deployment restart keeps store A's terms date"
+    );
+    assert_eq!(
+        terms_lastmod(&urls_b),
+        b_deployed,
+        "an identical deployment restart keeps store B's terms date"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    publish_terms(&app, store_a, actor, &block, "a-v1").await;
+    let (_, urls_a) = collect_store_urls(&app, store_a).await.expect("a urls");
+    let (_, urls_b) = collect_store_urls(&app, store_b).await.expect("b urls");
+    assert!(
+        terms_lastmod(&urls_a) > a_deployed,
+        "republishing an older version on store A changes its terms date"
+    );
+    assert_eq!(
+        terms_lastmod(&urls_b),
+        b_deployed,
+        "republishing on store A must not change store B's terms date"
     );
 }
 

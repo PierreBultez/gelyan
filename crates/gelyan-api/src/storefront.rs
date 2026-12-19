@@ -324,15 +324,17 @@ pub async fn get_bootstrap(
 /// There is no client-controlled document ID or access to older publications.
 #[utoipa::path(
     get, path = "/api/store/v1/terms", operation_id = "getStorefrontTerms", tag = "storefront",
+    params(StoreQuery),
     responses(
         (status = 200, description = "Published sale terms", body = crate::dto::StorefrontTermsDto),
         (status = 304, description = "Not modified"),
-        (status = 404, description = "No published terms", body = ProblemDetails, content_type = "application/problem+json")
+        (status = 404, description = "Store not found or no published terms for that store", body = ProblemDetails, content_type = "application/problem+json")
     )
 )]
 pub async fn get_terms(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<StoreQuery>,
 ) -> Result<Response, ApiError> {
     let path = "/api/store/v1/terms";
     let missing = || {
@@ -341,8 +343,11 @@ pub async fn get_terms(
         })
         .with_instance(path)
     };
+    let store_id = gelyan_core::catalog::resolve_active_store_id(&state.db, query.store.as_deref())
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(path))?;
     let version = state
-        .current_terms_version()
+        .current_terms_version_for_store(store_id)
         .await
         .map_err(|err| ApiError::from(err).with_instance(path))?
         .ok_or_else(missing)?;

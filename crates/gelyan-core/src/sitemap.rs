@@ -333,8 +333,9 @@ pub async fn collect_store_urls(
     .await
     .map_err(db_err)?;
     let terms_updated_at: Option<OffsetDateTime> =
-        sqlx::query_scalar("SELECT max(created_at) FROM contract_documents WHERE kind = 'terms'")
-            .fetch_one(pool)
+        sqlx::query_scalar("SELECT updated_at FROM store_terms_current WHERE store_id = $1")
+            .bind(store_id)
+            .fetch_optional(pool)
             .await
             .map_err(db_err)?;
     let root_path: Option<String> = if let Some(root_id) = root_category_id {

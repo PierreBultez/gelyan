@@ -27055,6 +27055,20 @@
         ],
         "summary": "Public, read-only view of the same immutable terms referenced by checkout.\nThere is no client-controlled document ID or access to older publications.",
         "operationId": "getStorefrontTerms",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code override (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Published sale terms",
@@ -27070,7 +27084,7 @@
             "description": "Not modified"
           },
           "404": {
-            "description": "No published terms",
+            "description": "Store not found or no published terms for that store",
             "content": {
               "application/problem+json": {
                 "schema": {

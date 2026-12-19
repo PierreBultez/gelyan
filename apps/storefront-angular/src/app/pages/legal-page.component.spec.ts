@@ -39,7 +39,12 @@ async function render(
   pageKey: string,
   content: StorefrontCmsPageDto | null,
   overrides: Partial<StorefrontBootstrapDto>,
-): Promise<{ fixture: ComponentFixture<LegalPageComponent>; el: HTMLElement }> {
+  settleAfter = true,
+): Promise<{
+  fixture: ComponentFixture<LegalPageComponent>;
+  el: HTMLElement;
+  httpMock: HttpTestingController;
+}> {
   TestBed.configureTestingModule({
     providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
   });
@@ -54,8 +59,12 @@ async function render(
     withdrawal_contact_email: 'contact@atelier-nord.fr',
     ...overrides,
   });
-  await settle(fixture);
-  return { fixture, el: fixture.nativeElement as HTMLElement };
+  if (settleAfter) {
+    await settle(fixture);
+  } else {
+    fixture.detectChanges();
+  }
+  return { fixture, el: fixture.nativeElement as HTMLElement, httpMock };
 }
 
 describe('LegalPageComponent (P1.4g generated blocks + merchant text)', () => {
@@ -95,5 +104,23 @@ describe('LegalPageComponent (P1.4g generated blocks + merchant text)', () => {
     expect(table?.textContent).toContain('Point Relais Mondial Relay');
     expect(table?.textContent).toContain('FR, BE');
     expect(el.querySelector('[data-testid=cms-merchant-text]')?.textContent).toContain('Politique de livraison');
+  });
+
+  it('requests the sale terms of the selected store', async () => {
+    const { fixture, el, httpMock } = await render(
+      'terms_of_sale',
+      null,
+      { store_code: 'beta', terms_version: 'beta-v1' },
+      false,
+    );
+    // The bootstrap resource state settles on the next task; the terms resource starts after
+    // that and would otherwise be missed before the test can answer it.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    const termsRequest = httpMock.expectOne((request) => request.url === '/api/store/v1/terms');
+    expect(termsRequest.request.params.get('store')).toBe('beta');
+    termsRequest.flush({ version: 'beta-v1', text: 'Texte beta' });
+    await settle(fixture);
+    expect(el.querySelector('[data-testid=sale-terms]')?.textContent).toContain('Texte beta');
   });
 });

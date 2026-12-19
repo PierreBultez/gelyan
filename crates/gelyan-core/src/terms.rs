@@ -2,11 +2,11 @@
 //!
 //! Deployment-managed terms (P1.3d) are configured by `GELYAN_TERMS_VERSION` and frozen at
 //! start-up. From P1.4g the merchant may instead publish terms from the Admin: the current
-//! version is then the latest `contract_documents` row of kind `terms`, read through a short
-//! in-process cache invalidated on publication. Every instance converges within
-//! [`TERMS_CACHE_TTL`].
+//! version of each selling store is the document referenced by `store_terms_current`, read
+//! through a short in-process cache keyed by store and invalidated on publication. Every
+//! instance converges within [`TERMS_CACHE_TTL`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -20,6 +20,11 @@ use uuid::Uuid;
 /// Reserved label of the synthetic demo terms. Admin publication must never create a real terms
 /// version under this label because the live B2C start-up guard rejects it.
 pub const DEMO_TERMS_VERSION: &str = "demo-v2.0-fr";
+
+/// Whether a terms version label is the reserved synthetic demo label outside demo mode.
+pub fn is_reserved_demo_terms_label(version: &str, demo_mode: bool) -> bool {
+    !demo_mode && version.trim() == DEMO_TERMS_VERSION
+}
 
 /// How long one process caches the current terms version read from the database. Publication
 /// invalidates the local cache immediately; other instances pick the new version within this
@@ -52,6 +57,30 @@ pub async fn current_terms_version_for_active_store(
 ) -> Result<Option<String>, GelyanError> {
     let store = crate::catalog::resolve_active_store(pool, None).await?;
     current_terms_version_for_store(pool, store.store_id).await
+}
+
+/// Active selling stores of active channels, in the storefront's default-first order. Terms
+/// validation and legacy adoption must cover every store that can actually sell, not only the
+/// implicit default store.
+pub async fn active_selling_stores(pool: &PgPool) -> Result<Vec<(Uuid, String)>, GelyanError> {
+    let rows = sqlx::query(
+        "SELECT s.id, s.code
+         FROM stores s
+         JOIN channels c ON c.id = s.channel_id
+         WHERE s.is_active = TRUE AND c.is_active = TRUE
+         ORDER BY s.is_default DESC, s.created_at ASC, s.id ASC",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok((
+                row.try_get("id").map_err(db_err)?,
+                row.try_get("code").map_err(db_err)?,
+            ))
+        })
+        .collect()
 }
 
 /// One active terms document with its merchant source and the mediator recorded when it was
@@ -196,7 +225,12 @@ pub async fn set_store_terms_current_tx(
         "INSERT INTO store_terms_current (store_id, contract_document_id)
          VALUES ($1, $2)
          ON CONFLICT (store_id) DO UPDATE
-         SET contract_document_id = EXCLUDED.contract_document_id, updated_at = now()",
+         SET contract_document_id = EXCLUDED.contract_document_id,
+             updated_at = CASE
+                 WHEN store_terms_current.contract_document_id = EXCLUDED.contract_document_id
+                 THEN store_terms_current.updated_at
+                 ELSE now()
+             END",
     )
     .bind(store_id)
     .bind(contract_document_id)
@@ -227,16 +261,16 @@ pub fn derive_legacy_source(frozen: &str, mediator: &MediatorBlock) -> Option<St
     }
 }
 
-/// Adopt the last deployment-registered terms for the active store when an older database has no
+/// Adopt the last deployment-registered terms for every active selling store that has no
 /// per-store reference yet. Admin publications are deliberately excluded: an inactive store's
-/// publication must never become the active seller's terms.
-pub async fn adopt_legacy_terms_for_active_store(
+/// publication must never become another store's active terms.
+pub async fn adopt_legacy_terms_for_selling_stores(
     pool: &PgPool,
     mediator: &MediatorBlock,
-) -> Result<Option<String>, GelyanError> {
-    let store = crate::catalog::resolve_active_store(pool, None).await?;
-    if let Some(version) = current_terms_version_for_store(pool, store.store_id).await? {
-        return Ok(Some(version));
+) -> Result<u64, GelyanError> {
+    let stores = active_selling_stores(pool).await?;
+    if stores.is_empty() {
+        return Ok(0);
     }
     let row: Option<(Uuid, String, String)> = sqlx::query_as(
         "SELECT cd.id, cd.version, cd.content_text
@@ -255,17 +289,30 @@ pub async fn adopt_legacy_terms_for_active_store(
     .fetch_optional(pool)
     .await
     .map_err(db_err)?;
-    let Some((id, version, frozen)) = row else {
-        return Ok(None);
+    let Some((id, _version, frozen)) = row else {
+        return Ok(0);
     };
     let source = derive_legacy_source(&frozen, mediator);
     let mut tx = pool.begin().await.map_err(db_err)?;
     if let Some(source) = &source {
         ensure_terms_publication_tx(&mut tx, id, source, mediator, None).await?;
     }
-    set_store_terms_current_tx(&mut tx, store.store_id, id).await?;
+    let mut adopted = 0_u64;
+    for (store_id, _) in stores {
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT contract_document_id FROM store_terms_current WHERE store_id = $1",
+        )
+        .bind(store_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if existing.is_none() {
+            set_store_terms_current_tx(&mut tx, store_id, id).await?;
+            adopted += 1;
+        }
+    }
     tx.commit().await.map_err(db_err)?;
-    Ok(Some(version))
+    Ok(adopted)
 }
 
 /// True when the active terms frozen for this store still correspond to the mediator configured
@@ -307,10 +354,103 @@ pub async fn active_terms_use_mediator_for_active_store(
     active_terms_use_mediator(pool, store.store_id, mediator).await
 }
 
-/// Version of the terms document whose content is read at checkout.
-///
-/// Returns the latest registered `terms` document version by creation time. `None` means no
-/// terms were ever published in the database.
+/// Live Admin-managed mode requires a real merchant terms document, never the synthetic demo
+/// version, before opening B2C checkout.
+pub fn validate_admin_terms_start(current: Option<&str>) -> Result<(), GelyanError> {
+    match current {
+        Some(DEMO_TERMS_VERSION) => Err(GelyanError::Validation {
+            code: "demo_terms_not_valid_live".to_owned(),
+            message: "The only registered sale terms are the synthetic demo version: publish the merchant's CGV from Admin → Conditions générales de vente (start with GELYAN_PREPRODUCTION=true if checkout must stay closed until then) or set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE".to_owned(),
+            fields: BTreeMap::new(),
+        }),
+        Some(_) => Ok(()),
+        None => Err(GelyanError::Validation {
+            code: "missing_terms_version".to_owned(),
+            message: "No sale terms are published: set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE, or start with GELYAN_PREPRODUCTION=true and publish them from Admin → Conditions générales de vente before opening checkout".to_owned(),
+            fields: BTreeMap::new(),
+        }),
+    }
+}
+
+fn annotate_store_code(error: GelyanError, store_code: &str) -> GelyanError {
+    match error {
+        GelyanError::Validation {
+            code,
+            message,
+            fields,
+        } => GelyanError::Validation {
+            code,
+            message: format!("Store '{store_code}': {message}"),
+            fields,
+        },
+        other => other,
+    }
+}
+
+/// Check that every active selling store has an active, non-demo terms document frozen with the
+/// configured mediator. One store missing a reference or carrying a stale mediator refuses the
+/// live start instead of only checking the implicit default store.
+pub async fn validate_admin_terms_for_selling_stores(
+    pool: &PgPool,
+    mediator: &MediatorBlock,
+) -> Result<(), GelyanError> {
+    let stores = active_selling_stores(pool).await?;
+    if stores.is_empty() {
+        return Err(GelyanError::NotFound {
+            resource: "store".to_owned(),
+        });
+    }
+    for (store_id, store_code) in stores {
+        let current = current_terms_version_for_store(pool, store_id).await?;
+        validate_admin_terms_start(current.as_deref())
+            .map_err(|error| annotate_store_code(error, &store_code))?;
+        if !active_terms_use_mediator(pool, store_id, mediator).await? {
+            return Err(GelyanError::Validation {
+                code: "terms_mediator_mismatch".to_owned(),
+                message: format!(
+                    "Store '{store_code}': the active sale terms were frozen with another mediator: publish a new terms version with the current mediator before opening checkout"
+                ),
+                fields: BTreeMap::new(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Register the configured deployment terms and, outside demo mode only, synchronise the store
+/// bindings and CMS sources. A demo start may show the synthetic terms but must never replace a
+/// merchant's per-store references.
+pub async fn apply_startup_terms(
+    pool: &PgPool,
+    version: &str,
+    source: &str,
+    frozen: &str,
+    mediator: &MediatorBlock,
+    demo_mode: bool,
+) -> Result<crate::mail::ContractDocumentRef, GelyanError> {
+    if is_reserved_demo_terms_label(version, demo_mode) {
+        return Err(GelyanError::Validation {
+            code: "reserved_terms_version".to_owned(),
+            message: "the demo-v2.0-fr label is reserved for the synthetic demonstration terms"
+                .to_owned(),
+            fields: BTreeMap::new(),
+        });
+    }
+    let reference = crate::mail::register_contract_document(
+        pool,
+        crate::mail::ContractDocumentKind::Terms,
+        version,
+        frozen,
+    )
+    .await?;
+    if !demo_mode {
+        crate::cms::sync_deployment_terms(pool, reference.id, source, mediator, None).await?;
+    }
+    Ok(reference)
+}
+
+/// Latest registered `terms` document version by creation time, for diagnostics and legacy
+/// adoption. Checkout reads the per-store active reference instead.
 pub async fn latest_terms_version(pool: &PgPool) -> Result<Option<String>, GelyanError> {
     let version: Option<String> = sqlx::query_scalar(
         "SELECT version FROM contract_documents WHERE kind = 'terms'

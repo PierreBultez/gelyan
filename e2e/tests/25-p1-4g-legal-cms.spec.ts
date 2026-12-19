@@ -296,11 +296,68 @@ adminTest('C1/C2: publishing the latest draft does not bring an older draft back
   await expect(titleInput).toHaveValue('Brouillon courant');
   await expect(page.getByTestId('cms-version-row').filter({ hasText: 'Brouillon courant' })).toContainText('Courante');
   await expect(page.getByTestId('cms-version-row').filter({ hasText: 'Ancien brouillon' })).toContainText('Brouillon');
+  // F5/reopening must restore the current publication, not the older draft still in history.
+  await page.reload();
+  await expect(titleInput).toHaveValue('Brouillon courant');
+
+  const newer = await adminApi();
+  const newerDraft = await newer.post(`/api/admin/v1/cms/pages/${pageId}/versions`, {
+    data: {
+      title: 'Nouveau brouillon',
+      body_html: '<p>Nouveau brouillon</p>',
+      meta_title: null,
+      meta_description: null,
+    },
+  });
+  expect(newerDraft.status()).toBe(201);
+  await newer.dispose();
+  await page.reload();
+  await expect(titleInput).toHaveValue('Nouveau brouillon');
+  await page.locator('#cms-slug').fill(`${slug}-newer`);
+  await page.getByRole('button', { name: 'Enregistrer l’adresse et l’indexation' }).click();
+  await expect(page.getByTestId('cms-editor-message')).toContainText(
+    'Adresse et indexation enregistrées',
+  );
+  await page.reload();
+  await expect(titleInput).toHaveValue('Nouveau brouillon');
 
   const verify = await adminApi();
   const finalPage = await (await verify.get(`/api/admin/v1/cms/pages/${pageId}`)).json();
   expect(finalPage.summary.current_version_id).toBe(latestDraftId);
   await verify.dispose();
+});
+
+adminTest('C1: renaming a draft does not announce a public 301', async ({ page }) => {
+  const admin = await adminApi();
+  const { storeId } = await storeContext();
+  const stamp = Date.now();
+  const slug = `e2e-draft-rename-${stamp}`;
+  const created = await admin.post('/api/admin/v1/cms/pages', {
+    data: {
+      store_id: storeId,
+      slug,
+      title: 'Brouillon sans publication',
+      body_html: '<p>Brouillon</p>',
+    },
+  });
+  expect(created.status()).toBe(201);
+  const detail = await created.json();
+  await admin.dispose();
+
+  await signInAdmin(page);
+  await page.goto(`${E2E.apiUrl}/admin/content/pages/${detail.summary.id}`);
+  const slugInput = page.locator('#cms-slug');
+  await expect(slugInput).toHaveValue(slug);
+  await expect(
+    page.getByText('Le renommage d’une page non publiée ne crée pas de redirection publique.'),
+  ).toBeVisible();
+  await slugInput.fill(`${slug}-renamed`);
+  await page.getByRole('button', { name: 'Enregistrer l’adresse et l’indexation' }).click();
+  await expect(page.getByTestId('cms-editor-message')).toContainText(
+    'Aucune redirection publique n’est créée avant la publication.',
+  );
+  const previousPath = await page.request.get(`${E2E.storeUrl}/${slug}`);
+  expect(previousPath.status()).toBe(404);
 });
 
 adminTest('C1: the guarantee page exposes no editable merchant fields', async ({ page }) => {

@@ -18,8 +18,8 @@ use crate::routing::{
     is_valid_slug, move_canonical_route_alias_without_redirect_tx, sync_canonical_route_alias_tx,
 };
 use crate::terms::{
-    DEMO_TERMS_VERSION, MediatorBlock, append_mediator_block, ensure_terms_publication_tx,
-    set_store_terms_current_tx,
+    MediatorBlock, append_mediator_block, ensure_terms_publication_tx,
+    is_reserved_demo_terms_label, set_store_terms_current_tx,
 };
 
 /// The fixed system keys of the footer pages.
@@ -960,7 +960,7 @@ pub async fn publish_terms_from_admin(
             "le libellé de version est obligatoire (100 caractères maximum)",
         ));
     }
-    if version == DEMO_TERMS_VERSION {
+    if is_reserved_demo_terms_label(&version, false) {
         return Err(invalid(
             "version",
             "le libellé demo-v2.0-fr est réservé aux conditions de démonstration",

@@ -27,7 +27,9 @@ import { MediatorComponent } from '../ui/mediator.component';
 })
 class TermsComponent {
   protected readonly store = inject(StoreContextService);
-  protected readonly terms = getStorefrontTermsResource();
+  protected readonly terms = getStorefrontTermsResource(
+    computed(() => ({ store: this.store.storeCode() || undefined })),
+  );
 }
 
 /**

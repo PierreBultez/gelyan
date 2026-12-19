@@ -19,8 +19,8 @@ use gelyan_core::mail::kulamail::{
     self, KULAMAIL_TRANSPORT, KulamailClient, KulamailEmailTransport, KulamailService,
 };
 use gelyan_core::mail::{
-    ContractDocumentKind, MailJobHandler, MailService, SmtpEmailTransport, SmtpProfileSource,
-    WithdrawalDestination, register_contract_document, resolve_mail_settings,
+    MailJobHandler, MailService, SmtpEmailTransport, SmtpProfileSource, WithdrawalDestination,
+    resolve_mail_settings,
 };
 use gelyan_core::terms::{DEMO_TERMS_VERSION, MediatorBlock};
 use gelyan_core::{
@@ -253,22 +253,6 @@ where
         .filter(|v| !v.is_empty())
 }
 
-/// Live Admin-managed mode requires a merchant-published terms document, never the synthetic
-/// demo version, before opening B2C checkout.
-fn validate_admin_terms_start(current: Option<&str>) -> Result<(), GelyanError> {
-    match current {
-        Some(DEMO_TERMS_VERSION) => Err(configuration_error(
-            "demo_terms_not_valid_live",
-            "The only registered sale terms are the synthetic demo version: publish the merchant's CGV from Admin → Conditions générales de vente (start with GELYAN_PREPRODUCTION=true if checkout must stay closed until then) or set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE",
-        )),
-        Some(_) => Ok(()),
-        None => Err(configuration_error(
-            "missing_terms_version",
-            "No sale terms are published: set GELYAN_TERMS_VERSION and GELYAN_TERMS_FILE, or start with GELYAN_PREPRODUCTION=true and publish them from Admin → Conditions générales de vente before opening checkout",
-        )),
-    }
-}
-
 /// Synthetic CGV text of the demo store, frozen under [`DEMO_TERMS_VERSION`].
 const DEMO_TERMS_TEXT: &str = "\
 Conditions générales de vente — boutique de démonstration Gelyan (version demo-v2.0-fr)
@@ -296,6 +280,12 @@ where
     let Some(version) = terms_version else {
         return Ok(None);
     };
+    if gelyan_core::terms::is_reserved_demo_terms_label(version, demo_mode) {
+        return Err(configuration_error(
+            "reserved_terms_version",
+            "The demo-v2.0-fr label is reserved for the synthetic demonstration terms: use a merchant version label",
+        ));
+    }
     let invalid = |message: String| GelyanError::Validation {
         code: "invalid_terms_file".to_owned(),
         message,
@@ -775,19 +765,11 @@ async fn serve() -> Result<(), GelyanError> {
     if terms_admin_managed && let Some(mediator) = mediator.as_ref() {
         let block = mediator_block_of(mediator);
         // Databases created before P1.4g have no per-store reference. Adopt the last
-        // deployment-registered document (never an Admin publication of another store).
-        gelyan_core::terms::adopt_legacy_terms_for_active_store(&pool, &block).await?;
+        // deployment-registered document for every selling store that has none (never an Admin
+        // publication of another store).
+        gelyan_core::terms::adopt_legacy_terms_for_selling_stores(&pool, &block).await?;
         if !preproduction {
-            let current = gelyan_core::terms::current_terms_version_for_active_store(&pool).await?;
-            validate_admin_terms_start(current.as_deref())?;
-            if !gelyan_core::terms::active_terms_use_mediator_for_active_store(&pool, &block)
-                .await?
-            {
-                return Err(configuration_error(
-                    "terms_mediator_mismatch",
-                    "The active sale terms were frozen with another mediator: publish a new terms version with the current mediator before opening checkout",
-                ));
-            }
+            gelyan_core::terms::validate_admin_terms_for_selling_stores(&pool, &block).await?;
         }
     }
     let privacy_database_url =
@@ -890,17 +872,20 @@ async fn serve() -> Result<(), GelyanError> {
     });
 
     if let Some((version, source, frozen)) = &terms_document {
-        let reference =
-            register_contract_document(&pool, ContractDocumentKind::Terms, version, frozen).await?;
-        tracing::info!(version = %reference.version, sha256 = %reference.sha256, "published CGV frozen");
         let mediator = mediator.as_ref().map(mediator_block_of).ok_or_else(|| {
             configuration_error(
                 "invalid_mediator",
                 "the terms mediator is required to synchronise the published sale terms",
             )
         })?;
-        gelyan_core::cms::sync_deployment_terms(&pool, reference.id, source, &mediator, None)
-            .await?;
+        let reference = gelyan_core::terms::apply_startup_terms(
+            &pool, version, source, frozen, &mediator, demo_mode,
+        )
+        .await?;
+        tracing::info!(version = %reference.version, sha256 = %reference.sha256, "published CGV frozen");
+        if demo_mode {
+            tracing::info!("demo mode: merchant store terms bindings are left untouched");
+        }
     }
 
     // P1.3a transactional mail transports. The capture transport is registered under
@@ -1328,6 +1313,13 @@ mod tests {
         let no_env = |_: &str| None;
         let unreadable =
             |_: &str| -> std::io::Result<String> { Err(std::io::ErrorKind::NotFound.into()) };
+        assert_eq!(
+            code_of(
+                resolve_terms_document(false, Some(DEMO_TERMS_VERSION), no_env, unreadable)
+                    .expect_err("reserved demo label")
+            ),
+            "reserved_terms_version"
+        );
         // No CGV published: nothing to freeze (orders are closed elsewhere).
         assert_eq!(
             resolve_terms_document(false, None, no_env, unreadable).expect("ok"),
@@ -1387,14 +1379,18 @@ mod tests {
     #[test]
     fn live_admin_managed_start_refuses_the_synthetic_demo_terms() {
         assert_eq!(
-            code_of(validate_admin_terms_start(Some(DEMO_TERMS_VERSION)).unwrap_err()),
+            code_of(
+                gelyan_core::terms::validate_admin_terms_start(Some(DEMO_TERMS_VERSION))
+                    .unwrap_err(),
+            ),
             "demo_terms_not_valid_live"
         );
         assert_eq!(
-            code_of(validate_admin_terms_start(None).unwrap_err()),
+            code_of(gelyan_core::terms::validate_admin_terms_start(None).unwrap_err()),
             "missing_terms_version"
         );
-        validate_admin_terms_start(Some("cgv-2027-01")).expect("merchant terms");
+        gelyan_core::terms::validate_admin_terms_start(Some("cgv-2027-01"))
+            .expect("merchant terms");
     }
 
     #[test]

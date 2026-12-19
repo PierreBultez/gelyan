@@ -187,7 +187,7 @@ The independent review fixes were replayed on a disposable database after commit
 
 The second review's 52 findings were replayed against the same disposable databases after the fix set on this branch. The targeted commands below are the ones that were executed:
 
-- **Automated gate.** The `RUST_TEST_THREADS=8 ./scripts/check-all.sh` run at product head `db256df` ended with `ALL DEFINITION-OF-DONE CHECKS PASSED`; no check was disabled. The later E2E-only stabilization (deterministic Admin login and hydration waits) is covered by the 14-case P1.4g spec and by CI, with no product code change.
+- **Automated gate.** The `RUST_TEST_THREADS=8 ./scripts/check-all.sh` run at product head `db256df` ended with `ALL DEFINITION-OF-DONE CHECKS PASSED`; no check was disabled. The later E2E-only stabilization (deterministic Admin login and hydration waits) is covered by the then-14-case P1.4g spec and by CI, with no product code change.
 
 ```bash
 export DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_r2_base"
@@ -214,3 +214,49 @@ npx playwright test -c e2e/playwright.config.ts e2e/tests/25-p1-4g-legal-cms.spe
 - **CMS and Admin.** The core/API tests reject an empty free-page body, an unpublished free page without a current version and a merchant version on the guarantee page, protect historical system aliases, keep a draft rename private and prove that history carries only the current and latest-draft bodies. The Admin E2E run edited a title then saved only the page settings, published the latest draft without restoring an older one, and opened the guarantee page without editable merchant fields.
 - **Sitemap and robots.** Core/API tests cover the root child index, old private `/sitemaps/` paths returning 404, HEAD from metadata with no body, public-price and scheduled-promotion eligibility, group-promotion exclusion, the one-hour child grace period, a failed index leaving the previous index and cleaning its own children, a delayed dedupe job, effective host ports, and refusal of reserved-prefix or wildcard `Allow:` rules. The API test also checks the demo `Disallow: /`, the absence of sitemap files and `noindex` in raw SSR and DOM (Playwright); `/bootstrap` and `/terms` are revalidated with `no-cache`.
 - **API contract.** The OpenAPI export and both Orval SDK packages were regenerated from the final API and compiled by the gate.
+
+### Third independent review (R3) — retest after fix
+
+The third review's 10 findings were replayed against a disposable migrator database
+(`gelyan_r3_base`; recreate it if replaying). The final `RUST_TEST_THREADS=8 ./scripts/check-all.sh`
+run on this head ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`; no check was disabled.
+
+```bash
+export DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_r3_base"
+
+SQLX_OFFLINE=true cargo test -p gelyan-core --test p1_4g_legal_cms
+# 28 passed
+SQLX_OFFLINE=true cargo test -p gelyan-api --test p1_4g_legal_cms_http
+# 12 passed
+SQLX_OFFLINE=true cargo test -p gelyan-server --bin gelyan-server
+# 20 passed
+npm run test:storefront
+# 286 passed
+npm run test:admin
+# 340 passed
+npx playwright test -c e2e/playwright.config.ts e2e/tests/25-p1-4g-legal-cms.spec.ts
+# 15 passed
+RUST_TEST_THREADS=8 ./scripts/check-all.sh
+# ALL DEFINITION-OF-DONE CHECKS PASSED
+```
+
+- **Terms selection and startup.** The HTTP test creates two active stores of one channel, publishes
+  different CGV versions, checks `/bootstrap?store=` and `/terms?store=` for both, checks the
+  implicit default, and places a valid order on the second store whose frozen version and store are
+  kept. Core tests require terms on every selling store, refuse a stale mediator on the second
+  store, adopt the deployment document for both stores, prove a demo start does not replace a
+  merchant binding (fresh and populated), refuse the reserved label outside demo, and keep each
+  store's sitemap terms date stable across another store's publication and an identical deployment
+  restart. The live deployment start still syncs every store.
+- **Admin editor.** The selection helper covers current publication versus older draft, a newer
+  draft, the explicit post-publish choice and an unpublished page. The Playwright case reloads the
+  page after publication, restores the current publication rather than the older draft, then
+  creates a newer draft, saves page settings and reloads without losing that draft. A separate
+  Playwright case renames a draft and checks that no public 301 is announced and the old path stays
+  private.
+- **Sitemap proxy.** The Node test drives a synthetic 50 MiB upstream body into a blocked consumer
+  and asserts the read-ahead and output queue stay bounded; after release every byte is delivered.
+  Existing API tests still cover HEAD from metadata and streamed GET.
+- **Indications and deployment safety.** The Admin 301 hint/message, `terms.rs` module documentation
+  and `.env.example` now describe per-store selection, the demo isolation and the reserved label.
+  The disposable R3 database is removed after the run.

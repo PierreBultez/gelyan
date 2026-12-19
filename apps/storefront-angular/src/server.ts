@@ -13,6 +13,7 @@ import type { SsrRequestContext } from './app/core/api-origin';
 import { buildForwardedFor } from './app/core/forwarded-for';
 import { clientResponseHeaders, forwardableRequestHeaders } from './proxy-headers';
 import { LISTING_CACHE_HEADER, canonicalListingSearch } from './app/core/listing-url';
+import { pipeUpstreamBody } from './proxy-stream';
 import {
   DEGRADED_LISTING_HTML_CACHE_CONTROL,
   RETRY_AFTER_SECONDS,
@@ -324,21 +325,16 @@ async function proxyStorefrontSeoFile(
     if (value) headers[name] = value;
   }
   res.writeHead(upstream.status, headers);
-  if (method === 'HEAD' || !upstream.body) {
+  const body = upstream.body;
+  if (method === 'HEAD' || !body) {
     res.end();
     return;
   }
-  const reader = upstream.body.getReader();
   try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      res.write(Buffer.from(value));
-    }
-    res.end();
+    await pipeUpstreamBody(body, res, controller.signal);
   } catch {
     controller.abort();
-    res.destroy();
+    if (!res.destroyed) res.destroy();
   }
 }
 

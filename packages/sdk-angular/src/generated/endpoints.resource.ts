@@ -80,6 +80,7 @@ import type {
   GetStorefrontRobotsParams,
   GetStorefrontSitemapIndexParams,
   GetStorefrontSitemapParams,
+  GetStorefrontTermsParams,
   HealthResponse,
   KulamailDomainDto,
   KulamailOverviewDto,
@@ -1612,10 +1613,20 @@ export function getStorefrontSitemapResource(file: Signal<string | undefined>,
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
-export function getStorefrontTermsResource(options: OrvalHttpResourceOptions<StorefrontTermsDto, unknown> & { defaultValue: NoInfer<StorefrontTermsDto> }): HttpResourceRef<StorefrontTermsDto>;
-export function getStorefrontTermsResource(options?: OrvalHttpResourceOptions<StorefrontTermsDto, unknown>): HttpResourceRef<StorefrontTermsDto | undefined>;
-export function getStorefrontTermsResource(options?: OrvalHttpResourceOptions<StorefrontTermsDto, unknown>): HttpResourceRef<StorefrontTermsDto | undefined> {
-  return httpResource<StorefrontTermsDto>(() => applyOrvalRequestExtension(`/api/store/v1/terms`, options), options);
+export function getStorefrontTermsResource(params: Signal<GetStorefrontTermsParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<StorefrontTermsDto, unknown> & { defaultValue: NoInfer<StorefrontTermsDto> }): HttpResourceRef<StorefrontTermsDto>;
+export function getStorefrontTermsResource(params?: Signal<GetStorefrontTermsParams | undefined>,
+  options?: OrvalHttpResourceOptions<StorefrontTermsDto, unknown>): HttpResourceRef<StorefrontTermsDto | undefined>;
+export function getStorefrontTermsResource(params?: Signal<GetStorefrontTermsParams | undefined>,
+  options?: OrvalHttpResourceOptions<StorefrontTermsDto, unknown>): HttpResourceRef<StorefrontTermsDto | undefined> {
+  return httpResource<StorefrontTermsDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/terms`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
 }
 
 /**

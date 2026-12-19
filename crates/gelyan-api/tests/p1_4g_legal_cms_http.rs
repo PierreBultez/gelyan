@@ -266,6 +266,18 @@ async fn get(app: &axum::Router, uri: &str) -> Reply {
 }
 
 async fn cart_for_product(app: &axum::Router, product_id: Uuid) -> String {
+    cart_for_product_in_store(app, product_id, None).await
+}
+
+async fn cart_for_product_in_store(
+    app: &axum::Router,
+    product_id: Uuid,
+    store_code: Option<&str>,
+) -> String {
+    let mut item = json!({ "product_id": product_id, "qty": "1" });
+    if let Some(store_code) = store_code {
+        item["store_code"] = json!(store_code);
+    }
     let added = send(
         app,
         Method::POST,
@@ -273,7 +285,7 @@ async fn cart_for_product(app: &axum::Router, product_id: Uuid) -> String {
         None,
         false,
         None,
-        Some(json!({ "product_id": product_id, "qty": "1" })),
+        Some(item),
         &[],
     )
     .await;
@@ -723,6 +735,96 @@ async fn valid_orders_keep_each_terms_version_across_publication(owner: PgPool) 
     .await
     .expect("confirmation intents");
     assert_eq!(confirmations, 2);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn terms_text_version_and_checkout_follow_the_selected_selling_store(owner: PgPool) {
+    let env = build_env(&owner, None, true, false, false).await;
+    let app = &env.app;
+    let admin = admin_login(app, "p14g-admin@gelyan.local").await;
+    let second_code = "p14g_second_terms";
+    let second_store: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, $2, name, locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1
+         RETURNING id",
+    )
+    .bind(env.store_id)
+    .bind(second_code)
+    .fetch_one(&owner)
+    .await
+    .expect("second selling store");
+
+    for (store_id, version, text) in [
+        (env.store_id, "alpha-v1", "Texte alpha"),
+        (second_store, "beta-v1", "Texte beta"),
+    ] {
+        let published = send(
+            app,
+            Method::POST,
+            "/api/admin/v1/terms/publications",
+            Some(&admin),
+            true,
+            None,
+            Some(json!({ "store_id": store_id, "version": version, "text": text })),
+            &[],
+        )
+        .await;
+        assert_eq!(
+            published.status,
+            StatusCode::CREATED,
+            "publish {version}: {}",
+            published.body
+        );
+    }
+
+    let default_bootstrap = get(app, "/api/store/v1/bootstrap").await;
+    assert_eq!(default_bootstrap.body["store_code"], json!(env.store_code));
+    assert_eq!(default_bootstrap.body["terms_version"], json!("alpha-v1"));
+    let default_terms = get(app, "/api/store/v1/terms").await;
+    assert_eq!(default_terms.body["version"], json!("alpha-v1"));
+    assert!(
+        default_terms.body["text"]
+            .as_str()
+            .expect("default text")
+            .contains("Texte alpha")
+    );
+
+    let beta_bootstrap = get(app, &format!("/api/store/v1/bootstrap?store={second_code}")).await;
+    assert_eq!(beta_bootstrap.body["store_code"], json!(second_code));
+    assert_eq!(beta_bootstrap.body["terms_version"], json!("beta-v1"));
+    let beta_terms = get(app, &format!("/api/store/v1/terms?store={second_code}")).await;
+    assert_eq!(beta_terms.status, StatusCode::OK);
+    assert_eq!(beta_terms.body["version"], json!("beta-v1"));
+    assert!(
+        beta_terms.body["text"]
+            .as_str()
+            .expect("beta text")
+            .contains("Texte beta")
+    );
+    let unknown_terms = get(app, "/api/store/v1/terms?store=unknown-selling-store").await;
+    assert_eq!(unknown_terms.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown_terms.body["instance"], json!("/api/store/v1/terms"));
+
+    let beta_cart = cart_for_product_in_store(app, env.product_id, Some(second_code)).await;
+    let beta_order = place_test_order(app, &beta_cart, "beta-v1").await;
+    assert_eq!(
+        beta_order.status,
+        StatusCode::CREATED,
+        "valid order on the second selling store: {}",
+        beta_order.body
+    );
+    let stored: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT terms_version, store_id FROM orders WHERE terms_version = 'beta-v1'",
+    )
+    .fetch_all(&env.pool)
+    .await
+    .expect("beta order");
+    assert_eq!(
+        stored,
+        vec![("beta-v1".to_owned(), second_store)],
+        "the order keeps the version and store selected at consultation"
+    );
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

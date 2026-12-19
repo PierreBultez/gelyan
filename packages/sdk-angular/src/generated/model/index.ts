@@ -301,6 +301,7 @@ export * from './getStorefrontBootstrapParams';
 export * from './getStorefrontRobotsParams';
 export * from './getStorefrontSitemapIndexParams';
 export * from './getStorefrontSitemapParams';
+export * from './getStorefrontTermsParams';
 export * from './healthResponse';
 export * from './holdOrderRequestDto';
 export * from './invoiceItemInputDto';

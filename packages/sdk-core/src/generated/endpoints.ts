@@ -147,6 +147,7 @@ import type {
   GetStorefrontRobotsParams,
   GetStorefrontSitemapIndexParams,
   GetStorefrontSitemapParams,
+  GetStorefrontTermsParams,
   HealthResponse,
   HoldOrderRequestDto,
   IssueAdminInvoiceRequestDto,
@@ -16751,21 +16752,28 @@ export type getStorefrontTermsResponseError = (getStorefrontTermsResponse304 | g
 
 export type getStorefrontTermsResponse = (getStorefrontTermsResponseSuccess | getStorefrontTermsResponseError)
 
-export const getGetStorefrontTermsUrl = () => {
+export const getGetStorefrontTermsUrl = (params?: GetStorefrontTermsParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/store/v1/terms`
+  return stringifiedParams.length > 0 ? `/api/store/v1/terms?${stringifiedParams}` : `/api/store/v1/terms`
 }
 
 /**
  * @summary Public, read-only view of the same immutable terms referenced by checkout.
 There is no client-controlled document ID or access to older publications.
  */
-export const getStorefrontTerms = async ( options?: RequestInit): Promise<getStorefrontTermsResponse> => {
+export const getStorefrontTerms = async (params?: GetStorefrontTermsParams, options?: RequestInit): Promise<getStorefrontTermsResponse> => {
 
-  const res = await fetch(getGetStorefrontTermsUrl(),
+  const res = await fetch(getGetStorefrontTermsUrl(params),
   {
     ...options,
     method: 'GET'

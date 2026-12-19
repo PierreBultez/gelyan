@@ -14,6 +14,7 @@ import { AdminScopeService } from '../core/admin-scope.service';
 import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
 import { ConfirmActionService } from '../core/confirm-action.service';
 import { RichTextEditorComponent } from '../ui/rich-text-editor.component';
+import { selectCmsEditorVersion } from './cms-editor-selection';
 
 const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
   legal_notice: 'identité du vendeur, siège social, forme juridique, capital, immatriculation, TVA, téléphone, directeur de la publication et hébergeur',
@@ -97,7 +98,13 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
               <input type="checkbox" [checked]="noindex()" [disabled]="!canWrite()" (change)="noindex.set($any($event.target).checked)" />
               Marquer cette page comme non indexable (noindex)
             </label>
-            <p class="text-xs text-text-muted">Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.</p>
+            <p class="text-xs text-text-muted">
+              @if (s.status === 'published') {
+                Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.
+              } @else {
+                Le renommage d’une page non publiée ne crée pas de redirection publique.
+              }
+            </p>
             @if (message()) { <p role="status" class="text-done-ink" data-testid="cms-editor-message">{{ message() }}</p> }
             @if (error()) { <p role="alert" class="text-danger-ink">{{ error() }}</p> }
           </div>
@@ -132,7 +139,13 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
               <input type="checkbox" [checked]="noindex()" [disabled]="!canWrite()" (change)="noindex.set($any($event.target).checked)" />
               Marquer cette page comme non indexable (noindex)
             </label>
-            <p class="text-xs text-text-muted">Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.</p>
+            <p class="text-xs text-text-muted">
+              @if (s.status === 'published') {
+                Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.
+              } @else {
+                Le renommage d’une page non publiée ne crée pas de redirection publique.
+              }
+            </p>
           </div>
 
           @if (canWrite()) {
@@ -276,9 +289,8 @@ export class ContentPageEditPageComponent {
   }
 
   private populate(d: CmsPageDetailDto, preferCurrent: boolean): void {
-    const draft = preferCurrent ? undefined : d.versions.find((v) => !v.published_at);
-    const current = d.versions.find((v) => v.is_current) ?? d.versions[0];
-    const source = draft ?? current;
+    const source = selectCmsEditorVersion(d.versions, preferCurrent);
+    const draft = source && !source.published_at ? source : undefined;
     const next = {
       title: source?.title ?? d.summary.display_title,
       metaTitle: source?.meta_title ?? '',
@@ -524,6 +536,9 @@ export class ContentPageEditPageComponent {
     const id = this.pageId();
     if (!id || this.busy()) return;
     this.clearMessages();
+    const current = this.detail.hasValue() ? this.detail.value() : null;
+    const previousSlug = current?.summary.slug ?? '';
+    const wasPublished = current?.summary.status === 'published';
     if (!this.slug().trim()) {
       this.error.set('L’adresse de la page est obligatoire.');
       return;
@@ -540,7 +555,13 @@ export class ContentPageEditPageComponent {
         slug: submittedSlug,
         noindex: submittedNoindex,
       }));
-      this.message.set('Adresse et indexation enregistrées. Une redirection 301 est créée si l’adresse a changé.');
+      this.message.set(
+        submittedSlug !== previousSlug
+          ? wasPublished
+            ? 'Adresse et indexation enregistrées. Une redirection 301 est créée depuis l’ancienne adresse.'
+            : 'Adresse et indexation enregistrées. Aucune redirection publique n’est créée avant la publication.'
+          : 'Adresse et indexation enregistrées.',
+      );
       this.loadedKey = '';
       this.detail.reload();
     } catch (error) {
