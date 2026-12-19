@@ -303,3 +303,18 @@ RUST_TEST_THREADS=8 ./scripts/check-all.sh
   The Playwright guarantee page shows the 301 hint, the published free page announces the redirect
   and the draft rename case still announces none; the core slug test keeps the backend 301 for a
   system page.
+
+## Retest after fix — terms cache on a busy CI runner
+
+With `DATABASE_URL` pointing to a disposable PostgreSQL 18 database as the migrator, run
+
+```bash
+SQLX_OFFLINE=true cargo test --locked -p gelyan-core --test p1_4g_legal_cms \
+  terms_cache_converges_within_its_ttl_and_invalidates_locally -- --exact
+```
+
+Expect one pass. Both instances read v1. After publishing v2 and waiting for the remote
+entry to expire, the remote instance reads v2 and the local instance still holds v1.
+Publishing v3 and invalidating the local entry makes its next read return v3.
+The short test TTL applies only to the remote instance. No SQL publication has to finish
+within 30 ms. The production TTL remains 30 seconds.

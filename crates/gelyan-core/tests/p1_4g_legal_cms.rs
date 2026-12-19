@@ -854,30 +854,37 @@ async fn terms_cache_converges_within_its_ttl_and_invalidates_locally(owner: PgP
     let actor = admin_id(&app).await;
     let block = mediator();
     publish_terms(&app, store_id, actor, &block, "v1").await;
-    let cache = TermsCache::new(std::time::Duration::from_millis(30));
-    assert_eq!(
-        cache.current_version(&app, store_id).await.expect("read"),
-        Some("v1".to_owned())
-    );
+    // A real publication can take longer than the short TTL on a busy runner. Keep the
+    // local entry fresh until explicit invalidation and let only the remote entry expire.
+    let local = TermsCache::new(std::time::Duration::MAX);
+    let ttl = std::time::Duration::from_millis(30);
+    let remote = TermsCache::new(ttl);
+    for cache in [&local, &remote] {
+        assert_eq!(
+            cache.current_version(&app, store_id).await.expect("read"),
+            Some("v1".to_owned())
+        );
+    }
+
     publish_terms(&app, store_id, actor, &block, "v2").await;
+    tokio::time::sleep(ttl).await;
     assert_eq!(
-        cache.current_version(&app, store_id).await.expect("cached"),
-        Some("v1".to_owned()),
-        "the other instance still serves its bounded cache"
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert_eq!(
-        cache
+        remote
             .current_version(&app, store_id)
             .await
             .expect("converged"),
         Some("v2".to_owned()),
-        "another instance converges within the documented TTL"
+        "the remote instance reloads after expiry"
+    );
+    assert_eq!(
+        local.current_version(&app, store_id).await.expect("cached"),
+        Some("v1".to_owned()),
+        "the local entry stays cached until invalidation"
     );
     publish_terms(&app, store_id, actor, &block, "v3").await;
-    cache.invalidate_store(store_id);
+    local.invalidate_store(store_id);
     assert_eq!(
-        cache
+        local
             .current_version(&app, store_id)
             .await
             .expect("invalidated"),
