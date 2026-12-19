@@ -187,7 +187,7 @@ The independent review fixes were replayed on a disposable database after commit
 
 The second review's 52 findings were replayed against the same disposable databases after the fix set on this branch. The targeted commands below are the ones that were executed:
 
-- **Automated gate.** The final `RUST_TEST_THREADS=8 ./scripts/check-all.sh` run on this head ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`; no check was disabled.
+- **Automated gate.** The `RUST_TEST_THREADS=8 ./scripts/check-all.sh` run at product head `db256df` ended with `ALL DEFINITION-OF-DONE CHECKS PASSED`; no check was disabled. The later E2E-only stabilization (deterministic Admin login and hydration waits) is covered by the 14-case P1.4g spec and by CI, with no product code change.
 
 ```bash
 export DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_r2_base"

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 import {
   E2E,
@@ -24,6 +24,14 @@ test.use({ actionTimeout: 20_000 });
 const FREE_SLUG = 'notre-histoire-e2e';
 const MOVED_SLUG = 'notre-histoire-e2e-modifiee';
 let contactEmail = '';
+
+async function signInAdmin(page: Page): Promise<void> {
+  await page.goto(`${E2E.apiUrl}/admin/`);
+  await page.locator('#admin-email').fill(E2E.owner.email);
+  await page.locator('#admin-password').fill(E2E.owner.password);
+  await page.getByRole('button', { name: 'Se connecter' }).click();
+  await expect(page).not.toHaveURL(/login/);
+}
 
 test('C1/C4: a free page is created, published, sanitised, served in SSR and answers 301 after a slug change', async ({ page, request }) => {
   const admin = await adminApi();
@@ -134,13 +142,7 @@ test('C6: the contact form reaches the Admin messages screen with a confirmation
 });
 
 adminTest('C2/C6: Admin terms are read-only in demo and the contact message appears in Ventes › Messages', async ({ page }) => {
-  await page.goto(`${E2E.apiUrl}/admin/`);
-  if (await page.locator('#admin-email').isVisible().catch(() => false)) {
-    await page.locator('#admin-email').fill(E2E.owner.email);
-    await page.locator('#admin-password').fill(E2E.owner.password);
-    await page.getByRole('button', { name: 'Se connecter' }).click();
-    await expect(page).not.toHaveURL(/login/);
-  }
+  await signInAdmin(page);
   await page.goto(`${E2E.apiUrl}/admin/content/terms`);
   await expect(page.getByTestId('terms-readonly')).toContainText('Conditions gérées par la configuration du serveur');
   await expect(page.getByRole('button', { name: 'Publier la version' })).toHaveCount(0);
@@ -181,13 +183,7 @@ adminTest('C1/C2: Admin page settings and publishing the loaded draft work throu
   expect(published.status()).toBe(200);
   await admin.dispose();
 
-  await page.goto(`${E2E.apiUrl}/admin/`);
-  if (await page.locator('#admin-email').isVisible().catch(() => false)) {
-    await page.locator('#admin-email').fill(E2E.owner.email);
-    await page.locator('#admin-password').fill(E2E.owner.password);
-    await page.getByRole('button', { name: 'Se connecter' }).click();
-    await expect(page).not.toHaveURL(/login/);
-  }
+  await signInAdmin(page);
   await page.goto(`${E2E.apiUrl}/admin/content/pages/${pageId}`);
   const slugInput = page.locator('#cms-slug');
   await expect(slugInput).toHaveValue(oldSlug);
@@ -251,13 +247,7 @@ adminTest('C1: a local title edit survives saving only the page settings', async
   expect(published.status()).toBe(200);
   await admin.dispose();
 
-  await page.goto(`${E2E.apiUrl}/admin/`);
-  if (await page.locator('#admin-email').isVisible().catch(() => false)) {
-    await page.locator('#admin-email').fill(E2E.owner.email);
-    await page.locator('#admin-password').fill(E2E.owner.password);
-    await page.getByRole('button', { name: 'Se connecter' }).click();
-    await expect(page).not.toHaveURL(/login/);
-  }
+  await signInAdmin(page);
   await page.goto(`${E2E.apiUrl}/admin/content/pages/${detail.summary.id}`);
   const titleInput = page.locator('label:has-text("Titre de la page") input');
   await expect(titleInput).toHaveValue(`Titre initial ${stamp}`);
@@ -294,13 +284,7 @@ adminTest('C1/C2: publishing the latest draft does not bring an older draft back
   const latestDraftId = (await latestDraft.json()).id as string;
   await admin.dispose();
 
-  await page.goto(`${E2E.apiUrl}/admin/`);
-  if (await page.locator('#admin-email').isVisible().catch(() => false)) {
-    await page.locator('#admin-email').fill(E2E.owner.email);
-    await page.locator('#admin-password').fill(E2E.owner.password);
-    await page.getByRole('button', { name: 'Se connecter' }).click();
-    await expect(page).not.toHaveURL(/login/);
-  }
+  await signInAdmin(page);
   await page.goto(`${E2E.apiUrl}/admin/content/pages/${pageId}`);
   const titleInput = page.locator('label:has-text("Titre de la page") input');
   await expect(titleInput).toHaveValue('Brouillon courant');
@@ -327,13 +311,7 @@ adminTest('C1: the guarantee page exposes no editable merchant fields', async ({
   expect(guarantee, 'guarantee page').toBeTruthy();
   await admin.dispose();
 
-  await page.goto(`${E2E.apiUrl}/admin/`);
-  if (await page.locator('#admin-email').isVisible().catch(() => false)) {
-    await page.locator('#admin-email').fill(E2E.owner.email);
-    await page.locator('#admin-password').fill(E2E.owner.password);
-    await page.getByRole('button', { name: 'Se connecter' }).click();
-    await expect(page).not.toHaveURL(/login/);
-  }
+  await signInAdmin(page);
   await page.goto(`${E2E.apiUrl}/admin/content/pages/${guarantee!.id}`);
   await expect(page.getByText('La notice de garantie légale est affichée telle quelle')).toBeVisible();
   await expect(page.locator('label:has-text("Titre de la page")')).toHaveCount(0);
@@ -356,13 +334,7 @@ test('C6: an operator sees only the name search label on messages', async ({ bro
 });
 
 adminTest('C3: the seller information screen saves and the API keeps the new value', async ({ page }) => {
-  await page.goto(`${E2E.apiUrl}/admin/`);
-  if (await page.locator('#admin-email').isVisible().catch(() => false)) {
-    await page.locator('#admin-email').fill(E2E.owner.email);
-    await page.locator('#admin-password').fill(E2E.owner.password);
-    await page.getByRole('button', { name: 'Se connecter' }).click();
-    await expect(page).not.toHaveURL(/login/);
-  }
+  await signInAdmin(page);
   await page.goto(`${E2E.apiUrl}/admin/settings/legal`);
   await page.getByLabel('Directeur de la publication', { exact: true }).fill('Léa E2E');
   await page.getByRole('button', { name: 'Enregistrer les informations légales' }).click();
