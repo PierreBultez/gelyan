@@ -305,7 +305,7 @@ Both can be active. Each has its own points, prices and refusals, so one can fai
 
 ## Carrier labels (P1.4h)
 
-Gelyan creates Mondial Relay (API2) and Chronopost (`ShippingServiceWS`) labels from the order's shipment. **The real service has not been exercised yet in this build (R5e pending).** One sandbox Mondial Relay label and one Chronopost label must be generated and the Chronopost letter of transport cancelled with the owner before enabling real labels in production; until then, the Admin marks the feature as built and the PR stays in draft. Automated and local tests use local fake carriers only.
+Gelyan creates Mondial Relay (API2) and Chronopost (`ShippingServiceWS`) labels from the order's shipment. **The real-service label check (R5e) is deferred to P1.7 and has not been exercised yet.** Until P1.7 closes R5e, keep the label credential variables below **unset in production**: the Admin then reports the carriers as not ready and no real carrier call is made. Automated and local tests use local fake carriers only; P1.7 must generate one sandbox Mondial Relay label and one real Chronopost label, and cancel the Chronopost letter of transport with the owner, before enabling real labels in production.
 
 ### 1. Obtain and export the credentials (server environment only)
 

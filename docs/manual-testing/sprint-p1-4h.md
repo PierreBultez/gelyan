@@ -3,8 +3,9 @@
 This walkthrough runs on a disposable database (`gelyan_p14h`) with the two local fake carriers
 (`--mondial-relay-mock --chronopost-mock`). It calls **neither Mondial Relay nor Chronopost**. It
 proves that Gelyan behaves as specified, **not** that the real carriers accept our requests: that is
-the separate [live check (R5e)](#live-check-r5e--real-carriers-not-executed) at the end, which is
-**not executed** and blocks acceptance.
+the separate [live check (R5e)](#live-check-r5e--deferred-to-p17-not-executed) at the end, which is
+**not executed and deferred to P1.7**. P1.4h may be merged on R5a–R5d; R5e remains the production
+activation gate and its checklist is kept here for P1.7.
 
 `scripts/dev.sh` injects fake label credentials for the local mocks (`test-api2@gelyan.local` /
 `test-api2-password` / `BDTEST13` for Mondial Relay API2; `10203040` / `505152` for Chronopost). In
@@ -424,13 +425,16 @@ end. Run it from the repository root after step 2 (it needs the built `gelyan-cl
    separately observed that on a populated database with an order, shipment and track). No row of
    any existing table is rewritten.
 
-## Live check (R5e) — real carriers (NOT EXECUTED)
+## Live check (R5e) — deferred to P1.7 (NOT EXECUTED)
 
-**Status: not executed. Blocking for acceptance.** No Mondial Relay API2 sandbox account, no
-Chronopost account and no explicit approval for one real, billable Chronopost shipment and its
-cancellation were available when this sprint was delivered. The tests below are ignored by default
-and make real carrier calls; run them only after the owner provides the credentials and approves the
-Chronopost shipment. Never put credential values in a file, the guide, the PR or the logs.
+**Status: deferred to P1.7 (owner decision, 20 December 2026); not executed.** P1.4h's own
+acceptance covers R5a–R5d and review/merge; R5e remains the **production activation gate**. Keep
+the label credentials unset in production until P1.7 closes it. No Mondial Relay API2 sandbox
+account, no Chronopost account and no explicit approval for one real, billable Chronopost shipment
+and its cancellation were available when P1.4h was delivered. The tests below are ignored by
+default and make real carrier calls; run them only in P1.7 after the owner provides the credentials
+and approves the Chronopost shipment. Never put credential values in a file, the guide, the PR or
+the logs.
 
 1. **Mondial Relay API2 sandbox label.** Export the API2 credentials issued for the sandbox account
    (`GELYAN_MONDIAL_RELAY_API2_LOGIN`, `GELYAN_MONDIAL_RELAY_API2_PASSWORD`,
@@ -479,11 +483,12 @@ Chronopost shipment. Never put credential values in a file, the guide, the PR or
    message for a parcel already taken in charge and the observed wait before cancellation is
    accepted.
 
-3. **Close R5e.** If both checks pass, update the acceptance table in
-   [spec §11](../specs/pickup-point-carriers.md#11-implementation-notes-p14h), the P1.4h roadmap
-   row, and the roadmap poster checkbox (`p1-4h`) — **not before**. If an assumption is wrong, fix
-   the carrier mapping, document the settled behaviour in §9/§10, rerun the fake-server and E2E
-   checks, and only then close R5e. Until then the PR stays in **draft**.
+3. **Close R5e in P1.7.** If both checks pass, update the acceptance table in
+   [spec §11](../specs/pickup-point-carriers.md#11-implementation-notes-p14h), the P1.7 roadmap
+   entry and the roadmap poster checkbox (`p1-7-r5e`), then enable the real label credentials in
+   production. If an assumption is wrong, fix the carrier mapping, document the settled behaviour
+   in §9/§10, rerun the fake-server and E2E checks, and only then close R5e. Do not mark R5e passed
+   before both real checks succeed.
 
 ## Retest after fix (independent review)
 
@@ -534,4 +539,5 @@ Impacted scenarios rechecked:
 | Accepted residuals | orphan already recorded for an erased order waits for the next hourly sweep; two concurrent carrier-mode voids can both reach cancellation (single DB winner) | Documented |
 
 R5e (real Mondial Relay API2 sandbox label and real Chronopost label/cancellation) was **not**
-executed during retest and remains blocking acceptance; no live carrier call was made.
+executed during retest; it is deferred to P1.7 and remains the production activation gate. No live
+carrier call was made.
