@@ -1,6 +1,6 @@
 # Customer accounts and guest order tracking
 
-**P1.4 proposal for owner review · 12 December 2026.** This is the implementation handoff for Sprint P1.4a. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the public sources. Unless a legal text is cited, the rules below are Gelyan design decisions.
+**[P1.4a delivered](../manual-testing/sprint-p1-4a.md) · Original specification of 12 December 2026.** This is the implementation handoff for Sprint P1.4a. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the public sources. Unless a legal text is cited, the rules below are Gelyan design decisions.
 
 ## 1. What must work when the sprint ships
 

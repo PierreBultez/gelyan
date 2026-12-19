@@ -227,7 +227,7 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    ```
    > **Security Notes**:
    > - Outside `GELYAN_DEMO_MODE=true`, `gelyan-server` requires a valid 32-byte `GELYAN_MASTER_KEY`, defaults `GELYAN_COOKIE_SECURE=true` even when bound to `127.0.0.1` (for TLS reverse proxies), and refuses to start if Bank Transfer is enabled without explicit `GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER`, `GELYAN_BANK_TRANSFER_IBAN`, and `GELYAN_BANK_TRANSFER_BIC` values (the IBAN must pass the ISO 13616 country-length and `mod 97` checks).
-   > - **Live consumer settings** require migrations through 28. Complete the [single seller, host and privacy fields](consumer-operations.md#publish-the-merchants-information) before switching from closed staging. The obsolete withdrawal bypass logs a warning. Keep optional tracker versions unset until the Node disclosures and collectors are ready. Seed historical demo prices only with the migrator on a disposable database.
+   > - **Live consumer settings** require all current migrations. Migration 36 adds the CMS, contact queue and terms bindings. Check the [migration and store prerequisites](consumer-operations.md#operate-the-legal-cms-and-contact-form) before opening checkout. Complete the [single seller, host and privacy fields](consumer-operations.md#publish-the-merchants-information) before switching from closed staging. The obsolete withdrawal bypass logs a warning. Keep optional tracker versions unset until the Node disclosures and collectors are ready. Seed historical demo prices only with the migrator on a disposable database.
    > - **Online withdrawal** uses the explicit validated HTTPS `GELYAN_WITHDRAWAL_URL` first. Otherwise live startup requires an active default store, filing and mail grants, worker, sender and scoped SMTP or KulaMail configuration. A later relay outage leaves filing open. Follow the [consumer runbook](consumer-operations.md) for staging, notices, the loopback rehearsal and receipt recovery.
    > - **Cart purge (GDPR Tier 1)**: a converted cart keeps no personal data (`orders` is the single legal copy; `chk_carts_converted_no_pii`), and the worker's hourly housekeeping deletes converted / abandoned carts 7 days after conversion and active carts 7 days after `expires_at` (14-day cart TTL), detaching `orders.cart_id`. A replayed checkout answers `409 cart_already_converted` until the purge, then `404`.
    > - All `/api/admin/v1/*` mutations require the `X-Gelyan-Client` anti-CSRF header, authenticated endpoints require the `HttpOnly; SameSite=Lax` PostgreSQL session cookie, failed-login lockouts are scoped per `(account, client_ip)` (`admin_login_lockouts`), and `X-Forwarded-For` is honored **only** when the peer IP matches `GELYAN_TRUSTED_PROXIES`.
@@ -287,9 +287,16 @@ an Art. L221-28 line), checkout (with validation errors), bank transfer confirma
 screen, Stripe return, open search suggestions, open mobile menu and the 503 page (plus the visible
 focus ring of the search field, which axe cannot check).
 
+The [P1.4g walkthrough](manual-testing/sprint-p1-4g.md) covers publication, contact delivery,
+demo indexing rules and keyboard-accessible validation. Its R4 section includes the concurrent
+terms publication test and SDK checks. Use a disposable migrator database for the Rust tests.
+
+**Step 13b** runs `scripts/check-consumer-rollout.py` after Playwright. It rehearses closed
+staging, deployment and Admin terms, priority receipt recovery and mail delivery with local doubles.
+
 **Step 14** runs `./scripts/check-facturx.sh`. Install a Java runtime, Poppler (`pdfdetach`),
 `curl`, `unzip` and Python 3 with `lxml`. The script downloads the pinned validators and writes the
-five fixture PDFs, extracted XMLs and validation reports to `target/facturx-validation/fixtures/`.
+seven fixture PDFs and four order PDFs, extracted XMLs and validation reports to `target/facturx-validation/fixtures/`.
 
 On worker startup, Gelyan re-enqueues invoices and credit memos with an existing accounting record
 and no PDF seal. Configure the legal entity's identity, postal address and tax identifiers before
