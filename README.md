@@ -68,6 +68,7 @@ All architecture and specification documents live in `docs/`:
 - [01 — Vision, v1.0 Merchant Scope & Demo Store](docs/01-vision-and-scope.md)
 - [02 — Feature Inventory & Priorities (P0 → P3)](docs/02-feature-inventory-and-priorities.md)
 - [03 — Technical Architecture](docs/03-technical-architecture.md)
+- [SDK migration notes](docs/sdk-migration-notes.md)
 - [04 — Data Model (PostgreSQL 18+)](docs/04-data-model.md)
 - [05 — Roadmap & Vertical-Slice P0 Sprints](docs/05-roadmap-and-sprints.md)
 - [Spec — EN 16931 VAT, Commercial Rounding, Territoriality & Omnibus Pricing](docs/specs/vat-and-rounding.md)

@@ -15,6 +15,7 @@ import { formatAdminDate, formatAdminDateTime } from '../core/admin-dates';
 import { ConfirmActionService } from '../core/confirm-action.service';
 import { RichTextEditorComponent } from '../ui/rich-text-editor.component';
 import { selectCmsEditorVersion } from './cms-editor-selection';
+import { isCmsPagePubliclyLive } from './cms-page-visibility';
 
 const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
   legal_notice: 'identité du vendeur, siège social, forme juridique, capital, immatriculation, TVA, téléphone, directeur de la publication et hébergeur',
@@ -99,7 +100,7 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
               Marquer cette page comme non indexable (noindex)
             </label>
             <p class="text-xs text-text-muted">
-              @if (s.status === 'published') {
+              @if (isPubliclyLive(s)) {
                 Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.
               } @else {
                 Le renommage d’une page non publiée ne crée pas de redirection publique.
@@ -140,7 +141,7 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
               Marquer cette page comme non indexable (noindex)
             </label>
             <p class="text-xs text-text-muted">
-              @if (s.status === 'published') {
+              @if (isPubliclyLive(s)) {
                 Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.
               } @else {
                 Le renommage d’une page non publiée ne crée pas de redirection publique.
@@ -360,6 +361,10 @@ export class ContentPageEditPageComponent {
     return key ? (GENERATED_BLOCKS[key] ?? 'bloc généré par Gelyan') : 'bloc généré par Gelyan';
   }
 
+  protected isPubliclyLive(summary: CmsPageDetailDto['summary']): boolean {
+    return isCmsPagePubliclyLive(summary);
+  }
+
   private clearMessages(): void {
     this.message.set('');
     this.error.set('');
@@ -538,7 +543,7 @@ export class ContentPageEditPageComponent {
     this.clearMessages();
     const current = this.detail.hasValue() ? this.detail.value() : null;
     const previousSlug = current?.summary.slug ?? '';
-    const wasPublished = current?.summary.status === 'published';
+    const wasPubliclyLive = current ? isCmsPagePubliclyLive(current.summary) : false;
     if (!this.slug().trim()) {
       this.error.set('L’adresse de la page est obligatoire.');
       return;
@@ -557,7 +562,7 @@ export class ContentPageEditPageComponent {
       }));
       this.message.set(
         submittedSlug !== previousSlug
-          ? wasPublished
+          ? wasPubliclyLive
             ? 'Adresse et indexation enregistrées. Une redirection 301 est créée depuis l’ancienne adresse.'
             : 'Adresse et indexation enregistrées. Aucune redirection publique n’est créée avant la publication.'
           : 'Adresse et indexation enregistrées.',

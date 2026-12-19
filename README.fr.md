@@ -68,6 +68,7 @@ La documentation technique complète se trouve dans `docs/` (en anglais) :
 - [01 — Vision, Périmètre v1.0 & Boutique de Démonstration](docs/01-vision-and-scope.md)
 - [02 — Inventaire des fonctionnalités & Priorités (P0 → P3)](docs/02-feature-inventory-and-priorities.md)
 - [03 — Architecture technique](docs/03-technical-architecture.md)
+- [Notes de migration des SDK](docs/sdk-migration-notes.md)
 - [04 — Modèle de données (PostgreSQL 18+)](docs/04-data-model.md)
 - [05 — Roadmap & Sprints P0 (tranche verticale)](docs/05-roadmap-and-sprints.md)
 - [Spécification — TVA EN 16931, Arrondis, Territorialité & Omnibus](docs/specs/vat-and-rounding.md)

@@ -10,7 +10,12 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use gelyan_api::dto::MediatorDto;
 use gelyan_api::{AppState, AppStateConfig, CSRF_CLIENT_HEADER, build_app_router};
 use gelyan_core::contact::ContactTokenKey;
+use gelyan_core::mail::{ContractDocumentKind, register_contract_document};
 use gelyan_core::sitemap::build_and_store_sitemap;
+use gelyan_core::terms::{
+    MediatorBlock, adopt_legacy_terms_for_selling_stores, append_mediator_block,
+    validate_admin_terms_for_selling_stores,
+};
 use gelyan_core::{
     ConfigService, CreateAdminInput, MasterKey, create_admin_user, install_demo_data,
 };
@@ -824,6 +829,154 @@ async fn terms_text_version_and_checkout_follow_the_selected_selling_store(owner
         stored,
         vec![("beta-v1".to_owned(), second_store)],
         "the order keeps the version and store selected at consultation"
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn concurrent_admin_publication_wins_over_legacy_adoption(owner: PgPool) {
+    let env = build_env(&owner, None, true, false, false).await;
+    let app = &env.app;
+    let admin = admin_login(app, "p14g-admin@gelyan.local").await;
+    let block = MediatorBlock {
+        name: "Médiateur Exemple".to_owned(),
+        contact: "1 rue Exemple, 75001 Paris".to_owned(),
+        website: "https://mediateur.example.org".to_owned(),
+    };
+    let legacy_source = "Texte marchand historique";
+    let legacy_frozen =
+        append_mediator_block(legacy_source, &block.name, &block.contact, &block.website);
+    register_contract_document(
+        &env.pool,
+        ContractDocumentKind::Terms,
+        "merchant-legacy",
+        &legacy_frozen,
+    )
+    .await
+    .expect("legacy document");
+
+    // Hold the adoption's insert at the trigger, then publish from another connection.
+    sqlx::raw_sql(
+        "CREATE FUNCTION pause_p14g_legacy() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF NEW.contract_document_id =
+              (SELECT id FROM contract_documents WHERE version = 'merchant-legacy') THEN
+             PERFORM pg_advisory_xact_lock(7407);
+           END IF;
+           RETURN NEW;
+         END;
+         $$;
+         CREATE TRIGGER pause_p14g_legacy_trigger BEFORE INSERT ON store_terms_current
+         FOR EACH ROW EXECUTE FUNCTION pause_p14g_legacy();",
+    )
+    .execute(&owner)
+    .await
+    .expect("barrier trigger");
+    let mut gate = owner.begin().await.expect("gate transaction");
+    sqlx::query("SELECT pg_advisory_xact_lock(7407)")
+        .execute(&mut *gate)
+        .await
+        .expect("hold gate");
+
+    let pool = env.pool.clone();
+    let adoption_block = block.clone();
+    let adoption =
+        tokio::spawn(
+            async move { adopt_legacy_terms_for_selling_stores(&pool, &adoption_block).await },
+        );
+    let mut waiting = false;
+    for _ in 0..200 {
+        waiting = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_locks
+                 WHERE locktype = 'advisory' AND objid = 7407 AND NOT granted
+             )",
+        )
+        .fetch_one(&owner)
+        .await
+        .expect("lock probe");
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(waiting, "adoption did not wait on the legacy insert");
+
+    let published = send(
+        app,
+        Method::POST,
+        "/api/admin/v1/terms/publications",
+        Some(&admin),
+        true,
+        None,
+        Some(json!({
+            "store_id": env.store_id,
+            "version": "new-admin",
+            "text": "Texte nouveau"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        published.status,
+        StatusCode::CREATED,
+        "concurrent Admin publication: {}",
+        published.body
+    );
+    gate.commit().await.expect("release gate");
+    let adopted = adoption
+        .await
+        .expect("join adoption")
+        .expect("adoption result");
+    assert_eq!(
+        adopted, 0,
+        "adoption must not overwrite the concurrent Admin binding"
+    );
+
+    let bound: String = sqlx::query_scalar(
+        "SELECT cd.version
+         FROM store_terms_current st
+         JOIN contract_documents cd ON cd.id = st.contract_document_id
+         WHERE st.store_id = $1",
+    )
+    .bind(env.store_id)
+    .fetch_one(&env.pool)
+    .await
+    .expect("active binding");
+    assert_eq!(bound, "new-admin");
+    let cms: String = sqlx::query_scalar(
+        "SELECT cd.version
+         FROM cms_pages p
+         JOIN cms_page_versions v ON v.id = p.current_version_id
+         JOIN contract_documents cd ON cd.id = v.contract_document_id
+         WHERE p.store_id = $1 AND p.page_key = 'terms_of_sale'",
+    )
+    .bind(env.store_id)
+    .fetch_one(&env.pool)
+    .await
+    .expect("CMS terms version");
+    assert_eq!(cms, "new-admin");
+    assert_eq!(
+        get(app, "/api/store/v1/bootstrap").await.body["terms_version"],
+        json!("new-admin")
+    );
+    let terms = get(app, "/api/store/v1/terms").await;
+    assert_eq!(terms.body["version"], json!("new-admin"));
+    assert!(
+        terms.body["text"]
+            .as_str()
+            .expect("terms text")
+            .contains("Texte nouveau")
+    );
+    validate_admin_terms_for_selling_stores(&env.pool, &block)
+        .await
+        .expect("startup guard accepts the concurrent Admin document");
+    let token = cart_for_product(app, env.product_id).await;
+    let order = place_test_order(app, &token, "new-admin").await;
+    assert_eq!(
+        order.status,
+        StatusCode::CREATED,
+        "checkout uses the surviving Admin version: {}",
+        order.body
     );
 }
 

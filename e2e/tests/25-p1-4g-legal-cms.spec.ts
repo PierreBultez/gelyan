@@ -190,7 +190,9 @@ adminTest('C1/C2: Admin page settings and publishing the loaded draft work throu
   await slugInput.fill(newSlug);
   await page.getByLabel('Marquer cette page comme non indexable (noindex)').check();
   await page.getByRole('button', { name: 'Enregistrer l’adresse et l’indexation' }).click();
-  await expect(page.getByTestId('cms-editor-message')).toContainText('Adresse et indexation enregistrées');
+  await expect(page.getByTestId('cms-editor-message')).toContainText(
+    'Une redirection 301 est créée depuis l’ancienne adresse.',
+  );
   await page.goto(E2E.storeUrl + '/' + oldSlug);
   await expect(page).toHaveURL(new RegExp(`/${newSlug}$`));
 
@@ -371,6 +373,9 @@ adminTest('C1: the guarantee page exposes no editable merchant fields', async ({
   await signInAdmin(page);
   await page.goto(`${E2E.apiUrl}/admin/content/pages/${guarantee!.id}`);
   await expect(page.getByText('La notice de garantie légale est affichée telle quelle')).toBeVisible();
+  await expect(
+    page.getByText('Un changement d’adresse crée automatiquement une redirection 301 depuis l’ancienne adresse.'),
+  ).toBeVisible();
   await expect(page.locator('label:has-text("Titre de la page")')).toHaveCount(0);
   await expect(page.locator('gelyan-rich-text-editor')).toHaveCount(0);
 });

@@ -1196,6 +1196,123 @@ async fn demo_start_does_not_replace_merchant_terms_bindings(owner: PgPool) {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn legacy_adoption_ignores_the_demo_document_and_keeps_admin_publications(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+    let merchant_source = "Texte marchand historique";
+    let merchant_frozen =
+        append_mediator_block(merchant_source, &block.name, &block.contact, &block.website);
+    register_contract_document(
+        &app,
+        ContractDocumentKind::Terms,
+        "merchant-legacy",
+        &merchant_frozen,
+    )
+    .await
+    .expect("merchant legacy document");
+    let demo_source = "Texte de démonstration";
+    let demo_frozen =
+        append_mediator_block(demo_source, &block.name, &block.contact, &block.website);
+    apply_startup_terms(
+        &app,
+        DEMO_TERMS_VERSION,
+        demo_source,
+        &demo_frozen,
+        &block,
+        true,
+    )
+    .await
+    .expect("demo document");
+
+    assert_eq!(
+        adopt_legacy_terms_for_selling_stores(&app, &block)
+            .await
+            .expect("adoption"),
+        1,
+        "the merchant legacy document wins over the newer synthetic demo document"
+    );
+    assert_eq!(
+        current_terms_version_for_store(&app, store_id)
+            .await
+            .expect("active terms"),
+        Some("merchant-legacy".to_owned())
+    );
+
+    publish_terms(&app, store_id, actor, &block, "new-admin").await;
+    assert_eq!(
+        current_terms_version_for_store(&app, store_id)
+            .await
+            .expect("active terms"),
+        Some("new-admin".to_owned()),
+        "an explicit Admin publication after adoption still replaces the binding"
+    );
+    assert_eq!(
+        adopt_legacy_terms_for_selling_stores(&app, &block)
+            .await
+            .expect("second adoption"),
+        0,
+        "an already-bound store is never replaced by adoption"
+    );
+    assert_eq!(
+        current_terms_version_for_store(&app, store_id)
+            .await
+            .expect("active terms"),
+        Some("new-admin".to_owned())
+    );
+    validate_admin_terms_for_selling_stores(&app, &block)
+        .await
+        .expect("the Admin publication is valid");
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn legacy_adoption_refuses_when_only_the_demo_document_exists(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let block = mediator();
+    let demo_source = "Texte de démonstration";
+    let demo_frozen =
+        append_mediator_block(demo_source, &block.name, &block.contact, &block.website);
+    apply_startup_terms(
+        &app,
+        DEMO_TERMS_VERSION,
+        demo_source,
+        &demo_frozen,
+        &block,
+        true,
+    )
+    .await
+    .expect("demo document");
+
+    assert_eq!(
+        adopt_legacy_terms_for_selling_stores(&app, &block)
+            .await
+            .expect("adoption"),
+        0
+    );
+    assert_eq!(
+        current_terms_version_for_store(&app, store_id)
+            .await
+            .expect("active terms"),
+        None,
+        "the synthetic demo document is never persisted as a merchant reference"
+    );
+    let guard = validate_admin_terms_for_selling_stores(&app, &block)
+        .await
+        .expect_err("no merchant terms");
+    assert!(
+        matches!(
+            guard,
+            GelyanError::Validation { ref code, .. } if code == "missing_terms_version"
+        ),
+        "{guard:?}"
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn deployment_terms_sync_hands_the_real_document_to_the_admin(owner: PgPool) {
     let report = install_demo_data(&owner).await.expect("demo");
     let app = app_pool(&owner).await;

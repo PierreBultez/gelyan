@@ -276,6 +276,7 @@ pub async fn adopt_legacy_terms_for_selling_stores(
         "SELECT cd.id, cd.version, cd.content_text
          FROM contract_documents cd
          WHERE cd.kind = 'terms'
+           AND cd.version <> $1
            AND (
              NOT EXISTS (SELECT 1 FROM terms_publications tp
                          WHERE tp.contract_document_id = cd.id)
@@ -286,6 +287,7 @@ pub async fn adopt_legacy_terms_for_selling_stores(
          ORDER BY cd.created_at DESC, cd.id DESC
          LIMIT 1",
     )
+    .bind(DEMO_TERMS_VERSION)
     .fetch_optional(pool)
     .await
     .map_err(db_err)?;
@@ -299,15 +301,17 @@ pub async fn adopt_legacy_terms_for_selling_stores(
     }
     let mut adopted = 0_u64;
     for (store_id, _) in stores {
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT contract_document_id FROM store_terms_current WHERE store_id = $1",
+        let inserted = sqlx::query(
+            "INSERT INTO store_terms_current (store_id, contract_document_id)
+             VALUES ($1, $2)
+             ON CONFLICT (store_id) DO NOTHING",
         )
         .bind(store_id)
-        .fetch_optional(&mut *tx)
+        .bind(id)
+        .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        if existing.is_none() {
-            set_store_terms_current_tx(&mut tx, store_id, id).await?;
+        if inserted.rows_affected() == 1 {
             adopted += 1;
         }
     }

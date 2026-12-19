@@ -260,3 +260,46 @@ RUST_TEST_THREADS=8 ./scripts/check-all.sh
 - **Indications and deployment safety.** The Admin 301 hint/message, `terms.rs` module documentation
   and `.env.example` now describe per-store selection, the demo isolation and the reserved label.
   The disposable R3 database is removed after the run.
+
+### Fourth independent review (R4) — retest after fix
+
+The fourth review's 4 findings were replayed against a disposable migrator database
+(`gelyan_r4_base`; recreate it if replaying). The final `RUST_TEST_THREADS=8 ./scripts/check-all.sh`
+run on this head ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`; no check was disabled.
+
+```bash
+export DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_r4_base"
+
+SQLX_OFFLINE=true cargo test -p gelyan-core --test p1_4g_legal_cms
+# 30 passed
+SQLX_OFFLINE=true cargo test -p gelyan-api --test p1_4g_legal_cms_http
+# 13 passed
+npm run test:storefront
+# 288 passed
+npm run test:admin
+# 344 passed
+npx playwright test -c e2e/playwright.config.ts e2e/tests/25-p1-4g-legal-cms.spec.ts
+# 15 passed
+RUST_TEST_THREADS=8 ./scripts/check-all.sh
+# ALL DEFINITION-OF-DONE CHECKS PASSED
+```
+
+- **Concurrent adoption (R4-001).** The HTTP test pauses the legacy adoption between its read and
+  its binding insert, publishes `new-admin` from a second connection, releases the adoption and
+  requires the Admin publication to stay active in `store_terms_current`, the CMS terms page,
+  `/bootstrap`, `/terms`, the startup guard and a valid checkout. Core tests also adopt first and
+  publish afterwards, proving the explicit publication still updates the reference.
+- **Demo document (R4-002).** Adoption with both a merchant legacy document and a newer synthetic
+  demo document selects the merchant one; with demo only it adopts nothing, leaves no binding and
+  the guard reports `missing_terms_version`. An already-bound store and an explicit Admin
+  publication are never replaced by adoption.
+- **SDK compatibility (R4-003).** [SDK migration notes](../sdk-migration-notes.md) document the
+  `params?, options?` shift for the generated `getStorefrontTerms` APIs. The storefront Node test
+  checks no-selector and `store=beta` calls, keeps headers and the abort `signal` on the fetch
+  request and only the selector in the URL; the legal-page test checks the Angular resource's
+  `store` query.
+- **Effective visibility (R4-004).** The Admin visibility helper treats a system page as live even
+  without merchant text, a free draft as private and a free published current version as live.
+  The Playwright guarantee page shows the 301 hint, the published free page announces the redirect
+  and the draft rename case still announces none; the core slug test keeps the backend 301 for a
+  system page.
