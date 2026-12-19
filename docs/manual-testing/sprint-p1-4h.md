@@ -361,6 +361,14 @@ at the end. Port 8080 is not used.
     number and digest) and the access export lists `shipment_labels`; the portability export lists
     the parcel numbers.
 
+    The same test also proves the failure path: when the storage refuses a deletion during
+    erasure, the erasure itself commits and the API answers `503 erasure_label_files_pending`; replaying the idempotent erasure action, or letting the housekeeping
+    sweep run, deletes the file. The sweep reaches the erased customer's restricted archive through
+    `label_files_due_for_retention`; private files left by a carrier-confirmed void or by a crash
+    between the storage write and the result save are recorded in `label_orphan_files` and retried
+    by the same sweep (covered by `void_delete_failure_records_an_orphan_that_retention_cleans`
+    and `crash_after_storage_write_records_an_orphan_that_retention_cleans`).
+
 14. **Cleanup (terminal 2).** Stop the stack with `Ctrl+C` in terminal 1, then run:
 
     ```bash
@@ -370,6 +378,38 @@ at the end. Port 8080 is not used.
 
     ✅ The disposable database and local state are gone; the owner's `gelyan` database was never
     touched.
+
+## Migration 37 on an existing database (upgrade check)
+
+This optional section proves migration 37 applies on a database already populated at migration 36
+and preserves its rows. It uses its own disposable database, `gelyan_p14h_upgrade`, dropped at the
+end. Run it from the repository root after step 2 (it needs the built `gelyan-cli`).
+
+1. Create the database and apply migrations 1–36 with `psql`; install the demo fixtures; record the
+   product count:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c 'DROP DATABASE IF EXISTS gelyan_p14h_upgrade' -c 'CREATE DATABASE gelyan_p14h_upgrade OWNER gelyan_migrator'
+   for f in crates/gelyan-core/migrations/202601010000{01..36}_*.sql; do psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -v ON_ERROR_STOP=1 -q -f "$f" >/dev/null; done
+   target/debug/gelyan-cli --database-url "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" demo install
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -Atc "SELECT count(*) FROM products"
+   ```
+
+   ✅ Prints `40`.
+
+2. Apply migration 37 and verify the rows and grants:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -v ON_ERROR_STOP=1 -q -f crates/gelyan-core/migrations/20260101000037_p1_4h_carrier_labels.sql
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -Atc "SELECT count(*) FROM products"
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -Atc "SELECT to_regclass('public.shipment_labels') IS NOT NULL, to_regclass('public.label_orphan_files') IS NOT NULL, has_table_privilege('gelyan_app','shipment_labels','DELETE'), has_table_privilege('gelyan_app','shipment_labels','INSERT'), has_function_privilege('gelyan_app','label_files_due_for_retention(timestamptz,integer)','EXECUTE')"
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c 'DROP DATABASE gelyan_p14h_upgrade WITH (FORCE)'
+   ```
+
+   ✅ The product count is still `40`; the second query prints `t|t|f|t|t` (both new tables exist,
+   `gelyan_app` has no `DELETE` on `shipment_labels`, has `INSERT` and may run the due-files helper).
+   Existing tracking rows get `source_label_id = NULL` because the new column is nullable, and no
+   row of any existing table is rewritten.
 
 ## Live check (R5e) — real carriers (NOT EXECUTED)
 
@@ -409,8 +449,10 @@ Chronopost shipment. Never put credential values in a file, the guide, the PR or
 
    ✅ Chronopost accepts `shippingMultiParcelV7`, returns one skybill number and a base64 PDF that
    starts with `%PDF-`. Record what this settles: weight unit and decimal format, `shipHour`,
-   dimensions, `mode=PDF`, `customerValue`, the accepted relay/product fields, and the real error
-   codes/texts (the classifier in §10 is a stopgap until this check).
+   dimensions, `mode=PDF`, `customerValue`, the accepted relay/product fields, the real error
+   codes/texts, and whether an invalid account/password or product arrives as an HTTP 500/403 SOAP
+   Fault (the classifier in §10 is a stopgap until this check), plus the relay-address shape of the
+   recipient for a Pickup shipment.
 
    Then cancel that exact letter of transport with `GELYAN_CHRONOPOST_CANCEL_SKYBILL=<skybill>`
    and the same variables plus `GELYAN_CHRONOPOST_LIVE_APPROVED=1`:

@@ -109,6 +109,7 @@ fn captured_logs() -> &'static Captured {
 struct TestStorage {
     files: Mutex<HashMap<String, Vec<u8>>>,
     fail_get: AtomicBool,
+    fail_delete: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -129,6 +130,12 @@ impl MediaStorage for TestStorage {
     }
 
     async fn delete(&self, key: &str) -> Result<(), GelyanError> {
+        if self.fail_delete.load(Ordering::SeqCst) {
+            return Err(GelyanError::ServiceUnavailableCode {
+                code: "label_storage_unavailable".to_owned(),
+                message: "simulated deletion failure".to_owned(),
+            });
+        }
         self.files.lock().unwrap().remove(key);
         Ok(())
     }
@@ -149,6 +156,10 @@ impl TestStorage {
     fn set_get_failure(&self, fail: bool) {
         self.fail_get.store(fail, Ordering::SeqCst);
     }
+
+    fn set_delete_failure(&self, fail: bool) {
+        self.fail_delete.store(fail, Ordering::SeqCst);
+    }
 }
 
 fn fixture_pdf(tag: &str) -> Vec<u8> {
@@ -156,6 +167,20 @@ fn fixture_pdf(tag: &str) -> Vec<u8> {
     bytes.extend_from_slice(&[b' '; 96]);
     bytes.extend_from_slice(b"\n%%EOF\n");
     bytes
+}
+
+async fn connect_privacy_pool(owner: &PgPool) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_privacy").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with((*owner.connect_options()).clone())
+        .await
+        .unwrap()
 }
 
 fn xml_tag<'a>(xml: &'a str, name: &str) -> &'a str {
@@ -167,7 +192,10 @@ fn xml_tag<'a>(xml: &'a str, name: &str) -> &'a str {
 // ---- Fake Mondial Relay API2 server ---------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the fake carrier implements every failure mode so each test can select one; not every variant is selected by this binary"
+)]
 enum MrMode {
     Success,
     RefuseWeight,
@@ -279,11 +307,15 @@ async fn serve_mr_mock() -> (String, Arc<MrMock>) {
 // ---- Fake Chronopost ShippingServiceWS / TrackingServiceWS server ----------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the fake carrier implements every failure mode so each test can select one; not every variant is selected by this binary"
+)]
 enum ChrMode {
     Success,
     Refuse,
     InvalidCredentials,
+    FaultServer,
     Quota,
     Timeout,
     Truncate,
@@ -291,7 +323,10 @@ enum ChrMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the fake carrier implements every cancellation outcome; not every variant is selected by this binary"
+)]
 enum ChrCancelMode {
     Success,
     Refused,
@@ -310,7 +345,6 @@ impl ChrMock {
     fn mode(&self) -> ChrMode {
         *self.mode.lock().unwrap()
     }
-    #[allow(dead_code)]
     fn set_mode(&self, mode: ChrMode) {
         *self.mode.lock().unwrap() = mode;
     }
@@ -344,6 +378,12 @@ fn chr_shipping_error(code: i32, message: &str) -> String {
     ))
 }
 
+fn chr_soap_fault(code: &str, message: &str) -> String {
+    chr_soap(&format!(
+        "<soap:Fault><faultcode>soap:{code}</faultcode><faultstring>{message}</faultstring></soap:Fault>"
+    ))
+}
+
 async fn chr_shipping(State(mock): State<Arc<ChrMock>>, body: String) -> Response {
     let call = mock.label_calls.fetch_add(1, Ordering::SeqCst) + 1;
     let mode = mock.mode();
@@ -353,12 +393,27 @@ async fn chr_shipping(State(mock): State<Arc<ChrMock>>, body: String) -> Respons
     if mode == ChrMode::Quota {
         return (StatusCode::TOO_MANY_REQUESTS, "quota").into_response();
     }
+    if mode == ChrMode::FaultServer {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(header::CONTENT_TYPE, "text/xml")],
+            chr_soap_fault("Server", "Service indisponible"),
+        )
+            .into_response();
+    }
     let credentials_ok = xml_tag(&body, "accountNumber") == CHR_ACCOUNT
         && xml_tag(&body, "password") == CHR_PASSWORD;
     let product_ok = xml_tag(&body, "productCode") == CHR_PRODUCT;
-    let xml = if mode == ChrMode::InvalidCredentials || !credentials_ok {
-        chr_shipping_error(1, "mot de passe invalide")
-    } else if !product_ok {
+    if mode == ChrMode::InvalidCredentials || !credentials_ok {
+        // Real CXF reports a client fault (bad account/password) with HTTP 500 and a SOAP Fault.
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(header::CONTENT_TYPE, "text/xml")],
+            chr_soap_fault("Client", "mot de passe invalide"),
+        )
+            .into_response();
+    }
+    let xml = if !product_ok {
         chr_shipping_error(2, "produit inconnu")
     } else {
         match mode {
@@ -547,6 +602,8 @@ struct Shop {
     app: Router,
     state: AppState,
     pool: PgPool,
+    owner: PgPool,
+    privacy: PgPool,
     storage: Arc<TestStorage>,
     mr: Arc<MrMock>,
     chr: Arc<ChrMock>,
@@ -557,6 +614,8 @@ struct Shop {
     checkout_mr: Arc<CheckoutCarrier>,
     checkout_chr: Arc<CheckoutCarrier>,
     tracking_key: AccountTokenKey,
+    admin_id: Uuid,
+    admin_email: String,
 }
 
 impl Shop {
@@ -594,6 +653,12 @@ impl Shop {
             .await
             .unwrap();
         }
+        let (admin_id, admin_email): (Uuid, String) =
+            sqlx::query_as("SELECT id, email FROM admin_users WHERE email = 'root@gelyan.local'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let privacy = connect_privacy_pool(owner).await;
         let (mr_origin, mr_mock) = serve_mr_mock().await;
         let (chr_origin, chr_mock) = serve_chr_mock().await;
         let storage = Arc::new(TestStorage::default());
@@ -666,7 +731,8 @@ impl Shop {
                 trusted_proxies: TrustedProxies::parse("127.0.0.1/32").unwrap(),
                 ..AppStateConfig::default()
             },
-        );
+        )
+        .with_privacy_db(privacy.clone());
         let channel_id: Uuid = sqlx::query_scalar("SELECT id FROM channels LIMIT 1")
             .fetch_one(&pool)
             .await
@@ -681,6 +747,8 @@ impl Shop {
             app,
             state,
             pool,
+            owner: owner.clone(),
+            privacy,
             storage,
             mr: mr_mock,
             chr: chr_mock,
@@ -691,6 +759,8 @@ impl Shop {
             checkout_mr: CheckoutCarrier::new("mondial_relay", "relay", 490),
             checkout_chr: CheckoutCarrier::new("chronopost", "pickup", 690),
             tracking_key,
+            admin_id,
+            admin_email,
         };
         shop.admin = shop.login("root@gelyan.local").await;
         shop.operator = shop.login("ops@gelyan.local").await;
@@ -1203,6 +1273,36 @@ async fn r5a_mondial_relay_label_reaches_download_email_and_guest_tracking(owner
                 .as_str()
         )
     );
+
+    // A manually typed https URL is recorded but never exposed as a link in guest tracking.
+    let manual = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipments/{shipment_id}/tracks"),
+            Some(&shop.admin),
+            Some(json!({
+                "carrier_code": "mondial_relay",
+                "tracking_number": "MANUAL-123",
+                "tracking_url": "https://attacker.example/track"
+            })),
+        )
+        .await;
+    assert_eq!(manual.status, StatusCode::CREATED, "{:?}", manual.body);
+    let tracked = shop
+        .state
+        .accounts
+        .tracking_lookup(token.expose())
+        .await
+        .unwrap();
+    let manual_track = tracked.shipments[0]
+        .tracks
+        .iter()
+        .find(|t| t.tracking_number == "MANUAL-123")
+        .expect("manual track remains visible by number");
+    assert!(
+        manual_track.tracking_url.is_none(),
+        "a manual URL must never become a link in guest tracking"
+    );
 }
 
 async fn render_dispatch_email(pool: &PgPool) -> String {
@@ -1312,6 +1412,36 @@ async fn r5a_chronopost_label_reaches_download_email_and_customer_area(owner: Pg
                 .as_str()
         )
     );
+
+    // The customer area applies the same trust rule to a manually typed URL.
+    let manual = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipments/{shipment_id}/tracks"),
+            Some(&shop.admin),
+            Some(json!({
+                "carrier_code": "chronopost",
+                "tracking_number": "MANUAL-CHR-1",
+                "tracking_url": "https://attacker.example/chrono"
+            })),
+        )
+        .await;
+    assert_eq!(manual.status, StatusCode::CREATED, "{:?}", manual.body);
+    let detail = shop
+        .state
+        .accounts
+        .order_detail(customer_id, order_id)
+        .await
+        .unwrap();
+    let manual_track = detail.shipments[0]
+        .tracks
+        .iter()
+        .find(|t| t.tracking_number == "MANUAL-CHR-1")
+        .expect("manual track remains visible by number");
+    assert!(
+        manual_track.tracking_url.is_none(),
+        "a manual URL must never become a link in the customer area"
+    );
 }
 
 // ============================================================================
@@ -1319,7 +1449,93 @@ async fn r5a_chronopost_label_reaches_download_email_and_customer_area(owner: Pg
 // ============================================================================
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn operator_reads_labels_without_customer_data_and_cannot_manage_them(owner: PgPool) {
+async fn chronopost_http_500_soap_faults_are_classified_before_the_http_status(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+
+    // CXF answers a bad account/password with HTTP 500 and a SOAP Client fault. It must be a
+    // definite, sanitized credentials refusal (failed), not an ambiguous uncertain label.
+    shop.chr.set_mode(ChrMode::InvalidCredentials);
+    let (order_id, shipment_id) = shop.paid_order("chronopost", "pickup", None).await;
+    let requested = shop.request_label(shipment_id, 1_000, true).await;
+    let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(label_id).await.unwrap();
+    assert_eq!(shop.chr.label_calls(), 1);
+    let view = shop.order_shipments(order_id, true).await;
+    let label = label_from_shipments(&view);
+    assert_eq!(label["status"], json!("failed"));
+    assert_eq!(label["failure_category"], json!("credentials_refused"));
+    assert!(
+        label["failure_message"]
+            .as_str()
+            .unwrap()
+            .contains("identifiants")
+    );
+    assert_eq!(label["retry_allowed"], json!(false));
+    assert_eq!(label["void_allowed"], json!(false));
+    assert_eq!(label["download_allowed"], json!(false));
+    assert_eq!(label["attempts"], json!(1));
+
+    // A Server fault on HTTP 500 stays uncertain and is never retried automatically.
+    shop.chr.set_mode(ChrMode::FaultServer);
+    let (order2, shipment2) = shop.paid_order("chronopost", "pickup", None).await;
+    let requested2 = shop.request_label(shipment2, 1_000, true).await;
+    let label2: Uuid = serde_json::from_value(requested2.body["id"].clone()).unwrap();
+    shop.process_label_job(label2).await.unwrap();
+    assert_eq!(shop.chr.label_calls(), 2);
+    let view2 = shop.order_shipments(order2, true).await;
+    let label = label_from_shipments(&view2);
+    assert_eq!(label["status"], json!("uncertain"));
+    assert_eq!(label["failure_category"], json!("carrier_unavailable"));
+    assert_eq!(label["retry_allowed"], json!(true));
+    assert_eq!(label["void_allowed"], json!(true));
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn mondial_relay_definite_refusals_and_truncated_answer_are_classified(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    let cases = [
+        (
+            MrMode::RefuseWeight,
+            "failed",
+            "weight_above_limit",
+            "poids",
+        ),
+        (
+            MrMode::RefusePoint,
+            "failed",
+            "pickup_point_closed",
+            "point relais",
+        ),
+        (
+            MrMode::InvalidCredentials,
+            "failed",
+            "credentials_refused",
+            "identifiants",
+        ),
+        (MrMode::Quota, "failed", "quota_exceeded", "quota"),
+        (MrMode::Truncate, "uncertain", "invalid_response", "réponse"),
+    ];
+    let mut expected_calls = 0_usize;
+    for (mode, status, category, message_fragment) in cases {
+        shop.mr.set_mode(mode);
+        let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
+        let requested = shop.request_label(shipment_id, 1_000, true).await;
+        let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+        shop.process_label_job(label_id).await.unwrap();
+        expected_calls += 1;
+        assert_eq!(shop.mr.label_calls(), expected_calls);
+        let view = shop.order_shipments(order_id, true).await;
+        let label = label_from_shipments(&view);
+        assert_eq!(label["status"], json!(status), "{category}");
+        assert_eq!(label["failure_category"], json!(category));
+        let message = label["failure_message"].as_str().unwrap();
+        assert!(message.contains(message_fragment), "{category}: {message}");
+        assert_eq!(label["attempts"], json!(1));
+    }
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn operator_reads_label_states_with_masked_recipient_and_cannot_manage_them(owner: PgPool) {
     let shop = Shop::open(&owner).await;
     let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
     let requested = shop.request_label(shipment_id, 1_000, true).await;
@@ -1590,6 +1806,16 @@ async fn download_requires_creation_and_detects_tampering_and_deletion(owner: Pg
     shop.process_label_job(label_id).await.unwrap();
     let row = get_shipment_label(&shop.pool, label_id).await.unwrap();
     let key = row.label_storage_key.clone().unwrap();
+    // The private label prefix must never be reachable through the public media route.
+    let public = shop
+        .send(Method::GET, &format!("/media/{key}"), None, None)
+        .await;
+    assert_eq!(
+        public.status,
+        StatusCode::NOT_FOUND,
+        "label files are private and never served by /media"
+    );
+    assert!(!public.bytes.starts_with(b"%PDF-"));
     let good = shop.download_label(label_id, true).await;
     assert_eq!(good.status, StatusCode::OK);
     assert!(good.bytes.starts_with(b"%PDF-"));
@@ -1616,6 +1842,9 @@ async fn download_requires_creation_and_detects_tampering_and_deletion(owner: Pg
 
     // Restore the file then void it through the portal path (Mondial Relay has no API service).
     shop.storage.tamper(&key, &fixture_pdf("restored"));
+    let before_void = get_shipment_label(&shop.pool, label_id).await.unwrap();
+    let created_digest = before_void.label_sha256.clone().unwrap();
+    let created_parcel = before_void.parcel_number.clone().unwrap();
     let unconfirmed = shop
         .send(
             Method::POST,
@@ -1646,11 +1875,16 @@ async fn download_requires_creation_and_detects_tampering_and_deletion(owner: Pg
     assert_eq!(voided.body["void_mode"], json!("portal"));
     assert_eq!(voided.body["file_available"], json!(false));
     assert!(!shop.storage.contains(&key));
-    assert!(
-        voided.body["parcel_number"].is_string(),
+    assert_eq!(
+        voided.body["parcel_number"],
+        json!(created_parcel),
         "parcel number kept"
     );
-    assert!(voided.body["label_sha256"].is_null() || voided.body["label_sha256"].is_string());
+    assert_eq!(
+        voided.body["label_sha256"],
+        json!(created_digest),
+        "digest kept for audit"
+    );
     let gone = shop.download_label(label_id, true).await;
     assert_eq!(gone.status, StatusCode::CONFLICT);
     assert_eq!(
@@ -1664,6 +1898,122 @@ async fn download_requires_creation_and_detects_tampering_and_deletion(owner: Pg
             .await
             .unwrap();
     assert_eq!(tracks, 0);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn erasure_deletes_label_files_and_retries_after_a_storage_outage(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
+    let requested = shop.request_label(shipment_id, 1_000, true).await;
+    let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(label_id).await.unwrap();
+    let before = get_shipment_label(&shop.pool, label_id).await.unwrap();
+    let key = before.label_storage_key.clone().unwrap();
+
+    gelyan_core::privacy::handling::grant_privacy_access(
+        &shop.privacy,
+        shop.admin_id,
+        &shop.admin_email,
+        None,
+        "DPO de test",
+    )
+    .await
+    .unwrap();
+    let (channel_id, store_id, legal_entity_id): (Uuid, Uuid, Uuid) = sqlx::query_as(
+        "SELECT o.channel_id, o.store_id, o.legal_entity_id FROM orders o WHERE o.id = $1",
+    )
+    .bind(order_id)
+    .fetch_one(&shop.pool)
+    .await
+    .unwrap();
+    let request_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO privacy_requests
+             (legal_entity_id, channel_id, store_id, rights, origin, filed_by,
+              given_name, family_name, reply_email)
+         VALUES ($1, $2, $3, ARRAY['erasure'], 'assisted', $4, 'Camille', 'Laurent', $5)
+         RETURNING id",
+    )
+    .bind(legal_entity_id)
+    .bind(channel_id)
+    .bind(store_id)
+    .bind(shop.admin_id)
+    .bind("relais@example.test")
+    .fetch_one(&shop.privacy)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE privacy_requests
+            SET status = 'verified', revision = revision + 1,
+                verified_at = transaction_timestamp(), verification_method = 'assisted',
+                identity_status = 'matched', reply_verified_at = transaction_timestamp(),
+                reply_verified_by = $2, reply_verification_evidence = 'Test'
+          WHERE id = $1",
+    )
+    .bind(request_id)
+    .bind(shop.admin_id)
+    .execute(&shop.owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO privacy_request_records
+             (request_id, record_type, record_id, basis, decision, note, decided_by, decided_at)
+         VALUES ($1, 'order', $2, 'handler', 'included', 'Commande de test', $3, transaction_timestamp())",
+    )
+    .bind(request_id)
+    .bind(order_id)
+    .bind(shop.admin_id)
+    .execute(&shop.owner)
+    .await
+    .unwrap();
+
+    let uri = format!("/api/admin/v1/privacy/requests/{request_id}/erasure");
+    // The erasure commits, but a storage outage prevents the label file deletion: the Admin gets
+    // a clear 503 and the file stays live for the idempotent replay (and for the retention sweep).
+    shop.storage.set_delete_failure(true);
+    let failed = shop
+        .send(
+            Method::POST,
+            &uri,
+            Some(&shop.admin),
+            Some(json!({ "revision": 1 })),
+        )
+        .await;
+    shop.storage.set_delete_failure(false);
+    assert_eq!(
+        failed.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{:?}",
+        failed.body
+    );
+    assert_eq!(
+        failed.body["type"],
+        json!("urn:gelyan:error:erasure_label_files_pending")
+    );
+    assert!(shop.storage.contains(&key));
+    let restricted: bool =
+        sqlx::query_scalar("SELECT restricted_at IS NOT NULL FROM orders WHERE id = $1")
+            .bind(order_id)
+            .fetch_one(&shop.owner)
+            .await
+            .unwrap();
+    assert!(restricted, "the erasure transaction itself committed");
+
+    // Replaying the same action is idempotent and retries the file deletion.
+    let replay = shop
+        .send(
+            Method::POST,
+            &uri,
+            Some(&shop.admin),
+            Some(json!({ "revision": 1 })),
+        )
+        .await;
+    assert_eq!(replay.status, StatusCode::OK, "{:?}", replay.body);
+    assert!(!shop.storage.contains(&key));
+    let after = get_shipment_label(&shop.pool, label_id).await.unwrap();
+    assert!(after.label_storage_key.is_none());
+    assert!(after.file_deleted_at.is_some());
+    assert_eq!(after.parcel_number, before.parcel_number);
+    assert_eq!(after.label_sha256, before.label_sha256);
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

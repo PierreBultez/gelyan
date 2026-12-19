@@ -1245,7 +1245,7 @@ test('Settings readiness panels: credentials present (never values), sender, pro
 // 8. Permissions and masking — operator role
 // ============================================================================
 
-test('Permissions: operator reads label states without any write action and without recipient address or phone', async ({
+test('Permissions: operator reads label states without any write action and with a masked label recipient', async ({
   page,
   context,
 }) => {

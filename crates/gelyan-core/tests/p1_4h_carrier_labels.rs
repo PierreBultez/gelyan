@@ -8,7 +8,7 @@
 //! a crash between the call and the result save.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -20,11 +20,12 @@ use gelyan_core::{
     AsyncJobHandler, ClaimedAsyncJob, ConfirmBankTransferInput, CreateAdminInput,
     CreateShipmentInput, JOB_TYPE_SHIPPING_CREATE_LABEL, LABEL_ATTEMPT_TIMEOUT_SECS,
     LABEL_RETENTION_DAYS, LabelCarriers, LabelVoidMode, PlaceOrderInput, ShipmentItemInput,
-    ShipmentLabelJobHandler, add_cart_item_with_services, confirm_bank_transfer, create_admin_user,
-    create_shipment, download_shipment_label, erase_label_files_for_request, get_shipment_label,
-    install_demo_data, list_shipment_labels, place_order_for_storefront_with_pickup,
-    purge_due_label_files, recover_label_attempts, request_shipment_label, retry_shipment_label,
-    select_cart_shipping_method_with_pickup, suggested_label_weight_grams, void_shipment_label,
+    ShipmentLabelJobHandler, add_cart_item_with_services, carrier_reference_for_label,
+    confirm_bank_transfer, create_admin_user, create_shipment, download_shipment_label,
+    erase_label_files_for_request, get_shipment_label, install_demo_data, list_shipment_labels,
+    place_order_for_storefront_with_pickup, purge_due_label_files, recover_label_attempts,
+    request_shipment_label, retry_shipment_label, select_cart_shipping_method_with_pickup,
+    suggested_label_weight_grams, void_shipment_label,
 };
 use gelyan_ext::{
     LabelError, LabelFailureReason, LabelFormat, LabelParty, LabelReadiness, LabelReadinessStatus,
@@ -96,6 +97,7 @@ async fn create_test_admin(pool: &PgPool, role: &str) -> Uuid {
 #[derive(Default)]
 struct MemoryStorage {
     files: Mutex<HashMap<String, Vec<u8>>>,
+    fail_delete: AtomicBool,
 }
 
 #[async_trait]
@@ -110,6 +112,12 @@ impl MediaStorage for MemoryStorage {
     }
 
     async fn delete(&self, key: &str) -> Result<(), GelyanError> {
+        if self.fail_delete.load(Ordering::SeqCst) {
+            return Err(GelyanError::ServiceUnavailableCode {
+                code: "label_storage_unavailable".to_owned(),
+                message: "simulated deletion failure".to_owned(),
+            });
+        }
         self.files.lock().unwrap().remove(key);
         Ok(())
     }
@@ -125,6 +133,10 @@ impl MemoryStorage {
             .lock()
             .unwrap()
             .insert(key.to_owned(), bytes.to_vec());
+    }
+
+    fn set_delete_failure(&self, fail: bool) {
+        self.fail_delete.store(fail, Ordering::SeqCst);
     }
 }
 
@@ -688,6 +700,69 @@ async fn run_handler(
     shop.handler(storage.clone()).handle(job).await
 }
 
+/// Two UUIDv7 values created in the same millisecond share their first 11 hex characters. The
+/// carrier reference must still differ: hashing the full id prevents a bulk batch from sending
+/// the same `OrderNo`/`shipperRef` for every parcel.
+#[test]
+fn carrier_references_are_unique_even_for_identical_timestamps() {
+    let first = Uuid::parse_str("0190a5e0-0000-7000-8000-000000000001").unwrap();
+    let second = Uuid::parse_str("0190a5e0-0000-7000-8000-000000000002").unwrap();
+    assert_eq!(
+        &first.simple().to_string()[..11],
+        &second.simple().to_string()[..11],
+        "the fixture must share the UUIDv7 timestamp prefix"
+    );
+    let first_reference = carrier_reference_for_label(first);
+    let second_reference = carrier_reference_for_label(second);
+    assert_eq!(first_reference.len(), 15);
+    assert!(first_reference.starts_with("LBL-"));
+    assert_eq!(
+        first_reference,
+        carrier_reference_for_label(first),
+        "the reference is deterministic"
+    );
+    assert_ne!(first_reference, second_reference);
+
+    // A burst of real UUIDv7s (almost all sharing the same millisecond) produces distinct
+    // references.
+    let references: std::collections::HashSet<String> = (0..200)
+        .map(|_| carrier_reference_for_label(Uuid::now_v7()))
+        .collect();
+    assert_eq!(references.len(), 200);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn carrier_reference_is_unique_in_the_database(migrator: PgPool) {
+    let shop = Shop::open(&migrator, "mondial_relay", "relay").await;
+    let (_first_order, first_shipment) = shop.paid_order_with_shipment().await;
+    let (_second_order, second_shipment) = shop.paid_order_with_shipment().await;
+    let reference = carrier_reference_for_label(Uuid::now_v7());
+    for (index, shipment_id) in [first_shipment, second_shipment].into_iter().enumerate() {
+        let result = sqlx::query(
+            "INSERT INTO shipment_labels
+                 (id, shipment_id, carrier_code, status, weight_grams, carrier_reference,
+                  requested_by_admin_id)
+             VALUES (uuidv7(), $1, 'mondial_relay', 'requested', 1000, $2, $3)",
+        )
+        .bind(shipment_id)
+        .bind(&reference)
+        .bind(shop.admin_id)
+        .execute(&shop.app)
+        .await;
+        if index == 0 {
+            result.expect("first label with the reference");
+        } else {
+            let err = result.expect_err("second label with the same carrier reference");
+            assert!(
+                matches!(&err, sqlx::Error::Database(info)
+                    if info.code().as_deref() == Some("23505")
+                        && info.constraint() == Some("idx_shipment_labels_carrier_reference")),
+                "expected the carrier-reference unique index, got {err:?}"
+            );
+        }
+    }
+}
+
 // ============================================================================
 // Schema invariants
 // ============================================================================
@@ -884,7 +959,7 @@ async fn file_deletion_coherence_is_enforced_by_checks(migrator: PgPool) {
     let shop = Shop::open(&migrator, "mondial_relay", "relay").await;
     let (_order_id, shipment_id) = shop.paid_order_with_shipment().await;
     let label = shop.request_label(shipment_id, 1_000).await;
-    let key = gelyan_core::label_storage_key(Uuid::now_v7(), shipment_id, label.id);
+    let key = gelyan_core::label_storage_key(Uuid::now_v7(), shipment_id, label.id, 1);
     sqlx::query(
         "UPDATE shipment_labels SET attempts = 1, attempt_started_at = now() WHERE id = $1",
     )
@@ -956,7 +1031,7 @@ async fn label_request_job_and_download_round_trip(migrator: PgPool) {
     assert!(created.has_live_file());
     let key = created.label_storage_key.clone().unwrap();
     assert!(key.starts_with(&format!(
-        "shipping-labels/{}/{}/{}.pdf",
+        "shipping-labels/{}/{}/{}-a1.pdf",
         created
             .label_storage_key
             .as_deref()
@@ -1707,6 +1782,13 @@ async fn r5d_retention_deletes_files_after_90_days_and_keeps_parcel_and_digest(m
         .execute(&shop.app)
         .await
         .unwrap();
+    // A later non-terminal edit (tracking remark, export, …) must not extend the retention clock
+    // of a delivered shipment: the delivery timestamp, not `updated_at`, decides.
+    sqlx::query("UPDATE shipments SET updated_at = now() WHERE id = $1")
+        .bind(shipment_id)
+        .execute(&shop.app)
+        .await
+        .unwrap();
 
     // One day before the 90-day deadline nothing is deleted.
     let early = terminal + Duration::days(LABEL_RETENTION_DAYS - 1);
@@ -1838,6 +1920,136 @@ async fn r5d_retention_deletes_files_after_90_days_and_keeps_parcel_and_digest(m
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn void_delete_failure_records_an_orphan_that_retention_cleans(migrator: PgPool) {
+    let shop = Shop::open(&migrator, "chronopost", "pickup").await;
+    let storage = Arc::new(MemoryStorage::default());
+    let (_order_id, shipment_id) = shop.paid_order_with_shipment().await;
+    let label = shop.request_label(shipment_id, 1_000).await;
+    let job = shop.claim_label_job().await;
+    run_handler(&shop, &storage, &job).await.unwrap();
+    let created = get_shipment_label(&shop.app, label.id).await.unwrap();
+    let key = created.label_storage_key.clone().unwrap();
+    let parcel = created.parcel_number.clone().unwrap();
+    let digest = created.label_sha256.clone().unwrap();
+
+    // The carrier confirms cancellation, but the storage delete fails. The label must still be
+    // voided (never downloadable), and the orphan object recorded for the housekeeping sweep.
+    storage.set_delete_failure(true);
+    let voided = void_shipment_label(
+        &shop.app,
+        &shop.labels,
+        storage.as_ref(),
+        label.id,
+        LabelVoidMode::Carrier,
+        true,
+        shop.admin_id,
+        Some("Label Admin"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(voided.status, gelyan_core::LabelStatus::Voided);
+    assert_eq!(voided.parcel_number.as_deref(), Some(parcel.as_str()));
+    assert_eq!(voided.label_sha256.as_deref(), Some(digest.as_str()));
+    assert!(
+        storage.contains(&key),
+        "the failed deletion left the object"
+    );
+    let orphaned: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM label_orphan_files WHERE storage_key = $1")
+            .bind(&key)
+            .fetch_one(&shop.app)
+            .await
+            .unwrap();
+    assert_eq!(orphaned, 1, "the orphan key is recorded");
+    let err = download_shipment_label(&shop.app, storage.as_ref(), label.id)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, GelyanError::Conflict { code, .. } if code == "label_file_deleted"),
+        "{err:?}"
+    );
+
+    storage.set_delete_failure(false);
+    let report = purge_due_label_files(&shop.app, storage.as_ref(), T0)
+        .await
+        .unwrap();
+    assert_eq!(report.deleted, 1);
+    assert_eq!(report.failures, 0);
+    assert!(
+        !storage.contains(&key),
+        "the sweep deletes the orphan object"
+    );
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM label_orphan_files")
+        .fetch_one(&shop.app)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let still = get_shipment_label(&shop.app, label.id).await.unwrap();
+    assert_eq!(still.status, gelyan_core::LabelStatus::Voided);
+    assert!(still.label_storage_key.is_none());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn crash_after_storage_write_records_an_orphan_that_retention_cleans(migrator: PgPool) {
+    let shop = Shop::open(&migrator, "mondial_relay", "relay").await;
+    let storage = Arc::new(MemoryStorage::default());
+    let (_order_id, shipment_id) = shop.paid_order_with_shipment().await;
+    let label = shop.request_label(shipment_id, 1_000).await;
+    let legal_entity_id: Uuid =
+        sqlx::query_scalar("SELECT s.legal_entity_id FROM shipments s WHERE s.id = $1")
+            .bind(shipment_id)
+            .fetch_one(&shop.app)
+            .await
+            .unwrap();
+    let key = gelyan_core::label_storage_key(legal_entity_id, shipment_id, label.id, 1);
+    // A worker started attempt 1 and wrote the PDF, then vanished before recording the result.
+    sqlx::query(
+        "UPDATE shipment_labels SET attempts = 1, attempt_started_at = now() WHERE id = $1",
+    )
+    .bind(label.id)
+    .execute(&shop.app)
+    .await
+    .unwrap();
+    storage
+        .files
+        .lock()
+        .unwrap()
+        .insert(key.clone(), valid_pdf("crash"));
+
+    let later = OffsetDateTime::now_utc() + Duration::seconds(LABEL_ATTEMPT_TIMEOUT_SECS + 60);
+    let recovered = recover_label_attempts(&shop.app, later).await.unwrap();
+    assert_eq!(recovered.attempts_recovered, 1);
+    let row = get_shipment_label(&shop.app, label.id).await.unwrap();
+    assert_eq!(row.status, gelyan_core::LabelStatus::Uncertain);
+    assert_eq!(row.failure_category.as_deref(), Some("interrupted"));
+    let orphaned: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM label_orphan_files WHERE storage_key = $1")
+            .bind(&key)
+            .fetch_one(&shop.app)
+            .await
+            .unwrap();
+    assert_eq!(
+        orphaned, 1,
+        "crash recovery records the attempt-scoped object"
+    );
+
+    // The sweep reaches the orphan and removes it; the label keeps the uncertain audit state.
+    let report = purge_due_label_files(&shop.app, storage.as_ref(), T0)
+        .await
+        .unwrap();
+    assert_eq!(report.deleted, 1);
+    assert!(!storage.contains(&key));
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM label_orphan_files")
+        .fetch_one(&shop.app)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 0);
+    let still = get_shipment_label(&shop.app, label.id).await.unwrap();
+    assert_eq!(still.status, gelyan_core::LabelStatus::Uncertain);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn r5d_erasure_deletes_label_files_at_once_and_export_lists_parcel_numbers(migrator: PgPool) {
     let shop = Shop::open(&migrator, "mondial_relay", "relay").await;
     let storage = Arc::new(MemoryStorage::default());
@@ -1931,11 +2143,28 @@ async fn r5d_erasure_deletes_label_files_at_once_and_export_lists_parcel_numbers
     handling::execute_erasure(&privacy, Handler { admin_id: admin }, request_id, 1)
         .await
         .unwrap();
-    let deleted =
+    // A storage outage during the immediate deletion must leave the file live so the retention
+    // sweep retries it. The sweep runs as gelyan_app, which RLS prevents from selecting the
+    // restricted erasure archive directly: only the SECURITY DEFINER helper reaches it.
+    storage.set_delete_failure(true);
+    let failed =
         erase_label_files_for_request(&privacy, &shop.app, storage.as_ref(), request_id, T0)
             .await
             .unwrap();
-    assert_eq!(deleted, 1);
+    assert_eq!(failed.deleted, 0);
+    assert_eq!(failed.failures, 1);
+    assert!(storage.contains(&key));
+    let untouched = get_shipment_label(&shop.app, label.id).await.unwrap();
+    assert_eq!(untouched.label_storage_key.as_deref(), Some(key.as_str()));
+    assert!(untouched.file_deleted_at.is_none());
+    storage.set_delete_failure(false);
+    let swept = purge_due_label_files(&shop.app, storage.as_ref(), T0)
+        .await
+        .unwrap();
+    assert_eq!(
+        swept.deleted, 1,
+        "the sweep must reach the restricted erasure archive"
+    );
     assert!(!storage.contains(&key));
     let row = get_shipment_label(&shop.app, label.id).await.unwrap();
     assert!(row.label_storage_key.is_none());
@@ -1954,7 +2183,8 @@ async fn r5d_erasure_deletes_label_files_at_once_and_export_lists_parcel_numbers
         erase_label_files_for_request(&privacy, &shop.app, storage.as_ref(), request_id, T0)
             .await
             .unwrap();
-    assert_eq!(again, 0);
+    assert_eq!(again.deleted, 0);
+    assert_eq!(again.failures, 0);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2142,6 +2372,51 @@ async fn orphaned_request_without_a_live_job_is_failed_by_maintenance(migrator: 
     .unwrap();
     assert_eq!(retry.status, gelyan_core::LabelStatus::Requested);
     let _ = shop.claim_label_job().await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn retry_refuses_a_shipment_that_became_terminal(migrator: PgPool) {
+    let shop = Shop::open(&migrator, "mondial_relay", "relay").await;
+    let storage = Arc::new(MemoryStorage::default());
+    let (_order_id, shipment_id) = shop.paid_order_with_shipment().await;
+    shop.carrier
+        .set_label(LabelBehaviour::Uncertain(LabelFailureReason::InvalidPdf));
+    let label = shop.request_label(shipment_id, 1_000).await;
+    let job = shop.claim_label_job().await;
+    run_handler(&shop, &storage, &job).await.unwrap();
+    let uncertain = get_shipment_label(&shop.app, label.id).await.unwrap();
+    assert_eq!(uncertain.status, gelyan_core::LabelStatus::Uncertain);
+
+    gelyan_core::transition_shipment(
+        &shop.app,
+        shipment_id,
+        &gelyan_core::TransitionShipmentInput {
+            status: gelyan_core::ShipmentStatus::Canceled,
+            delivered_at: None,
+            comment: None,
+            actor_admin_id: Some(shop.admin_id),
+            actor_name: None,
+        },
+    )
+    .await
+    .unwrap();
+    let err = retry_shipment_label(
+        &shop.app,
+        &shop.labels,
+        label.id,
+        shop.admin_id,
+        Some("Label Admin"),
+        Some("Vérifié sur le portail"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, GelyanError::Conflict { code, .. } if code == "shipment_not_labelable"),
+        "{err:?}"
+    );
+    let still = get_shipment_label(&shop.app, label.id).await.unwrap();
+    assert_eq!(still.status, gelyan_core::LabelStatus::Uncertain);
+    assert_eq!(still.operator_retry_at, None);
 }
 
 #[sqlx::test(migrations = "./migrations")]

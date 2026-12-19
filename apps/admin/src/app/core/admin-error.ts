@@ -127,7 +127,7 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   label_file_deleted:
     "Le fichier de cette étiquette a été supprimé (conservation, effacement ou annulation) : il ne peut plus être téléchargé. Le numéro de colis reste conservé.",
   label_integrity_failed:
-    "Le fichier de l’étiquette a été altéré (empreinte différente) : le téléchargement est refusé. Demandez une nouvelle étiquette.",
+    "Le fichier de l’étiquette a été altéré (empreinte différente) : le téléchargement est refusé. Annulez l’étiquette puis demandez-en une nouvelle.",
   shipment_not_labelable:
     "Cette expédition ne permet plus de générer une étiquette (annulée, livrée ou retournée).",
   shipment_not_physical:
@@ -151,6 +151,8 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
     "Le transporteur est momentanément indisponible : l’étiquette n’a pas pu être confirmée. Vérifiez le portail du transporteur avant de relancer.",
   label_storage_unavailable:
     "Le stockage privé des étiquettes est indisponible pour le moment. Réessayez plus tard.",
+  erasure_label_files_pending:
+    "L’effacement a bien été exécuté, mais un ou plusieurs fichiers d’étiquette n’ont pas pu être supprimés. Relancez l’action ou attendez le nettoyage automatique.",
   shipment_changed:
     "L’expédition a été modifiée entre-temps. Actualisez la page avant de réessayer.",
   label_changed:

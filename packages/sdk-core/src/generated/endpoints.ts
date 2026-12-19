@@ -9402,10 +9402,15 @@ export type executePrivacyErasureResponse429 = {
   status: 429
 }
 
+export type executePrivacyErasureResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type executePrivacyErasureResponseSuccess = (executePrivacyErasureResponse200) & {
   headers: Headers;
 };
-export type executePrivacyErasureResponseError = (executePrivacyErasureResponse400 | executePrivacyErasureResponse403 | executePrivacyErasureResponse404 | executePrivacyErasureResponse409 | executePrivacyErasureResponse413 | executePrivacyErasureResponse415 | executePrivacyErasureResponse429) & {
+export type executePrivacyErasureResponseError = (executePrivacyErasureResponse400 | executePrivacyErasureResponse403 | executePrivacyErasureResponse404 | executePrivacyErasureResponse409 | executePrivacyErasureResponse413 | executePrivacyErasureResponse415 | executePrivacyErasureResponse429 | executePrivacyErasureResponse503) & {
   headers: Headers;
 };
 

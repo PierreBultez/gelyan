@@ -472,6 +472,9 @@ fn business_refusal(return_node: &XmlNode, code: i32, for_cancel: bool) -> Label
 /// whose base64 decodes (ASCII whitespace ignored, ≤ 5 MiB) to a valid PDF. Any missing, repeated,
 /// truncated or malformed value is `Uncertain`.
 pub fn parse_shipping_reply(status: u16, body: &[u8]) -> Result<LabelSuccess, LabelError> {
+    if let Some(error) = classify_fault_before_status(status, body, false) {
+        return Err(error);
+    }
     if let Some(error) = classify_label_http_status(status) {
         return Err(error);
     }
@@ -535,6 +538,9 @@ pub fn parse_shipping_reply(status: u16, body: &[u8]) -> Result<LabelSuccess, La
 /// cancellation; non-zero codes are refusals (or a misconfiguration when the text names
 /// credentials). Transport failures are classified by the caller.
 pub fn parse_cancel_reply(status: u16, body: &[u8]) -> Result<(), LabelError> {
+    if let Some(error) = classify_fault_before_status(status, body, true) {
+        return Err(error);
+    }
     if let Some(error) = classify_label_http_status(status) {
         return Err(error);
     }
@@ -553,6 +559,23 @@ pub fn parse_cancel_reply(status: u16, body: &[u8]) -> Result<(), LabelError> {
     } else {
         Err(business_refusal(return_node, code, true))
     }
+}
+
+/// A parseable SOAP Fault explains an HTTP error better than the status alone: CXF reports client
+/// faults (unknown account, product or contract) with HTTP 500 or 403, which would otherwise be
+/// classified as an outage. 401, 408, 429 and gateway 502–504 keep deciding by status (an
+/// authentication proxy, a rate limiter or a gateway in front of the service may answer without a
+/// usable fault), and 2xx answers are parsed by the caller.
+fn classify_fault_before_status(status: u16, body: &[u8], for_cancel: bool) -> Option<LabelError> {
+    if status < 400 || matches!(status, 401 | 408 | 429 | 502 | 503 | 504) {
+        return None;
+    }
+    let body_node = label_soap_body(body)?;
+    let fault = body_node
+        .children
+        .iter()
+        .find(|c| c.name == "Fault" && c.namespace.as_deref() == Some(SOAP_ENVELOPE_NAMESPACE))?;
+    Some(classify_fault(fault, for_cancel))
 }
 
 #[cfg(test)]

@@ -16,9 +16,11 @@
  *                             labelMode, labelDelayMs, cancelMode }
  *
  * Label injection (`labelMode`, default `success`): success | refuse_weight | refuse_point |
- * carrier_refused | invalid_credentials | quota (HTTP 429) | timeout (~7 s) | truncate |
- * invalid_pdf | slow. `labelDelayMs` adds a delay. `cancelMode` (default `success`): success |
- * refused | timeout | invalid_credentials. `/__state` exposes `labelCalls` and `cancelCalls`.
+ * carrier_refused | invalid_credentials (HTTP 500 SOAP Client fault, like CXF) | fault_server
+ * (HTTP 500 SOAP Server fault) | quota (HTTP 429) | timeout (~7 s) | truncate | invalid_pdf |
+ * slow. `labelDelayMs` adds a delay. `cancelMode` (default `success`): success | refused |
+ * timeout | invalid_credentials (HTTP 500 SOAP Client fault) | fault_server (HTTP 500 SOAP
+ * Server fault). `/__state` exposes `labelCalls` and `cancelCalls`.
  *   POST /__reset    default fixtures, zero counters, no fault
  *
  * `forceError` is `{ "code": 12, "message": "…" }`. `requireAccount: false` lets a search without
@@ -263,8 +265,8 @@ function answer(operation, code, message = '', points = []) {
   }${points.map(pointXml).join('')}<qualiteReponse>1</qualiteReponse></return></ns2:${operation}Response></soap:Body></soap:Envelope>`;
 }
 
-function fault(text) {
-  return `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>soap:Client</faultcode><faultstring>${esc(text)}</faultstring></soap:Fault></soap:Body></soap:Envelope>`;
+function fault(text, code = 'soap:Client') {
+  return `<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>${code}</faultcode><faultstring>${esc(text)}</faultstring></soap:Fault></soap:Body></soap:Envelope>`;
 }
 
 async function readBody(req) {
@@ -407,24 +409,19 @@ async function handleShipping(req, res) {
     res.end('Simulated quota refusal');
     return;
   }
+  if (state.labelMode === 'fault_server') {
+    return sendLabelXml(res, 500, fault('Service indisponible', 'soap:Server'));
+  }
   if (!/<(?:\w+:)?shippingMultiParcelV7\b/.test(xml) || !xml.includes(SHIPPING_NS)) {
     return sendLabelXml(res, 500, fault('Unknown operation'));
   }
   const account = field(xml, 'accountNumber').trim();
   const password = field(xml, 'password');
   if (state.labelMode === 'invalid_credentials') {
-    return sendLabelXml(
-      res,
-      200,
-      shippingResponse({ code: 2, message: 'Compte ou mot de passe invalide' }),
-    );
+    return sendLabelXml(res, 500, fault('Compte ou mot de passe invalide'));
   }
   if (Number(account) !== Number(state.account) || password !== String(state.password)) {
-    return sendLabelXml(
-      res,
-      200,
-      shippingResponse({ code: 2, message: 'Compte ou mot de passe invalide' }),
-    );
+    return sendLabelXml(res, 500, fault('Compte ou mot de passe invalide'));
   }
   const productCode = field(xml, 'productCode').trim();
   if (!productCode) {
@@ -511,20 +508,15 @@ async function handleCancel(req, res) {
     return sendLabelXml(res, 500, fault('Unknown operation'));
   }
   if (state.cancelMode === 'invalid_credentials') {
-    return sendLabelXml(
-      res,
-      200,
-      cancelResponse({ code: 2, message: 'Compte ou mot de passe invalide' }),
-    );
+    return sendLabelXml(res, 500, fault('Compte ou mot de passe invalide'));
+  }
+  if (state.cancelMode === 'fault_server') {
+    return sendLabelXml(res, 500, fault('Service indisponible', 'soap:Server'));
   }
   const account = field(xml, 'accountNumber').trim();
   const password = field(xml, 'password');
   if (account !== String(state.account) || password !== String(state.password)) {
-    return sendLabelXml(
-      res,
-      200,
-      cancelResponse({ code: 2, message: 'Compte ou mot de passe invalide' }),
-    );
+    return sendLabelXml(res, 500, fault('Compte ou mot de passe invalide'));
   }
   if (!field(xml, 'skybillNumber').trim()) {
     return sendLabelXml(res, 200, cancelResponse({ code: 99, message: 'Numéro de colis manquant' }));

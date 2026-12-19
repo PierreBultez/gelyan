@@ -31,7 +31,8 @@ use crate::worker::{AsyncJobHandler, ClaimedAsyncJob, enqueue_async_job_on};
 
 /// Job type creating one carrier label (payload: identifiers only).
 pub const JOB_TYPE_SHIPPING_CREATE_LABEL: &str = "shipping.create_label";
-/// Private storage prefix of label PDFs (`shipping-labels/{legal_entity_id}/{shipment_id}/{label_id}.pdf`).
+/// Private storage prefix of label PDFs
+/// (`shipping-labels/{legal_entity_id}/{shipment_id}/{label_id}-a{attempt}.pdf`).
 pub const LABEL_STORAGE_PREFIX: &str = "shipping-labels";
 /// Maximum label weight accepted by the database (highest mode ceiling of both carriers).
 pub const MAX_LABEL_WEIGHT_GRAMS: i64 = 30_000;
@@ -44,7 +45,7 @@ const LABEL_JOB_QUEUE: &str = "default";
 /// Attempts of the job itself (transient before-send errors only; never after a carrier call).
 const LABEL_JOB_MAX_ATTEMPTS: i32 = 4;
 /// Batch size of one retention sweep.
-const LABEL_PURGE_BATCH: i64 = 100;
+const LABEL_PURGE_BATCH: i32 = 100;
 
 /// Registry view of the registered shipping carriers, cheap to clone and pass to background jobs.
 #[derive(Clone, Default)]
@@ -248,6 +249,16 @@ pub struct LabelRecoveryReport {
     pub orphan_requests_failed: u64,
 }
 
+/// Summary of the immediate label-file deletion after one erasure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct LabelEraseReport {
+    pub deleted: usize,
+    /// Storage, prefix or database failures: the retention sweep (or a replay) retries them.
+    pub failures: usize,
+    /// Files already removed by a concurrent void or retention run.
+    pub skipped: usize,
+}
+
 fn db_err(err: sqlx::Error) -> GelyanError {
     tracing::error!(error = %err, "shipment labels database error");
     GelyanError::Internal {
@@ -255,27 +266,75 @@ fn db_err(err: sqlx::Error) -> GelyanError {
     }
 }
 
-fn is_unique_violation(err: &sqlx::Error) -> bool {
-    matches!(err, sqlx::Error::Database(info) if info.code().as_deref() == Some("23505"))
+/// Constraint name of a PostgreSQL unique violation, when the error is one.
+fn unique_violation_constraint(err: &sqlx::Error) -> Option<&str> {
+    match err {
+        sqlx::Error::Database(info) if info.code().as_deref() == Some("23505") => info.constraint(),
+        _ => None,
+    }
 }
 
 /// Build the carrier-side reference for a label. It is derived from the label id so a carrier-side
 /// duplicate can be recognised, and fits the Mondial Relay `OrderNo` format (`[0-9A-Z_-]{0,15}`).
+///
+/// It hashes the full UUID: taking the first hex characters of a UUIDv7 would only encode its
+/// millisecond timestamp, so labels created in the same 16 ms window would share one carrier
+/// reference. The `LBL-` prefix plus 11 uppercase hex digits is exactly 15 characters.
 #[must_use]
 pub fn carrier_reference_for_label(label_id: Uuid) -> String {
-    let hex = label_id.simple().to_string().to_ascii_uppercase();
-    let short: String = hex.chars().take(11).collect();
+    let digest = sha256_hex(label_id.as_bytes());
+    let short: String = digest
+        .chars()
+        .take(11)
+        .collect::<String>()
+        .to_ascii_uppercase();
     format!("LBL-{short}")
 }
 
 /// Private storage key of a label PDF.
+///
+/// The attempt suffix makes every carrier attempt write a distinct object: a stale worker that
+/// finishes after an operator retry can neither overwrite nor delete the newer attempt's file,
+/// and crash recovery knows exactly which object to record as an orphan.
 #[must_use]
-pub fn label_storage_key(legal_entity_id: Uuid, shipment_id: Uuid, label_id: Uuid) -> String {
-    format!("{LABEL_STORAGE_PREFIX}/{legal_entity_id}/{shipment_id}/{label_id}.pdf")
+pub fn label_storage_key(
+    legal_entity_id: Uuid,
+    shipment_id: Uuid,
+    label_id: Uuid,
+    attempt: i32,
+) -> String {
+    format!("{LABEL_STORAGE_PREFIX}/{legal_entity_id}/{shipment_id}/{label_id}-a{attempt}.pdf")
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+/// Record a private label object that could not be deleted now so the housekeeping sweep retries
+/// it. Never fails the caller: the file is private, and a database outage here is logged.
+async fn record_label_orphan(pool: &PgPool, label_id: Uuid, storage_key: &str) {
+    if !storage_key.starts_with(&format!("{LABEL_STORAGE_PREFIX}/")) {
+        tracing::error!(
+            label_id = %label_id,
+            "refusing to record an orphan label key outside the private prefix"
+        );
+        return;
+    }
+    let result = sqlx::query(
+        "INSERT INTO label_orphan_files (storage_key, label_id) VALUES ($1, $2)
+         ON CONFLICT (storage_key) DO NOTHING",
+    )
+    .bind(storage_key)
+    .bind(label_id)
+    .execute(pool)
+    .await;
+    if let Err(err) = result {
+        tracing::error!(
+            label_id = %label_id,
+            error = %err,
+            "orphan label file could not be recorded for later deletion"
+        );
+    }
 }
 
 fn validate_weight_grams(weight_grams: i64) -> Result<i32, GelyanError> {
@@ -814,13 +873,22 @@ pub async fn request_shipment_label(
     .execute(&mut *tx)
     .await;
     if let Err(err) = insert {
-        if is_unique_violation(&err) {
-            return Err(GelyanError::Conflict {
-                code: "label_already_exists".to_owned(),
-                message: "an active label already exists for this shipment".to_owned(),
-            });
+        match unique_violation_constraint(&err) {
+            // The active-label partial unique index: a concurrent request won the slot.
+            Some("idx_shipment_labels_one_active_per_shipment") => {
+                return Err(GelyanError::Conflict {
+                    code: "label_already_exists".to_owned(),
+                    message: "an active label already exists for this shipment".to_owned(),
+                });
+            }
+            // Any other unique violation (a 44-bit reference collision, a UUID collision) is an
+            // internal error, not evidence that another label is active for this shipment.
+            Some(_) => {
+                tracing::error!(error = %err, "shipment label unique constraint violation");
+                return Err(db_err(err));
+            }
+            None => return Err(db_err(err)),
         }
-        return Err(db_err(err));
     }
     enqueue_async_job_on(
         &mut tx,
@@ -1106,6 +1174,23 @@ pub async fn retry_shipment_label(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    // Re-check the shipment under a share lock: a concurrent delivery/cancellation must answer
+    // shipment_not_labelable (409), not trip the database trigger into a 500.
+    let current_shipment_status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM shipments WHERE id = $1 FOR SHARE")
+            .bind(shipment_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    if !current_shipment_status
+        .as_deref()
+        .is_some_and(shipment_status_labelable)
+    {
+        return Err(GelyanError::Conflict {
+            code: "shipment_not_labelable".to_owned(),
+            message: "the shipment is no longer eligible for a label".to_owned(),
+        });
+    }
     let updated = sqlx::query(
         "UPDATE shipment_labels
             SET status = 'requested',
@@ -1129,7 +1214,17 @@ pub async fn retry_shipment_label(
     .bind(reason.as_deref())
     .fetch_optional(&mut *tx)
     .await
-    .map_err(db_err)?;
+    .map_err(|err| {
+        if matches!(&err, sqlx::Error::Database(info) if info.code().as_deref() == Some("23514")) {
+            // The trigger re-checks the shipment and label state in the same statement.
+            GelyanError::Conflict {
+                code: "shipment_not_labelable".to_owned(),
+                message: "the shipment is no longer eligible for a label".to_owned(),
+            }
+        } else {
+            db_err(err)
+        }
+    })?;
     let Some(updated) = updated else {
         return Err(GelyanError::Conflict {
             code: "label_retry_not_allowed".to_owned(),
@@ -1193,7 +1288,8 @@ pub async fn void_shipment_label(
     let reason = clean_optional(reason, 500)?;
     let row = sqlx::query(
         "SELECT l.status, l.carrier_code, l.parcel_number, l.label_storage_key, l.shipment_id,
-                l.carrier_reference, s.shipment_number, s.order_id, o.channel_id, o.store_id
+                l.carrier_reference, l.attempts, s.shipment_number, s.order_id, s.legal_entity_id,
+                o.channel_id, o.store_id
            FROM shipment_labels l
            JOIN shipments s ON s.id = l.shipment_id
            JOIN orders o ON o.id = s.order_id
@@ -1213,8 +1309,12 @@ pub async fn void_shipment_label(
     let shipment_number: String = row.try_get("shipment_number").map_err(db_err)?;
     let order_id: Uuid = row.try_get("order_id").map_err(db_err)?;
     let carrier_reference: String = row.try_get("carrier_reference").map_err(db_err)?;
+    let attempts: i32 = row.try_get("attempts").map_err(db_err)?;
+    let shipment_id: Uuid = row.try_get("shipment_id").map_err(db_err)?;
+    let legal_entity_id: Uuid = row.try_get("legal_entity_id").map_err(db_err)?;
     let channel_id: Uuid = row.try_get("channel_id").map_err(db_err)?;
     let store_id: Uuid = row.try_get("store_id").map_err(db_err)?;
+    let attempt_key = label_storage_key(legal_entity_id, shipment_id, label_id, attempts);
     match status.as_str() {
         "created" => {}
         "uncertain" if mode == LabelVoidMode::Portal => {}
@@ -1293,9 +1393,11 @@ pub async fn void_shipment_label(
     }
 
     // Delete the file before recording the void. In carrier mode the carrier already confirmed
-    // the cancellation, so the DB transition must still happen; an orphan file is logged and
-    // never leaves a downloadable label behind.
-    let mut orphan_file = false;
+    // the cancellation, so the DB transition must still happen; an orphan file is recorded for
+    // the housekeeping sweep and never leaves a downloadable label behind. An uncertain label
+    // has no recorded key, but a crash between its storage write and result save may have left
+    // its attempt-scoped object behind: remove it too.
+    let mut orphan_file_key: Option<String> = None;
     if let Some(key) = storage_key.as_deref()
         && let Err(err) = storage.delete(key).await
     {
@@ -1311,7 +1413,18 @@ pub async fn void_shipment_label(
                 message: "the label file could not be deleted; no change was made".to_owned(),
             });
         }
-        orphan_file = true;
+        orphan_file_key = Some(key.to_owned());
+    } else if storage_key.is_none()
+        && status == "uncertain"
+        && let Err(err) = storage.delete(&attempt_key).await
+    {
+        tracing::error!(
+            label_id = %label_id,
+            carrier = %carrier_code,
+            error_kind = ?std::mem::discriminant(&err),
+            "uncertain label attempt file could not be deleted during void"
+        );
+        record_label_orphan(pool, label_id, &attempt_key).await;
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
@@ -1360,6 +1473,9 @@ pub async fn void_shipment_label(
             message: "the label changed while it was being voided".to_owned(),
         });
     }
+    if let Some(key) = orphan_file_key.as_deref() {
+        record_label_orphan(pool, label_id, key).await;
+    }
     // Remove exactly the tracking row added by this label; manually entered rows stay.
     sqlx::query("DELETE FROM shipment_tracks WHERE source_label_id = $1")
         .bind(label_id)
@@ -1378,10 +1494,10 @@ pub async fn void_shipment_label(
     };
     insert_label_history_tx(&mut tx, order_id, &comment, operator_admin_id, actor_name).await?;
     tx.commit().await.map_err(db_err)?;
-    if orphan_file {
+    if orphan_file_key.is_some() {
         tracing::error!(
             label_id = %label_id,
-            "voided label left an orphan file in private storage"
+            "voided label left an orphan file in private storage; recorded for the retention sweep"
         );
     }
     get_shipment_label(pool, label_id).await
@@ -1501,6 +1617,7 @@ struct LabelSource {
     label_status: String,
     weight_grams: i32,
     carrier_reference: String,
+    attempts: i32,
     attempt_started_at: Option<OffsetDateTime>,
 }
 
@@ -1510,7 +1627,7 @@ async fn load_label_source(
 ) -> Result<Option<LabelSource>, GelyanError> {
     let row = sqlx::query(
         "SELECT l.shipment_id, l.carrier_code, l.status AS label_status,
-                l.weight_grams, l.carrier_reference, l.attempt_started_at,
+                l.weight_grams, l.carrier_reference, l.attempts, l.attempt_started_at,
                 s.status AS shipment_status, s.method_code, s.legal_entity_id,
                 o.order_number, o.channel_id, o.store_id
            FROM shipment_labels l
@@ -1537,6 +1654,7 @@ async fn load_label_source(
         label_status: row.try_get("label_status").map_err(db_err)?,
         weight_grams: row.try_get("weight_grams").map_err(db_err)?,
         carrier_reference: row.try_get("carrier_reference").map_err(db_err)?,
+        attempts: row.try_get("attempts").map_err(db_err)?,
         attempt_started_at: row.try_get("attempt_started_at").map_err(db_err)?,
     }))
 }
@@ -1647,6 +1765,22 @@ impl ShipmentLabelJobHandler {
         if source.attempt_started_at.is_some() {
             // A previous worker started an attempt and vanished (crash or lost lease). Never call
             // the carrier again for this label: the outcome is uncertain until an operator acts.
+            // The attempt-scoped object may exist (crash between the storage write and the result
+            // save); remove it or record it as an orphan for the housekeeping sweep.
+            let attempt_key = label_storage_key(
+                source.legal_entity_id,
+                shipment_id,
+                label_id,
+                source.attempts,
+            );
+            if let Err(err) = self.storage.delete(&attempt_key).await {
+                tracing::error!(
+                    label_id = %label_id,
+                    error_kind = ?std::mem::discriminant(&err),
+                    "interrupted attempt label file could not be deleted"
+                );
+                record_label_orphan(&self.pool, label_id, &attempt_key).await;
+            }
             let _ = self
                 .mark_uncertain(label_id, shipment_id, LabelFailureReason::Interrupted)
                 .await?;
@@ -1806,7 +1940,12 @@ impl ShipmentLabelJobHandler {
         match result {
             Ok(label_result) => {
                 let sha256 = sha256_hex(&label_result.pdf);
-                let storage_key = label_storage_key(source.legal_entity_id, shipment_id, label_id);
+                let storage_key = label_storage_key(
+                    source.legal_entity_id,
+                    shipment_id,
+                    label_id,
+                    attempt_number,
+                );
                 if let Err(err) = self
                     .storage
                     .put(&storage_key, label_result.pdf, "application/pdf")
@@ -1839,14 +1978,17 @@ impl ShipmentLabelJobHandler {
                     )
                     .await;
                 if saved.is_err() {
-                    // The carrier label exists but its result could not be recorded. Delete the
-                    // orphan file and move the label to uncertain (never call the carrier again).
+                    // The carrier label exists but its result could not be recorded. The object
+                    // key is attempt-scoped, so deleting it can never remove a newer retry's
+                    // file. Delete it (or record it as an orphan) and move the label to uncertain
+                    // (never call the carrier again).
                     if let Err(err) = self.storage.delete(&storage_key).await {
                         tracing::error!(
                             label_id = %label_id,
                             error_kind = ?std::mem::discriminant(&err),
                             "orphan label file could not be deleted"
                         );
+                        record_label_orphan(&self.pool, label_id, &storage_key).await;
                     }
                     let _ = self
                         .mark_uncertain(label_id, shipment_id, LabelFailureReason::Interrupted)
@@ -2019,20 +2161,16 @@ pub async fn recover_label_attempts(
     now: OffsetDateTime,
 ) -> Result<LabelRecoveryReport, GelyanError> {
     let cutoff = now - time::Duration::seconds(LABEL_ATTEMPT_TIMEOUT_SECS);
-    let recovered = sqlx::query(
-        "UPDATE shipment_labels
-            SET status = 'uncertain', failure_category = 'interrupted',
-                attempt_finished_at = $2, updated_at = $2
-          WHERE status = 'requested'
-            AND attempt_started_at IS NOT NULL
-            AND attempt_started_at <= $1",
-    )
-    .bind(cutoff)
-    .bind(now)
-    .execute(pool)
-    .await
-    .map_err(db_err)?
-    .rows_affected();
+    // The SECURITY DEFINER function marks stale attempts uncertain and records their
+    // attempt-scoped file keys as orphans in the same statement, so crash recovery reaches
+    // restricted erasure archives and anonymised orders through RLS as well.
+    let recovered: i64 = sqlx::query_scalar("SELECT recover_label_attempts_with_orphans($1, $2)")
+        .bind(cutoff)
+        .bind(now)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?;
+    let recovered = u64::try_from(recovered).unwrap_or(0);
     let orphaned = sqlx::query(
         "UPDATE shipment_labels l
             SET status = 'failed', failure_category = 'carrier_unavailable', updated_at = $1
@@ -2073,20 +2211,11 @@ pub async fn purge_due_label_files(
 ) -> Result<LabelPurgeReport, GelyanError> {
     let cutoff = now - time::Duration::days(LABEL_RETENTION_DAYS);
     let due = sqlx::query(
-        "SELECT l.id, l.label_storage_key, s.legal_entity_id
-           FROM shipment_labels l
-           JOIN shipments s ON s.id = l.shipment_id
-           JOIN orders o ON o.id = s.order_id
-          WHERE l.status = 'created'
-            AND l.file_deleted_at IS NULL
-            AND l.label_storage_key IS NOT NULL
-            AND (
-                (s.status IN ('delivered', 'returned', 'canceled') AND s.updated_at <= $1)
-                OR o.anonymized_at IS NOT NULL
-                OR (o.restricted_at IS NOT NULL AND o.restriction_reason = 'erasure')
-            )
-          ORDER BY l.id
-          LIMIT $2",
+        // SECURITY DEFINER helper: the worker's `gelyan_app` role cannot see restricted erasure
+        // archives or anonymised orders through RLS, so a direct join would skip the very
+        // customers whose label files must be retried after a failed deletion.
+        "SELECT label_id AS id, storage_key AS label_storage_key, legal_entity_id
+           FROM label_files_due_for_retention($1, $2)",
     )
     .bind(cutoff)
     .bind(LABEL_PURGE_BATCH)
@@ -2136,24 +2265,77 @@ pub async fn purge_due_label_files(
             report.skipped += 1;
         }
     }
+    // Retry the private files whose deletion failed earlier (void after a carrier cancellation,
+    // crash between the storage write and the result save, erasure under a storage outage).
+    let orphans = sqlx::query(
+        "SELECT storage_key FROM label_orphan_files
+          ORDER BY created_at ASC, storage_key ASC
+          LIMIT $1",
+    )
+    .bind(LABEL_PURGE_BATCH)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    report.scanned += orphans.len();
+    for row in orphans {
+        let key: String = row.try_get("storage_key").map_err(db_err)?;
+        if !key.starts_with(&format!("{LABEL_STORAGE_PREFIX}/")) {
+            tracing::error!(
+                storage_key = %key,
+                "refusing to delete an orphan label file outside the private prefix"
+            );
+            report.failures += 1;
+            continue;
+        }
+        match storage.delete(&key).await {
+            Ok(()) => {
+                sqlx::query("DELETE FROM label_orphan_files WHERE storage_key = $1")
+                    .bind(&key)
+                    .execute(pool)
+                    .await
+                    .map_err(db_err)?;
+                report.deleted += 1;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error_kind = ?std::mem::discriminant(&err),
+                    "orphan label file deletion failed; retried next run"
+                );
+                sqlx::query(
+                    "UPDATE label_orphan_files
+                        SET cleanup_attempts = cleanup_attempts + 1, last_attempt_at = $2
+                      WHERE storage_key = $1",
+                )
+                .bind(&key)
+                .bind(now)
+                .execute(pool)
+                .await
+                .map_err(db_err)?;
+                report.failures += 1;
+            }
+        }
+    }
     Ok(report)
 }
 
 /// Delete the label files of the orders included in a verified erasure request, immediately after
-/// the erasure transaction commits. Idempotent: a replay finds nothing left to delete.
+/// the erasure transaction commits. Idempotent: a replay finds nothing left to delete. A failure
+/// leaves the label live so the retention sweep (which sees restricted orders through
+/// `label_files_due_for_retention`) retries it, and the caller can surface `failures` to the
+/// operator.
 pub async fn erase_label_files_for_request(
     privacy_pool: &PgPool,
     app_pool: &PgPool,
     storage: &dyn MediaStorage,
     request_id: Uuid,
     now: OffsetDateTime,
-) -> Result<u64, GelyanError> {
+) -> Result<LabelEraseReport, GelyanError> {
     let rows = sqlx::query("SELECT label_id, storage_key FROM privacy_erasure_label_files($1)")
         .bind(request_id)
         .fetch_all(privacy_pool)
         .await
         .map_err(db_err)?;
-    let mut deleted = 0_u64;
+    let mut report = LabelEraseReport::default();
     for row in rows {
         let label_id: Uuid = row.try_get("label_id").map_err(db_err)?;
         let key: String = row.try_get("storage_key").map_err(db_err)?;
@@ -2162,6 +2344,7 @@ pub async fn erase_label_files_for_request(
                 label_id = %label_id,
                 "refusing to erase a label file outside the private prefix"
             );
+            report.failures += 1;
             continue;
         }
         if let Err(err) = storage.delete(&key).await {
@@ -2170,6 +2353,7 @@ pub async fn erase_label_files_for_request(
                 error_kind = ?std::mem::discriminant(&err),
                 "erased customer label file deletion failed"
             );
+            report.failures += 1;
             continue;
         }
         let marked = sqlx::query(
@@ -2184,10 +2368,12 @@ pub async fn erase_label_files_for_request(
         .map_err(db_err)?
         .rows_affected();
         if marked > 0 {
-            deleted += 1;
+            report.deleted += 1;
+        } else {
+            report.skipped += 1;
         }
     }
-    Ok(deleted)
+    Ok(report)
 }
 
 // ============================================================================

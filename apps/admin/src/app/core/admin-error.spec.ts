@@ -36,6 +36,7 @@ const LABEL_ERROR_CODES = [
   'label_file_delete_failed',
   'label_carrier_unavailable',
   'label_storage_unavailable',
+  'erasure_label_files_pending',
   'shipment_changed',
   'label_changed',
   'invalid_shipping_address_snapshot',

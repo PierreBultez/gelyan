@@ -9,9 +9,11 @@
 --      shipment. `failed` and `voided` labels release it.
 --   3. A durable attempt marker (`attempts`, `attempt_started_at`) written before the carrier
 --      call lets the worker recognise a crash between the carrier call and the result save.
---   4. The label PDF is private personal data: `label_storage_key` is only set while the file
---      exists; deleting the file clears the key and stamps `file_deleted_at`, while the row
---      keeps the parcel number, the format and the SHA-256 digest.
+--   4. The label PDF is private personal data: `label_storage_key` (attempt-scoped, so a retry
+--      can never collide with a stale attempt) is only set while the file exists; deleting the
+--      file clears the key and stamps `file_deleted_at`, while the row keeps the parcel number,
+--      the format and the SHA-256 digest. Files whose deletion failed are recorded in
+--      `label_orphan_files` and retried by the housekeeping sweep.
 --   5. `shipment_tracks.source_label_id` links the tracking row added by a label so voiding the
 --      label removes exactly that row, and the shipment e-mail can trust the tracking URL only
 --      when it was built from a carrier template (never from a manually typed URL).
@@ -30,8 +32,9 @@ CREATE TABLE shipment_labels (
     -- Reference transmitted to the carrier (bounded, uppercase carrier-safe, derived from the id).
     carrier_reference         TEXT NOT NULL,
     parcel_number             TEXT NULL,
-    -- Private key under shipping-labels/{legal_entity_id}/{shipment_id}/{label_id}.pdf while the
-    -- file exists; cleared when the file is deleted.
+    -- Private key under shipping-labels/{legal_entity_id}/{shipment_id}/{label_id}-a{attempt}.pdf
+    -- while the file exists; cleared when the file is deleted. The attempt suffix keeps a stale
+    -- worker from overwriting or deleting a newer retry's file.
     label_storage_key         TEXT NULL,
     label_sha256              TEXT NULL,
     label_format              TEXT NULL,
@@ -188,7 +191,7 @@ CREATE TABLE shipment_labels (
     CONSTRAINT chk_shipment_labels_storage_key_shape
         CHECK (
             label_storage_key IS NULL
-            OR label_storage_key ~ '^shipping-labels/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$'
+            OR label_storage_key ~ '^shipping-labels/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-a[0-9]{1,5}\.pdf$'
         )
 );
 
@@ -197,6 +200,13 @@ CREATE TABLE shipment_labels (
 CREATE UNIQUE INDEX idx_shipment_labels_one_active_per_shipment
     ON shipment_labels (shipment_id)
     WHERE status IN ('requested', 'created', 'uncertain');
+
+-- One label per carrier reference. The reference is sent as `OrderNo`/`shipperRef` and is the
+-- operator's lookup key on the carrier portal; it must therefore be unique and is derived from a
+-- hash of the label id by the application, never from the UUIDv7 timestamp bits (which only
+-- change every millisecond).
+CREATE UNIQUE INDEX idx_shipment_labels_carrier_reference
+    ON shipment_labels (carrier_reference);
 
 CREATE INDEX idx_shipment_labels_shipment
     ON shipment_labels (shipment_id, created_at DESC, id DESC);
@@ -432,16 +442,17 @@ BEGIN
 
     IF NEW.label_storage_key IS NOT NULL THEN
         SELECT format(
-                   'shipping-labels/%s/%s/%s.pdf',
+                   'shipping-labels/%s/%s/%s-a%s.pdf',
                    s.legal_entity_id::text,
                    NEW.shipment_id::text,
-                   NEW.id::text
+                   NEW.id::text,
+                   NEW.attempts::text
                )
           INTO v_expected_key
           FROM shipments s
          WHERE s.id = NEW.shipment_id;
         IF NEW.label_storage_key IS DISTINCT FROM v_expected_key THEN
-            RAISE EXCEPTION 'label_storage_key must be shipping-labels/<legal_entity_id>/<shipment_id>/<label_id>.pdf'
+            RAISE EXCEPTION 'label_storage_key must be shipping-labels/<legal_entity_id>/<shipment_id>/<label_id>-a<attempt>.pdf'
                 USING ERRCODE = 'check_violation';
         END IF;
     END IF;
@@ -607,6 +618,78 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_te
      ORDER BY l.id;
 $$;
 
+-- Retention sweep helper. The worker runs as `gelyan_app`, which RLS prevents from seeing a
+-- customer's restricted erasure archive (`orders.restricted_at IS NOT NULL AND anonymized_at IS
+-- NULL`) and anonymised orders. A plain join in the worker would silently skip exactly the
+-- erased customers whose label files must be retried after a storage failure. This SECURITY
+-- DEFINER function returns only the files whose retention delay is over, never any other data.
+CREATE FUNCTION label_files_due_for_retention(p_cutoff TIMESTAMPTZ, p_limit INTEGER)
+RETURNS TABLE(label_id UUID, storage_key TEXT, legal_entity_id UUID)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+    SELECT l.id, l.label_storage_key, s.legal_entity_id
+      FROM shipment_labels l
+      JOIN shipments s ON s.id = l.shipment_id
+      JOIN orders o ON o.id = s.order_id
+     WHERE l.status = 'created'
+       AND l.file_deleted_at IS NULL
+       AND l.label_storage_key IS NOT NULL
+       AND (
+           (s.status = 'delivered' AND COALESCE(s.delivered_at, s.updated_at) <= p_cutoff)
+           OR (s.status IN ('returned', 'canceled') AND s.updated_at <= p_cutoff)
+           OR o.anonymized_at IS NOT NULL
+           OR (o.restricted_at IS NOT NULL AND o.restriction_reason = 'erasure')
+       )
+     ORDER BY l.id
+     LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 1000);
+$$;
+REVOKE ALL ON FUNCTION label_files_due_for_retention(TIMESTAMPTZ, INTEGER) FROM PUBLIC;
+
+-- Private label files that could not be deleted at the moment (a carrier-confirmed void whose
+-- storage delete failed, a crash between the storage write and the result save). The housekeeping
+-- sweep retries them by exact key; the key is never exposed by an API.
+CREATE TABLE label_orphan_files (
+    storage_key       TEXT PRIMARY KEY
+        CHECK (storage_key ~ '^shipping-labels/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-a[0-9]{1,5}\.pdf$'),
+    label_id          UUID NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    cleanup_attempts  INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_attempts >= 0),
+    last_attempt_at   TIMESTAMPTZ NULL
+);
+
+-- Crash recovery in one database call: a stale open attempt becomes `uncertain` and its
+-- attempt-scoped file key is recorded as an orphan in the same statement. SECURITY DEFINER so the
+-- worker sees restricted erasure archives and anonymised orders through RLS as well.
+CREATE FUNCTION recover_label_attempts_with_orphans(p_cutoff TIMESTAMPTZ, p_now TIMESTAMPTZ)
+RETURNS BIGINT
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    recovered_count BIGINT;
+BEGIN
+    WITH recovered AS (
+        UPDATE shipment_labels
+           SET status = 'uncertain',
+               failure_category = 'interrupted',
+               attempt_finished_at = p_now,
+               updated_at = p_now
+         WHERE status = 'requested'
+           AND attempt_started_at IS NOT NULL
+           AND attempt_started_at <= p_cutoff
+        RETURNING id, shipment_id, attempts
+    ), orphaned AS (
+        INSERT INTO label_orphan_files (storage_key, label_id)
+        SELECT 'shipping-labels/' || s.legal_entity_id::text || '/' || r.shipment_id::text || '/'
+                   || r.id::text || '-a' || r.attempts::text || '.pdf',
+               r.id
+          FROM recovered r
+          JOIN shipments s ON s.id = r.shipment_id
+        ON CONFLICT (storage_key) DO NOTHING
+    )
+    SELECT count(*) INTO recovered_count FROM recovered;
+    RETURN recovered_count;
+END;
+$$;
+REVOKE ALL ON FUNCTION recover_label_attempts_with_orphans(TIMESTAMPTZ, TIMESTAMPTZ) FROM PUBLIC;
+
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_privacy') THEN
@@ -614,6 +697,10 @@ BEGIN
         REVOKE ALL ON FUNCTION privacy_erasure_label_files(UUID) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION privacy_subject_shipment_labels(UUID, UUID) TO gelyan_privacy;
         GRANT EXECUTE ON FUNCTION privacy_erasure_label_files(UUID) TO gelyan_privacy;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_app') THEN
+        GRANT EXECUTE ON FUNCTION label_files_due_for_retention(TIMESTAMPTZ, INTEGER) TO gelyan_app;
+        GRANT EXECUTE ON FUNCTION recover_label_attempts_with_orphans(TIMESTAMPTZ, TIMESTAMPTZ) TO gelyan_app;
     END IF;
 END $$;
 
@@ -625,5 +712,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_app') THEN
         REVOKE DELETE, TRUNCATE ON shipment_labels FROM gelyan_app;
         GRANT SELECT, INSERT, UPDATE ON shipment_labels TO gelyan_app;
+        REVOKE ALL ON label_orphan_files FROM gelyan_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON label_orphan_files TO gelyan_app;
     END IF;
 END $$;

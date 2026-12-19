@@ -279,6 +279,12 @@ fn cancel_body(code: i32, message: &str) -> String {
     )
 }
 
+fn soap_fault_body(code: &str, message: &str) -> String {
+    format!(
+        r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>soap:{code}</faultcode><faultstring>{message}</faultstring></soap:Fault></soap:Body></soap:Envelope>"#
+    )
+}
+
 // ---- Configuration ----------------------------------------------------------------------------
 
 #[test]
@@ -1015,6 +1021,62 @@ async fn shipping_refusals_http_statuses_and_faults_map_to_typed_errors() {
             },
         },
         Case {
+            name: "HTTP 500 client fault with credentials",
+            status: 500,
+            body: soap_fault_body("Client", "mot de passe invalide"),
+            expected: LabelError::Misconfigured {
+                reason: LabelFailureReason::CredentialsRefused,
+            },
+        },
+        Case {
+            name: "HTTP 500 client fault with product",
+            status: 500,
+            body: soap_fault_body("Client", "produit non autorisé"),
+            expected: LabelError::Misconfigured {
+                reason: LabelFailureReason::ProductRefused,
+            },
+        },
+        Case {
+            name: "HTTP 500 server fault",
+            status: 500,
+            body: soap_fault_body("Server", "mot de passe invalide"),
+            expected: LabelError::Uncertain {
+                reason: LabelFailureReason::CarrierUnavailable,
+            },
+        },
+        Case {
+            name: "HTTP 500 non-SOAP body",
+            status: 500,
+            body: "<html>gateway error</html>".to_owned(),
+            expected: LabelError::Uncertain {
+                reason: LabelFailureReason::CarrierUnavailable,
+            },
+        },
+        Case {
+            name: "HTTP 403 client fault with credentials",
+            status: 403,
+            body: soap_fault_body("Client", "compte inconnu"),
+            expected: LabelError::Misconfigured {
+                reason: LabelFailureReason::CredentialsRefused,
+            },
+        },
+        Case {
+            name: "HTTP 403 client fault with product",
+            status: 403,
+            body: soap_fault_body("Client", "produit non autorisé"),
+            expected: LabelError::Misconfigured {
+                reason: LabelFailureReason::ProductRefused,
+            },
+        },
+        Case {
+            name: "HTTP 429 stays a quota refusal even with a fault body",
+            status: 429,
+            body: soap_fault_body("Client", "mot de passe invalide"),
+            expected: LabelError::Rejected {
+                reason: LabelFailureReason::QuotaExceeded,
+            },
+        },
+        Case {
             name: "missing errorCode",
             status: 200,
             body: shipping_soap_body("<resultMultiParcelValue/>"),
@@ -1308,6 +1370,27 @@ async fn cancellation_refusals_and_http_errors_are_classified() {
         (
             503,
             String::new(),
+            LabelError::Uncertain {
+                reason: LabelFailureReason::CarrierUnavailable,
+            },
+        ),
+        (
+            500,
+            soap_fault_body("Client", "compte inconnu"),
+            LabelError::Misconfigured {
+                reason: LabelFailureReason::CredentialsRefused,
+            },
+        ),
+        (
+            500,
+            soap_fault_body("Server", "compte inconnu"),
+            LabelError::Uncertain {
+                reason: LabelFailureReason::CarrierUnavailable,
+            },
+        ),
+        (
+            500,
+            "<html>gateway error</html>".to_owned(),
             LabelError::Uncertain {
                 reason: LabelFailureReason::CarrierUnavailable,
             },

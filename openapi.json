@@ -16491,6 +16491,24 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Erasure executed, but at least one label file could not be deleted now (`erasure_label_files_pending`); replay to retry (the retention sweep also retries)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         },
         "security": [

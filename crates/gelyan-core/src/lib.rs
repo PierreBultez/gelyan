@@ -257,9 +257,9 @@ pub use search::{
 pub use seed::{SeedSummary, seed_baseline};
 pub use shipment_labels::{
     BulkLabelOutcome, JOB_TYPE_SHIPPING_CREATE_LABEL, LABEL_ATTEMPT_TIMEOUT_SECS,
-    LABEL_RETENTION_DAYS, LABEL_STORAGE_PREFIX, LabelCarriers, LabelFile, LabelPurgeReport,
-    LabelRecipientPreview, LabelRecoveryReport, LabelStatus, LabelVoidMode, MAX_LABEL_WEIGHT_GRAMS,
-    ShipmentLabelContext, ShipmentLabelJobHandler, ShipmentLabelRecord,
+    LABEL_RETENTION_DAYS, LABEL_STORAGE_PREFIX, LabelCarriers, LabelEraseReport, LabelFile,
+    LabelPurgeReport, LabelRecipientPreview, LabelRecoveryReport, LabelStatus, LabelVoidMode,
+    MAX_LABEL_WEIGHT_GRAMS, ShipmentLabelContext, ShipmentLabelJobHandler, ShipmentLabelRecord,
     carrier_reference_for_label, download_shipment_label, erase_label_files_for_request,
     get_shipment_label, label_readiness_for_shipment, label_recipient_preview, label_storage_key,
     list_order_shipment_labels, list_shipment_labels, load_shipment_label_context,

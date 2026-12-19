@@ -1438,7 +1438,10 @@ impl ShippingCarrier for ChronopostCarrier {
                 max_bytes: MAX_CHRONOPOST_SOAP_ANSWER_BYTES,
                 service: "chronopost ShippingServiceWS",
                 soap_action: Some(SOAP_ACTION),
-                read_error_body: false,
+                // CXF reports SOAP faults (invalid account, product or server failure) with HTTP
+                // 500 or 403: the fault text is the only way to tell a client refusal from an
+                // outage, so the error body must be read.
+                read_error_body: true,
             },
         )
         .await
@@ -1485,7 +1488,7 @@ impl ShippingCarrier for ChronopostCarrier {
                 max_bytes: MAX_CHRONOPOST_SOAP_ANSWER_BYTES,
                 service: "chronopost TrackingServiceWS",
                 soap_action: Some(SOAP_ACTION),
-                read_error_body: false,
+                read_error_body: true,
             },
         )
         .await
