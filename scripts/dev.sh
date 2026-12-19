@@ -319,6 +319,26 @@ if $CHRONOPOST_MOCK; then
     e2e/support/chronopost-mock.mjs GELYAN_CHRONOPOST_TEST_ORIGIN chronopost
 fi
 
+# P1.4h label credentials for the local carrier mocks. These are fixed fake values understood only
+# by e2e/support/*-mock.mjs, never real merchant credentials; they are forced when the matching
+# mock is on so a real credential exported in the caller's shell can never be sent to a mock or
+# break the local label flow. Real values reach the server only when no mock is on.
+LABEL_ENV=()
+if $MONDIAL_RELAY_MOCK; then
+  LABEL_ENV+=(
+    "GELYAN_MONDIAL_RELAY_API2_LOGIN=test-api2@gelyan.local"
+    "GELYAN_MONDIAL_RELAY_API2_PASSWORD=test-api2-password"
+    "GELYAN_MONDIAL_RELAY_API2_CUSTOMER_ID=BDTEST13"
+    "GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT=sandbox"
+  )
+fi
+if $CHRONOPOST_MOCK; then
+  LABEL_ENV+=(
+    "GELYAN_CHRONOPOST_ACCOUNT_NUMBER=10203040"
+    "GELYAN_CHRONOPOST_PASSWORD=505152"
+  )
+fi
+
 RATE_LIMIT_ENV=()
 if [[ -n "${GELYAN_DEV_API_RATE_LIMIT_PER_MIN:-}" ]]; then
   RATE_LIMIT_ENV+=("GELYAN_API_RATE_LIMIT_PER_MIN=${GELYAN_DEV_API_RATE_LIMIT_PER_MIN}")
@@ -343,6 +363,7 @@ run_prefixed api 36 env \
   ${MEILI_ENV[@]+"${MEILI_ENV[@]}"} \
   ${STRIPE_ENV[@]+"${STRIPE_ENV[@]}"} \
   ${CARRIER_ENV[@]+"${CARRIER_ENV[@]}"} \
+  ${LABEL_ENV[@]+"${LABEL_ENV[@]}"} \
   target/debug/gelyan-server
 
 for _ in $(seq 60); do

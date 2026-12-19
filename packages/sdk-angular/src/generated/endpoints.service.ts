@@ -53,6 +53,7 @@ import type {
   AdminDashboardDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
+  AdminLabelCarriersStatusResponseDto,
   AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
   AdminMailCloseRequest,
@@ -89,6 +90,7 @@ import type {
   AdminSearchSynonymDto,
   AdminSearchSynonymRequestDto,
   AdminShipmentDetailDto,
+  AdminShipmentLabelDto,
   AdminShipmentTrackDto,
   AdminSimulationResultDto,
   AdminStoreSearchVocabularyDto,
@@ -104,6 +106,8 @@ import type {
   ArchiveRecordDto,
   AttachProductVariantsRequestDto,
   AttachableVariantCandidatesResponseDto,
+  BulkOrderLabelsRequestDto,
+  BulkOrderLabelsResponseDto,
   CancelAdminOrderItemsRequestDto,
   CancelOrderRequestDto,
   CartResponseDto,
@@ -139,6 +143,7 @@ import type {
   CreateAdminTaxRuleRequestDto,
   CreateCmsPageRequestDto,
   CreatePaymentAttemptRequestDto,
+  CreateShipmentLabelRequestDto,
   CustomerOrderDetailDto,
   CustomerOrdersPageDto,
   CustomerProfileDto,
@@ -153,6 +158,7 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
+  GetAdminLabelCarriersStatusParams,
   GetAdminLegalInfoParams,
   GetAdminOrderViewCountsParams,
   GetAdminPickupCarriersStatusParams,
@@ -250,6 +256,7 @@ import type {
   ResolveStorefrontPathParams,
   RetentionPolicyDto,
   RetentionPolicyUpdateDto,
+  RetryShipmentLabelRequestDto,
   SavedAddressDto,
   SavedAddressInputDto,
   ScheduleTaxRateChangeRequestDto,
@@ -293,6 +300,7 @@ import type {
   UploadSwatchImageFormDto,
   UpsertAdminSalesRuleRequestDto,
   VerifyCustomerEmailParams,
+  VoidShipmentLabelRequestDto,
   WithdrawalCompleteRequest,
   WithdrawalDecisionRequest,
   WithdrawalDeclarationDto,
@@ -3784,6 +3792,46 @@ in the body so that a customer address never appears in a URL.
   }
 
 /**
+ * Each eligible shipment gets its own transaction, job and report line; there is no grouped
+ * carrier call. A second active label reports `already_exists`; unsupported carriers report
+ * `not_supported`; any refusal reports `rejected` with a French reason.
+ * @summary Bulk label generation from the orders list (`POST /api/admin/v1/orders/labels`).
+ */
+ createAdminOrderLabelsBulk<TData = BulkOrderLabelsResponseDto>(bulkOrderLabelsRequestDto: BulkOrderLabelsRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminOrderLabelsBulk<TData = BulkOrderLabelsResponseDto>(bulkOrderLabelsRequestDto: BulkOrderLabelsRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminOrderLabelsBulk<TData = BulkOrderLabelsResponseDto>(bulkOrderLabelsRequestDto: BulkOrderLabelsRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminOrderLabelsBulk<TData = BulkOrderLabelsResponseDto>(
+    bulkOrderLabelsRequestDto: BulkOrderLabelsRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/labels`,
+      bulkOrderLabelsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/orders/labels`,
+      bulkOrderLabelsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/orders/labels`,
+      bulkOrderLabelsRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Return per-view order counts (`all`, `needs_action`, `awaiting_payment`, `to_ship`, `on_hold`,
 `canceled`) sharing the exact same SQL predicate as the dashboard and order list.
  */
@@ -6575,6 +6623,175 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
   }
 
 /**
+ * The response is `Cache-Control: no-store`; the SHA-256 digest is verified **before** any byte
+ * is sent. A mismatching digest refuses the download and logs an alert. A label not yet created
+ * answers `409 label_not_ready`; a deleted file answers `409 label_file_deleted`.
+ * @summary Download a created label PDF (`GET /api/admin/v1/shipment-labels/{id}/file`).
+ */
+ downloadAdminShipmentLabelFile(id: string, options?: HttpClientBodyOptions): Observable<Blob>;
+ downloadAdminShipmentLabelFile(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ downloadAdminShipmentLabelFile(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  downloadAdminShipmentLabelFile(
+    id: string, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.get(
+      `/api/admin/v1/shipment-labels/${id}/file`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get(
+      `/api/admin/v1/shipment-labels/${id}/file`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.get(
+      `/api/admin/v1/shipment-labels/${id}/file`,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
+  }
+
+/**
+ * Gelyan never retries an uncertain label on its own. This endpoint requires an explicit
+ * confirmation and records the operator, timestamp and optional note on the label and in the
+ * order history before creating a new job.
+ * @summary Explicitly retry an `uncertain` label (`POST /api/admin/v1/shipment-labels/{id}/retry`).
+ */
+ retryAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    retryShipmentLabelRequestDto: RetryShipmentLabelRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ retryAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    retryShipmentLabelRequestDto: RetryShipmentLabelRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ retryAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    retryShipmentLabelRequestDto: RetryShipmentLabelRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  retryAdminShipmentLabel<TData = AdminShipmentLabelDto>(
+    id: string,
+    retryShipmentLabelRequestDto: RetryShipmentLabelRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/shipment-labels/${id}/retry`,
+      retryShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/shipment-labels/${id}/retry`,
+      retryShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/shipment-labels/${id}/retry`,
+      retryShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * Chronopost calls the published `TrackingServiceWS.cancelSkybill` outside any transaction.
+ * Mondial Relay has no published cancellation service: the operator confirms the cancellation on
+ * the carrier portal (`mode = "portal"`). A voided label releases the active-label index and
+ * removes only the tracking row it created; the parcel number and digest stay on the row.
+ * @summary Void a created or uncertain label (`POST /api/admin/v1/shipment-labels/{id}/void`).
+ */
+ voidAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    voidShipmentLabelRequestDto: VoidShipmentLabelRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ voidAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    voidShipmentLabelRequestDto: VoidShipmentLabelRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ voidAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    voidShipmentLabelRequestDto: VoidShipmentLabelRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  voidAdminShipmentLabel<TData = AdminShipmentLabelDto>(
+    id: string,
+    voidShipmentLabelRequestDto: VoidShipmentLabelRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/shipment-labels/${id}/void`,
+      voidShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/shipment-labels/${id}/void`,
+      voidShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/shipment-labels/${id}/void`,
+      voidShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * The endpoint creates a `requested` label and a `shipping.create_label` job in one transaction;
+ * no carrier call happens in the request. Every label is a separate job.
+ * @summary Request a carrier label for one shipment (`POST /api/admin/v1/shipments/{id}/labels`).
+ */
+ createAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    createShipmentLabelRequestDto: CreateShipmentLabelRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ createAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    createShipmentLabelRequestDto: CreateShipmentLabelRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
+    createShipmentLabelRequestDto: CreateShipmentLabelRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createAdminShipmentLabel<TData = AdminShipmentLabelDto>(
+    id: string,
+    createShipmentLabelRequestDto: CreateShipmentLabelRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/shipments/${id}/labels`,
+      createShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/shipments/${id}/labels`,
+      createShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/shipments/${id}/labels`,
+      createShipmentLabelRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Add a tracking number to a shipment.
  */
  addAdminShipmentTrack<TData = AdminShipmentTrackDto>(id: string,
@@ -6691,6 +6908,44 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
+    );
+  }
+
+/**
+ * Reports presence/absence of credentials only (never their value) plus sender and contract
+ * readiness. It performs no carrier call.
+ * @summary Label readiness of every label-capable carrier for the settings page.
+ */
+ getAdminLabelCarriersStatus<TData = AdminLabelCarriersStatusResponseDto>(params?: GetAdminLabelCarriersStatusParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminLabelCarriersStatus<TData = AdminLabelCarriersStatusResponseDto>(params?: GetAdminLabelCarriersStatusParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminLabelCarriersStatus<TData = AdminLabelCarriersStatusResponseDto>(params?: GetAdminLabelCarriersStatusParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminLabelCarriersStatus<TData = AdminLabelCarriersStatusResponseDto>(
+    params?: GetAdminLabelCarriersStatusParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/shipping/label-carriers/status`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/shipping/label-carriers/status`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/shipping/label-carriers/status`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
     );
   }
 
@@ -9675,6 +9930,7 @@ export type GenerateAdminSalesRuleCouponsClientResult = NonNullable<AdminCouponB
 export type DeactivateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvClientResult = NonNullable<Blob>
+export type CreateAdminOrderLabelsBulkClientResult = NonNullable<BulkOrderLabelsResponseDto>
 export type GetAdminOrderViewCountsClientResult = NonNullable<AdminOrderViewCountsDto>
 export type GetAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
 export type CancelAdminOrderClientResult = NonNullable<AdminOrderDetailDto>
@@ -9749,9 +10005,14 @@ export type AttachAdminProductVariantsClientResult = NonNullable<AdminProductVar
 export type GenerateAdminProductVariantsClientResult = NonNullable<GenerateVariantsResponseDto>
 export type DetachAdminProductVariantClientResult = NonNullable<void>
 export type ListAdminScopesClientResult = NonNullable<AdminScopesResponseDto>
+export type DownloadAdminShipmentLabelFileClientResult = NonNullable<Blob>
+export type RetryAdminShipmentLabelClientResult = NonNullable<AdminShipmentLabelDto>
+export type VoidAdminShipmentLabelClientResult = NonNullable<AdminShipmentLabelDto>
+export type CreateAdminShipmentLabelClientResult = NonNullable<AdminShipmentLabelDto>
 export type AddAdminShipmentTrackClientResult = NonNullable<AdminShipmentTrackDto>
 export type DeleteAdminShipmentTrackClientResult = NonNullable<void>
 export type TransitionAdminShipmentClientResult = NonNullable<AdminShipmentDetailDto>
+export type GetAdminLabelCarriersStatusClientResult = NonNullable<AdminLabelCarriersStatusResponseDto>
 export type GetAdminPickupCarriersStatusClientResult = NonNullable<AdminPickupCarriersStatusResponseDto>
 export type TestAdminPickupCarrierClientResult = NonNullable<AdminPickupCarrierTestResponseDto>
 export type SetAdminStoreRootCategoryClientResult = NonNullable<void>

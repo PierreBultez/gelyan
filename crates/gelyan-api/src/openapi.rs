@@ -11,6 +11,7 @@ use crate::admin_catalog;
 use crate::admin_cms;
 use crate::admin_invoicing;
 use crate::admin_kulamail;
+use crate::admin_labels;
 use crate::admin_mail;
 use crate::admin_promotions;
 use crate::catalog_dto::{
@@ -88,6 +89,13 @@ use crate::invoicing_dto::{
     CreditMemoItemInputDto, InvoiceItemInputDto, IssueAdminInvoiceRequestDto, RefundModeDto,
     ShipmentItemInputDto, ShipmentStatusDto, ShipmentTrackInputDto,
     TransitionAdminShipmentRequestDto,
+};
+use crate::labels_dto::{
+    AdminLabelCapabilityDto, AdminLabelCarrierStatusDto, AdminLabelCarriersStatusResponseDto,
+    AdminLabelPickupPointDto, AdminLabelRecipientDto, AdminShipmentLabelDto, BulkLabelOutcomeDto,
+    BulkOrderLabelsRequestDto, BulkOrderLabelsResponseDto, CreateShipmentLabelRequestDto,
+    RetryShipmentLabelRequestDto, ShipmentLabelFormatDto, ShipmentLabelStatusDto, VoidLabelModeDto,
+    VoidShipmentLabelRequestDto,
 };
 use crate::mail_dto::{
     AdminMailContextDto, AdminMailHealthDto, AdminMailOutboxDetailDto, AdminMailOutboxItemDto,
@@ -558,6 +566,12 @@ impl utoipa::Modify for AdminHttpContract {
         admin_invoicing::post_transition_shipment,
         admin_invoicing::post_shipment_track,
         admin_invoicing::delete_shipment_track_handler,
+        admin_labels::post_shipment_label,
+        admin_labels::post_shipment_label_retry,
+        admin_labels::post_shipment_label_void,
+        admin_labels::get_shipment_label_file,
+        admin_labels::post_order_labels_bulk,
+        admin_labels::get_label_carriers_status,
         admin_invoicing::get_invoices,
         admin_invoicing::get_order_invoices,
         admin_invoicing::post_order_invoice,
@@ -856,6 +870,21 @@ impl utoipa::Modify for AdminHttpContract {
             AdminShipmentItemDto,
             AdminShipmentTrackDto,
             AdminShipmentDetailDto,
+            AdminShipmentLabelDto,
+            AdminLabelCapabilityDto,
+            AdminLabelRecipientDto,
+            AdminLabelPickupPointDto,
+            AdminLabelCarrierStatusDto,
+            AdminLabelCarriersStatusResponseDto,
+            BulkLabelOutcomeDto,
+            BulkOrderLabelsRequestDto,
+            BulkOrderLabelsResponseDto,
+            CreateShipmentLabelRequestDto,
+            RetryShipmentLabelRequestDto,
+            VoidShipmentLabelRequestDto,
+            VoidLabelModeDto,
+            ShipmentLabelFormatDto,
+            ShipmentLabelStatusDto,
             AdminOrderShipmentsResponseDto,
             CancelAdminOrderItemsRequestDto,
             InvoiceItemInputDto,

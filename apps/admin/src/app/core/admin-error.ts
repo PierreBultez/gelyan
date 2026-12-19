@@ -117,6 +117,46 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
     'Les conditions générales de vente se publient depuis l’écran Conditions générales de vente.',
   invalid_cms_content: 'Le contenu de la page est invalide (titre, texte ou longueurs autorisées).',
   route_path_already_in_use: 'Cette adresse est déjà utilisée par une autre page ou route.',
+  // P1.4h — carrier shipping labels (spec §6, §8). A 409 body may arrive as a Blob on blob
+  // downloads; `adminBlobProblemCode` reads it before these messages are applied.
+  label_not_supported: 'Ce transporteur ne prend pas en charge les étiquettes.',
+  label_already_exists:
+    "Une étiquette est déjà demandée, créée ou incertaine pour cette expédition. Actualisez la page pour suivre son état.",
+  label_not_ready:
+    "L’étiquette n’est pas encore prête. Patientez quelques secondes, puis réessayez le téléchargement.",
+  label_file_deleted:
+    "Le fichier de cette étiquette a été supprimé (conservation, effacement ou annulation) : il ne peut plus être téléchargé. Le numéro de colis reste conservé.",
+  label_integrity_failed:
+    "Le fichier de l’étiquette a été altéré (empreinte différente) : le téléchargement est refusé. Demandez une nouvelle étiquette.",
+  shipment_not_labelable:
+    "Cette expédition ne permet plus de générer une étiquette (annulée, livrée ou retournée).",
+  shipment_not_physical:
+    "Cette expédition ne contient aucun article physique : aucune étiquette n’est possible.",
+  label_configuration_incomplete:
+    "La configuration d’étiquette du transporteur est incomplète. Renseignez les identifiants, l’adresse d’expédition et le code produit dans les réglages de livraison.",
+  label_cancel_refused:
+    "Le transporteur a refusé d’annuler la lettre de transport. Vérifiez l’état du colis sur son portail.",
+  label_cancel_unsupported:
+    "Ce transporteur ne propose pas d’annulation automatique : annulez la lettre de transport sur son portail, puis confirmez l’annulation ici.",
+  label_cancel_uncertain:
+    "L’annulation n’a pas pu être confirmée auprès du transporteur. Vérifiez le portail du transporteur avant de réessayer : l’étiquette reste créée.",
+  label_void_not_allowed:
+    "Cette étiquette ne peut plus être annulée (état modifié entre-temps). La page a été actualisée.",
+  label_retry_not_allowed:
+    "Cette étiquette ne peut plus être relancée (elle n’est plus incertaine ou a changé d’état). La page a été actualisée.",
+  confirmation_required: 'Confirmez explicitement l’action avant de continuer.',
+  label_file_delete_failed:
+    "Le fichier de l’étiquette n’a pas pu être supprimé : aucune modification n’a été enregistrée. Réessayez dans un instant.",
+  label_carrier_unavailable:
+    "Le transporteur est momentanément indisponible : l’étiquette n’a pas pu être confirmée. Vérifiez le portail du transporteur avant de relancer.",
+  label_storage_unavailable:
+    "Le stockage privé des étiquettes est indisponible pour le moment. Réessayez plus tard.",
+  shipment_changed:
+    "L’expédition a été modifiée entre-temps. Actualisez la page avant de réessayer.",
+  label_changed:
+    "L’étiquette a été modifiée entre-temps. Actualisez la page avant de réessayer.",
+  invalid_shipping_address_snapshot:
+    "L’adresse d’expédition enregistrée sur l’expédition est illisible. Vérifiez l’adresse de la commande avant de générer une étiquette.",
 };
 
 /**
@@ -139,6 +179,34 @@ export function translateAdminApiError(error: unknown, fallback: string): string
     return PROBLEM_MESSAGES[code];
   }
   return fallback;
+}
+
+/** French wording for an RFC 9457 `urn:gelyan:error:<code>`, when only the code is known. */
+export function translateAdminProblemCode(code: string | null | undefined, fallback: string): string {
+  return code && Object.prototype.hasOwnProperty.call(PROBLEM_MESSAGES, code)
+    ? PROBLEM_MESSAGES[code]
+    : fallback;
+}
+
+/**
+ * Problem code of an HTTP error whose body may have been read as a `Blob` (blob downloads such as
+ * label PDFs turn the `application/problem+json` body into a `Blob`, so `error.error.type` is not
+ * directly readable).
+ */
+export async function adminBlobProblemCode(error: unknown): Promise<string | null> {
+  if (!(error instanceof HttpErrorResponse)) return null;
+  if (error.error instanceof Blob) {
+    try {
+      const body: unknown = JSON.parse(await error.error.text());
+      const type =
+        body && typeof body === 'object' ? (body as { type?: unknown }).type : null;
+      const prefix = 'urn:gelyan:error:';
+      return typeof type === 'string' && type.startsWith(prefix) ? type.slice(prefix.length) : null;
+    } catch {
+      return null;
+    }
+  }
+  return adminProblemCode(error);
 }
 
 export function formatAdminApiError(err: unknown, fallback: string): string {

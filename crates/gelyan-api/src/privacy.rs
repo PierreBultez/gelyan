@@ -1059,6 +1059,23 @@ pub async fn post_privacy_erasure(
         .map_err(gelyan_core::accounts::AccountError::into_gelyan)?;
     let summary =
         handling::execute_erasure(&state.privacy_db, handler(&auth), id, b.revision).await?;
+    // P1.4h: label files of the erased customer's orders are personal data and must go at once.
+    // The erasure transaction has committed; deleting each file and clearing its storage key is
+    // idempotent, so replaying this endpoint retries any file that could not be deleted now.
+    if let Some(storage) = state.registry.media_storage() {
+        gelyan_core::erase_label_files_for_request(
+            &state.privacy_db,
+            &state.db,
+            storage.as_ref(),
+            id,
+            OffsetDateTime::now_utc(),
+        )
+        .await
+        .map_err(|err| {
+            ApiError::from(err)
+                .with_instance(format!("/api/admin/v1/privacy/requests/{id}/erasure"))
+        })?;
+    }
     if gelyan_core::accounts::throttle::forget(&state.db, &subjects)
         .await
         .is_err()

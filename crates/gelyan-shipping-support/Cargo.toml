@@ -10,9 +10,11 @@ description = "Carrier-neutral helpers shared by Gelyan pick-up point carrier cr
 workspace = true
 
 [dependencies]
+base64.workspace = true
 gelyan-ext.workspace = true
 gelyan-types.workspace = true
 jiff.workspace = true
+lopdf.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
 rust_decimal.workspace = true

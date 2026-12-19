@@ -15,6 +15,7 @@
 //! This crate never calls a service that creates a shipment, a label or an invoice.
 
 pub mod config;
+pub mod shipping;
 pub mod soap;
 
 use std::collections::{BTreeMap, HashMap};
@@ -24,14 +25,17 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    CarrierErrorCategory, ConfigResolver, DeliveryMethodSummary, GelyanModule, PickupCarrierStatus,
-    PickupConnectionOutcome, PickupPoint, PickupPointSearch, PickupSearchProfile, ProfileSecret,
-    ShippingCarrier, ShippingRateQuote, ShippingRateRequest, carrier_error,
-    is_closed_for_coming_week,
+    CancelLabelRequest, CarrierErrorCategory, ConfigResolver, DeliveryMethodSummary, GelyanModule,
+    LabelError, LabelFailureReason, LabelParty, LabelReadiness, LabelReadinessStatus, LabelRequest,
+    LabelResult, LabelSettings, PickupCarrierStatus, PickupConnectionOutcome, PickupPoint,
+    PickupPointSearch, PickupSearchProfile, ProfileSecret, ShippingCarrier, ShippingRateQuote,
+    ShippingRateRequest, carrier_error, is_closed_for_coming_week,
 };
 use gelyan_shipping_support::{
-    Clock, REQUEST_TIMEOUT, SoapReply, build_http_client, build_loopback_http_client,
-    paris_date_of, post_soap, sort_by_distance,
+    BoundedHttpFailure, Clock, MAX_CHRONOPOST_SOAP_ANSWER_BYTES, REQUEST_TIMEOUT, SoapReply,
+    XmlPostRequest, build_http_client, build_loopback_http_client, demo_label_pdf,
+    is_safe_parcel_number, origin_of, paris_date_of, paris_hour, post_soap, post_xml_bounded,
+    sort_by_distance,
 };
 use gelyan_types::{
     ConfigSectionSchema, ConfigSectionSchemaWithMetadata, GelyanError, Money, Scope,
@@ -43,7 +47,18 @@ use uuid::Uuid;
 
 pub use config::{
     AccountNumber, AccountPassword, CHRONOPOST_CARRIER_CODE, CHRONOPOST_MODULE_ID,
-    ChronopostConfig, Credentials, METHOD_PICKUP, PointId, ProductCode, WeightBandRow,
+    CONFIG_LABEL_FORMAT, CONFIG_LABEL_SENDER_CITY, CONFIG_LABEL_SENDER_COMPANY,
+    CONFIG_LABEL_SENDER_COUNTRY_CODE, CONFIG_LABEL_SENDER_EMAIL, CONFIG_LABEL_SENDER_FIRST_NAME,
+    CONFIG_LABEL_SENDER_LAST_NAME, CONFIG_LABEL_SENDER_PHONE, CONFIG_LABEL_SENDER_POSTCODE,
+    CONFIG_LABEL_SENDER_STREET_LINE1, CONFIG_LABEL_SENDER_STREET_LINE2, ChronopostConfig,
+    Credentials, LabelSenderConfig, LabelSenderState, METHOD_PICKUP, PointId, ProductCode,
+    WeightBandRow, is_valid_chronopost_party,
+};
+pub use shipping::{
+    CANCELLATION_LANGUAGE, CancelRequest, LabelSuccess, MAX_CHRONOPOST_WEIGHT_GRAMS,
+    OFFICIAL_SHIPPING_ENDPOINT, OFFICIAL_TRACKING_ENDPOINT, SHIPPING_NAMESPACE, SOAP_ACTION,
+    ShippingRequest, TRACKING_NAMESPACE, build_cancel_envelope, build_shipping_envelope,
+    classify_label_http_status, parse_cancel_reply, parse_shipping_reply, weight_kg,
 };
 pub use soap::{OFFICIAL_ENDPOINT, Refusal, TEST_ORIGIN_ENV, parse_loopback_test_endpoint};
 
@@ -275,12 +290,48 @@ pub struct ChronopostCarrier {
     refusals: Arc<RefusalMemory>,
     /// Per-process key that turns an account fingerprint into a search-cache version.
     cache_versions: RandomState,
+    /// Exact loopback origin when the local test mock is enabled (search + shipping + tracking).
+    test_origin: Option<String>,
+    /// Server-injected label credentials read from environment variables. Admin configuration
+    /// secrets stay reserved for point search and are never used for labels (P1.4h).
+    label_credentials: Option<LabelCredentials>,
+    /// Demo mode without a loopback mock: synthetic label and no carrier network at all.
+    demo_synthetic_labels: bool,
+}
+
+/// Server-injected Chronopost label credentials. `Debug` never reveals a value.
+#[derive(Clone, PartialEq, Eq)]
+struct LabelCredentials {
+    account_number: String,
+    password: String,
+}
+
+impl std::fmt::Debug for LabelCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LabelCredentials")
+            .field(
+                "account_number_configured",
+                &!self.account_number.trim().is_empty(),
+            )
+            .field("password_configured", &!self.password.trim().is_empty())
+            .finish()
+    }
+}
+
+/// State of the server-injected label credentials. There is intentionally no fallback to the
+/// Admin configuration secrets: `credentials.account_number` / `credentials.password` belong to
+/// the P1.4c point search only.
+enum LabelCredentialsState {
+    Missing,
+    Invalid,
+    Valid(Credentials),
 }
 
 /// Configuration of one scope, and whether a stored secret could not be decrypted.
 struct Resolved {
     config: ChronopostConfig,
     unreadable_secret: bool,
+    invalid_config: bool,
 }
 
 impl std::fmt::Debug for ChronopostCarrier {
@@ -289,6 +340,9 @@ impl std::fmt::Debug for ChronopostCarrier {
             .field("config", &self.config)
             .field("has_config_resolver", &self.config_resolver.is_some())
             .field("network_enabled", &self.endpoint.is_some())
+            .field("loopback_test_origin", &self.test_origin.is_some())
+            .field("label_credentials", &self.label_credentials)
+            .field("demo_synthetic_labels", &self.demo_synthetic_labels)
             .finish_non_exhaustive()
     }
 }
@@ -305,6 +359,9 @@ impl ChronopostCarrier {
             clock: Arc::new(OffsetDateTime::now_utc),
             refusals: Arc::default(),
             cache_versions: RandomState::new(),
+            test_origin: None,
+            label_credentials: None,
+            demo_synthetic_labels: false,
         })
     }
 
@@ -315,7 +372,9 @@ impl ChronopostCarrier {
 
     /// Target a literal loopback address instead of the official endpoint (local tests only).
     pub fn with_loopback_test_origin(mut self, origin: &str) -> Result<Self, GelyanError> {
-        self.endpoint = Some(parse_loopback_test_endpoint(origin)?);
+        let endpoint = parse_loopback_test_endpoint(origin)?;
+        self.test_origin = origin_of(&endpoint);
+        self.endpoint = Some(endpoint);
         self.http = build_loopback_http_client()?;
         Ok(self)
     }
@@ -325,6 +384,35 @@ impl ChronopostCarrier {
     #[must_use]
     pub fn with_network_disabled(mut self) -> Self {
         self.endpoint = None;
+        self.test_origin = None;
+        self
+    }
+
+    /// Inject the server-held label credentials (8-digit contract number, 6-digit password).
+    ///
+    /// These are read from environment variables by the server and are never taken from Admin
+    /// configuration: the merchant module secrets remain reserved for point search.
+    #[must_use]
+    pub fn with_label_credentials(
+        mut self,
+        account_number: impl Into<String>,
+        password: impl Into<String>,
+    ) -> Self {
+        self.label_credentials = Some(LabelCredentials {
+            account_number: account_number.into(),
+            password: password.into(),
+        });
+        self
+    }
+
+    /// Enable demo-synthetic labels and disable every carrier network call (search, shipping and
+    /// tracking) for this carrier. The label PDF is a shared « DÉMO » document and cancellation
+    /// succeeds locally. The server enables it in demo mode without a loopback mock.
+    #[must_use]
+    pub fn with_demo_synthetic_labels(mut self) -> Self {
+        self.demo_synthetic_labels = true;
+        self.endpoint = None;
+        self.test_origin = None;
         self
     }
 
@@ -342,6 +430,81 @@ impl ChronopostCarrier {
         self
     }
 
+    fn label_credentials_state(&self) -> LabelCredentialsState {
+        let Some(credentials) = &self.label_credentials else {
+            return LabelCredentialsState::Missing;
+        };
+        let account = credentials.account_number.trim();
+        let password = credentials.password.trim();
+        if account.is_empty() || password.is_empty() {
+            return LabelCredentialsState::Missing;
+        }
+        match (
+            AccountNumber::parse(account),
+            AccountPassword::parse(password),
+        ) {
+            (Some(account), Some(password)) => {
+                LabelCredentialsState::Valid(Credentials { account, password })
+            }
+            _ => LabelCredentialsState::Invalid,
+        }
+    }
+
+    fn label_credentials_present(&self) -> bool {
+        self.label_credentials.as_ref().is_some_and(|credentials| {
+            !credentials.account_number.trim().is_empty() || !credentials.password.trim().is_empty()
+        })
+    }
+
+    fn shipping_endpoint(&self) -> Option<String> {
+        if let Some(origin) = &self.test_origin {
+            return Some(format!("{origin}/shipping-cxf/ShippingServiceWS"));
+        }
+        self.endpoint
+            .as_ref()
+            .map(|_| OFFICIAL_SHIPPING_ENDPOINT.to_owned())
+    }
+
+    fn tracking_endpoint(&self) -> Option<String> {
+        if let Some(origin) = &self.test_origin {
+            return Some(format!("{origin}/tracking-cxf/TrackingServiceWS"));
+        }
+        self.endpoint
+            .as_ref()
+            .map(|_| OFFICIAL_TRACKING_ENDPOINT.to_owned())
+    }
+
+    /// Synthetic sender used only when a demo-synthetic label is requested without a configured
+    /// sender. It is never sent to any carrier and never printed on the demo PDF.
+    fn demo_sender() -> LabelParty {
+        LabelParty {
+            first_name: "Gelyan".to_owned(),
+            last_name: "Démonstration".to_owned(),
+            company: Some("Gelyan — démonstration".to_owned()),
+            street_line1: "1 rue de la Démonstration".to_owned(),
+            street_line2: None,
+            postcode: "75001".to_owned(),
+            city: "Paris".to_owned(),
+            country_code: "FR".to_owned(),
+            phone: None,
+            email: None,
+        }
+    }
+
+    fn demo_label_result(&self, request: &LabelRequest) -> Result<LabelResult, LabelError> {
+        let parcel_number = format!("DEMO-{}", request.label_id.simple());
+        let pdf = demo_label_pdf("Chronopost", &request.carrier_reference, &parcel_number)
+            .map_err(|_| LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidPdf,
+            })?;
+        Ok(LabelResult {
+            parcel_number,
+            pdf,
+            format: request.format,
+            carrier_reference: request.carrier_reference.clone(),
+        })
+    }
+
     /// Read the whole configuration of a scope in one consistent read (P14C-012). A secret that
     /// cannot be decrypted takes this method out of checkout, never the other delivery modes
     /// (P14C-004).
@@ -354,6 +517,7 @@ impl ChronopostCarrier {
             return Ok(Resolved {
                 config: self.config.clone(),
                 unreadable_secret: false,
+                invalid_config: false,
             });
         };
         let profile = resolver
@@ -373,16 +537,21 @@ impl ChronopostCarrier {
                 ProfileSecret::Unreadable => unreadable_secret = true,
             }
         }
-        let config = self.config.apply_overrides(&overrides).unwrap_or_else(|_| {
-            // Invalid stored overrides disable the method instead of failing checkout.
-            ChronopostConfig {
-                enabled: false,
-                ..self.config.clone()
-            }
-        });
+        let (config, invalid_config) = match self.config.apply_overrides(&overrides) {
+            Ok(config) => (config, false),
+            Err(_) => (
+                // Invalid stored overrides disable the method instead of failing checkout.
+                ChronopostConfig {
+                    enabled: false,
+                    ..self.config.clone()
+                },
+                true,
+            ),
+        };
         Ok(Resolved {
             config,
             unreadable_secret,
+            invalid_config,
         })
     }
 
@@ -392,8 +561,13 @@ impl ChronopostCarrier {
         let Resolved {
             config,
             unreadable_secret,
+            invalid_config: _,
         } = resolved;
-        if !config.enabled || unreadable_secret || self.endpoint.is_none() {
+        if !config.enabled
+            || unreadable_secret
+            || self.endpoint.is_none()
+            || self.demo_synthetic_labels
+        {
             return None;
         }
         let credentials = config.valid_credentials()?;
@@ -423,6 +597,9 @@ impl ChronopostCarrier {
     }
 
     async fn call(&self, envelope: String, deadline: Instant) -> Result<SoapReply, Refusal> {
+        if self.demo_synthetic_labels {
+            return Err(Refusal::Unavailable);
+        }
         let endpoint = self.endpoint.as_deref().ok_or(Refusal::Unavailable)?;
         post_soap(
             &self.http,
@@ -987,6 +1164,7 @@ impl ShippingCarrier for ChronopostCarrier {
         let Ok(Resolved {
             config,
             unreadable_secret,
+            invalid_config: _,
         }) = self.resolve_config(channel_id, store_id).await
         else {
             return PickupCarrierStatus::Unavailable;
@@ -996,6 +1174,9 @@ impl ShippingCarrier for ChronopostCarrier {
         }
         if unreadable_secret {
             return PickupCarrierStatus::Unavailable;
+        }
+        if self.demo_synthetic_labels {
+            return PickupCarrierStatus::NetworkDisabled;
         }
         if self.endpoint.is_none() {
             return PickupCarrierStatus::NetworkDisabled;
@@ -1038,12 +1219,13 @@ impl ShippingCarrier for ChronopostCarrier {
         channel_id: Uuid,
         store_id: Uuid,
     ) -> Result<PickupConnectionOutcome, GelyanError> {
-        if self.endpoint.is_none() {
+        if self.endpoint.is_none() || self.demo_synthetic_labels {
             return Ok(PickupConnectionOutcome::NetworkDisabled);
         }
         let Resolved {
             config,
             unreadable_secret,
+            invalid_config: _,
         } = self.resolve_config(channel_id, store_id).await?;
         let credentials = config.valid_credentials();
         let has_stored_credentials = config.account_number.is_some() && config.password.is_some();
@@ -1077,7 +1259,264 @@ impl ShippingCarrier for ChronopostCarrier {
             (Err(Refusal::Unavailable), _) => PickupConnectionOutcome::Unavailable,
         })
     }
+
+    fn supports_labels(&self) -> bool {
+        true
+    }
+
+    async fn label_readiness(&self, channel_id: Uuid, store_id: Uuid) -> LabelReadiness {
+        let credentials_present = self.label_credentials_present();
+        let unavailable = |format: Option<gelyan_ext::LabelFormat>,
+                           product_code_configured: bool,
+                           sender_configured: bool| LabelReadiness {
+            status: LabelReadinessStatus::Unavailable,
+            format,
+            product_code_configured,
+            credentials_present,
+            sender_configured,
+        };
+        let Resolved {
+            config,
+            unreadable_secret: _,
+            invalid_config,
+        } = match self.resolve_config(channel_id, store_id).await {
+            Ok(resolved) => resolved,
+            Err(_) => return unavailable(None, false, false),
+        };
+        if invalid_config {
+            return unavailable(None, false, false);
+        }
+        let format = Some(config.label_format);
+        let sender_state = config.label_sender_state();
+        let sender_configured = matches!(sender_state, LabelSenderState::Complete(_));
+        let product_code_configured = config.product_code.is_some();
+        if self.demo_synthetic_labels {
+            return LabelReadiness {
+                status: LabelReadinessStatus::Demo,
+                format,
+                product_code_configured,
+                credentials_present,
+                sender_configured,
+            };
+        }
+        if self.shipping_endpoint().is_none() {
+            return unavailable(format, product_code_configured, sender_configured);
+        }
+        let credentials_status = match self.label_credentials_state() {
+            LabelCredentialsState::Valid(_) => None,
+            LabelCredentialsState::Missing => Some(LabelReadinessStatus::MissingCredentials),
+            LabelCredentialsState::Invalid => Some(LabelReadinessStatus::InvalidCredentials),
+        };
+        if let Some(status) = credentials_status {
+            return LabelReadiness {
+                status,
+                format,
+                product_code_configured,
+                credentials_present,
+                sender_configured,
+            };
+        }
+        if !product_code_configured {
+            return LabelReadiness {
+                status: LabelReadinessStatus::MissingProductCode,
+                format,
+                product_code_configured,
+                credentials_present,
+                sender_configured,
+            };
+        }
+        let status = match sender_state {
+            LabelSenderState::Complete(_) => LabelReadinessStatus::Ready,
+            LabelSenderState::Missing => LabelReadinessStatus::MissingSender,
+            LabelSenderState::Invalid => LabelReadinessStatus::InvalidSender,
+        };
+        LabelReadiness {
+            status,
+            format,
+            product_code_configured,
+            credentials_present,
+            sender_configured,
+        }
+    }
+
+    async fn label_settings(
+        &self,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Result<LabelSettings, LabelError> {
+        let Resolved {
+            config,
+            unreadable_secret: _,
+            invalid_config,
+        } = self
+            .resolve_config(channel_id, store_id)
+            .await
+            .map_err(|_| LabelError::Misconfigured {
+                reason: LabelFailureReason::Unknown,
+            })?;
+        if invalid_config {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
+        let sender = match config.label_sender_state() {
+            LabelSenderState::Complete(party) => *party,
+            LabelSenderState::Missing | LabelSenderState::Invalid if self.demo_synthetic_labels => {
+                Self::demo_sender()
+            }
+            LabelSenderState::Missing | LabelSenderState::Invalid => {
+                return Err(LabelError::Misconfigured {
+                    reason: LabelFailureReason::InvalidSender,
+                });
+            }
+        };
+        Ok(LabelSettings {
+            format: config.label_format,
+            sender,
+        })
+    }
+
+    async fn create_label(&self, request: &LabelRequest) -> Result<LabelResult, LabelError> {
+        if self.demo_synthetic_labels {
+            return self.demo_label_result(request);
+        }
+        if request.method_code != METHOD_PICKUP {
+            return Err(LabelError::Rejected {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
+        let Resolved {
+            config,
+            unreadable_secret: _,
+            invalid_config,
+        } = self
+            .resolve_config(request.channel_id, request.store_id)
+            .await
+            .map_err(|_| LabelError::UnavailableBeforeSend)?;
+        if invalid_config {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
+        let credentials = match self.label_credentials_state() {
+            LabelCredentialsState::Valid(credentials) => credentials,
+            LabelCredentialsState::Missing | LabelCredentialsState::Invalid => {
+                return Err(LabelError::Misconfigured {
+                    reason: LabelFailureReason::CredentialsRefused,
+                });
+            }
+        };
+        let Some(product_code) = config.product_code.as_ref() else {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::ProductRefused,
+            });
+        };
+        let Some(endpoint) = self.shipping_endpoint() else {
+            return Err(LabelError::UnavailableBeforeSend);
+        };
+        let Some(pickup_point) = request.pickup_point.as_ref() else {
+            return Err(LabelError::Rejected {
+                reason: LabelFailureReason::PickupPointUnknown,
+            });
+        };
+        let envelope = build_shipping_envelope(&ShippingRequest {
+            credentials: &credentials,
+            product_code,
+            carrier_reference: &request.carrier_reference,
+            weight_grams: request.weight_grams,
+            ship_hour: paris_hour((self.clock)()),
+            sender: &request.sender,
+            recipient: &request.recipient,
+            pickup_point_id: &pickup_point.point_id,
+        })?;
+        let reply = post_xml_bounded(
+            &self.http,
+            XmlPostRequest {
+                endpoint: &endpoint,
+                body: envelope,
+                timeout: REQUEST_TIMEOUT,
+                max_bytes: MAX_CHRONOPOST_SOAP_ANSWER_BYTES,
+                service: "chronopost ShippingServiceWS",
+                soap_action: Some(SOAP_ACTION),
+                read_error_body: false,
+            },
+        )
+        .await
+        .map_err(map_label_post_failure)?;
+        let success = parse_shipping_reply(reply.status, &reply.body)?;
+        Ok(LabelResult {
+            parcel_number: success.skybill_number,
+            pdf: success.pdf,
+            format: request.format,
+            carrier_reference: request.carrier_reference.clone(),
+        })
+    }
+
+    fn supports_label_cancellation(&self) -> bool {
+        true
+    }
+
+    async fn cancel_label(&self, request: &CancelLabelRequest) -> Result<(), LabelError> {
+        if self.demo_synthetic_labels {
+            // A synthetic demo label never exists at the carrier: cancel locally without network.
+            return Ok(());
+        }
+        let credentials = match self.label_credentials_state() {
+            LabelCredentialsState::Valid(credentials) => credentials,
+            LabelCredentialsState::Missing | LabelCredentialsState::Invalid => {
+                return Err(LabelError::Misconfigured {
+                    reason: LabelFailureReason::CredentialsRefused,
+                });
+            }
+        };
+        let Some(endpoint) = self.tracking_endpoint() else {
+            return Err(LabelError::UnavailableBeforeSend);
+        };
+        let envelope = build_cancel_envelope(&CancelRequest {
+            credentials: &credentials,
+            skybill_number: &request.parcel_number,
+        })?;
+        let reply = post_xml_bounded(
+            &self.http,
+            XmlPostRequest {
+                endpoint: &endpoint,
+                body: envelope,
+                timeout: REQUEST_TIMEOUT,
+                max_bytes: MAX_CHRONOPOST_SOAP_ANSWER_BYTES,
+                service: "chronopost TrackingServiceWS",
+                soap_action: Some(SOAP_ACTION),
+                read_error_body: false,
+            },
+        )
+        .await
+        .map_err(map_label_post_failure)?;
+        parse_cancel_reply(reply.status, &reply.body)
+    }
+
+    fn label_tracking_url(&self, parcel_number: &str) -> Option<String> {
+        is_safe_parcel_number(parcel_number).then(|| {
+            format!("https://www.chronopost.fr/tracking-no-cms/suivi-page?listeNumerosLT={parcel_number}")
+        })
+    }
+
+    fn label_portal_url(&self) -> Option<&'static str> {
+        Some("https://www.chronopost.fr/")
+    }
+}
+
+fn map_label_post_failure(failure: BoundedHttpFailure) -> LabelError {
+    match failure {
+        BoundedHttpFailure::BeforeSend | BoundedHttpFailure::Refused => {
+            LabelError::UnavailableBeforeSend
+        }
+        BoundedHttpFailure::Ambiguous => LabelError::Uncertain {
+            reason: LabelFailureReason::CarrierUnavailable,
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod label_tests;

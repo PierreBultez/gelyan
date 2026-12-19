@@ -112,6 +112,10 @@ describe('Configuration by topic', () => {
       http
         .match((request) => request.url === '/api/admin/v1/shipping/pickup-carriers/status')
         .forEach((request) => request.flush({ carriers: [] }));
+      // P1.4h: the same modules also report their carrier's label readiness (no carrier call).
+      http
+        .match((request) => request.url === '/api/admin/v1/shipping/label-carriers/status')
+        .forEach((request) => request.flush({ carriers: [] }));
     }
     if (category === 'mail' && canWriteConfig()) {
       http.expectOne('/api/admin/v1/mail/kulamail').flush({ connections: [], legal_entities: [], demo_mode: false, test_spaces_allowed: false });
@@ -362,5 +366,122 @@ describe('Configuration by topic', () => {
     expect(root.textContent).toContain('Pastilles et variantes');
     expect(root.textContent).toContain('Pastilles par carte produit');
     expect(root.querySelector('gelyan-settings-scope')).not.toBeNull();
+  });
+
+  it('renders the shipping label configuration (format and sender) through the generic renderer', async () => {
+    const labelSchema = [
+      {
+        module_id: 'shipping_mondial_relay',
+        section_id: 'mondial_relay',
+        category: 'shipping',
+        order: 20,
+        scope_level: 'channel',
+        label: 'Mondial Relay (Point Relais)',
+        i18n: { 'fr-FR': { label: 'Mondial Relay — Point Relais' } },
+        fields: [
+          {
+            path: 'enabled',
+            field_type: 'boolean',
+            label: 'Enabled',
+            default_value: true,
+            i18n: { 'fr-FR': { label: 'Activé' } },
+          },
+          {
+            path: 'label.format',
+            field_type: 'select',
+            label: 'Label format',
+            default_value: 'a4',
+            i18n: { 'fr-FR': { label: 'Format de l’étiquette' } },
+            options: [
+              { value: 'a4', label: 'A4', i18n: { 'fr-FR': { label: 'A4' } } },
+              { value: 'a5', label: 'A5', i18n: { 'fr-FR': { label: 'A5' } } },
+              { value: '10x15', label: '10x15', i18n: { 'fr-FR': { label: '10 × 15 cm' } } },
+            ],
+          },
+          {
+            path: 'label.sender.first_name',
+            field_type: 'text',
+            label: 'Sender first name',
+            default_value: null,
+            i18n: { 'fr-FR': { label: 'Prénom de l’expéditeur' } },
+          },
+          {
+            path: 'label.sender.company',
+            field_type: 'text',
+            label: 'Sender company',
+            default_value: null,
+            i18n: { 'fr-FR': { label: 'Société de l’expéditeur' } },
+          },
+          {
+            path: 'label.sender.country_code',
+            field_type: 'text',
+            label: 'Sender country',
+            default_value: 'FR',
+            i18n: { 'fr-FR': { label: 'Pays de l’expéditeur' } },
+          },
+        ],
+      },
+    ];
+    const { fixture, root } = await start('shipping', [], labelSchema);
+    const text = root.textContent ?? '';
+    expect(text).toContain('Format de l’étiquette');
+    expect(text).toContain('Prénom de l’expéditeur');
+    expect(text).toContain('Société de l’expéditeur');
+    expect(text).toContain('Pays de l’expéditeur');
+    // The schema order is preserved: format then sender fields.
+    expect(text.indexOf('Format de l’étiquette')).toBeLessThan(
+      text.indexOf('Prénom de l’expéditeur'),
+    );
+    expect(text.indexOf('Prénom de l’expéditeur')).toBeLessThan(
+      text.indexOf('Société de l’expéditeur'),
+    );
+    const format = root.querySelector<HTMLSelectElement>(
+      '[id="cfg-shipping_mondial_relay-label.format"]',
+    )!;
+    expect(format.value).toBe('a4');
+    expect([...format.options].map((option) => option.textContent?.trim())).toEqual([
+      'Sélectionnez une valeur',
+      'A4',
+      'A5',
+      '10 × 15 cm',
+    ]);
+    const country = root.querySelector<HTMLInputElement>(
+      '[id="cfg-shipping_mondial_relay-label.sender.country_code"]',
+    )!;
+    expect(country.value).toBe('FR');
+    const company = root.querySelector<HTMLInputElement>(
+      '[id="cfg-shipping_mondial_relay-label.sender.company"]',
+    )!;
+    expect(company.value).toBe('');
+
+    // Editing the format and the sender is saved through the generic config payload.
+    format.value = '10x15';
+    format.dispatchEvent(new Event('input'));
+    format.dispatchEvent(new Event('change'));
+    company.value = 'Atelier Martin';
+    company.dispatchEvent(new Event('input'));
+    await render(fixture);
+    click(root, 'Enregistrer');
+    const request = http.expectOne({ method: 'PUT', url: '/api/admin/v1/config/values' });
+    expect(request.request.body.updates).toEqual(
+      expect.arrayContaining([
+        { module_id: 'shipping_mondial_relay', path: 'label.format', value: '10x15', inherit: false },
+        {
+          module_id: 'shipping_mondial_relay',
+          path: 'label.sender.company',
+          value: 'Atelier Martin',
+          inherit: false,
+        },
+      ]),
+    );
+    request.flush({ scope_type: 'global', values: [] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    http
+      .match(
+        (candidate) =>
+          candidate.url.startsWith('/api/admin/v1/shipping/pickup-carriers/status') ||
+          candidate.url.startsWith('/api/admin/v1/shipping/label-carriers/status'),
+      )
+      .forEach((candidate) => candidate.flush({ carriers: [] }));
   });
 });

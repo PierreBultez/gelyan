@@ -1263,6 +1263,76 @@ mod tests {
         }
     }
 
+    /// Standard shipping never creates carrier labels; the default trait methods must say so
+    /// clearly instead of pretending to support labels (P1.4h).
+    #[tokio::test]
+    async fn standard_carrier_never_claims_label_support() {
+        use gelyan_ext::{
+            CancelLabelRequest, LabelError, LabelFailureReason, LabelFormat, LabelParty,
+            LabelReadiness, LabelRequest,
+        };
+        let carrier = StandardShippingCarrier::with_defaults();
+        assert!(!carrier.supports_labels());
+        assert!(!carrier.supports_label_cancellation());
+        assert_eq!(carrier.label_portal_url(), None);
+        assert_eq!(carrier.label_tracking_url("TRACK123"), None);
+        assert_eq!(
+            carrier.label_readiness(Uuid::nil(), Uuid::nil()).await,
+            LabelReadiness::not_supported()
+        );
+        assert_eq!(
+            carrier.label_settings(Uuid::nil(), Uuid::nil()).await,
+            Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::NotSupported
+            })
+        );
+        let party = || LabelParty {
+            first_name: "Test".to_owned(),
+            last_name: "Standard".to_owned(),
+            company: None,
+            street_line1: "1 rue du Test".to_owned(),
+            street_line2: None,
+            postcode: "75001".to_owned(),
+            city: "Paris".to_owned(),
+            country_code: "FR".to_owned(),
+            phone: None,
+            email: None,
+        };
+        let request = LabelRequest {
+            label_id: Uuid::nil(),
+            carrier_reference: "REF_STD_1".to_owned(),
+            channel_id: Uuid::nil(),
+            store_id: Uuid::nil(),
+            carrier_code: SHIPPING_STANDARD_CARRIER_CODE.to_owned(),
+            method_code: METHOD_FLAT_RATE.to_owned(),
+            weight_grams: 1_000,
+            format: LabelFormat::A4,
+            sender: party(),
+            recipient: party(),
+            pickup_point: None,
+        };
+        assert_eq!(
+            carrier.create_label(&request).await,
+            Err(LabelError::Rejected {
+                reason: LabelFailureReason::NotSupported
+            })
+        );
+        assert_eq!(
+            carrier
+                .cancel_label(&CancelLabelRequest {
+                    label_id: Uuid::nil(),
+                    channel_id: Uuid::nil(),
+                    store_id: Uuid::nil(),
+                    carrier_reference: "REF_STD_1".to_owned(),
+                    parcel_number: "TRACK123".to_owned(),
+                })
+                .await,
+            Err(LabelError::Rejected {
+                reason: LabelFailureReason::CancelNotSupported
+            })
+        );
+    }
+
     #[tokio::test]
     async fn quotes_flat_rate_free_shipping_threshold_and_eu_weight_table_rates() {
         let carrier = StandardShippingCarrier::with_defaults();

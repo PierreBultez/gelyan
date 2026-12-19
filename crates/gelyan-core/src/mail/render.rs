@@ -719,10 +719,12 @@ pub async fn prepare_context(
                 }))
             })
             .collect::<Result<_, _>>()?;
-            // Only the carrier and the tracking NUMBER are shown: a freely recorded tracking
-            // URL is never turned into a link (no unapproved destination in the message).
+            // Only the carrier and the tracking NUMBER are shown for a manually recorded track: a
+            // freely typed URL is never turned into a link (no unapproved destination in the
+            // message). A track created by a carrier label carries `source_label_id`: its URL was
+            // built by the carrier crate from its fixed template and may be shown as a link.
             let tracks: Vec<JsonValue> = sqlx::query(
-                r#"SELECT carrier_code, tracking_number
+                r#"SELECT carrier_code, tracking_number, tracking_url, source_label_id
                    FROM shipment_tracks WHERE shipment_id = $1 ORDER BY created_at ASC, id ASC"#,
             )
             .bind(shipment_id)
@@ -732,9 +734,18 @@ pub async fn prepare_context(
             .into_iter()
             .map(|t| -> Result<JsonValue, PrepareError> {
                 let carrier: String = t.try_get("carrier_code").map_err(db_err)?;
+                let source_label: Option<Uuid> = t.try_get("source_label_id").map_err(db_err)?;
+                let tracking_url: Option<String> = if source_label.is_some() {
+                    t.try_get::<Option<String>, _>("tracking_url")
+                        .map_err(db_err)?
+                        .filter(|url| url.starts_with("https://"))
+                } else {
+                    None
+                };
                 Ok(json!({
                     "carrier_label": carrier_label(&carrier),
                     "tracking_number": t.try_get::<String, _>("tracking_number").map_err(db_err)?,
+                    "tracking_url": tracking_url,
                 }))
             })
             .collect::<Result<_, _>>()?;

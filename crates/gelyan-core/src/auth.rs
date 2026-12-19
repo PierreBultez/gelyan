@@ -71,6 +71,17 @@ pub const MARKETING_RULES_ROLES: &[&str] = &["super_admin", "admin"];
 /// page list stays open to every Admin; publishing legal text needs an administrator.
 pub const CMS_CONTENT_ROLES: &[&str] = &["super_admin", "admin"];
 
+/// Permission « Expéditions — étiquettes » (P1.4h): request, retry, void and download carrier
+/// labels. Creating a label registers a billable parcel with the carrier, so `operator` has no
+/// access; every admin may still read the label states in the order's shipments panel.
+pub const SHIPMENT_LABEL_ROLES: &[&str] = &["super_admin", "admin"];
+
+/// Whether `role_code` holds the « Expéditions — étiquettes » permission.
+#[must_use]
+pub fn can_manage_shipment_labels(role_code: &str) -> bool {
+    SHIPMENT_LABEL_ROLES.contains(&role_code)
+}
+
 /// Whether `role_code` may create, edit and publish CMS content.
 #[must_use]
 pub fn can_manage_cms(role_code: &str) -> bool {

@@ -89,6 +89,14 @@ fn carrier_test_origin(
     Ok(origin)
 }
 
+/// Read a non-empty server environment value, trimmed. Secrets are never logged or echoed.
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let _ = dotenvy::dotenv();
@@ -805,26 +813,66 @@ async fn serve() -> Result<(), GelyanError> {
     }
 
     let shipping_standard_base = StandardShippingCarrier::with_defaults();
-    let mut mondial_relay_base = MondialRelayCarrier::with_defaults()?;
-    if let Some(test_origin) = carrier_test_origin(
+
+    // P1.4h carrier labels: credentials come only from the server environment. The Admin reports
+    // whether they are present, never their value; nothing is read from merchant configuration or
+    // written to logs. The API2 environment is server-selected (sandbox by default, production
+    // only when explicitly requested); a merchant can never point a label at another origin.
+    let mr_api2_login = env_nonempty("GELYAN_MONDIAL_RELAY_API2_LOGIN");
+    let mr_api2_password = env_nonempty("GELYAN_MONDIAL_RELAY_API2_PASSWORD");
+    let mr_api2_customer_id = env_nonempty("GELYAN_MONDIAL_RELAY_API2_CUSTOMER_ID");
+    let mr_api2_environment = match env_nonempty("GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT").as_deref()
+    {
+        None | Some("sandbox") => gelyan_shipping_mondial_relay::Api2Environment::Sandbox,
+        Some("production") => gelyan_shipping_mondial_relay::Api2Environment::Production,
+        Some(_) => {
+            return Err(configuration_error(
+                "invalid_mondial_relay_api2_environment",
+                "GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT must be 'sandbox' or 'production'",
+            ));
+        }
+    };
+    let mut mondial_relay_base =
+        MondialRelayCarrier::with_defaults()?.with_api2_environment(mr_api2_environment);
+    if mr_api2_login.is_some() || mr_api2_password.is_some() || mr_api2_customer_id.is_some() {
+        mondial_relay_base = mondial_relay_base.with_api2_credentials(
+            mr_api2_login.unwrap_or_default(),
+            mr_api2_password.unwrap_or_default(),
+            mr_api2_customer_id.unwrap_or_default(),
+        );
+    }
+    let mr_test_origin = carrier_test_origin(
         "GELYAN_MONDIAL_RELAY_TEST_ORIGIN",
         "invalid_mondial_relay_test_origin",
         demo_mode || preproduction,
-    )? {
-        mondial_relay_base = mondial_relay_base.with_loopback_test_origin(&test_origin)?;
+    )?;
+    if let Some(test_origin) = &mr_test_origin {
+        mondial_relay_base = mondial_relay_base.with_loopback_test_origin(test_origin)?;
         tracing::info!("Mondial Relay test loopback origin override enabled");
+    } else if demo_mode {
+        // Demo shop without a local carrier mock: synthetic « DÉMO » labels, zero external calls.
+        mondial_relay_base = mondial_relay_base.with_demo_synthetic_labels();
     }
+
     let mut chronopost_base = ChronopostCarrier::with_defaults()?;
-    if let Some(test_origin) = carrier_test_origin(
+    if let Some(account) = env_nonempty("GELYAN_CHRONOPOST_ACCOUNT_NUMBER") {
+        let password = env_nonempty("GELYAN_CHRONOPOST_PASSWORD").unwrap_or_default();
+        chronopost_base = chronopost_base.with_label_credentials(account, password);
+    }
+    let chronopost_test_origin = carrier_test_origin(
         gelyan_shipping_chronopost::TEST_ORIGIN_ENV,
         "invalid_chronopost_test_origin",
         demo_mode || preproduction,
-    )? {
-        chronopost_base = chronopost_base.with_loopback_test_origin(&test_origin)?;
+    )?;
+    if let Some(test_origin) = &chronopost_test_origin {
+        chronopost_base = chronopost_base.with_loopback_test_origin(test_origin)?;
         tracing::info!("Chronopost test loopback origin override enabled");
     } else if demo_mode {
-        // The public sources give no usable test account: a demo shop never calls the production service.
-        chronopost_base = chronopost_base.with_network_disabled();
+        // The public sources give no usable test account: a demo shop never calls the production
+        // service for search, and produces synthetic « DÉMO » labels without any network call.
+        chronopost_base = chronopost_base
+            .with_network_disabled()
+            .with_demo_synthetic_labels();
     }
 
     let startup_registry = first_party_builder(
