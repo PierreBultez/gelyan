@@ -492,3 +492,12 @@ Two stores cannot have codes that differ only by case or by characters other tha
 ### 5. Search engines and privacy
 
 Filtered, sorted or `par-page` category addresses carry `noindex, follow` with a canonical link to the plain category; `?page=2` alone stays indexable. Search result pages are always `noindex, follow`. Search terms are never written to logs, metrics or a redirect `Location` header.
+
+## Announced cart reductions (P1.4i, planned)
+
+The [current P1.4e restrictions](#2-announced-public-reductions-are-not-available-yet) remain in force. The [proposed workflow](specs/cart-announced-reductions.md) will add these steps.
+
+1. In **Marketing › Règles panier**, review suspended legacy offers. Use public for shared codes and broad mailings. Reserve personal for individually assigned, single-use generated vouchers and confirm how they are distributed.
+2. Select the affected products, groups and destinations. Simulate a real basket and check each prior price. At €100 with an €80 low, a public 20% code gives €64. The €36 cart allowance includes the difference from today's price.
+3. Check publication by product and destination before advertising. Allow 30 local days of evidence after installation or a gap. Wait for readiness and exclude any pending scope. Keep the prior price with any product-specific claim.
+4. Verify the reference in cart and checkout. If a price looks wrong, pause the campaign, check the launch, market and coverage status and ask operations to reconcile the affected history. Never recreate the rule to bypass a warning.
