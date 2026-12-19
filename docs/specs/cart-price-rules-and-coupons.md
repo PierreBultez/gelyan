@@ -1,6 +1,6 @@
 # Cart price rules and coupon codes
 
-**P1.4 proposal for owner review · 12 December 2026.** Implementation handoff for Sprint P1.4e. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the sources. The money rules extend [`vat-and-rounding.md` §7](vat-and-rounding.md#7-cart-level-discounts--credit-memo-proration), which already defines how a cart discount is allocated to lines before VAT grouping. Unless a legal text is cited, the rules below are Gelyan design decisions.
+**[P1.4e delivered](../manual-testing/sprint-p1-4e.md) · Original specification of 12 December 2026.** Implementation handoff for Sprint P1.4e. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the sources. The money rules extend [`vat-and-rounding.md` §7](vat-and-rounding.md#7-cart-level-discounts--credit-memo-proration), which already defines how a cart discount is allocated to lines before VAT grouping. Unless a legal text is cited, the rules below are Gelyan design decisions.
 
 ## 1. What must work when the sprint ships
 

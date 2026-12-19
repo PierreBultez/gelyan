@@ -1,6 +1,6 @@
 # Legal CMS pages, sitemap, robots.txt and contact form
 
-**P1.4 proposal for owner review · 12 December 2026.** Implementation handoff for Sprint P1.4g. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the sources. Unless a legal text is cited, the rules below are Gelyan design decisions. The legal **content** of each page belongs to the merchant; Gelyan provides the structure, mandatory fields and safe defaults.
+**[P1.4g delivered](../manual-testing/sprint-p1-4g.md) · Original specification of 12 December 2026.** Merged in [PR #70](https://github.com/PierreBultez/gelyan/pull/70) on 19 December 2026. See the [merchant guide](../consumer-operations.md#operate-the-legal-cms-and-contact-form) and [SDK migration notes](../sdk-migration-notes.md). The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work and the [P1.4 evidence register](../../sources.md#p14-evidence-register) lists the sources. Unless a legal text is cited, the rules below are Gelyan design decisions. The legal **content** of each page belongs to the merchant; Gelyan provides the structure, mandatory fields and safe defaults.
 
 ## 1. What must work when the sprint ships
 
@@ -101,7 +101,7 @@ Sitemap: https://<store host>/sitemap.xml
 | Name | Required, 100 characters maximum. |
 | Email | Required, validated against the shared ASCII subset used by the API and the browser: non-empty labels, no consecutive dots, apostrophe allowed, at least one dot in the domain. |
 | Subject | One of *Une commande*, *Un produit*, *Un retour ou une rétractation*, *Autre*. |
-| Order number | Optional, free text. It is **not** looked up and nothing about an order is shown back. |
+| Order number | Optional free text, up to 120 characters. The public response reveals no order information. Only the Admin links a matching order in the same store with the same sender address. |
 | Message | Required, 5,000 characters maximum, plain text. |
 
 - Below the form, a short notice says who processes the data, why, the legal basis (answering the person's own request: pre-contractual steps or legitimate interest), the mandatory fields (name, e-mail and message), for how long, and links to the privacy policy (GDPR Art. 13). No consent checkbox is used.
@@ -109,7 +109,7 @@ Sitemap: https://<store host>/sitemap.xml
 - Anti-abuse without third parties: a hidden honeypot field, a signed millisecond-precision token with a minimum fill time of 3 seconds, and rolling-window limits of 5 messages per IP and 3 per email address per hour (`429 too_many_requests`). P1.6 adds a CAPTCHA through `CaptchaProvider`.
 - The Admin lists messages under **Ventes › Messages** with a *traité* flag, the subject and a link to the order when the operator finds it. Operators without the customer-data permission see masked addresses and a search label limited to what their role may search. Repeating the handled transition keeps the first handled timestamp, so retention is not pushed back.
 - **Store.** The token and the submission carry the same optional store code (`store`) when the storefront serves a selected store; both default to the active default store. The current storefront shell resolves one store per process; a single SSR process is not a multi-store router.
-- **Retention.** Messages are deleted automatically 12 months after they were marked handled, or 18 months after receipt if never handled. Both periods are store settings, stated in the form's notice; housekeeping computes the cutoffs from the server clock in SQL, so the application cannot supply a future date. P1.3c erasure deletes, inside the authorised erasure routine, messages stored in the request's store whose sender is the verified reply address or an included account. An unverified reply address is not used. The deletion is journaled for replay after a restore. The privacy role has no direct delete and no parametrised erasure helper.
+- **Retention.** Housekeeping deletes messages after the configured number of days. Defaults are 365 days after handling or 548 days after receipt if unhandled. Both periods are store settings, stated in the form's notice; housekeeping computes the cutoffs from the server clock in SQL, so the application cannot supply a future date. P1.3c erasure deletes, inside the authorised erasure routine, messages stored in the request's store whose sender is the verified reply address or an included account. An unverified reply address is not used. The deletion is journaled for replay after a restore. The privacy role has no direct delete and no parametrised erasure helper.
 - Demo mode captures the merchant email and sends nothing.
 
 ## 5. Data model (forward migration P1.4g)

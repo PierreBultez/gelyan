@@ -1,6 +1,6 @@
 # Product CSV import (Magento export format)
 
-**P1.4 proposal for owner review · 12 December 2026.** Implementation handoff for Sprint P1.4d. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work. The file format is defined by Adobe's public data-transfer documentation and by a black-box export from Magento Open Source 2.4.9 supplied by the owner; both are listed in the [P1.4 evidence register](../../sources.md#p14-evidence-register).
+**[P1.4d delivered](../manual-testing/sprint-p1-4d.md) · Original specification of 12 December 2026.** Implementation handoff for Sprint P1.4d. The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work. The file format is defined by Adobe's public data-transfer documentation and by a black-box export from Magento Open Source 2.4.9 supplied by the owner; both are listed in the [P1.4 evidence register](../../sources.md#p14-evidence-register).
 
 **Clean Room rule.** The column names in section 3 are an **external file format**. They appear only in the import adapter's mapping code and in its test fixtures. Gelyan's tables, APIs and domain types keep their own names. Test fixtures are original files written for Gelyan; the owner's export is never committed.
 
