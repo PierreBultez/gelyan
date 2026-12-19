@@ -6,6 +6,7 @@
 //! every attempt.
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::time::Duration as StdDuration;
 
 use gelyan_ext::MediaStorage;
@@ -23,6 +24,9 @@ pub const MAX_SITEMAP_BYTES: usize = 50 * 1024 * 1024;
 pub const SITEMAP_MIN_INTERVAL: StdDuration = StdDuration::from_secs(15 * 60);
 /// Daily sitemap refresh interval.
 pub const SITEMAP_DAILY_INTERVAL: StdDuration = StdDuration::from_secs(24 * 3600);
+/// Old child files stay available while an index cached by a browser or proxy may still point
+/// to them. This is longer than the public sitemap cache lifetime.
+pub const SITEMAP_GARBAGE_GRACE: StdDuration = StdDuration::from_secs(3600);
 /// Queue job type of a storefront sitemap build.
 pub const JOB_TYPE_CMS_SITEMAP_BUILD: &str = "cms.sitemap_build";
 pub const SITEMAP_STORAGE_PREFIX: &str = "sitemaps";
@@ -96,18 +100,19 @@ fn render_url(url: &SitemapUrl) -> String {
 /// current index points to. Empty input still produces a valid index with one empty urlset
 /// (the home page is always collected by [`collect_store_urls`]).
 #[must_use]
-pub fn build_sitemap_files(base_url: &str, urls: &[SitemapUrl], run_id: Uuid) -> Vec<SitemapFile> {
+pub fn build_sitemap_files(
+    base_url: &str,
+    urls: &[SitemapUrl],
+    run_id: Uuid,
+    generated_at: OffsetDateTime,
+) -> Vec<SitemapFile> {
     let origin = base_url.trim_end_matches('/').to_owned();
-    let mut children: Vec<(String, String, OffsetDateTime)> = Vec::new();
+    let mut children: Vec<(String, String)> = Vec::new();
     let mut current = String::new();
     let mut current_count = 0_usize;
-    let mut current_lastmod: Option<OffsetDateTime> = None;
     let mut child_index = 1_usize;
     let run_prefix = run_id.simple().to_string();
-    let mut flush = |current: &mut String,
-                     current_count: &mut usize,
-                     current_lastmod: &mut Option<OffsetDateTime>,
-                     child_index: &mut usize| {
+    let mut flush = |current: &mut String, current_count: &mut usize, child_index: &mut usize| {
         if current.is_empty() && *current_count == 0 {
             return;
         }
@@ -117,14 +122,9 @@ pub fn build_sitemap_files(base_url: &str, urls: &[SitemapUrl], run_id: Uuid) ->
         xml.push_str(current);
         xml.push_str("</urlset>\n");
         let name = format!("sitemap-{run_prefix}-{}.xml", *child_index);
-        children.push((
-            name,
-            xml,
-            current_lastmod.unwrap_or(OffsetDateTime::UNIX_EPOCH),
-        ));
+        children.push((name, xml));
         current.clear();
         *current_count = 0;
-        *current_lastmod = None;
         *child_index += 1;
     };
 
@@ -135,43 +135,28 @@ pub fn build_sitemap_files(base_url: &str, urls: &[SitemapUrl], run_id: Uuid) ->
                 || current.len().saturating_add(entry.len())
                     > MAX_SITEMAP_BYTES.saturating_sub(256))
         {
-            flush(
-                &mut current,
-                &mut current_count,
-                &mut current_lastmod,
-                &mut child_index,
-            );
+            flush(&mut current, &mut current_count, &mut child_index);
         }
         current.push_str(&entry);
         current_count += 1;
-        current_lastmod = Some(match current_lastmod {
-            Some(prev) if prev > url.lastmod => prev,
-            _ => url.lastmod,
-        });
     }
-    flush(
-        &mut current,
-        &mut current_count,
-        &mut current_lastmod,
-        &mut child_index,
-    );
+    flush(&mut current, &mut current_count, &mut child_index);
     if children.is_empty() {
         let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:image=\"http://www.google.com/schemas/sitemap-image/1.1\">\n</urlset>\n".to_owned();
-        children.push((
-            format!("sitemap-{run_prefix}-1.xml"),
-            xml,
-            OffsetDateTime::UNIX_EPOCH,
-        ));
+        children.push((format!("sitemap-{run_prefix}-1.xml"), xml));
     }
     let mut files: Vec<SitemapFile> = Vec::new();
     let mut index = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
-    for (name, xml, lastmod) in children {
+    for (name, xml) in children {
         index.push_str("<sitemap><loc>");
-        index.push_str(&xml_escape(&format!("{origin}/sitemaps/{name}")));
+        index.push_str(&xml_escape(&format!("{origin}/{name}")));
         index.push_str("</loc><lastmod>");
-        index.push_str(&w3c(lastmod));
+        // The index date is the time this file generation was produced, not the newest URL
+        // inside it: a new file name is itself a new sitemap resource, and removing an URL must
+        // not make an incremental reader think it went back in time.
+        index.push_str(&w3c(generated_at));
         index.push_str("</lastmod></sitemap>\n");
         files.push(SitemapFile {
             name,
@@ -195,6 +180,50 @@ pub struct StorefrontHostStore {
     pub is_active: bool,
 }
 
+fn normalize_host(raw: &str) -> String {
+    let raw = raw
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(raw);
+    if let Ok(ip) = raw.parse::<IpAddr>() {
+        return ip.to_string();
+    }
+    raw.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn parse_request_authority(raw: &str) -> Option<(String, Option<u16>)> {
+    let raw = raw.trim().trim_end_matches('.');
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let (host, tail) = rest.split_once(']')?;
+        let port = if tail.is_empty() {
+            None
+        } else {
+            let port = tail.strip_prefix(':')?;
+            Some(port.parse::<u16>().ok().filter(|p| *p > 0)?)
+        };
+        return Some((normalize_host(host), port));
+    }
+    if raw.matches(':').count() > 1 {
+        return None;
+    }
+    let (host, port) = match raw.rsplit_once(':') {
+        Some((host, port)) => {
+            if host.is_empty() || port.is_empty() {
+                return None;
+            }
+            (host, Some(port.parse::<u16>().ok().filter(|p| *p > 0)?))
+        }
+        None => (raw, None),
+    };
+    if host.is_empty() || host.contains('[') || host.contains(']') {
+        return None;
+    }
+    Some((normalize_host(host), port))
+}
+
 fn host_matches(base_url: &str, request_host: &str) -> bool {
     let Ok(url) = url::Url::parse(base_url) else {
         return false;
@@ -202,34 +231,21 @@ fn host_matches(base_url: &str, request_host: &str) -> bool {
     let Some(base_host) = url.host_str() else {
         return false;
     };
-    let raw = request_host.trim().trim_end_matches('.');
-    if raw.is_empty() {
+    let Some((request_host, request_port)) = parse_request_authority(request_host) else {
         return false;
-    }
-    let (request_host, request_port) = if let Some(rest) = raw.strip_prefix('[') {
-        let Some((host, tail)) = rest.split_once(']') else {
-            return false;
-        };
-        (
-            host,
-            tail.strip_prefix(':')
-                .and_then(|port| port.parse::<u16>().ok()),
-        )
-    } else if let Some((host, port)) = raw.rsplit_once(':')
-        && !host.contains(':')
-    {
-        (host, port.parse::<u16>().ok())
-    } else {
-        (raw, None)
     };
-    if !base_host.eq_ignore_ascii_case(request_host) {
+    if normalize_host(base_host) != request_host {
         return false;
     }
-    match (request_port, url.port_or_known_default()) {
-        (Some(port), Some(base_port)) => port == base_port,
-        (Some(_), None) => false,
-        _ => true,
-    }
+    let Some(base_port) = url.port_or_known_default() else {
+        return false;
+    };
+    let scheme_default = match url.scheme() {
+        "http" => 80,
+        "https" => 443,
+        _ => return false,
+    };
+    request_port.unwrap_or(scheme_default) == base_port
 }
 
 /// Resolve the active store matching a public host. Unknown hosts return `None` and never
@@ -364,20 +380,84 @@ pub async fn collect_store_urls(
         "SELECT ra.path,
                 GREATEST(
                     p.updated_at,
-                    COALESCE((SELECT max(pp.updated_at) FROM product_prices pp
-                              WHERE pp.product_id = p.id AND pp.channel_id = s.channel_id), p.updated_at),
-                    COALESCE((SELECT max(pr.created_at) FROM product_promotions pr
-                              WHERE pr.product_id = p.id AND pr.channel_id = s.channel_id), p.updated_at),
+                    COALESCE(price.lastmod, p.updated_at),
+                    COALESCE(promo.lastmod, p.updated_at),
                     COALESCE((SELECT max(ii.updated_at) FROM inventory_items ii
                               WHERE ii.product_id = p.id), p.updated_at),
                     COALESCE(img.created_at, p.updated_at)
                 ) AS lastmod,
-                img.storage_key, img.created_at AS media_created_at
+                img.storage_key
          FROM route_aliases ra
          JOIN products p ON p.id = ra.target_id
          JOIN stores s ON s.id = ra.store_id
+         JOIN channels c ON c.id = s.channel_id
          JOIN product_translations pt ON pt.product_id = p.id AND pt.store_id = ra.store_id
          JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = s.channel_id AND pc.is_enabled
+         LEFT JOIN LATERAL (
+             SELECT max(x.boundary) AS lastmod
+             FROM (
+                 SELECT pp.updated_at AS boundary
+                 FROM product_prices pp
+                 WHERE pp.product_id = p.id AND pp.channel_id = s.channel_id
+                   AND pp.customer_group_id IS NULL
+                   AND pp.currency_code = c.base_currency
+                   AND pp.min_qty = 1
+                   AND pp.valid_period @> now()
+                 UNION ALL
+                 SELECT lower(pp.valid_period)
+                 FROM product_prices pp
+                 WHERE pp.product_id = p.id AND pp.channel_id = s.channel_id
+                   AND pp.customer_group_id IS NULL
+                   AND pp.currency_code = c.base_currency
+                   AND pp.min_qty = 1
+                   AND lower(pp.valid_period) <= now()
+                 UNION ALL
+                 SELECT upper(pp.valid_period)
+                 FROM product_prices pp
+                 WHERE pp.product_id = p.id AND pp.channel_id = s.channel_id
+                   AND pp.customer_group_id IS NULL
+                   AND pp.currency_code = c.base_currency
+                   AND pp.min_qty = 1
+                   AND NOT upper_inf(pp.valid_period)
+                   AND upper(pp.valid_period) <= now()
+             ) x
+         ) price ON TRUE
+         LEFT JOIN LATERAL (
+             SELECT max(x.boundary) AS lastmod
+             FROM (
+                 SELECT pr.created_at AS boundary
+                 FROM product_promotions pr
+                 WHERE pr.product_id = p.id AND pr.channel_id = s.channel_id
+                   AND pr.customer_group_id IS NULL
+                   AND pr.currency_code = c.base_currency
+                   AND pr.valid_period @> now()
+                 UNION ALL
+                 SELECT lower(pr.valid_period)
+                 FROM product_promotions pr
+                 WHERE pr.product_id = p.id AND pr.channel_id = s.channel_id
+                   AND pr.customer_group_id IS NULL
+                   AND pr.currency_code = c.base_currency
+                   AND lower(pr.valid_period) <= now()
+                 UNION ALL
+                 SELECT upper(pr.valid_period)
+                 FROM product_promotions pr
+                 WHERE pr.product_id = p.id AND pr.channel_id = s.channel_id
+                   AND pr.customer_group_id IS NULL
+                   AND pr.currency_code = c.base_currency
+                   AND NOT upper_inf(pr.valid_period)
+                   AND upper(pr.valid_period) <= now()
+             ) x
+         ) promo ON TRUE
+         LEFT JOIN LATERAL (
+             SELECT 1 AS present
+             FROM product_prices pp
+             WHERE pp.product_id = p.id AND pp.channel_id = s.channel_id
+               AND pp.customer_group_id IS NULL
+               AND pp.currency_code = c.base_currency
+               AND pp.min_qty = 1
+               AND pp.valid_period @> now()
+             LIMIT 1
+         ) public_price ON TRUE
          LEFT JOIN LATERAL (
              SELECT storage_key, created_at FROM product_media
              WHERE product_id = p.id
@@ -387,6 +467,7 @@ pub async fn collect_store_urls(
          WHERE ra.store_id = $1 AND ra.target_type = 'product' AND ra.http_status = 200
            AND p.status = 'active'
            AND p.visibility IN ('catalog_search', 'catalog', 'search')
+           AND (p.product_type = 'configurable' OR public_price.present = 1)
          ORDER BY ra.path",
     )
     .bind(store_id)
@@ -475,7 +556,7 @@ fn child_names_from_index(xml: &str) -> BTreeSet<String> {
             break;
         };
         let loc = &after[..end];
-        if let Some((_, name)) = loc.rsplit_once("/sitemaps/")
+        if let Some((_, name)) = loc.rsplit_once('/')
             && is_valid_sitemap_file_name(name)
         {
             names.insert(name.to_owned());
@@ -503,6 +584,147 @@ pub fn is_valid_sitemap_file_name(name: &str) -> bool {
         && n.len() <= 6
         && !n.starts_with('0')
         && n.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn garbage_delete_after(now: OffsetDateTime) -> OffsetDateTime {
+    now + time::Duration::seconds(i64::try_from(SITEMAP_GARBAGE_GRACE.as_secs()).unwrap_or(3600))
+}
+
+async fn track_sitemap_garbage(
+    pool: &PgPool,
+    store_id: Uuid,
+    names: &BTreeSet<String>,
+    delete_after: OffsetDateTime,
+) -> Result<(), GelyanError> {
+    for name in names {
+        if !is_valid_sitemap_file_name(name) {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO sitemap_garbage (store_id, file_name, delete_after)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (store_id, file_name) DO UPDATE
+             SET delete_after = GREATEST(sitemap_garbage.delete_after, EXCLUDED.delete_after)",
+        )
+        .bind(store_id)
+        .bind(name)
+        .bind(delete_after)
+        .execute(pool)
+        .await
+        .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+async fn remove_sitemap_garbage(
+    pool: &PgPool,
+    store_id: Uuid,
+    names: &BTreeSet<String>,
+) -> Result<(), GelyanError> {
+    for name in names {
+        sqlx::query("DELETE FROM sitemap_garbage WHERE store_id = $1 AND file_name = $2")
+            .bind(store_id)
+            .bind(name)
+            .execute(pool)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Remove old children only after their grace period. A cached index that still points to them
+/// therefore keeps working. Names referenced by the current (`protected`) index are dropped
+/// from the garbage table; they are live files, not garbage.
+async fn cleanup_sitemap_garbage(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    store_id: Uuid,
+    prefix: &str,
+    protected: &BTreeSet<String>,
+    now: OffsetDateTime,
+) -> Result<(), GelyanError> {
+    let rows: Vec<(String, OffsetDateTime)> =
+        sqlx::query_as("SELECT file_name, delete_after FROM sitemap_garbage WHERE store_id = $1")
+            .bind(store_id)
+            .fetch_all(pool)
+            .await
+            .map_err(db_err)?;
+    for (name, delete_after) in rows {
+        if protected.contains(&name) {
+            sqlx::query("DELETE FROM sitemap_garbage WHERE store_id = $1 AND file_name = $2")
+                .bind(store_id)
+                .bind(&name)
+                .execute(pool)
+                .await
+                .map_err(db_err)?;
+            continue;
+        }
+        if delete_after > now || !is_valid_sitemap_file_name(&name) {
+            continue;
+        }
+        match storage.delete(&format!("{prefix}{name}")).await {
+            Ok(()) => {
+                sqlx::query("DELETE FROM sitemap_garbage WHERE store_id = $1 AND file_name = $2")
+                    .bind(store_id)
+                    .bind(&name)
+                    .execute(pool)
+                    .await
+                    .map_err(db_err)?;
+            }
+            Err(err) => {
+                tracing::warn!(%err, store_id = %store_id, file = %name, "could not delete stale sitemap child");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A known build failure can remove the children it wrote before the index was replaced. If the
+/// index was already replaced, the file is still current and only its garbage marker is removed.
+async fn cleanup_failed_sitemap_run(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    store_id: Uuid,
+    prefix: &str,
+    run_id: Uuid,
+) -> Result<(), GelyanError> {
+    let pattern = format!("sitemap-{}-%.xml", run_id.simple());
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT file_name FROM sitemap_garbage
+         WHERE store_id = $1 AND file_name LIKE $2",
+    )
+    .bind(store_id)
+    .bind(pattern)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    if names.is_empty() {
+        return Ok(());
+    }
+    let current = storage
+        .get(&format!("{prefix}sitemap.xml"))
+        .await?
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|xml| child_names_from_index(&xml))
+        .unwrap_or_default();
+    for name in names {
+        if !current.contains(&name) {
+            match storage.delete(&format!("{prefix}{name}")).await {
+                Ok(()) => {}
+                Err(err) => {
+                    tracing::warn!(%err, store_id = %store_id, file = %name, "could not delete failed sitemap child");
+                    continue;
+                }
+            }
+        }
+        sqlx::query("DELETE FROM sitemap_garbage WHERE store_id = $1 AND file_name = $2")
+            .bind(store_id)
+            .bind(&name)
+            .execute(pool)
+            .await
+            .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 /// Build and store the sitemap of one store. On failure the previous index and child files stay
@@ -540,17 +762,29 @@ pub async fn build_and_store_sitemap(
             });
         }
         let (base_url, urls) = collect_store_urls(pool, store_id).await?;
-        let files = build_sitemap_files(&base_url, &urls, run_id);
+        let files = build_sitemap_files(&base_url, &urls, run_id, now);
         let prefix = format!("sitemaps/{store_code}/");
-        // Load the current index before replacing it, so old children can be removed after the
-        // new index is safely stored.
+        // Load the current index before replacing it. Its children are the only ones that may
+        // still be referenced by a cached index.
         let old_children = storage
             .get(&format!("{prefix}sitemap.xml"))
             .await?
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .map(|xml| child_names_from_index(&xml))
             .unwrap_or_default();
-        let mut new_names = BTreeSet::new();
+        let new_names: BTreeSet<String> = files
+            .iter()
+            .filter(|file| file.name != "sitemap.xml")
+            .map(|file| file.name.clone())
+            .collect();
+        let old_to_delete: BTreeSet<String> =
+            old_children.difference(&new_names).cloned().collect();
+        let delete_after = garbage_delete_after(now);
+        cleanup_sitemap_garbage(pool, storage, store_id, &prefix, &old_children, now).await?;
+        // Track the children before writing them (a crash leaves a cleanup marker) and the old
+        // children before swapping the index (a cached index may still serve them).
+        track_sitemap_garbage(pool, store_id, &new_names, delete_after).await?;
+        track_sitemap_garbage(pool, store_id, &old_to_delete, delete_after).await?;
         for file in &files {
             if !is_valid_sitemap_file_name(&file.name) && file.name != "sitemap.xml" {
                 return Err(GelyanError::Internal {
@@ -569,7 +803,6 @@ pub async fn build_and_store_sitemap(
                 storage
                     .put(&key, file.bytes.clone(), "application/xml")
                     .await?;
-                new_names.insert(file.name.clone());
             }
         }
         if let Some(index) = files.iter().find(|f| f.name == "sitemap.xml") {
@@ -581,11 +814,8 @@ pub async fn build_and_store_sitemap(
                 )
                 .await?;
         }
-        for old in old_children {
-            if !new_names.contains(&old) && is_valid_sitemap_file_name(&old) {
-                let _ = storage.delete(&format!("{prefix}{old}")).await;
-            }
-        }
+        // The new index now references these children: they are live, not garbage.
+        remove_sitemap_garbage(pool, store_id, &new_names).await?;
         let url_count = i64::try_from(urls.len()).unwrap_or(i64::MAX);
         let file_count = i64::try_from(files.len()).unwrap_or(i64::MAX);
         sqlx::query(
@@ -608,6 +838,23 @@ pub async fn build_and_store_sitemap(
     }
     .await;
     if outcome.is_err() {
+        if let Ok(Some(store_code)) =
+            sqlx::query_scalar::<_, String>("SELECT code FROM stores WHERE id = $1")
+                .bind(store_id)
+                .fetch_optional(pool)
+                .await
+            && crate::media::validate_storage_key(&format!("sitemaps/{store_code}/sitemap.xml"))
+                .is_ok()
+            && !store_code.contains('/')
+            && !store_code.contains("..")
+        {
+            let prefix = format!("sitemaps/{store_code}/");
+            if let Err(err) =
+                cleanup_failed_sitemap_run(pool, storage, store_id, &prefix, run_id).await
+            {
+                tracing::warn!(%err, store_id = %store_id, "failed to clean a failed sitemap run");
+            }
+        }
         let _ = sqlx::query(
             "UPDATE sitemap_runs SET finished_at = now(), status = 'failed' WHERE id = $1",
         )
@@ -631,25 +878,21 @@ pub async fn enqueue_sitemap_build(
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-    let recent: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM sitemap_runs
-            WHERE store_id = $1 AND started_at > $2 - interval '15 minutes'
-         )",
+    let interval_seconds = i64::try_from(SITEMAP_MIN_INTERVAL.as_secs()).unwrap_or(900);
+    let interval = time::Duration::seconds(interval_seconds);
+    let recent_start: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT max(started_at) FROM sitemap_runs
+         WHERE store_id = $1 AND started_at > $2",
     )
     .bind(store_id)
-    .bind(now)
+    .bind(now - interval)
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
-    if recent {
-        tx.commit().await.map_err(db_err)?;
-        return Ok(false);
-    }
     let pending: bool = sqlx::query_scalar(
         "SELECT EXISTS (
             SELECT 1 FROM async_jobs
-            WHERE job_type = $1 AND status IN ('pending', 'processing')
+            WHERE job_type = $1 AND status = 'pending'
               AND payload ->> 'store_id' = $2
          )",
     )
@@ -662,12 +905,16 @@ pub async fn enqueue_sitemap_build(
         tx.commit().await.map_err(db_err)?;
         return Ok(false);
     }
+    let run_at = recent_start
+        .map(|started| (started + interval).max(now))
+        .unwrap_or(now);
     sqlx::query(
-        "INSERT INTO async_jobs (queue, job_type, payload, max_attempts)
-         VALUES ('default', $1, jsonb_build_object('store_id', $2::text), 3)",
+        "INSERT INTO async_jobs (queue, job_type, payload, max_attempts, run_at)
+         VALUES ('default', $1, jsonb_build_object('store_id', $2::text), 3, $3)",
     )
     .bind(JOB_TYPE_CMS_SITEMAP_BUILD)
     .bind(store_id.to_string())
+    .bind(run_at)
     .execute(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -689,16 +936,20 @@ pub async fn schedule_daily_sitemaps(
     .await
     .map_err(db_err)?;
     let mut queued = 0_u64;
+    let daily_cutoff = now
+        - time::Duration::seconds(
+            i64::try_from(SITEMAP_DAILY_INTERVAL.as_secs()).unwrap_or(86_400),
+        );
     for store_id in stores {
         let fresh: bool = sqlx::query_scalar(
             "SELECT EXISTS (
                 SELECT 1 FROM sitemap_runs
                 WHERE store_id = $1 AND status IN ('succeeded', 'running')
-                  AND started_at > $2 - interval '24 hours'
+                  AND started_at > $2
              )",
         )
         .bind(store_id)
-        .bind(now)
+        .bind(daily_cutoff)
         .fetch_one(pool)
         .await
         .map_err(db_err)?;
@@ -781,16 +1032,23 @@ mod tests {
 
     #[test]
     fn index_references_children_with_closed_names() {
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("timestamp");
         let files = build_sitemap_files(
             "https://shop.example",
             &[url(""), url("p/a"), url("legal/cgv")],
             Uuid::now_v7(),
+            now,
         );
         assert_eq!(files.len(), 2);
         let index = std::str::from_utf8(&files[1].bytes).unwrap();
-        assert!(index.contains("/sitemaps/"));
-        assert!(index.contains("<sitemapindex"));
         let child_name = &files[0].name;
+        assert!(index.contains(&format!("https://shop.example/{child_name}")));
+        assert!(!index.contains("/sitemaps/"));
+        assert!(index.contains("<sitemapindex"));
+        assert!(
+            index.contains(&format!("<lastmod>{}</lastmod>", w3c(now))),
+            "the index date is the generation time, not a page date"
+        );
         assert!(is_valid_sitemap_file_name(child_name), "{child_name}");
         assert!(index.contains(child_name));
         assert!(!is_valid_sitemap_file_name("../secret.xml"));
@@ -802,7 +1060,12 @@ mod tests {
     fn image_extension_is_rendered_when_present() {
         let mut entry = url("p/a");
         entry.image = Some("https://shop.example/media/p/a.webp".to_owned());
-        let files = build_sitemap_files("https://shop.example", &[entry], Uuid::now_v7());
+        let files = build_sitemap_files(
+            "https://shop.example",
+            &[entry],
+            Uuid::now_v7(),
+            OffsetDateTime::now_utc(),
+        );
         let xml = std::str::from_utf8(&files[0].bytes).unwrap();
         assert!(xml.contains(
             "<image:image><image:loc>https://shop.example/media/p/a.webp</image:loc></image:image>"
@@ -814,7 +1077,12 @@ mod tests {
     #[test]
     fn splitting_stops_at_45000_urls() {
         let entries: Vec<SitemapUrl> = (0..45_001).map(|i| url(&format!("p/{i}"))).collect();
-        let files = build_sitemap_files("https://shop.example", &entries, Uuid::now_v7());
+        let files = build_sitemap_files(
+            "https://shop.example",
+            &entries,
+            Uuid::now_v7(),
+            OffsetDateTime::now_utc(),
+        );
         let children: Vec<&SitemapFile> =
             files.iter().filter(|f| f.name != "sitemap.xml").collect();
         assert_eq!(children.len(), 2);
@@ -822,5 +1090,25 @@ mod tests {
         assert_eq!(first.matches("<url>").count(), 45_000);
         let second = std::str::from_utf8(&children[1].bytes).unwrap();
         assert_eq!(second.matches("<url>").count(), 1);
+    }
+
+    #[test]
+    fn host_matching_uses_effective_ports_and_normalises_ipv6() {
+        assert!(host_matches(
+            "https://shop.example:8443",
+            "shop.example:8443"
+        ));
+        assert!(!host_matches("https://shop.example:8443", "shop.example"));
+        assert!(host_matches("https://shop.example", "shop.example"));
+        assert!(host_matches("https://shop.example", "shop.example:443"));
+        assert!(host_matches("http://shop.example", "shop.example:80"));
+        assert!(!host_matches("https://shop.example", "shop.example:8443"));
+        assert!(!host_matches(
+            "https://shop.example",
+            "shop.example:not-a-port"
+        ));
+        assert!(host_matches("https://[::1]:8443", "[::1]:8443"));
+        assert!(!host_matches("https://[::1]:8443", "[::1]"));
+        assert!(host_matches("https://[0:0:0:0:0:0:0:1]:8443", "[::1]:8443"));
     }
 }

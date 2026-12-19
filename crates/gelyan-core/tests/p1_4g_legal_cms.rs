@@ -8,10 +8,11 @@ use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use gelyan_core::catalog::{ResolvedStorefrontRoute, resolve_storefront_path};
 use gelyan_core::cms::{
     CmsDraftInput, PublishTermsInput, copy_cms_version_to_draft, create_cms_page, get_cms_page,
     publish_cms_version, publish_terms_from_admin, resolve_cms_page, save_cms_draft,
-    update_cms_page_settings,
+    sync_deployment_terms, update_cms_page_settings,
 };
 use gelyan_core::contact::{
     ContactMessageInput, ContactSubject, create_contact_message, list_contact_messages,
@@ -23,16 +24,23 @@ use gelyan_core::mail::service::subject_of;
 use gelyan_core::mail::settings::{
     CONFIG_MAIL_SENDER_EMAIL, CONFIG_MAIL_TRANSPORT, MAIL_MODULE_ID,
 };
-use gelyan_core::mail::{MailJobHandler, MailService, core_mail_config_section_with_metadata};
+use gelyan_core::mail::{
+    ContractDocumentKind, MailJobHandler, MailService, core_mail_config_section_with_metadata,
+    register_contract_document,
+};
 use gelyan_core::seller::{
-    UpdateSellerInfoInput, load_seller_info_for_store, seller_gaps, update_seller_info,
+    UpdateSellerInfoInput, load_seller_info_for_store, seller_gaps, seller_gaps_admin,
+    update_seller_info,
 };
 use gelyan_core::sitemap::{
     build_and_store_sitemap, build_sitemap_files, collect_store_urls, enqueue_sitemap_build,
     is_valid_sitemap_file_name,
 };
 use gelyan_core::terms::{
-    MediatorBlock, TermsCache, append_mediator_block, latest_terms_version, load_terms_text,
+    MediatorBlock, TermsCache, active_terms_use_mediator, append_mediator_block,
+    current_terms_document_for_store, current_terms_version_for_active_store,
+    current_terms_version_for_store, latest_terms_version, load_terms_text,
+    terms_document_for_version,
 };
 use gelyan_core::worker::{ClaimedAsyncJob, complete_job};
 use gelyan_core::{
@@ -180,6 +188,54 @@ async fn schema_seeds_system_pages_and_protects_published_versions(owner: PgPool
     .await
     .expect("new store pages");
     assert_eq!(second_pages, 7);
+
+    // A free page cannot be published without a current version, unlike a system page.
+    let published_without_version =
+        sqlx::query("INSERT INTO cms_pages (store_id, status) VALUES ($1, 'published')")
+            .bind(store_id)
+            .execute(&app)
+            .await;
+    assert!(
+        published_without_version.is_err(),
+        "a published free page needs a current version"
+    );
+
+    // A store with contact messages cannot be deleted outside the journaled erasure/purge.
+    sqlx::query(
+        "INSERT INTO contact_messages (store_id, name, email, subject, message, handled_at)
+         VALUES ($1, 'Léa', 'lea-store-delete@example.invalid', 'other', 'Message', now() - interval '2 days')",
+    )
+    .bind(new_store)
+    .execute(&app)
+    .await
+    .expect("second store message");
+    sqlx::query(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('store', $1, 'core_cms', 'contact.retention_handled_days', '1')",
+    )
+    .bind(new_store)
+    .execute(&app)
+    .await
+    .expect("retention setting");
+    let blocked_store_delete = sqlx::query("DELETE FROM stores WHERE id = $1")
+        .bind(new_store)
+        .execute(&app)
+        .await;
+    assert!(
+        blocked_store_delete.is_err(),
+        "a store with contact messages cannot be deleted by cascade"
+    );
+    let purged: i64 = sqlx::query_scalar("SELECT contact_purge_messages($1)")
+        .bind(new_store)
+        .fetch_one(&app)
+        .await
+        .expect("retention purge");
+    assert_eq!(purged, 1);
+    sqlx::query("DELETE FROM stores WHERE id = $1")
+        .bind(new_store)
+        .execute(&app)
+        .await
+        .expect("a store with no messages can still be deleted");
 
     let (page_id, terms_page_id): (Uuid, Uuid) = sqlx::query_as(
         "SELECT (SELECT id FROM cms_pages WHERE store_id=$1 AND page_key='legal_notice'),
@@ -363,6 +419,25 @@ async fn schema_seeds_system_pages_and_protects_published_versions(owner: PgPool
     .execute(&app)
     .await
     .expect("a terms draft with its contract document can be published");
+
+    let guarantee_page_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM cms_pages WHERE store_id = $1 AND page_key = 'legal_guarantees'",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .expect("guarantee page");
+    let guarantee_merchant_text = sqlx::query(
+        "INSERT INTO cms_page_versions (page_id, version_number, title, body_html)
+         VALUES ($1, 0, 'Garantie', '<p>Texte marchand interdit</p>')",
+    )
+    .bind(guarantee_page_id)
+    .execute(&app)
+    .await;
+    assert!(
+        guarantee_merchant_text.is_err(),
+        "the harmonised guarantee page has no merchant version, even in SQL"
+    );
 }
 
 // ============================================================================
@@ -402,6 +477,19 @@ async fn cms_versions_sanitise_publish_conflict_and_keep_slug_alias(owner: PgPoo
             .is_none(),
         "a draft is never served"
     );
+    let empty = save_cms_draft(&app, page_id, &draft("Notre histoire", "<p></p>"), actor).await;
+    assert!(
+        matches!(empty, Err(GelyanError::Validation { ref fields, .. })
+            if fields.contains_key("body_html")),
+        "a free page cannot be saved without visible text: {empty:?}"
+    );
+    let versions_after_empty: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cms_page_versions WHERE page_id = $1")
+            .bind(page_id)
+            .fetch_one(&app)
+            .await
+            .expect("version count");
+    assert_eq!(versions_after_empty, 1);
 
     let v2 = save_cms_draft(
         &app,
@@ -492,11 +580,130 @@ async fn cms_versions_sanitise_publish_conflict_and_keep_slug_alias(owner: PgPoo
     );
     let detail = get_cms_page(&app, page_id).await.expect("detail");
     assert_eq!(detail.versions.len(), 4);
+    let with_bodies: Vec<i32> = detail
+        .versions
+        .iter()
+        .filter(|v| v.body_html.is_some())
+        .map(|v| v.version_number)
+        .collect();
+    assert_eq!(
+        with_bodies,
+        vec![4, 3],
+        "the detail returns bodies only for the current version and the latest draft"
+    );
 }
 
 // ============================================================================
 // Sale terms
 // ============================================================================
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn draft_slug_rename_stays_private_and_system_history_is_protected(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+
+    let created = create_cms_page(
+        &app,
+        store_id,
+        "draft-aaa",
+        &draft("Brouillon", "<p>Pas encore publié</p>"),
+        actor,
+    )
+    .await
+    .expect("create draft");
+    let page_id = created.summary.id;
+    update_cms_page_settings(&app, page_id, Some("draft-bbb"), None)
+        .await
+        .expect("rename draft");
+    let old_alias: Option<String> = sqlx::query_scalar(
+        "SELECT path FROM route_aliases WHERE store_id = $1 AND path = 'draft-aaa'",
+    )
+    .bind(store_id)
+    .fetch_optional(&app)
+    .await
+    .expect("old alias");
+    assert!(old_alias.is_none(), "a draft rename creates no public 301");
+    assert!(
+        matches!(
+            resolve_storefront_path(&app, "draft-bbb", None).await,
+            Err(GelyanError::NotFound { .. })
+        ),
+        "the renamed draft stays private"
+    );
+
+    let v2 = save_cms_draft(&app, page_id, &draft("Brouillon", "<p>Publié</p>"), actor)
+        .await
+        .expect("draft v2");
+    publish_cms_version(&app, page_id, v2.id, None)
+        .await
+        .expect("publish");
+    update_cms_page_settings(&app, page_id, Some("draft-ccc"), None)
+        .await
+        .expect("rename published page");
+    assert!(
+        matches!(
+            resolve_storefront_path(&app, "draft-bbb", None)
+                .await
+                .expect("old public path"),
+            ResolvedStorefrontRoute::Redirect {
+                http_status: 301,
+                ..
+            }
+        ),
+        "a published page keeps its historical redirect"
+    );
+
+    let terms_page_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM cms_pages WHERE store_id = $1 AND page_key = 'terms_of_sale'",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .expect("terms page");
+    update_cms_page_settings(&app, terms_page_id, Some("legal/conditions"), None)
+        .await
+        .expect("rename terms page");
+    assert!(
+        matches!(
+            resolve_storefront_path(&app, "legal/cgv", None)
+                .await
+                .expect("old terms path"),
+            ResolvedStorefrontRoute::Redirect {
+                http_status: 301,
+                redirect_to,
+                ..
+            } if redirect_to == "legal/conditions"
+        ),
+        "the terms page keeps its historical route"
+    );
+    let captured = create_cms_page(
+        &app,
+        store_id,
+        "legal/cgv",
+        &draft("Page libre", "<p>Tentative de capture</p>"),
+        actor,
+    )
+    .await;
+    assert!(
+        matches!(captured, Err(GelyanError::Conflict { ref code, .. })
+            if code == "route_path_already_in_use"),
+        "a free page cannot capture the old system path: {captured:?}"
+    );
+    update_cms_page_settings(&app, terms_page_id, Some("legal/cgv"), None)
+        .await
+        .expect("owner reclaims its own path");
+    assert!(
+        matches!(
+            resolve_storefront_path(&app, "legal/cgv", None)
+                .await
+                .expect("reclaimed terms path"),
+            ResolvedStorefrontRoute::CmsPage { .. }
+        ),
+        "the system page can move back to its own historical path"
+    );
+}
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn terms_published_from_admin_freeze_contract_documents_and_respect_deployment(
@@ -634,26 +841,290 @@ async fn terms_cache_converges_within_its_ttl_and_invalidates_locally(owner: PgP
     publish_terms(&app, store_id, actor, &block, "v1").await;
     let cache = TermsCache::new(std::time::Duration::from_millis(30));
     assert_eq!(
-        cache.current_version(&app).await.expect("read"),
+        cache.current_version(&app, store_id).await.expect("read"),
         Some("v1".to_owned())
     );
     publish_terms(&app, store_id, actor, &block, "v2").await;
     assert_eq!(
-        cache.current_version(&app).await.expect("cached"),
+        cache.current_version(&app, store_id).await.expect("cached"),
         Some("v1".to_owned()),
         "the other instance still serves its bounded cache"
     );
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
-        cache.current_version(&app).await.expect("converged"),
+        cache
+            .current_version(&app, store_id)
+            .await
+            .expect("converged"),
         Some("v2".to_owned()),
         "another instance converges within the documented TTL"
     );
     publish_terms(&app, store_id, actor, &block, "v3").await;
-    cache.invalidate();
+    cache.invalidate_store(store_id);
     assert_eq!(
-        cache.current_version(&app).await.expect("invalidated"),
+        cache
+            .current_version(&app, store_id)
+            .await
+            .expect("invalidated"),
         Some("v3".to_owned())
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn terms_active_reference_follows_republished_versions(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+
+    publish_terms(&app, store_id, actor, &block, "v1").await;
+    publish_terms(&app, store_id, actor, &block, "v2").await;
+    publish_terms(&app, store_id, actor, &block, "v1").await;
+
+    assert_eq!(
+        current_terms_version_for_store(&app, store_id)
+            .await
+            .expect("current"),
+        Some("v1".to_owned())
+    );
+    assert_eq!(
+        latest_terms_version(&app).await.expect("latest"),
+        Some("v2".to_owned()),
+        "the latest created contract document is no longer the active version"
+    );
+    let active = current_terms_document_for_store(&app, store_id)
+        .await
+        .expect("active")
+        .expect("document");
+    assert_eq!(active.version, "v1");
+    assert_eq!(active.source_text.as_deref(), Some("Texte v1"));
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn inactive_store_terms_do_not_replace_the_active_seller_terms(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+    let inactive_store: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, 'p14g_inactive_terms', name, locale, base_url, FALSE, FALSE
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(store_id)
+    .fetch_one(&owner)
+    .await
+    .expect("inactive store");
+
+    publish_terms(&app, store_id, actor, &block, "active-v1").await;
+    publish_terms(&app, inactive_store, actor, &block, "inactive-v2").await;
+
+    assert_eq!(
+        current_terms_version_for_store(&app, store_id)
+            .await
+            .expect("active store"),
+        Some("active-v1".to_owned())
+    );
+    assert_eq!(
+        current_terms_version_for_active_store(&app)
+            .await
+            .expect("active seller"),
+        Some("active-v1".to_owned())
+    );
+    assert_eq!(
+        current_terms_version_for_store(&app, inactive_store)
+            .await
+            .expect("inactive store"),
+        Some("inactive-v2".to_owned())
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn deployment_terms_sync_hands_the_real_document_to_the_admin(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+    publish_terms(&app, store_id, actor, &block, "admin-a").await;
+
+    let source = "Texte déployé B";
+    let frozen = append_mediator_block(source, &block.name, &block.contact, &block.website);
+    let reference =
+        register_contract_document(&app, ContractDocumentKind::Terms, "deploy-b", &frozen)
+            .await
+            .expect("deployment contract document");
+    let updated = sync_deployment_terms(&app, reference.id, source, &block, None)
+        .await
+        .expect("sync deployment terms");
+    assert!(updated >= 1);
+
+    assert_eq!(
+        current_terms_version_for_store(&app, store_id)
+            .await
+            .expect("current"),
+        Some("deploy-b".to_owned())
+    );
+    let active = current_terms_document_for_store(&app, store_id)
+        .await
+        .expect("active")
+        .expect("document");
+    assert_eq!(active.source_text.as_deref(), Some(source));
+    assert_eq!(active.frozen_text, frozen);
+    assert_eq!(active.mediator.as_ref(), Some(&block));
+
+    let by_version = terms_document_for_version(&app, "deploy-b")
+        .await
+        .expect("by version")
+        .expect("document");
+    assert_eq!(by_version.source_text.as_deref(), Some(source));
+    let cms_text: Option<String> = sqlx::query_scalar(
+        "SELECT v.body_text
+         FROM cms_pages p JOIN cms_page_versions v ON v.id = p.current_version_id
+         WHERE p.store_id = $1 AND p.page_key = 'terms_of_sale'",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .expect("CMS terms text");
+    assert_eq!(
+        cms_text.as_deref(),
+        Some(source),
+        "the Admin source text follows the deployed document, not the older Admin edition"
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn mediator_change_requires_a_new_terms_version(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let first = mediator();
+    let second = MediatorBlock {
+        name: "Médiateur B".to_owned(),
+        contact: "2 rue B, 69000 Lyon".to_owned(),
+        website: "https://mediateur-b.example.org".to_owned(),
+    };
+    let source = "Article 1 — Prix";
+    publish_terms_from_admin(
+        &app,
+        &PublishTermsInput {
+            store_id,
+            version: "v1".to_owned(),
+            text: source.to_owned(),
+        },
+        actor,
+        &first,
+        false,
+    )
+    .await
+    .expect("publish v1");
+    assert!(
+        active_terms_use_mediator(&app, store_id, &first)
+            .await
+            .expect("first mediator")
+    );
+    assert!(
+        !active_terms_use_mediator(&app, store_id, &second)
+            .await
+            .expect("second mediator")
+    );
+    publish_terms_from_admin(
+        &app,
+        &PublishTermsInput {
+            store_id,
+            version: "v2".to_owned(),
+            text: source.to_owned(),
+        },
+        actor,
+        &second,
+        false,
+    )
+    .await
+    .expect("publish v2");
+    assert!(
+        active_terms_use_mediator(&app, store_id, &second)
+            .await
+            .expect("new mediator")
+    );
+    let v1 = terms_document_for_version(&app, "v1")
+        .await
+        .expect("v1")
+        .expect("v1 document");
+    let v2 = terms_document_for_version(&app, "v2")
+        .await
+        .expect("v2")
+        .expect("v2 document");
+    assert_eq!(v1.source_text.as_deref(), Some(source));
+    assert_eq!(v1.mediator.as_ref(), Some(&first));
+    assert_eq!(v2.source_text.as_deref(), Some(source));
+    assert_eq!(v2.mediator.as_ref(), Some(&second));
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn reserved_demo_terms_label_is_refused_before_any_write(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+    let before: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM contract_documents WHERE kind = 'terms' AND version = 'demo-v2.0-fr'",
+    )
+    .fetch_one(&app)
+    .await
+    .expect("count");
+    let refused = publish_terms_from_admin(
+        &app,
+        &PublishTermsInput {
+            store_id,
+            version: "demo-v2.0-fr".to_owned(),
+            text: "Texte réel".to_owned(),
+        },
+        actor,
+        &block,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(GelyanError::Validation { ref code, .. }) if code == "invalid_cms_content"),
+        "{refused:?}"
+    );
+    let after: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM contract_documents WHERE kind = 'terms' AND version = 'demo-v2.0-fr'",
+    )
+    .fetch_one(&app)
+    .await
+    .expect("count");
+    assert_eq!(before, after);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn terms_length_limit_is_checked_in_utf8_bytes_with_the_mediator_block(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let actor = admin_id(&app).await;
+    let block = mediator();
+    let refused = publish_terms_from_admin(
+        &app,
+        &PublishTermsInput {
+            store_id,
+            version: "too-long".to_owned(),
+            text: "é".repeat(260_000),
+        },
+        actor,
+        &block,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(GelyanError::Validation { ref fields, .. })
+            if fields.contains_key("text")),
+        "the error is attached to the text field: {refused:?}"
     );
 }
 
@@ -696,12 +1167,12 @@ async fn seller_update_uses_validation_and_reports_missing_fields(owner: PgPool)
         .await
         .expect("info");
     let input = complete_seller();
-    let updated = update_seller_info(&app, info.legal_entity_id, &input)
+    let updated = update_seller_info(&app, info.legal_entity_id, &input, None, false)
         .await
         .expect("update");
     assert!(!updated.changed_fields.is_empty());
     assert!(
-        seller_gaps(&app, info.legal_entity_id)
+        seller_gaps_admin(&app, info.legal_entity_id)
             .await
             .expect("gaps")
             .is_empty(),
@@ -710,7 +1181,7 @@ async fn seller_update_uses_validation_and_reports_missing_fields(owner: PgPool)
 
     let mut cleared = input.clone();
     cleared.publication_director = None;
-    let updated = update_seller_info(&app, info.legal_entity_id, &cleared)
+    let updated = update_seller_info(&app, info.legal_entity_id, &cleared, None, false)
         .await
         .expect("clear director");
     assert!(
@@ -718,22 +1189,65 @@ async fn seller_update_uses_validation_and_reports_missing_fields(owner: PgPool)
             .changed_fields
             .contains(&"publication_director".to_owned())
     );
-    let gaps = seller_gaps(&app, info.legal_entity_id).await.expect("gaps");
+    let gaps = seller_gaps_admin(&app, info.legal_entity_id)
+        .await
+        .expect("gaps");
     assert!(
         gaps.iter().any(|gap| gap.field == "publication_director"),
         "{gaps:?}"
     );
+    assert!(
+        seller_gaps(&app, info.legal_entity_id)
+            .await
+            .expect("public gaps")
+            .is_empty(),
+        "the live public record keeps the last complete seller while the incomplete edit stays a draft"
+    );
 
     let mut invalid = complete_seller();
     invalid.siren = Some("123".to_owned());
-    let refused = update_seller_info(&app, info.legal_entity_id, &invalid).await;
+    let refused = update_seller_info(&app, info.legal_entity_id, &invalid, None, false).await;
     assert!(
         matches!(refused, Err(GelyanError::Validation { ref code, .. }) if code == "invalid_seller_info")
     );
     let mut invalid = complete_seller();
     invalid.contact_email = "pas-une-adresse".to_owned();
-    let refused = update_seller_info(&app, info.legal_entity_id, &invalid).await;
+    let refused = update_seller_info(&app, info.legal_entity_id, &invalid, None, false).await;
     assert!(matches!(refused, Err(GelyanError::Validation { .. })));
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn concurrent_seller_saves_audit_the_field_overwritten_by_a_stale_form(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let info = load_seller_info_for_store(&app, store_id)
+        .await
+        .expect("info");
+    update_seller_info(&app, info.legal_entity_id, &complete_seller(), None, false)
+        .await
+        .expect("complete seller");
+
+    let mut phone_edit = complete_seller();
+    phone_edit.public_phone = Some("0100000001".to_owned());
+    let mut director_edit = complete_seller();
+    director_edit.publication_director = Some("Directeur B".to_owned());
+    let (phone_result, director_result) = tokio::join!(
+        update_seller_info(&app, info.legal_entity_id, &phone_edit, None, false),
+        update_seller_info(&app, info.legal_entity_id, &director_edit, None, false),
+    );
+    let phone_result = phone_result.expect("phone update");
+    let director_result = director_result.expect("director update");
+    let both_fields = |fields: &[String]| {
+        fields.contains(&"public_phone".to_owned())
+            && fields.contains(&"publication_director".to_owned())
+    };
+    assert!(
+        both_fields(&phone_result.changed_fields) || both_fields(&director_result.changed_fields),
+        "the second serialized update must report the field overwritten from its stale form: {:?} / {:?}",
+        phone_result.changed_fields,
+        director_result.changed_fields
+    );
 }
 
 // ============================================================================
@@ -762,7 +1276,7 @@ async fn contact_message_creates_one_merchant_intent_masks_and_purges(owner: PgP
     .execute(&app)
     .await
     .expect("merchant email");
-    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("timestamp");
+    let now = OffsetDateTime::now_utc();
     let validated = validate_contact_message(&contact_input("lea@example.invalid")).expect("valid");
     let message_id = create_contact_message(&app, store_id, &validated, now)
         .await
@@ -805,6 +1319,13 @@ async fn contact_message_creates_one_merchant_intent_masks_and_purges(owner: PgP
         .await
         .expect("mark handled");
     assert!(handled.handled_at.is_some());
+    let replayed = mark_contact_message_handled(&app, store_id, message_id, true, actor, "admin")
+        .await
+        .expect("replay handled");
+    assert_eq!(
+        replayed.handled_at, handled.handled_at,
+        "replaying the handled transition must not move the retention start"
+    );
     let reopened = mark_contact_message_handled(&app, store_id, message_id, false, actor, "admin")
         .await
         .expect("reopen");
@@ -851,7 +1372,7 @@ async fn contact_message_creates_one_merchant_intent_masks_and_purges(owner: PgP
         .await
         .expect("aged message");
     }
-    let deleted = purge_contact_messages(&app, now).await.expect("purge");
+    let deleted = purge_contact_messages(&app).await.expect("purge");
     assert_eq!(deleted, 2);
     for (id, present) in [
         (keep_handled, true),
@@ -1043,6 +1564,30 @@ impl MediaStorage for FailingStorage {
         Err(GelyanError::Internal {
             message: "simulated storage failure".to_owned(),
         })
+    }
+
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, GelyanError> {
+        self.inner.get(key).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), GelyanError> {
+        self.inner.delete(key).await
+    }
+}
+
+struct IndexFailingStorage {
+    inner: Arc<MemoryStorage>,
+}
+
+#[async_trait::async_trait]
+impl MediaStorage for IndexFailingStorage {
+    async fn put(&self, key: &str, bytes: Vec<u8>, mime: &str) -> Result<(), GelyanError> {
+        if key.ends_with("/sitemap.xml") {
+            return Err(GelyanError::Internal {
+                message: "simulated index write failure".to_owned(),
+            });
+        }
+        self.inner.put(key, bytes, mime).await
     }
 
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, GelyanError> {
@@ -1294,7 +1839,268 @@ async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure
     let queued = enqueue_sitemap_build(&app, store_id, now + Duration::minutes(21))
         .await
         .expect("enqueue");
-    assert!(!queued, "a build within 15 minutes is deduplicated");
+    assert!(
+        queued,
+        "a publication inside the 15-minute window is preserved in a delayed job"
+    );
+    let jobs: Vec<(String, OffsetDateTime)> = sqlx::query_as(
+        "SELECT status, run_at FROM async_jobs
+         WHERE job_type = 'cms.sitemap_build' AND payload ->> 'store_id' = $1
+         ORDER BY created_at",
+    )
+    .bind(store_id.to_string())
+    .fetch_all(&app)
+    .await
+    .expect("jobs");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].0, "pending");
+    let expected_run_at = now + Duration::minutes(35);
+    let delta = jobs[0].1 - expected_run_at;
+    assert!(
+        delta > -Duration::milliseconds(1) && delta < Duration::milliseconds(1),
+        "the delayed build waits for the 15-minute interval (delta {delta:?})"
+    );
+    let duplicate = enqueue_sitemap_build(&app, store_id, now + Duration::minutes(21))
+        .await
+        .expect("duplicate enqueue");
+    assert!(!duplicate, "one delayed job is enough per store");
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn sitemap_product_dates_follow_public_schedule_and_price_eligibility(owner: PgPool) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let (product_id, path, channel_id, currency): (Uuid, String, Uuid, String) = sqlx::query_as(
+        "SELECT p.id, ra.path, s.channel_id, c.base_currency
+             FROM products p
+             JOIN route_aliases ra ON ra.target_id = p.id AND ra.target_type = 'product'
+             JOIN stores s ON s.id = ra.store_id
+             JOIN channels c ON c.id = s.channel_id
+             WHERE ra.store_id = $1 AND ra.http_status = 200
+               AND p.product_type = 'simple' AND p.status = 'active'
+               AND p.visibility IN ('catalog_search', 'catalog', 'search')
+             ORDER BY ra.path LIMIT 1",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .expect("simple product");
+    sqlx::query("DELETE FROM product_promotions WHERE product_id = $1")
+        .bind(product_id)
+        .execute(&owner)
+        .await
+        .expect("clean promotions");
+    for statement in [
+        "UPDATE products SET updated_at = now() - interval '10 days' WHERE id = $1",
+        "UPDATE product_prices SET updated_at = now() - interval '10 days' WHERE product_id = $1",
+        "UPDATE inventory_items SET updated_at = now() - interval '10 days' WHERE product_id = $1",
+        "UPDATE product_media SET created_at = now() - interval '10 days' WHERE product_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(product_id)
+            .execute(&owner)
+            .await
+            .expect("age product timestamps");
+    }
+    let (promo_id, public_start): (Uuid, OffsetDateTime) = sqlx::query_as(
+        "INSERT INTO product_promotions (
+             product_id, channel_id, customer_group_id, currency_code, tax_included,
+             promotional_price, valid_period, created_at
+         ) VALUES (
+             $1, $2, NULL, $3, TRUE, 1.00,
+             tstzrange(now() - interval '1 hour', now() + interval '1 hour', '[)'),
+             now() - interval '2 days'
+         ) RETURNING id, lower(valid_period)",
+    )
+    .bind(product_id)
+    .bind(channel_id)
+    .bind(&currency)
+    .fetch_one(&owner)
+    .await
+    .expect("public promotion");
+    let (_, urls) = collect_store_urls(&app, store_id).await.expect("urls");
+    let product_url = urls
+        .iter()
+        .find(|url| url.loc.ends_with(&format!("/p/{path}")))
+        .expect("public product in sitemap");
+    assert_eq!(
+        product_url.lastmod, public_start,
+        "a public promotion that starts later must advance the product page date"
+    );
+
+    let group_id: Uuid =
+        match sqlx::query_scalar::<_, Uuid>("SELECT id FROM customer_groups LIMIT 1")
+            .fetch_optional(&owner)
+            .await
+            .expect("customer group lookup")
+        {
+            Some(id) => id,
+            None => sqlx::query_scalar(
+                "INSERT INTO customer_groups (code, name, tax_class_id)
+             SELECT 'p14g_sitemap_group', 'Groupe test', id FROM tax_classes LIMIT 1
+             RETURNING id",
+            )
+            .fetch_one(&owner)
+            .await
+            .expect("customer group"),
+        };
+    sqlx::query(
+        "INSERT INTO product_promotions (
+             product_id, channel_id, customer_group_id, currency_code, tax_included,
+             promotional_price, valid_period, created_at
+         ) VALUES (
+             $1, $2, $3, $4, TRUE, 0.90,
+             tstzrange(now() - interval '30 minutes', now() + interval '1 hour', '[)'),
+             now() - interval '10 minutes'
+         )",
+    )
+    .bind(product_id)
+    .bind(channel_id)
+    .bind(group_id)
+    .bind(&currency)
+    .execute(&owner)
+    .await
+    .expect("group promotion");
+    let (_, urls) = collect_store_urls(&app, store_id).await.expect("urls");
+    let product_url = urls
+        .iter()
+        .find(|url| url.loc.ends_with(&format!("/p/{path}")))
+        .expect("product remains public");
+    assert_eq!(
+        product_url.lastmod, public_start,
+        "a group-only promotion must not change the public product date"
+    );
+    assert!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM product_promotions WHERE id = $1",)
+            .bind(promo_id)
+            .fetch_one(&app)
+            .await
+            .expect("public promo")
+            > 0
+    );
+
+    sqlx::query(
+        "UPDATE product_prices
+         SET valid_period = tstzrange(now() - interval '2 days', now() - interval '1 day', '[)')
+         WHERE product_id = $1 AND customer_group_id IS NULL",
+    )
+    .bind(product_id)
+    .execute(&owner)
+    .await
+    .expect("expire public prices");
+    let (_, urls) = collect_store_urls(&app, store_id).await.expect("urls");
+    assert!(
+        urls.iter()
+            .all(|url| !url.loc.ends_with(&format!("/p/{path}"))),
+        "a simple product without an available public price must leave the sitemap"
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn sitemap_children_survive_cached_indexes_and_failed_index_writes_are_cleaned(
+    owner: PgPool,
+) {
+    let report = install_demo_data(&owner).await.expect("demo");
+    let app = app_pool(&owner).await;
+    let store_id = report.baseline.store_id;
+    let now = OffsetDateTime::now_utc();
+    let storage = Arc::new(MemoryStorage::default());
+
+    let first = build_and_store_sitemap(&app, storage.as_ref(), store_id, now)
+        .await
+        .expect("first build");
+    let first_children: Vec<String> = first
+        .file_names
+        .iter()
+        .filter(|name| *name != "sitemap.xml")
+        .cloned()
+        .collect();
+    let store_code: String = sqlx::query_scalar("SELECT code FROM stores WHERE id = $1")
+        .bind(store_id)
+        .fetch_one(&app)
+        .await
+        .expect("store code");
+    let prefix = format!("sitemaps/{store_code}/");
+    let second_at = now + Duration::minutes(20);
+    let second = build_and_store_sitemap(&app, storage.as_ref(), store_id, second_at)
+        .await
+        .expect("second build");
+    assert_ne!(first.run_id, second.run_id);
+    {
+        let files = storage.files.lock().expect("lock");
+        for name in &first_children {
+            assert!(
+                files.contains_key(&format!("{prefix}{name}")),
+                "the previous child {name} stays available while an index may be cached"
+            );
+        }
+    }
+    for name in &first_children {
+        let delete_after: OffsetDateTime = sqlx::query_scalar(
+            "SELECT delete_after FROM sitemap_garbage
+             WHERE store_id = $1 AND file_name = $2",
+        )
+        .bind(store_id)
+        .bind(name)
+        .fetch_one(&app)
+        .await
+        .expect("garbage marker");
+        assert!(
+            delete_after > second_at,
+            "the garbage marker keeps a grace period for cached indexes"
+        );
+    }
+
+    let third_at = now + Duration::hours(2);
+    build_and_store_sitemap(&app, storage.as_ref(), store_id, third_at)
+        .await
+        .expect("third build");
+    {
+        let files = storage.files.lock().expect("lock");
+        for name in &first_children {
+            assert!(
+                !files.contains_key(&format!("{prefix}{name}")),
+                "old children are deleted once the grace period has elapsed"
+            );
+        }
+    }
+
+    let before_failure = storage.files.lock().expect("lock").clone();
+    let before_keys: std::collections::BTreeSet<String> = before_failure.keys().cloned().collect();
+    let index_key = format!("{prefix}sitemap.xml");
+    let before_index = before_failure
+        .get(&index_key)
+        .expect("current index")
+        .clone();
+    let before_index_text = String::from_utf8(before_index.clone()).expect("index utf8");
+    let current_child = before_index_text
+        .split("<loc>")
+        .nth(1)
+        .and_then(|loc| loc.split("</loc>").next())
+        .and_then(|loc| loc.rsplit('/').next())
+        .expect("current child loc")
+        .to_owned();
+    let failing = IndexFailingStorage {
+        inner: Arc::clone(&storage),
+    };
+    let failed = build_and_store_sitemap(&app, &failing, store_id, now + Duration::hours(3)).await;
+    assert!(failed.is_err());
+    let after_failure = storage.files.lock().expect("lock").clone();
+    let after_keys: std::collections::BTreeSet<String> = after_failure.keys().cloned().collect();
+    assert!(
+        after_keys.is_subset(&before_keys),
+        "the failed run must not leave a new child behind: {after_keys:?}"
+    );
+    assert_eq!(
+        after_failure.get(&index_key),
+        Some(&before_index),
+        "the old index stays intact"
+    );
+    assert!(
+        after_failure.contains_key(&format!("{prefix}{current_child}")),
+        "the child referenced by the old index stays available"
+    );
 }
 
 #[test]
@@ -1305,12 +2111,22 @@ fn sitemap_file_builder_enforces_the_45k_split_and_escapes_xml() {
         image: None,
     };
     let entries: Vec<_> = (0..45_001).map(|i| entry(&format!("p/{i}"))).collect();
-    let files = build_sitemap_files("https://shop.example", &entries, Uuid::now_v7());
+    let files = build_sitemap_files(
+        "https://shop.example",
+        &entries,
+        Uuid::now_v7(),
+        OffsetDateTime::now_utc(),
+    );
     assert_eq!(files.iter().filter(|f| f.name != "sitemap.xml").count(), 2);
     assert_xsd("sitemap-with-image.xsd", &files[0].bytes);
     let mut escaped = entry("a&b");
     escaped.loc = "https://shop.example/a&b<c>".to_owned();
-    let xml = build_sitemap_files("https://shop.example", &[escaped], Uuid::now_v7());
+    let xml = build_sitemap_files(
+        "https://shop.example",
+        &[escaped],
+        Uuid::now_v7(),
+        OffsetDateTime::now_utc(),
+    );
     let text = String::from_utf8(xml[0].bytes.clone()).expect("utf8");
     assert!(text.contains("https://shop.example/a&amp;b&lt;c&gt;"));
 }
@@ -1342,6 +2158,18 @@ fn cms_slug_and_robots_extra_lines_are_validated() {
     assert!(gelyan_core::cms::validate_robots_extra_lines("User-agent: *").is_err());
     assert!(gelyan_core::cms::validate_robots_extra_lines("Disallow: relative").is_err());
     assert!(gelyan_core::cms::validate_robots_extra_lines("Disallow: /a\n<script>").is_err());
+    assert!(
+        gelyan_core::cms::validate_robots_extra_lines("Allow: /compte/commandes").is_err(),
+        "a more specific Allow cannot undo the private account exclusion"
+    );
+    assert!(
+        gelyan_core::cms::validate_robots_extra_lines("Allow: /promos*").is_err(),
+        "pattern Allow rules are refused because they can match private paths"
+    );
+    assert!(
+        gelyan_core::cms::validate_robots_extra_lines("Disallow: /promotions*").is_ok(),
+        "Disallow patterns only tighten access"
+    );
 }
 
 #[test]

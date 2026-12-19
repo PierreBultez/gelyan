@@ -262,9 +262,11 @@ async function proxyApiRequest(
 const SITEMAP_CHILD = /^sitemap-[0-9a-f]{32}-[1-9][0-9]{0,5}\.xml$/;
 
 /**
- * P1.4g: `robots.txt`, `/sitemap.xml` and `/sitemaps/<file>` belong to the store matching the
- * request host. The files live in the API's public media storage; this server only validates the
- * closed child-file names and forwards the request. No path can escape `/sitemaps/`.
+ * P1.4g: `robots.txt`, `/sitemap.xml` and the root-level child sitemap files belong to the store
+ * matching the request host. The sitemaps.org protocol requires a sitemap to list URLs located
+ * in the same directory or below it, so children are served at the root, not under `/sitemaps/`.
+ * The files live in the API's public media storage; this server only validates the closed
+ * child-file names and forwards the request without reading the sidecar metadata on HEAD.
  */
 async function proxyStorefrontSeoFile(
   req: IncomingMessage,
@@ -288,7 +290,7 @@ async function proxyStorefrontSeoFile(
   } else if (pathname === '/sitemap.xml') {
     target = '/api/store/v1/storefront/sitemap-index';
   } else {
-    const file = pathname.slice('/sitemaps/'.length);
+    const file = pathname.slice(1);
     if (!SITEMAP_CHILD.test(file)) {
       res.writeHead(404, { 'content-type': 'application/problem+json' });
       res.end(JSON.stringify({
@@ -301,21 +303,43 @@ async function proxyStorefrontSeoFile(
     }
     target = `/api/store/v1/storefront/sitemaps/${file}`;
   }
+  const method = req.method ?? 'GET';
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
   let upstream: Response;
   try {
-    upstream = await fetch(`${internalApiOrigin}${target}?host=${encodeURIComponent(host)}`);
+    upstream = await fetch(`${internalApiOrigin}${target}?host=${encodeURIComponent(host)}`, {
+      method,
+      signal: controller.signal,
+    });
   } catch {
     sendUnavailableProblem(res);
     return;
   }
-  const body = Buffer.from(await upstream.arrayBuffer());
   const headers: Record<string, string> = {};
-  for (const name of ['content-type', 'cache-control', 'retry-after']) {
+  for (const name of ['content-type', 'cache-control', 'retry-after', 'content-length']) {
     const value = upstream.headers.get(name);
     if (value) headers[name] = value;
   }
   res.writeHead(upstream.status, headers);
-  res.end(req.method === 'HEAD' ? undefined : body);
+  if (method === 'HEAD' || !upstream.body) {
+    res.end();
+    return;
+  }
+  const reader = upstream.body.getReader();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      res.write(Buffer.from(value));
+    }
+    res.end();
+  } catch {
+    controller.abort();
+    res.destroy();
+  }
 }
 
 async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -373,6 +397,7 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
   if (
     normalizedPathname === '/robots.txt' ||
     normalizedPathname === '/sitemap.xml' ||
+    SITEMAP_CHILD.test(normalizedPathname.slice(1)) ||
     normalizedPathname.startsWith('/sitemaps/')
   ) {
     await proxyStorefrontSeoFile(req, res, normalizedPathname);

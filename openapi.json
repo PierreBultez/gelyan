@@ -23929,7 +23929,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Storefront bootstrap metadata (strong SHA-256 `ETag`, `Cache-Control: public, max-age=60`)",
+            "description": "Storefront bootstrap metadata (strong SHA-256 `ETag`, `Cache-Control: no-cache` because it carries the active terms version)",
             "content": {
               "application/json": {
                 "schema": {
@@ -24645,6 +24645,16 @@
           },
           "403": {
             "description": "Origin not allowed (csrf)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Store not found",
             "content": {
               "application/problem+json": {
                 "schema": {

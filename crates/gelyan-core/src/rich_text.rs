@@ -9,6 +9,7 @@
 //! - `p`, `br`, `strong`, `em`, `u`, `ul`, `ol`, `li`, `h2`, `h3`, `h4`, `blockquote`;
 //! - simple tables: `table`, `caption`, `thead`, `tbody`, `tfoot`, `tr`, `th`, `td`
 //!   (with numeric `colspan` / `rowspan` only);
+//! - ordered lists with a validated positive `start` attribute;
 //! - `a` with an `href` that is `https:`, `mailto:` or a relative path, always rendered with
 //!   `rel="noopener"`.
 //!
@@ -473,7 +474,11 @@ fn visit(node: &Handle, depth: usize, out: &mut String, changed: &mut bool, stac
                         && attr.name.ns == ns!()
                         && (&*attr.name.local == "colspan" || &*attr.name.local == "rowspan")
                         && is_small_number(&attr.value);
-                    if kept_span {
+                    let kept_start = tag == "ol"
+                        && attr.name.ns == ns!()
+                        && &*attr.name.local == "start"
+                        && is_ordered_list_start(&attr.value);
+                    if kept_span || kept_start {
                         let _ = write!(out, " {}=\"{}\"", &*attr.name.local, attr.value.trim());
                     } else {
                         *changed = true;
@@ -497,6 +502,16 @@ fn visit(node: &Handle, depth: usize, out: &mut String, changed: &mut bool, stac
 fn is_small_number(raw: &str) -> bool {
     let raw = raw.trim();
     !raw.is_empty() && raw.len() <= 3 && raw.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Positive list start accepted by the editor schema. Larger values are dropped rather than
+/// retained as an unchecked HTML attribute.
+fn is_ordered_list_start(raw: &str) -> bool {
+    let raw = raw.trim();
+    !raw.is_empty()
+        && raw.len() <= 6
+        && raw.bytes().all(|b| b.is_ascii_digit())
+        && raw.parse::<u32>().is_ok_and(|n| (1..=999_999).contains(&n))
 }
 
 /// Accept `https:` and `mailto:` absolute URLs and scheme-less relative references.
@@ -649,7 +664,7 @@ mod tests {
             let name = words.next().unwrap_or_default();
             KEPT_ELEMENTS.contains(&name)
                 && words.all(|w| {
-                    ["href=", "rel=", "colspan=", "rowspan="]
+                    ["href=", "rel=", "colspan=", "rowspan=", "start="]
                         .iter()
                         .any(|p| w.starts_with(p))
                         || !w.contains('=')
@@ -669,6 +684,26 @@ mod tests {
             "<h2>Titre</h2><p>Un <strong>gras</strong>, <em>italique</em>, <u>souligné</u>.<br>Fin</p>\
              <ul><li>a</li></ul><ol><li>b</li></ol><blockquote>c</blockquote>\
              <p><a href=\"https://exemple.fr/x?a=1&amp;b=2\" rel=\"noopener\">lien</a></p>"
+        );
+    }
+
+    #[test]
+    fn ordered_list_start_round_trips_only_valid_positive_values() {
+        assert_eq!(
+            clean("<ol start=\"7\"><li>sept</li></ol>"),
+            "<ol start=\"7\"><li>sept</li></ol>"
+        );
+        assert_eq!(
+            clean("<ol start=\"0\"><li>zéro</li></ol>"),
+            "<ol><li>zéro</li></ol>"
+        );
+        assert_eq!(
+            clean("<ol start=\"x\"><li>x</li></ol>"),
+            "<ol><li>x</li></ol>"
+        );
+        assert_eq!(
+            clean("<ol start=\"1000000\"><li>trop grand</li></ol>"),
+            "<ol><li>trop grand</li></ol>"
         );
     }
 

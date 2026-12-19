@@ -1,14 +1,17 @@
 //! Storefront files served through the API for the SSR server: `robots.txt` and sitemap files
 //! (`docs/specs/legal-cms-sitemap-and-contact.md §3`).
 
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::cms::load_cms_settings_for_store;
 use gelyan_core::robots::render_robots_txt;
 use gelyan_core::sitemap::{is_valid_sitemap_file_name, store_for_host};
 use gelyan_types::GelyanError;
 use serde::Deserialize;
+use tokio::io::AsyncReadExt;
+use tokio_stream::wrappers::ReceiverStream;
 use utoipa::IntoParams;
 
 use crate::{ApiError, AppState};
@@ -98,6 +101,7 @@ async fn sitemap_file(
     state: &AppState,
     host: &str,
     file_name: &str,
+    method: &Method,
     instance: &str,
 ) -> Result<Response, ApiError> {
     let Some(store) = target_store(state, host, instance).await? else {
@@ -111,12 +115,63 @@ async fn sitemap_file(
         .media_storage()
         .ok_or_else(|| not_found(instance))?;
     let key = format!("sitemaps/{}/{}", store.store_code, file_name);
-    let bytes = storage
-        .get(&key)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(instance))?
-        .ok_or_else(|| not_found(instance))?;
-    let mut response = (StatusCode::OK, bytes).into_response();
+    let body = if method == Method::HEAD {
+        let size = storage
+            .metadata(&key)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance(instance))?
+            .ok_or_else(|| not_found(instance))?;
+        let mut response = StatusCode::OK.into_response();
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/xml; charset=utf-8"),
+        );
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=900"),
+        );
+        let size = HeaderValue::from_str(&size.to_string()).map_err(|err| {
+            ApiError::from(GelyanError::Internal {
+                message: format!("sitemap size header: {err}"),
+            })
+            .with_instance(instance)
+        })?;
+        headers.insert(header::CONTENT_LENGTH, size);
+        return Ok(response);
+    } else {
+        let reader = storage
+            .open(&key)
+            .await
+            .map_err(|err| ApiError::from(err).with_instance(instance))?
+            .ok_or_else(|| not_found(instance))?;
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+        tokio::spawn(async move {
+            let mut reader = reader;
+            let mut buffer = vec![0_u8; 64 * 1024];
+            loop {
+                match reader.read(&mut buffer).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx
+                            .send(Ok(Bytes::copy_from_slice(&buffer[..n])))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err)).await;
+                        break;
+                    }
+                }
+            }
+        });
+        Body::from_stream(ReceiverStream::new(rx))
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = StatusCode::OK;
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
@@ -143,12 +198,13 @@ async fn sitemap_file(
 )]
 pub async fn get_sitemap_index(
     State(state): State<AppState>,
+    method: Method,
     Query(query): Query<HostQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let instance = "/api/store/v1/storefront/sitemap-index";
     let host = host_of(&query, &headers);
-    sitemap_file(&state, &host, "sitemap.xml", instance).await
+    sitemap_file(&state, &host, "sitemap.xml", &method, instance).await
 }
 
 /// Child sitemap (`/sitemaps/<file>`) for the store matching the request host. The file name is
@@ -166,6 +222,7 @@ pub async fn get_sitemap_index(
 )]
 pub async fn get_sitemap_child(
     State(state): State<AppState>,
+    method: Method,
     Path(file): Path<String>,
     Query(query): Query<HostQuery>,
     headers: HeaderMap,
@@ -175,5 +232,5 @@ pub async fn get_sitemap_child(
         return Err(not_found(instance));
     }
     let host = host_of(&query, &headers);
-    sitemap_file(&state, &host, &file, instance).await
+    sitemap_file(&state, &host, &file, &method, instance).await
 }

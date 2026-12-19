@@ -13,9 +13,14 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::mail::contract::{ContractDocumentKind, register_contract_document_tx};
-use crate::rich_text::sanitize_rich_text;
-use crate::routing::{is_valid_slug, sync_canonical_route_alias_tx};
-use crate::terms::{MediatorBlock, append_mediator_block};
+use crate::rich_text::{rich_text_to_plain, sanitize_rich_text};
+use crate::routing::{
+    is_valid_slug, move_canonical_route_alias_without_redirect_tx, sync_canonical_route_alias_tx,
+};
+use crate::terms::{
+    DEMO_TERMS_VERSION, MediatorBlock, append_mediator_block, ensure_terms_publication_tx,
+    set_store_terms_current_tx,
+};
 
 /// The fixed system keys of the footer pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -446,6 +451,17 @@ FROM cms_page_versions v
 LEFT JOIN admin_users a ON a.id = v.created_by_admin_id
 "#;
 
+/// Version history without the potentially large bodies. The detail loader fetches bodies only
+/// for the current version and the latest draft, which are the two the editor actually shows.
+const VERSION_LIST_SELECT: &str = r#"
+SELECT v.id, v.page_id, v.version_number, v.title,
+       NULL::text AS body_html, NULL::text AS body_text,
+       v.meta_title, v.meta_description, v.created_by_admin_id, v.created_at,
+       v.published_at, v.contract_document_id, a.first_name, a.last_name, a.email
+FROM cms_page_versions v
+LEFT JOIN admin_users a ON a.id = v.created_by_admin_id
+"#;
+
 async fn version_by_id(pool: &PgPool, version_id: Uuid) -> Result<CmsPageVersionView, GelyanError> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{VERSION_SELECT} WHERE v.id = $1"
@@ -472,16 +488,41 @@ async fn version_by_id(pool: &PgPool, version_id: Uuid) -> Result<CmsPageVersion
 pub async fn get_cms_page(pool: &PgPool, page_id: Uuid) -> Result<CmsPageDetail, GelyanError> {
     let summary = summary_by_id(pool, page_id).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "{VERSION_SELECT} WHERE v.page_id = $1 ORDER BY v.version_number DESC"
+        "{VERSION_LIST_SELECT} WHERE v.page_id = $1 ORDER BY v.version_number DESC"
     )))
     .bind(page_id)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
-    let versions = rows
+    let mut versions = rows
         .iter()
         .map(|r| version_row(r, summary.current_version_id))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut bodies = Vec::new();
+    if let Some(current) = summary.current_version_id {
+        bodies.push(current);
+    }
+    if let Some(latest_draft) = versions.iter().find(|v| v.published_at.is_none())
+        && !bodies.contains(&latest_draft.id)
+    {
+        bodies.push(latest_draft.id);
+    }
+    if !bodies.is_empty() {
+        let rows = sqlx::query(
+            "SELECT id, body_html, body_text FROM cms_page_versions WHERE id = ANY($1)",
+        )
+        .bind(&bodies)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
+        for row in rows {
+            let id: Uuid = row.try_get("id").map_err(db_err)?;
+            if let Some(version) = versions.iter_mut().find(|v| v.id == id) {
+                version.body_html = row.try_get("body_html").map_err(db_err)?;
+                version.body_text = row.try_get("body_text").map_err(db_err)?;
+            }
+        }
+    }
     Ok(CmsPageDetail { summary, versions })
 }
 
@@ -525,6 +566,7 @@ async fn insert_version_tx(
 
 fn sanitize_draft(
     input: &CmsDraftInput,
+    require_visible_text: bool,
 ) -> Result<(String, String, Option<String>, Option<String>), GelyanError> {
     let title = validate_title(&input.title)?;
     let (meta_title, meta_description) = validate_meta(&input.meta_title, &input.meta_description)?;
@@ -534,6 +576,12 @@ fn sanitize_draft(
         return Err(invalid(
             "body_html",
             "le contenu est obligatoire (500 000 caractères maximum après nettoyage)",
+        ));
+    }
+    if require_visible_text && rich_text_to_plain(&body_html).is_empty() {
+        return Err(invalid(
+            "body_html",
+            "le contenu doit comporter un texte visible après nettoyage",
         ));
     }
     Ok((title, body_html, meta_title, meta_description))
@@ -553,7 +601,7 @@ pub async fn create_cms_page(
             "l’adresse doit être composée de segments minuscules (a-z, 0-9, tirets) et ne pas réserver une route de la boutique",
         ));
     }
-    let (title, body_html, meta_title, meta_description) = sanitize_draft(input)?;
+    let (title, body_html, meta_title, meta_description) = sanitize_draft(input, true)?;
     let slug = slug.trim().to_owned();
     let mut tx = pool.begin().await.map_err(db_err)?;
     let store_exists: bool =
@@ -574,7 +622,9 @@ pub async fn create_cms_page(
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
-    sync_canonical_route_alias_tx(&mut tx, store_id, "cms_page", page_id, &slug).await?;
+    // The new free page is a draft: its path is not public yet, so no redirect is produced.
+    move_canonical_route_alias_without_redirect_tx(&mut tx, store_id, "cms_page", page_id, &slug)
+        .await?;
     insert_version_tx(
         &mut tx,
         page_id,
@@ -601,7 +651,6 @@ pub async fn save_cms_draft(
     input: &CmsDraftInput,
     actor: Uuid,
 ) -> Result<CmsPageVersionView, GelyanError> {
-    let (title, body_html, meta_title, meta_description) = sanitize_draft(input)?;
     let mut tx = pool.begin().await.map_err(db_err)?;
     let page_key: Option<String> =
         sqlx::query_scalar("SELECT page_key FROM cms_pages WHERE id = $1 FOR UPDATE")
@@ -625,6 +674,8 @@ pub async fn save_cms_draft(
                 .to_owned(),
         });
     }
+    let (title, body_html, meta_title, meta_description) =
+        sanitize_draft(input, page_key.is_none())?;
     let version_id = insert_version_tx(
         &mut tx,
         page_id,
@@ -828,15 +879,23 @@ pub async fn update_cms_page_settings(
         ));
     }
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let row = sqlx::query("SELECT store_id, page_key FROM cms_pages WHERE id = $1 FOR UPDATE")
-        .bind(page_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db_err)?
-        .ok_or_else(|| GelyanError::NotFound {
-            resource: format!("CMS page '{page_id}'"),
-        })?;
+    let row = sqlx::query(
+        "SELECT store_id, page_key, status, current_version_id
+         FROM cms_pages WHERE id = $1 FOR UPDATE",
+    )
+    .bind(page_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("CMS page '{page_id}'"),
+    })?;
     let store_id: Uuid = row.try_get("store_id").map_err(db_err)?;
+    let page_key: Option<String> = row.try_get("page_key").map_err(db_err)?;
+    let status: String = row.try_get("status").map_err(db_err)?;
+    let current_version_id: Option<Uuid> = row.try_get("current_version_id").map_err(db_err)?;
+    let publicly_live =
+        page_key.is_some() || (status == "published" && current_version_id.is_some());
     if let Some(slug) = slug {
         let current: Option<String> = sqlx::query_scalar(
             "SELECT path FROM route_aliases
@@ -848,7 +907,14 @@ pub async fn update_cms_page_settings(
         .await
         .map_err(db_err)?;
         if current.as_deref() != Some(slug) {
-            sync_canonical_route_alias_tx(&mut tx, store_id, "cms_page", page_id, slug).await?;
+            if publicly_live {
+                sync_canonical_route_alias_tx(&mut tx, store_id, "cms_page", page_id, slug).await?;
+            } else {
+                move_canonical_route_alias_without_redirect_tx(
+                    &mut tx, store_id, "cms_page", page_id, slug,
+                )
+                .await?;
+            }
         }
     }
     if let Some(noindex) = noindex {
@@ -894,14 +960,23 @@ pub async fn publish_terms_from_admin(
             "le libellé de version est obligatoire (100 caractères maximum)",
         ));
     }
-    let text = input.text.trim().to_owned();
-    if text.is_empty() || text.chars().count() > 500_000 {
+    if version == DEMO_TERMS_VERSION {
         return Err(invalid(
-            "text",
-            "le texte des conditions est obligatoire (500 000 caractères maximum)",
+            "version",
+            "le libellé demo-v2.0-fr est réservé aux conditions de démonstration",
         ));
     }
+    let text = input.text.trim().to_owned();
+    if text.is_empty() {
+        return Err(invalid("text", "le texte des conditions est obligatoire"));
+    }
     let frozen = append_mediator_block(&text, &mediator.name, &mediator.contact, &mediator.website);
+    if frozen.len() > 500_000 {
+        return Err(invalid(
+            "text",
+            "le texte des conditions, bloc médiateur automatique compris, est limité à 500 000 octets UTF-8",
+        ));
+    }
     let mut tx = pool.begin().await.map_err(db_err)?;
     let page = sqlx::query(
         "SELECT id FROM cms_pages WHERE store_id = $1 AND page_key = 'terms_of_sale' FOR UPDATE",
@@ -917,6 +992,34 @@ pub async fn publish_terms_from_admin(
     let document =
         register_contract_document_tx(&mut tx, ContractDocumentKind::Terms, &version, &frozen)
             .await?;
+    ensure_terms_publication_tx(&mut tx, document.id, &text, mediator, Some(actor)).await?;
+    set_store_terms_current_tx(&mut tx, input.store_id, document.id).await?;
+    let current = sqlx::query(
+        "SELECT v.id, v.version_number, v.contract_document_id, v.body_text
+         FROM cms_pages p
+         LEFT JOIN cms_page_versions v ON v.id = p.current_version_id
+         WHERE p.id = $1",
+    )
+    .bind(page_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let current_id: Option<Uuid> = current.try_get("id").map_err(db_err)?;
+    let current_version_number: Option<i32> = current.try_get("version_number").map_err(db_err)?;
+    let current_contract: Option<Uuid> = current.try_get("contract_document_id").map_err(db_err)?;
+    let current_text: Option<String> = current.try_get("body_text").map_err(db_err)?;
+    if let (Some(page_version_id), Some(version_number)) = (current_id, current_version_number)
+        && current_contract == Some(document.id)
+        && current_text.as_deref() == Some(text.as_str())
+    {
+        tx.commit().await.map_err(db_err)?;
+        return Ok(PublishedTerms {
+            version,
+            contract_document_id: document.id,
+            page_version_id,
+            version_number,
+        });
+    }
     let title = SystemPageKey::TermsOfSale.default_title_fr();
     let version_row = sqlx::query(
         "INSERT INTO cms_page_versions (
@@ -952,6 +1055,76 @@ pub async fn publish_terms_from_admin(
         page_version_id,
         version_number,
     })
+}
+
+/// Synchronise the deployment-managed or demo terms of every store at start-up. The contract
+/// document is already registered; this records its merchant source and mediator and makes it
+/// the active per-store version so removing `GELYAN_TERMS_VERSION` hands the Admin the document
+/// that was actually served. Running it again with the same document is idempotent.
+pub async fn sync_deployment_terms(
+    pool: &PgPool,
+    contract_document_id: Uuid,
+    source_text: &str,
+    mediator: &MediatorBlock,
+    actor: Option<Uuid>,
+) -> Result<u64, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    ensure_terms_publication_tx(&mut tx, contract_document_id, source_text, mediator, actor)
+        .await?;
+    let rows = sqlx::query(
+        "SELECT s.id AS store_id, p.id AS page_id, p.current_version_id,
+                v.contract_document_id, v.body_text
+         FROM stores s
+         JOIN cms_pages p ON p.store_id = s.id AND p.page_key = 'terms_of_sale'
+         LEFT JOIN cms_page_versions v ON v.id = p.current_version_id
+         ORDER BY s.id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let title = SystemPageKey::TermsOfSale.default_title_fr();
+    let mut updated = 0_u64;
+    for row in rows {
+        let store_id: Uuid = row.try_get("store_id").map_err(db_err)?;
+        let page_id: Uuid = row.try_get("page_id").map_err(db_err)?;
+        let current_contract: Option<Uuid> = row.try_get("contract_document_id").map_err(db_err)?;
+        let current_text: Option<String> = row.try_get("body_text").map_err(db_err)?;
+        set_store_terms_current_tx(&mut tx, store_id, contract_document_id).await?;
+        if current_contract == Some(contract_document_id)
+            && current_text.as_deref() == Some(source_text)
+        {
+            continue;
+        }
+        let version_row = sqlx::query(
+            "INSERT INTO cms_page_versions (
+                 page_id, version_number, title, body_html, body_text, meta_title,
+                 meta_description, created_by_admin_id, published_at, contract_document_id
+             ) VALUES ($1, 0, $2, NULL, $3, NULL, NULL, $4, now(), $5)
+             RETURNING id",
+        )
+        .bind(page_id)
+        .bind(title)
+        .bind(source_text)
+        .bind(actor)
+        .bind(contract_document_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        let page_version_id: Uuid = version_row.try_get("id").map_err(db_err)?;
+        sqlx::query(
+            "UPDATE cms_pages
+             SET current_version_id = $2, status = 'published', updated_at = now()
+             WHERE id = $1",
+        )
+        .bind(page_id)
+        .bind(page_version_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        updated += 1;
+    }
+    tx.commit().await.map_err(db_err)?;
+    Ok(updated)
 }
 
 /// Resolve one CMS page for `/resolve` and the SSR storefront. Only a published current
@@ -1089,7 +1262,7 @@ pub fn core_cms_config_section_with_metadata() -> gelyan_types::ConfigSectionSch
             unit: Some("jours".to_owned()),
             i18n: fr(label, Some(desc)),
         };
-    let robots_desc = "Une ligne Allow: ou Disallow: par ligne, par exemple Disallow: /promotions. Les enregistrements User-agent et Sitemap sont réservés au serveur.";
+    let robots_desc = "Une ligne Allow: ou Disallow: par ligne, par exemple Disallow: /promotions. Une règle Allow: ne peut viser un préfixe privé réservé ni contenir * ou $. Les enregistrements User-agent et Sitemap sont réservés au serveur.";
     ConfigSectionSchemaWithMetadata {
         module_id: CMS_MODULE_ID.to_owned(),
         section_id: "cms".to_owned(),
@@ -1134,7 +1307,7 @@ pub fn core_cms_config_section_with_metadata() -> gelyan_types::ConfigSectionSch
                 i18n: fr(
                     "Lignes robots.txt supplémentaires",
                     Some(
-                        "Une ligne Allow: ou Disallow: par ligne, par exemple Disallow: /promotions. Les enregistrements User-agent et Sitemap sont réservés au serveur.",
+                        "Une ligne Allow: ou Disallow: par ligne, par exemple Disallow: /promotions. Une règle Allow: ne peut viser un préfixe privé réservé ni contenir * ou $. Les enregistrements User-agent et Sitemap sont réservés au serveur.",
                     ),
                 ),
             },
@@ -1199,13 +1372,25 @@ pub fn validate_robots_extra_lines(raw: &str) -> Result<Vec<String>, GelyanError
                 ),
             ));
         }
+        let allow = field.eq_ignore_ascii_case("allow");
+        if allow
+            && (value.contains('*')
+                || value.contains('$')
+                || crate::robots::DISALLOWED_PATHS
+                    .iter()
+                    .any(|reserved| value.starts_with(reserved)))
+        {
+            return Err(invalid(
+                CONFIG_ROBOTS_EXTRA_LINES,
+                &format!(
+                    "ligne {} : une règle Allow ne peut pas viser un préfixe privé réservé ni contenir de motif * ou $",
+                    index + 1
+                ),
+            ));
+        }
         lines.push(format!(
             "{}: {}",
-            if field.eq_ignore_ascii_case("allow") {
-                "Allow"
-            } else {
-                "Disallow"
-            },
+            if allow { "Allow" } else { "Disallow" },
             value
         ));
     }

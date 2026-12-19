@@ -527,7 +527,16 @@ async fn configurable_admin_routes_and_public_cache_use_their_http_contracts(
             .await
             .expect("public response");
         assert_eq!(first.status(), StatusCode::OK);
-        assert_eq!(first.headers()[header::CACHE_CONTROL], "public, max-age=60");
+        let expected_cache = if path == "/api/store/v1/bootstrap" {
+            "no-cache"
+        } else {
+            "public, max-age=60"
+        };
+        assert_eq!(
+            first.headers()[header::CACHE_CONTROL],
+            expected_cache,
+            "{path}"
+        );
         assert!(first.headers().get(header::SET_COOKIE).is_none());
         let tag = first.headers()[header::ETAG].clone();
         let repeated = app

@@ -990,6 +990,26 @@ pub trait MediaStorage: Send + Sync {
     async fn get(&self, storage_key: &str) -> Result<Option<Vec<u8>>, GelyanError>;
 
     async fn delete(&self, storage_key: &str) -> Result<(), GelyanError>;
+
+    /// Size of one stored object without reading its body, when the backend can provide it.
+    /// Backends without metadata support fall back to reading the object.
+    async fn metadata(&self, storage_key: &str) -> Result<Option<u64>, GelyanError> {
+        Ok(self
+            .get(storage_key)
+            .await?
+            .map(|bytes| u64::try_from(bytes.len()).unwrap_or(u64::MAX)))
+    }
+
+    /// Open one stored object for streaming. The default wraps the in-memory body; local and
+    /// object stores can override it with a real reader.
+    async fn open(
+        &self,
+        storage_key: &str,
+    ) -> Result<Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>, GelyanError> {
+        Ok(self.get(storage_key).await?.map(|bytes| {
+            Box::new(std::io::Cursor::new(bytes)) as Box<dyn tokio::io::AsyncRead + Send + Unpin>
+        }))
+    }
 }
 
 /// A validated MIME type for an [`EmailAttachment`] (`type/subtype`, no parameters).

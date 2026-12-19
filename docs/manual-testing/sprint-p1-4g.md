@@ -87,7 +87,7 @@ The default `npm run dev -- --fresh` stack runs in demo mode and registers the s
    curl -s -o /dev/null -w 'sitemap.xml %{http_code}\n' http://127.0.0.1:4200/sitemap.xml
    ```
 
-   ✅ Prints `User-agent: *` / `Disallow: /`, then `sitemap.xml 404`. The same 404 is returned for `/sitemaps/<file>` and for `/media/sitemaps/...`; demo mode neither schedules nor serves sitemap files.
+   ✅ Prints `User-agent: *` / `Disallow: /`, then `sitemap.xml 404`. A root child such as `/sitemap-<run>-1.xml`, the old `/sitemaps/<file>` path and `/media/sitemaps/...` also answer 404; demo mode neither schedules nor serves sitemap files.
 
 8. **Complete the seller record before live mode (browser).** In **Configuration › Informations légales**, replace the demo placeholders so the live start-up guard accepts the seller:
 
@@ -142,7 +142,7 @@ The default `npm run dev -- --fresh` stack runs in demo mode and registers the s
 
     ✅ Now prints `cgv-manuelle-v2`, `/terms` returns the new text followed by the Gelyan mediation block, and the newest `contract_documents` row is `cgv-manuelle-v2|terms`. Copies of the old version stay immutable; a checkout carrying the old version is refused with `terms_version_mismatch` and orders already placed keep their frozen version (covered by `cargo test -p gelyan-api --test p1_4g_legal_cms_http admin_terms_publication`).
 
-11. **Seller information and dashboard alert in live mode (browser).** In **Configuration › Informations légales**, clear *Directeur de la publication* and save, then open the dashboard: an alert names the missing field. Fill it with `Léa Martin` and save again; the alert disappears. The change is logged with the actor and field names, never the values.
+11. **Seller information and dashboard alert in live mode (browser).** In **Configuration › Informations légales**, clear *Directeur de la publication* and save, then open the dashboard: an alert names the missing field. The public legal page must still show the previous complete record: the incomplete edition is a draft in live mode. Fill it with `Léa Martin` and save again; the alert disappears and the public record is updated. Each change is logged with the actor and field names, never the values.
 
 12. **Real-store robots.txt and sitemap (terminal 2).**
 
@@ -152,7 +152,7 @@ The default `npm run dev -- --fresh` stack runs in demo mode and registers the s
     curl -s http://127.0.0.1:4200/sitemap.xml
     ```
 
-    ✅ `robots.txt` keeps the real-store `Disallow:` block and ends with `Sitemap: http://127.0.0.1:4200/sitemap.xml`; `sitemap.xml` is `200` and is a sitemap index. Open the child URL it lists and check the published legal pages and products are present while drafts are absent. The worker’s `cms.sitemap_build` job splits at 45,000 URLs / 50 MiB, writes children before the index, replaces the previous children only after success, and runs at most once every 15 minutes per store (API/core tests cover the failed-run, noindex, lastmod and path-traversal cases).
+    ✅ `robots.txt` keeps the real-store `Disallow:` block and ends with `Sitemap: http://127.0.0.1:4200/sitemap.xml`; `sitemap.xml` is `200` and is a sitemap index. Its children are served at the root (`/sitemap-<run>-1.xml`), not under `/sitemaps/`; open one and check the published legal pages and products are present while drafts are absent. `curl -I` on a child returns `200` and `Content-Length` but no body. The worker’s `cms.sitemap_build` job splits at 45,000 URLs / 50 MiB, writes children before the index, keeps the previous children for one hour and runs at most once every 15 minutes per store; a publication inside that window schedules a delayed build (API/core tests cover failed runs, noindex, schedule lastmod, public price eligibility and path traversal).
 
 13. **Cleanup.** Stop the API and storefront, then drop the disposable database and remove the temporary terms file.
 
@@ -167,18 +167,50 @@ The default `npm run dev -- --fresh` stack runs in demo mode and registers the s
 
 The independent review fixes were replayed on a disposable database after commit `ff8f13b`:
 
-- **Automated gate.** `./scripts/check-all.sh` (final local run with `RUST_TEST_THREADS=8` to avoid PostgreSQL lock-table contention between concurrent sqlx suites) ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`; Playwright runs 130 cases, including the new Admin page-settings/publish and seller-information UI scenarios.
+- **Automated gate.** `./scripts/check-all.sh` (final local run with `RUST_TEST_THREADS=8` to avoid PostgreSQL lock-table contention between concurrent sqlx suites) ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`; the full Playwright suite includes the Admin page-settings/publish and seller-information UI scenarios.
 - **Admin page settings and publication.** On a free page, the slug, the noindex checkbox and **Enregistrer l’adresse et l’indexation** are now present; the old URL answers 301, the page stays reachable, and publishing a loaded draft adds no duplicate draft.
 - **CGV switch.** With `GELYAN_TERMS_VERSION`, the Admin terms screen is read-only and publication answers `409 terms_managed_by_deployment`. After removing the variable, the same database starts from the last registered version (`cgv-deploy-v1`), and publishing `cgv-manuelle-v2` changes `/bootstrap` and `/terms` without a restart. A live start with only the synthetic demo terms is refused with `demo_terms_not_valid_live`.
 - **Live guard and seller data.** The live start accepts the completed seller record; clearing *Directeur de la publication* shows the dashboard alert and restoring it clears the alert.
 - **Privacy and contact.** Contact-message deletion is journaled as `contact_message_deleted`; a simulated restore followed by journal replay deletes the messages again. The contact token/submission share the `store` selector, a 5,000-character Unicode message is accepted, and an order link is only shown for the same store and address.
-- **Sitemap and robots.** In demo mode `/sitemap.xml`, `/sitemaps/<file>` and `/media/sitemaps/...` answer 404 and no new sitemap is scheduled. In live mode `/robots.txt` and `/sitemap.xml` are served; the child sitemap includes the legal pages, excludes the noindex free page, and updates `lastmod` after a seller change.
+- **Sitemap and robots.** In demo mode `/sitemap.xml`, a root child, `/sitemaps/<file>` and `/media/sitemaps/...` answer 404 and no new sitemap is scheduled. In live mode `/robots.txt` and `/sitemap.xml` are served; root children include the legal pages, exclude the noindex free page, and update `lastmod` after a seller change.
 - **Migration and SQL invariants.** Migration 36 seeds seven pages and aliases on a populated database, fails with a diagnostic on a conflicting `legal/cgv` route, and the runtime role cannot publish a terms draft without a contract document or move a draft across the body-column families.
 
 ### Second fix pass (low-severity review findings)
 
-- **Privacy ACL.** `gelyan_privacy` and `gelyan_app` no longer have direct `DELETE` on `contact_messages`; the privacy acceptance test asserts a direct deletion and the unjournaled `contact_purge_messages` helper are denied to the privacy role, while erasure through `privacy_erase_contact_messages` and housekeeping as the application role still work.
+- **Privacy ACL.** `gelyan_privacy` and `gelyan_app` no longer have direct `DELETE` on `contact_messages`; the privacy acceptance test asserts a direct deletion and the unjournaled housekeeping purge are denied to the privacy role, while erasure inside `privacy_execute_erasure` (scoped to the request store) and housekeeping as the application role still work.
 - **Scoped sitemap dates.** Updating an unrelated `core_mail` setting no longer changes legal-page `lastmod`; a terms publication changes the terms page only; the core sitemap test covers those cases.
 - **Admin save race.** The save snapshot is captured before the request and compared against the submitted values, so a subsequent publish cannot silently publish unsaved text.
 - **Unicode limits.** Contact name, message and order-reference limits count Unicode scalar values in the Storefront, matching the API; the component test submits 5,000 emoji.
 - **Labels.** The dashboard link, spec preview requirement, manual step title and Admin component comment now say **Configuration › Informations légales** and match the Admin theme.
+
+### Second independent review (R2) — retest after fix
+
+The second review's 52 findings were replayed against the same disposable databases after the fix set on this branch. The targeted commands below are the ones that were executed:
+
+- **Automated gate.** The final `RUST_TEST_THREADS=8 ./scripts/check-all.sh` run on this head ends with `ALL DEFINITION-OF-DONE CHECKS PASSED`; no check was disabled.
+
+```bash
+export DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_r2_base"
+
+SQLX_OFFLINE=true cargo test -p gelyan-core --test p1_4g_legal_cms
+# 24 passed
+SQLX_OFFLINE=true cargo test -p gelyan-core --test p1_3a_transactional_emails \
+  p1_4g_contact_messages_are_exported_and_erased_by_address
+# 1 passed
+SQLX_OFFLINE=true cargo test -p gelyan-api --test p1_4g_legal_cms_http
+# 11 passed
+
+npm run test:storefront
+# 284 passed
+npm run test:admin
+# 336 passed
+npx playwright test -c e2e/playwright.config.ts e2e/tests/25-p1-4g-legal-cms.spec.ts
+# 14 passed, including the raw-SSR demo noindex, local-title-save, latest-draft,
+# guarantee-fields and operator-label cases
+```
+
+- **Privacy and contact.** The erasure test keeps the same address's message in a second store, keeps a message whose reply address was not verified, asserts that the parametrised helper no longer exists and that the direct purge still raises for the privacy role; the export context states the store's retention durations. The contact tests cover the rolling limiter, the invalid-token renewal in the Storefront, the shared e-mail subset and both `instance` paths for a missing store.
+- **Terms and seller.** Core/API tests cover v1 → v2 → v1 with valid orders frozen under both versions, an inactive store that cannot replace the active store's binding, deployment start-up syncing its source and binding, the mediator guard, pre-production priority, the reserved demo label and the cache generation race. The seller test runs two stale-form saves concurrently and requires the serialized audit to report the field overwritten by the second form; the live draft keeps the public record on the last complete seller.
+- **CMS and Admin.** The core/API tests reject an empty free-page body, an unpublished free page without a current version and a merchant version on the guarantee page, protect historical system aliases, keep a draft rename private and prove that history carries only the current and latest-draft bodies. The Admin E2E run edited a title then saved only the page settings, published the latest draft without restoring an older one, and opened the guarantee page without editable merchant fields.
+- **Sitemap and robots.** Core/API tests cover the root child index, old private `/sitemaps/` paths returning 404, HEAD from metadata with no body, public-price and scheduled-promotion eligibility, group-promotion exclusion, the one-hour child grace period, a failed index leaving the previous index and cleaning its own children, a delayed dedupe job, effective host ports, and refusal of reserved-prefix or wildcard `Allow:` rules. The API test also checks the demo `Disallow: /`, the absence of sitemap files and `noindex` in raw SSR and DOM (Playwright); `/bootstrap` and `/terms` are revalidated with `no-cache`.
+- **API contract.** The OpenAPI export and both Orval SDK packages were regenerated from the final API and compiled by the gate.

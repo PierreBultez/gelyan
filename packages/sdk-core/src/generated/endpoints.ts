@@ -14514,6 +14514,11 @@ export type createContactMessageResponse403 = {
   status: 403
 }
 
+export type createContactMessageResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
 export type createContactMessageResponse409 = {
   data: ProblemDetails
   status: 409
@@ -14532,7 +14537,7 @@ export type createContactMessageResponse429 = {
 export type createContactMessageResponseSuccess = (createContactMessageResponse202) & {
   headers: Headers;
 };
-export type createContactMessageResponseError = (createContactMessageResponse403 | createContactMessageResponse409 | createContactMessageResponse422 | createContactMessageResponse429) & {
+export type createContactMessageResponseError = (createContactMessageResponse403 | createContactMessageResponse404 | createContactMessageResponse409 | createContactMessageResponse422 | createContactMessageResponse429) & {
   headers: Headers;
 };
 

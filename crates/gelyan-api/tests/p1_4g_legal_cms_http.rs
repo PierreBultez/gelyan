@@ -15,12 +15,16 @@ use gelyan_core::{
     ConfigService, CreateAdminInput, MasterKey, create_admin_user, install_demo_data,
 };
 use gelyan_ext::{GelyanBuilder, MediaStorage};
+use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::GelyanError;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tower::ServiceExt;
 use uuid::Uuid;
+
+mod shipping_fixture;
+use shipping_fixture::TestShipping;
 
 const ADMIN_PASSWORD: &str = "P14GAdmin!2026";
 const ORIGIN: &str = "http://localhost:4200";
@@ -78,6 +82,7 @@ struct Env {
     store_id: Uuid,
     store_code: String,
     base_url: String,
+    product_id: Uuid,
     contact_key: ContactTokenKey,
     storage: Arc<MemoryStorage>,
 }
@@ -87,6 +92,7 @@ async fn build_env(
     terms_version: Option<&str>,
     terms_admin_managed: bool,
     demo_mode: bool,
+    terms_checkout_closed: bool,
 ) -> Env {
     let report = install_demo_data(owner).await.expect("demo");
     let store_code = format!("p14g_http_{}", Uuid::now_v7().simple());
@@ -128,6 +134,8 @@ async fn build_env(
     let registry = Arc::new(
         GelyanBuilder::new()
             .with_media_storage(storage.clone())
+            .register_payment_provider(Arc::new(BankTransferProvider::demo()))
+            .register_shipping_carrier(Arc::new(TestShipping))
             .build()
             .expect("registry"),
     );
@@ -148,6 +156,7 @@ async fn build_env(
             demo_mode,
             terms_version: terms_version.map(str::to_owned),
             terms_admin_managed,
+            terms_checkout_closed,
             mediator: Some(MediatorDto {
                 name: "Médiateur Exemple".to_owned(),
                 contact: "1 rue Exemple, 75001 Paris".to_owned(),
@@ -167,6 +176,7 @@ async fn build_env(
         store_id: report.baseline.store_id,
         store_code,
         base_url,
+        product_id: report.demo_product_id,
         contact_key,
         storage,
     }
@@ -255,6 +265,95 @@ async fn get(app: &axum::Router, uri: &str) -> Reply {
     send(app, Method::GET, uri, None, false, None, None, &[]).await
 }
 
+async fn cart_for_product(app: &axum::Router, product_id: Uuid) -> String {
+    let added = send(
+        app,
+        Method::POST,
+        "/api/store/v1/cart/items",
+        None,
+        false,
+        None,
+        Some(json!({ "product_id": product_id, "qty": "1" })),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        added.status,
+        StatusCode::OK,
+        "add cart item: {}",
+        added.body
+    );
+    let token = added.body["cart_token"]
+        .as_str()
+        .expect("cart token")
+        .to_owned();
+    let destination = send(
+        app,
+        Method::PATCH,
+        "/api/store/v1/cart/destination",
+        None,
+        false,
+        None,
+        Some(json!({ "country_code": "FR", "postcode": "75001" })),
+        &[("X-Cart-Token", token.as_str())],
+    )
+    .await;
+    assert_eq!(
+        destination.status,
+        StatusCode::OK,
+        "cart destination: {}",
+        destination.body
+    );
+    token
+}
+
+async fn place_test_order(app: &axum::Router, token: &str, terms_version: &str) -> Reply {
+    let cart = send(
+        app,
+        Method::GET,
+        "/api/store/v1/cart",
+        None,
+        false,
+        None,
+        None,
+        &[("X-Cart-Token", token)],
+    )
+    .await;
+    assert_eq!(cart.status, StatusCode::OK, "cart: {}", cart.body);
+    let expected_grand_total = cart.body["cart"]["grand_total"].clone();
+    send(
+        app,
+        Method::POST,
+        "/api/store/v1/checkout/place-order",
+        None,
+        false,
+        None,
+        Some(json!({
+            "customer_email": "lea-order@example.invalid",
+            "customer_first_name": "Léa",
+            "customer_last_name": "Martin",
+            "billing_address": {
+                "first_name": "Léa", "last_name": "Martin",
+                "street_line1": "10 rue de Rivoli", "city": "Paris",
+                "postcode": "75001", "country_code": "FR"
+            },
+            "shipping_address": {
+                "first_name": "Léa", "last_name": "Martin",
+                "street_line1": "10 rue de Rivoli", "city": "Paris",
+                "postcode": "75001", "country_code": "FR"
+            },
+            "shipping_carrier_code": "test_shipping",
+            "shipping_method_code": "standard",
+            "payment_provider_code": "bank_transfer",
+            "terms_accepted": true,
+            "terms_version": terms_version,
+            "expected_grand_total": expected_grand_total
+        })),
+        &[("X-Cart-Token", token)],
+    )
+    .await
+}
+
 async fn admin_login(app: &axum::Router, email: &str) -> String {
     let reply = send(
         app,
@@ -300,7 +399,7 @@ fn seller_body(store_id: Uuid) -> Value {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn cms_pages_resolve_in_ssr_api_free_page_publish_and_slug_redirect(owner: PgPool) {
-    let env = build_env(&owner, Some("dep-v1"), false, false).await;
+    let env = build_env(&owner, Some("dep-v1"), false, false, false).await;
     let app = &env.app;
     let system = get(app, "/api/store/v1/resolve?path=legal/mentions-legales").await;
     assert_eq!(system.status, StatusCode::OK);
@@ -431,7 +530,7 @@ async fn cms_pages_resolve_in_ssr_api_free_page_publish_and_slug_redirect(owner:
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn admin_terms_publication_switches_bootstrap_and_checkout_terms_version(owner: PgPool) {
-    let env = build_env(&owner, None, true, false).await;
+    let env = build_env(&owner, None, true, false, false).await;
     let app = &env.app;
     assert_eq!(
         get(app, "/api/store/v1/bootstrap").await.body["terms_version"],
@@ -469,11 +568,15 @@ async fn admin_terms_publication_switches_bootstrap_and_checkout_terms_version(o
     )
     .await;
     assert_eq!(first.status, StatusCode::CREATED);
+    let published_bootstrap = get(app, "/api/store/v1/bootstrap").await;
+    assert_eq!(published_bootstrap.body["terms_version"], json!("v1"));
     assert_eq!(
-        get(app, "/api/store/v1/bootstrap").await.body["terms_version"],
-        json!("v1")
+        published_bootstrap.header(header::CACHE_CONTROL),
+        "no-cache",
+        "the response carrying the terms version must be revalidated"
     );
     let terms = get(app, "/api/store/v1/terms").await;
+    assert_eq!(terms.header(header::CACHE_CONTROL), "no-cache");
     assert_eq!(terms.body["version"], json!("v1"));
     assert!(
         terms.body["text"]
@@ -546,8 +649,85 @@ async fn admin_terms_publication_switches_bootstrap_and_checkout_terms_version(o
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn valid_orders_keep_each_terms_version_across_publication(owner: PgPool) {
+    let env = build_env(&owner, None, true, false, false).await;
+    let app = &env.app;
+    let admin = admin_login(app, "p14g-admin@gelyan.local").await;
+    let first = send(
+        app,
+        Method::POST,
+        "/api/admin/v1/terms/publications",
+        Some(&admin),
+        true,
+        None,
+        Some(json!({ "store_id": env.store_id, "version": "v1", "text": "Texte v1" })),
+        &[],
+    )
+    .await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+
+    let token_v1 = cart_for_product(app, env.product_id).await;
+    let order_v1 = place_test_order(app, &token_v1, "v1").await;
+    assert_eq!(
+        order_v1.status,
+        StatusCode::CREATED,
+        "valid order under v1: {}",
+        order_v1.body
+    );
+
+    let second = send(
+        app,
+        Method::POST,
+        "/api/admin/v1/terms/publications",
+        Some(&admin),
+        true,
+        None,
+        Some(json!({ "store_id": env.store_id, "version": "v2", "text": "Texte v2" })),
+        &[],
+    )
+    .await;
+    assert_eq!(second.status, StatusCode::CREATED, "{}", second.body);
+    assert_eq!(
+        get(app, "/api/store/v1/bootstrap").await.body["terms_version"],
+        json!("v2")
+    );
+
+    let token_v2 = cart_for_product(app, env.product_id).await;
+    let order_v2 = place_test_order(app, &token_v2, "v2").await;
+    assert_eq!(
+        order_v2.status,
+        StatusCode::CREATED,
+        "valid order under v2: {}",
+        order_v2.body
+    );
+
+    let orders: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT terms_version, contract_snapshot->'contract_documents'->'terms'->>'version'
+         FROM orders ORDER BY created_at, id",
+    )
+    .fetch_all(&env.pool)
+    .await
+    .expect("orders");
+    assert_eq!(
+        orders,
+        vec![
+            ("v1".to_owned(), Some("v1".to_owned())),
+            ("v2".to_owned(), Some("v2".to_owned())),
+        ],
+        "both valid orders keep the version they accepted"
+    );
+    let confirmations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM email_outbox WHERE template_id = 'order_confirmation'",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .expect("confirmation intents");
+    assert_eq!(confirmations, 2);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn deployment_managed_terms_are_read_only_and_admin_publish_is_refused(owner: PgPool) {
-    let env = build_env(&owner, Some("dep-v1"), false, false).await;
+    let env = build_env(&owner, Some("dep-v1"), false, false, false).await;
     let app = &env.app;
     let admin = admin_login(app, "p14g-admin@gelyan.local").await;
     let read = send(
@@ -581,14 +761,63 @@ async fn deployment_managed_terms_are_read_only_and_admin_publish_is_refused(own
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn preproduction_closes_checkout_but_keeps_deployment_terms_priority(owner: PgPool) {
+    let env = build_env(&owner, Some("dep-v1"), false, false, true).await;
+    let app = &env.app;
+    assert_eq!(
+        get(app, "/api/store/v1/bootstrap").await.body["terms_version"],
+        Value::Null,
+        "pre-production closes checkout even when deployment terms are configured"
+    );
+    assert_eq!(
+        get(app, "/api/store/v1/terms").await.status,
+        StatusCode::NOT_FOUND
+    );
+    let admin = admin_login(app, "p14g-admin@gelyan.local").await;
+    let read = send(
+        app,
+        Method::GET,
+        &format!("/api/admin/v1/terms?store_id={}", env.store_id),
+        Some(&admin),
+        false,
+        None,
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(read.status, StatusCode::OK);
+    assert_eq!(read.body["version"], json!("dep-v1"));
+    assert_eq!(read.body["read_only"], json!(true));
+    let refused = send(
+        app,
+        Method::POST,
+        "/api/admin/v1/terms/publications",
+        Some(&admin),
+        true,
+        None,
+        Some(json!({ "store_id": env.store_id, "version": "v2", "text": "Texte" })),
+        &[],
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(refused.code(), "terms_managed_by_deployment");
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn contact_form_token_honeypot_limits_reply_to_and_admin_masking(owner: PgPool) {
-    let env = build_env(&owner, Some("dep-v1"), false, false).await;
+    let env = build_env(&owner, Some("dep-v1"), false, false, false).await;
     let app = &env.app;
     sqlx::query("UPDATE legal_entities SET contact_email = 'contact@atelier-nord.fr' WHERE id = (SELECT legal_entity_id FROM channels c JOIN stores s ON s.channel_id=c.id WHERE s.id=$1)")
         .bind(env.store_id)
         .execute(&owner)
         .await
         .expect("merchant contact");
+    let missing_token = get(app, "/api/store/v1/contact-form-token?store=does-not-exist").await;
+    assert_eq!(missing_token.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        missing_token.body["instance"],
+        json!("/api/store/v1/contact-form-token")
+    );
     let token_reply = get(app, "/api/store/v1/contact-form-token").await;
     assert_eq!(token_reply.status, StatusCode::OK);
     assert_eq!(token_reply.header(header::CACHE_CONTROL), "no-store");
@@ -606,6 +835,29 @@ async fn contact_form_token_honeypot_limits_reply_to_and_admin_masking(owner: Pg
     let valid_token = env.contact_key.issue(
         env.store_id,
         OffsetDateTime::now_utc() - time::Duration::seconds(5),
+    );
+    let missing_post = send(
+        app,
+        Method::POST,
+        "/api/store/v1/contact-messages",
+        None,
+        false,
+        Some(ORIGIN),
+        Some(json!({
+            "name": "Léa",
+            "email": "lea@example.invalid",
+            "subject": "product",
+            "message": "Bonjour",
+            "store": "does-not-exist",
+            "form_token": valid_token
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(missing_post.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        missing_post.body["instance"],
+        json!("/api/store/v1/contact-messages")
     );
     let fresh_token = env
         .contact_key
@@ -790,10 +1042,53 @@ async fn contact_form_token_honeypot_limits_reply_to_and_admin_masking(owner: Pg
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn omitted_store_selector_matches_catalog_for_contact_and_bootstrap(owner: PgPool) {
+    let env = build_env(&owner, Some("dep-v1"), false, false, false).await;
+    let app = &env.app;
+    sqlx::query("UPDATE stores SET is_active = FALSE")
+        .execute(&owner)
+        .await
+        .expect("deactivate existing stores");
+    let first: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, 'p14g_z', name, locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(env.store_id)
+    .fetch_one(&owner)
+    .await
+    .expect("first active store");
+    let second: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, 'p14g_a', name, locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(env.store_id)
+    .fetch_one(&owner)
+    .await
+    .expect("second active store");
+    let bootstrap = get(app, "/api/store/v1/bootstrap").await;
+    assert_eq!(bootstrap.status, StatusCode::OK, "{}", bootstrap.body);
+    assert_eq!(bootstrap.body["store_code"], json!("p14g_z"));
+    let token = get(app, "/api/store/v1/contact-form-token").await;
+    assert_eq!(token.status, StatusCode::OK, "{}", token.body);
+    let token = token.body["token"].as_str().expect("token");
+    let now = OffsetDateTime::now_utc();
+    assert!(
+        env.contact_key.age_seconds(token, first, now).is_some(),
+        "contact and catalog select the same implicit store"
+    );
+    assert!(
+        env.contact_key.age_seconds(token, second, now).is_none(),
+        "the alphabetically earlier code must not win the implicit selection"
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn admin_legal_info_update_is_logged_and_dashboard_reports_the_missing_director(
     owner: PgPool,
 ) {
-    let env = build_env(&owner, Some("dep-v1"), false, false).await;
+    let env = build_env(&owner, Some("dep-v1"), false, false, false).await;
     let app = &env.app;
     let admin = admin_login(app, "p14g-admin@gelyan.local").await;
     let ops = admin_login(app, "p14g-ops@gelyan.local").await;
@@ -875,7 +1170,7 @@ async fn admin_legal_info_update_is_logged_and_dashboard_reports_the_missing_dir
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn robots_and_sitemap_are_served_per_host_with_closed_file_names(owner: PgPool) {
-    let env = build_env(&owner, Some("dep-v1"), false, false).await;
+    let env = build_env(&owner, Some("dep-v1"), false, false, false).await;
     let app = &env.app;
     sqlx::query(
         "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
@@ -966,6 +1261,29 @@ async fn robots_and_sitemap_are_served_per_host_with_closed_file_names(owner: Pg
         file.header(header::CONTENT_TYPE),
         "application/xml; charset=utf-8"
     );
+    let child_bytes = env
+        .storage
+        .get(&format!("sitemaps/{}/{}", env.store_code, child))
+        .await
+        .expect("child bytes")
+        .expect("stored child");
+    let head = send(
+        app,
+        Method::HEAD,
+        &format!("/api/store/v1/storefront/sitemaps/{child}?host={host}"),
+        None,
+        false,
+        None,
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert_eq!(
+        head.header(header::CONTENT_LENGTH),
+        child_bytes.len().to_string()
+    );
+    assert!(head.raw.is_empty(), "HEAD never returns the sitemap body");
     for bad in ["sitemap.xml", "sitemap-abc-1.xml", "..%2fsecret.xml"] {
         let refused = get(
             app,
@@ -984,7 +1302,7 @@ async fn robots_and_sitemap_are_served_per_host_with_closed_file_names(owner: Pg
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn demo_mode_serves_disallow_all_and_no_sitemap(owner: PgPool) {
-    let env = build_env(&owner, Some("demo-v2.0-fr"), false, true).await;
+    let env = build_env(&owner, Some("demo-v2.0-fr"), false, true, false).await;
     let app = &env.app;
     let base_url = url::Url::parse(&env.base_url).expect("base url");
     let host = match base_url.port() {
@@ -1025,7 +1343,7 @@ async fn demo_mode_serves_disallow_all_and_no_sitemap(owner: PgPool) {
 async fn contact_form_keeps_the_selected_store_and_accepts_a_maximum_unicode_message(
     owner: PgPool,
 ) {
-    let env = build_env(&owner, Some("dep-v1"), false, false).await;
+    let env = build_env(&owner, Some("dep-v1"), false, false, false).await;
     let app = &env.app;
 
     let second_store: Uuid = sqlx::query_scalar(

@@ -105,7 +105,9 @@ interface FormToken {
           </button>
         </form>
         <p class="kp-sm">
-          Les informations saisies sont traitées par {{ store.legalEntityName() }} pour répondre à votre demande.
+          Les informations saisies sont traitées par {{ store.legalEntityName() }} pour répondre à votre demande
+          (mesures précontractuelles ou intérêt légitime). Les champs nom, adresse e-mail et message sont obligatoires
+          pour vous répondre ; sans eux, nous ne pouvons pas traiter la demande.
           Elles sont conservées {{ store.contactRetentionHandledDays() }} jours après leur traitement,
           ou {{ store.contactRetentionUnhandledDays() }} jours sans traitement, puis supprimées.
           <a class="kp-link" routerLink="/legal/donnees-personnelles">Politique de confidentialité</a>.
@@ -137,13 +139,28 @@ export class ContactFormComponent {
   protected readonly contact = form(this.draft, (value) => {
     required(value.name);
     validate(value.name, ({ value: current }) =>
-      [...current()].length <= 100 ? undefined : { kind: 'maxLength' });
+      current().trim().length === 0
+        ? { kind: 'required' }
+        : [...current()].length <= 100
+          ? undefined
+          : { kind: 'maxLength' });
     required(value.email);
     email(value.email);
     maxLength(value.email, 254);
+    validate(value.email, ({ value: current }) => {
+      const address = current().trim();
+      if (!address) return undefined;
+      const separator = address.lastIndexOf('@');
+      const domain = separator >= 0 ? address.slice(separator + 1) : '';
+      return domain.includes('.') ? undefined : { kind: 'email' };
+    });
     required(value.message);
     validate(value.message, ({ value: current }) =>
-      [...current()].length <= 5000 ? undefined : { kind: 'maxLength' });
+      current().trim().length === 0
+        ? { kind: 'required' }
+        : [...current()].length <= 5000
+          ? undefined
+          : { kind: 'maxLength' });
     validate(value.order_reference, ({ value: current }) =>
       [...current()].length <= 120 ? undefined : { kind: 'maxLength' });
   }, {
@@ -219,10 +236,27 @@ export class ContactFormComponent {
       this.token = null;
       this.focus('contact-confirmation');
     } catch (error) {
+      const apiType =
+        error instanceof HttpErrorResponse
+          ? String((error.error as { type?: string } | null)?.type ?? '')
+          : '';
       if (error instanceof HttpErrorResponse && error.status === 429) {
         this.error.set('Trop de messages envoyés en peu de temps. Patientez avant de réessayer.');
+      } else if (
+        error instanceof HttpErrorResponse &&
+        error.status === 422 &&
+        (apiType.endsWith('invalid_contact_form_token') ||
+          apiType.endsWith('contact_form_too_fast'))
+      ) {
+        // Keep the draft and obtain a fresh token. The next click waits for the minimum fill
+        // delay again, so an old tab never remains permanently unusable.
+        this.token = null;
+        await this.loadToken();
+        this.error.set(
+          'Le formulaire a été renouvelé. Votre message est conservé : renvoyez-le pour continuer.',
+        );
       } else if (error instanceof HttpErrorResponse && error.status === 422) {
-        this.error.set('Le formulaire a expiré ou les informations sont incomplètes. Rechargez la page puis réessayez.');
+        this.error.set('Le formulaire contient une information invalide. Vérifiez votre saisie puis réessayez.');
       } else {
         this.error.set('Nous n’avons pas pu envoyer votre message. Réessayez dans un instant.');
       }

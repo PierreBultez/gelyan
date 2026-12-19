@@ -137,21 +137,22 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
 
           @if (canWrite()) {
             <div class="grid gap-4 rounded-lg border border-line bg-surface p-4">
-              <label class="grid gap-1">
-                <span class="text-sm">Titre de la page</span>
-                <input class="min-h-11 rounded-md border border-control bg-surface px-3" [value]="title()" (input)="title.set($any($event.target).value)" autocomplete="off" />
-              </label>
-              <label class="grid gap-1">
-                <span class="text-sm">Titre de référencement (facultatif)</span>
-                <input class="min-h-11 rounded-md border border-control bg-surface px-3" [value]="metaTitle()" (input)="metaTitle.set($any($event.target).value)" autocomplete="off" />
-              </label>
-              <label class="grid gap-1">
-                <span class="text-sm">Description de référencement (facultatif)</span>
-                <textarea class="min-h-20 rounded-md border border-control bg-surface p-3" rows="2" [value]="metaDescription()" (input)="metaDescription.set($any($event.target).value)"></textarea>
-              </label>
               @if (s.page_key === 'legal_guarantees') {
                 <p class="text-sm text-text-muted">La notice de garantie légale est affichée telle quelle : cette page n’a pas de texte marchand.</p>
+                @if (error()) { <p role="alert" class="text-danger-ink">{{ error() }}</p> }
               } @else {
+                <label class="grid gap-1">
+                  <span class="text-sm">Titre de la page</span>
+                  <input class="min-h-11 rounded-md border border-control bg-surface px-3" [value]="title()" (input)="title.set($any($event.target).value)" autocomplete="off" />
+                </label>
+                <label class="grid gap-1">
+                  <span class="text-sm">Titre de référencement (facultatif)</span>
+                  <input class="min-h-11 rounded-md border border-control bg-surface px-3" [value]="metaTitle()" (input)="metaTitle.set($any($event.target).value)" autocomplete="off" />
+                </label>
+                <label class="grid gap-1">
+                  <span class="text-sm">Description de référencement (facultatif)</span>
+                  <textarea class="min-h-20 rounded-md border border-control bg-surface p-3" rows="2" [value]="metaDescription()" (input)="metaDescription.set($any($event.target).value)"></textarea>
+                </label>
                 <div class="grid gap-1">
                   <span class="text-sm">Texte marchand (rich text nettoyé à l’enregistrement)</span>
                   <gelyan-rich-text-editor [(value)]="bodyHtml" />
@@ -166,7 +167,6 @@ const GENERATED_BLOCKS: Readonly<Record<string, string>> = {
                   <button mat-flat-button type="button" [disabled]="busy()" (click)="publish()">Publier</button>
                 </div>
               }
-              @if (error() && s.page_key === 'legal_guarantees') { <p role="alert" class="text-danger-ink">{{ error() }}</p> }
               @if (message()) { <p role="status" class="text-done-ink" data-testid="cms-editor-message">{{ message() }}</p> }
             </div>
           } @else {
@@ -251,6 +251,16 @@ export class ContentPageEditPageComponent {
   private loadedKey = '';
   private loadedDraftId: string | null = null;
   private loadedSnapshot = '';
+  private readonly baseline = {
+    title: '',
+    metaTitle: '',
+    metaDescription: '',
+    bodyHtml: '',
+    slug: '',
+    noindex: false,
+  };
+  private hasBaseline = false;
+  private preferCurrentAfterReload = false;
 
   constructor() {
     effect(() => {
@@ -259,22 +269,70 @@ export class ContentPageEditPageComponent {
       const key = `${d.summary.id}:${d.versions.map((v) => v.id).join(',')}`;
       if (key === this.loadedKey) return;
       this.loadedKey = key;
-      this.populate(d);
+      const preferCurrent = this.preferCurrentAfterReload;
+      this.preferCurrentAfterReload = false;
+      this.populate(d, preferCurrent);
     });
   }
 
-  private populate(d: CmsPageDetailDto): void {
-    this.slug.set(d.summary.slug ?? '');
-    this.noindex.set(d.summary.noindex);
-    const draft = d.versions.find((v) => !v.published_at);
+  private populate(d: CmsPageDetailDto, preferCurrent: boolean): void {
+    const draft = preferCurrent ? undefined : d.versions.find((v) => !v.published_at);
     const current = d.versions.find((v) => v.is_current) ?? d.versions[0];
     const source = draft ?? current;
-    this.title.set(source?.title ?? d.summary.display_title);
-    this.metaTitle.set(source?.meta_title ?? '');
-    this.metaDescription.set(source?.meta_description ?? '');
-    this.bodyHtml.set(source?.body_html ?? '');
+    const next = {
+      title: source?.title ?? d.summary.display_title,
+      metaTitle: source?.meta_title ?? '',
+      metaDescription: source?.meta_description ?? '',
+      bodyHtml: source?.body_html ?? '',
+      slug: d.summary.slug ?? '',
+      noindex: d.summary.noindex,
+    };
+    if (!this.hasBaseline) {
+      this.title.set(next.title);
+      this.metaTitle.set(next.metaTitle);
+      this.metaDescription.set(next.metaDescription);
+      this.bodyHtml.set(next.bodyHtml);
+      this.slug.set(next.slug);
+      this.noindex.set(next.noindex);
+      Object.assign(this.baseline, next);
+      this.hasBaseline = true;
+    } else {
+      // Only replace fields the operator has not edited since the last server snapshot. A
+      // delayed response, a settings-only save or a second tab therefore never erases typing.
+      if (this.title() === this.baseline.title) {
+        this.title.set(next.title);
+        this.baseline.title = next.title;
+      }
+      if (this.metaTitle() === this.baseline.metaTitle) {
+        this.metaTitle.set(next.metaTitle);
+        this.baseline.metaTitle = next.metaTitle;
+      }
+      if (this.metaDescription() === this.baseline.metaDescription) {
+        this.metaDescription.set(next.metaDescription);
+        this.baseline.metaDescription = next.metaDescription;
+      }
+      if (this.bodyHtml() === this.baseline.bodyHtml) {
+        this.bodyHtml.set(next.bodyHtml);
+        this.baseline.bodyHtml = next.bodyHtml;
+      }
+      if (this.slug() === this.baseline.slug) {
+        this.slug.set(next.slug);
+        this.baseline.slug = next.slug;
+      }
+      if (this.noindex() === this.baseline.noindex) {
+        this.noindex.set(next.noindex);
+        this.baseline.noindex = next.noindex;
+      }
+    }
     this.loadedDraftId = draft?.id ?? null;
-    this.loadedSnapshot = this.contentSnapshot();
+    // This is the server-side content of the draft/version currently loaded, not the local
+    // textarea. Comparing publish input to this snapshot detects unsaved local edits.
+    this.loadedSnapshot = JSON.stringify([
+      next.title.trim(),
+      next.metaTitle.trim(),
+      next.metaDescription.trim(),
+      next.bodyHtml,
+    ]);
   }
 
   private contentSnapshot(): string {
@@ -369,6 +427,11 @@ export class ContentPageEditPageComponent {
       const created = await firstValueFrom(this.api.createAdminCmsDraft(id, submitted));
       this.loadedDraftId = created.id;
       this.loadedSnapshot = submittedSnapshot;
+      // The submitted content is now the server draft; keep any newer typing as local edits.
+      this.baseline.title = submitted.title;
+      this.baseline.metaTitle = submitted.meta_title ?? '';
+      this.baseline.metaDescription = submitted.meta_description ?? '';
+      this.baseline.bodyHtml = submitted.body_html;
       this.message.set('Brouillon enregistré. La version publiée reste affichée en boutique jusqu’à publication.');
       this.loadedKey = '';
       this.detail.reload();
@@ -393,21 +456,37 @@ export class ContentPageEditPageComponent {
       confirmLabel: 'Publier',
     });
     if (!confirmed) return;
+    const submitted = {
+      title: this.title().trim(),
+      body_html: this.bodyHtml(),
+      meta_title: this.metaTitle().trim() || null,
+      meta_description: this.metaDescription().trim() || null,
+    };
+    const submittedSnapshot = JSON.stringify([
+      submitted.title,
+      submitted.meta_title ?? '',
+      submitted.meta_description ?? '',
+      submitted.body_html,
+    ]);
     this.busy.set(true);
     try {
       const versionId =
         this.loadedDraftId && this.loadedSnapshot === this.contentSnapshot()
           ? this.loadedDraftId
-          : (await firstValueFrom(this.api.createAdminCmsDraft(id, {
-              title: this.title().trim(),
-              body_html: this.bodyHtml(),
-              meta_title: this.metaTitle().trim() || null,
-              meta_description: this.metaDescription().trim() || null,
-            }))).id;
+          : (await firstValueFrom(this.api.createAdminCmsDraft(id, submitted))).id;
       await firstValueFrom(this.api.publishAdminCmsVersion(id, versionId, {
         expected_current_version_id: d.summary.current_version_id ?? null,
       }));
+      this.baseline.title = submitted.title;
+      this.baseline.metaTitle = submitted.meta_title ?? '';
+      this.baseline.metaDescription = submitted.meta_description ?? '';
+      this.baseline.bodyHtml = submitted.body_html;
+      this.loadedDraftId = null;
+      this.loadedSnapshot = submittedSnapshot;
       this.message.set('Version publiée. Le texte est visible en boutique dès la requête suivante.');
+      // A publish must land on the version that was just published, not on an older remaining
+      // draft that happens to still be in the immutable history.
+      this.preferCurrentAfterReload = true;
       this.loadedKey = '';
       this.detail.reload();
     } catch (error) {
@@ -449,11 +528,17 @@ export class ContentPageEditPageComponent {
       this.error.set('L’adresse de la page est obligatoire.');
       return;
     }
+    const submittedSlug = this.slug().trim();
+    const submittedNoindex = this.noindex();
+    // Settings fields are the submitted ones; content fields keep their own baseline so a
+    // title or body edit made before (or during) this settings save is not overwritten.
+    this.baseline.slug = submittedSlug;
+    this.baseline.noindex = submittedNoindex;
     this.busy.set(true);
     try {
       await firstValueFrom(this.api.updateAdminCmsPage(id, {
-        slug: this.slug().trim(),
-        noindex: this.noindex(),
+        slug: submittedSlug,
+        noindex: submittedNoindex,
       }));
       this.message.set('Adresse et indexation enregistrées. Une redirection 301 est créée si l’adresse a changé.');
       this.loadedKey = '';

@@ -223,11 +223,11 @@ pub async fn get_admin_dashboard(
     let mut legal_alerts = Vec::new();
     if !ctx.demo_mode {
         for entity_id in crate::seller::active_legal_entity_ids(pool).await? {
-            let gaps = crate::seller::seller_gaps(pool, entity_id).await?;
+            let gaps = crate::seller::seller_gaps_admin(pool, entity_id).await?;
             if gaps.is_empty() {
                 continue;
             }
-            let info = crate::seller::load_seller_info(pool, entity_id).await?;
+            let info = crate::seller::load_admin_seller_info(pool, entity_id).await?;
             legal_alerts.push(AdminLegalAlertView {
                 legal_entity_id: entity_id,
                 legal_entity_name: info.legal_name,

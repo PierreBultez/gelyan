@@ -66,22 +66,19 @@ fn header_str(headers: &HeaderMap, name: header::HeaderName) -> &str {
         .unwrap_or("")
 }
 
-fn assert_cookieless_public(headers: &HeaderMap) {
-    assert_eq!(
-        header_str(headers, header::CACHE_CONTROL),
-        "public, max-age=60"
-    );
+fn assert_cookieless_public(headers: &HeaderMap, cache_control: &str) {
+    assert_eq!(header_str(headers, header::CACHE_CONTROL), cache_control);
     assert!(
         headers.get(header::SET_COOKIE).is_none(),
         "must never set a cookie"
     );
 }
 
-async fn assert_conditional_contract(app: &Router, uri: &str) {
+async fn assert_conditional_contract(app: &Router, uri: &str, cache_control: &str) {
     // 1. Plain GET: 200 + JSON + strong SHA-256 ETag.
     let (status, headers, body) = get(app, uri, None).await;
     assert_eq!(status, StatusCode::OK, "{uri}");
-    assert_cookieless_public(&headers);
+    assert_cookieless_public(&headers, cache_control);
     assert_eq!(
         header_str(&headers, header::CONTENT_TYPE),
         "application/json"
@@ -110,14 +107,14 @@ async fn assert_conditional_contract(app: &Router, uri: &str) {
             "{uri} If-None-Match: {inm}"
         );
         assert!(body.is_empty(), "304 must have an empty body");
-        assert_cookieless_public(&headers);
+        assert_cookieless_public(&headers, cache_control);
         assert_eq!(header_str(&headers, header::ETAG), etag);
     }
 
     // 4. Non-matching If-None-Match → full 200.
     let (status, headers, body) = get(app, uri, Some("\"0000\", W/\"1111\"")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_cookieless_public(&headers);
+    assert_cookieless_public(&headers, cache_control);
     assert_eq!(header_str(&headers, header::ETAG), etag);
     assert!(!body.is_empty());
 }
@@ -132,13 +129,14 @@ async fn m23_bootstrap_and_resolve_etag_revalidation(pool: PgPool) {
         Arc::new(BankTransferProvider::demo()),
     ));
 
-    assert_conditional_contract(&app, "/api/store/v1/bootstrap").await;
+    assert_conditional_contract(&app, "/api/store/v1/bootstrap", "no-cache").await;
     assert_conditional_contract(
         &app,
         &format!(
             "/api/store/v1/resolve?path={}",
             report.demo_product_path.trim_start_matches('/')
         ),
+        "public, max-age=60",
     )
     .await;
 

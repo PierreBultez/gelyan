@@ -14,10 +14,12 @@ use gelyan_core::contact::{
     ContactMessagePage, ContactMessageView, list_contact_messages, mark_contact_message_handled,
 };
 use gelyan_core::seller::{
-    SellerGap, SellerInfo, UpdateSellerInfoInput, load_seller_info_for_store, seller_gaps,
-    update_seller_info,
+    SellerGap, SellerInfo, UpdateSellerInfoInput, load_admin_seller_info_for_store,
+    seller_gaps_admin, update_seller_info,
 };
-use gelyan_core::terms::{MediatorBlock, load_terms_text, strip_mediator_block};
+use gelyan_core::terms::{
+    MediatorBlock, derive_legacy_source, load_terms_text, terms_document_for_version,
+};
 use gelyan_types::{GelyanError, ProblemDetails};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -185,10 +187,10 @@ pub async fn get_legal_info(
     AdminQuery(query): AdminQuery<LegalInfoQuery>,
 ) -> Result<Json<SellerInfoDto>, ApiError> {
     let path = "/api/admin/v1/legal-info";
-    let info = load_seller_info_for_store(&state.db, query.store_id)
+    let info = load_admin_seller_info_for_store(&state.db, query.store_id)
         .await
         .map_err(instance(path))?;
-    let gaps = seller_gaps(&state.db, info.legal_entity_id)
+    let gaps = seller_gaps_admin(&state.db, info.legal_entity_id)
         .await
         .map_err(instance(path))?;
     Ok(Json(SellerInfoDto::from_info(info, gaps)))
@@ -219,7 +221,7 @@ pub async fn put_legal_info(
         })
         .with_instance(path));
     }
-    let info = load_seller_info_for_store(&state.db, body.store_id)
+    let info = load_admin_seller_info_for_store(&state.db, body.store_id)
         .await
         .map_err(instance(path))?;
     let input = UpdateSellerInfoInput {
@@ -245,9 +247,15 @@ pub async fn put_legal_info(
         city: body.city,
         country_code: body.country_code,
     };
-    let updated = update_seller_info(&state.db, info.legal_entity_id, &input)
-        .await
-        .map_err(instance(path))?;
+    let updated = update_seller_info(
+        &state.db,
+        info.legal_entity_id,
+        &input,
+        Some(admin.id),
+        state.demo_mode || state.terms_checkout_closed,
+    )
+    .await
+    .map_err(instance(path))?;
     if !updated.changed_fields.is_empty() {
         tracing::info!(
             target: "gelyan::audit",
@@ -258,7 +266,7 @@ pub async fn put_legal_info(
             "admin updated legal entity information"
         );
     }
-    let gaps = seller_gaps(&state.db, info.legal_entity_id)
+    let gaps = seller_gaps_admin(&state.db, info.legal_entity_id)
         .await
         .map_err(instance(path))?;
     Ok(Json(SellerInfoDto::from_info(updated.info, gaps)))
@@ -739,59 +747,52 @@ pub async fn get_admin_terms(
         })
         .with_instance(path));
     }
-    let version = match state
-        .current_terms_version()
+    let version = state
+        .current_admin_terms_version_for_store(query.store_id)
         .await
-        .map_err(instance(path))?
-    {
-        Some(version) => Some(version),
-        None if !state.terms_managed_by_deployment => {
-            gelyan_core::terms::latest_terms_version(&state.db)
-                .await
-                .map_err(instance(path))?
-        }
-        None => None,
-    };
-    let frozen_text = match version.as_deref() {
-        Some(version) => load_terms_text(&state.db, version)
+        .map_err(instance(path))?;
+    let active = match version.as_deref() {
+        Some(version) => terms_document_for_version(&state.db, version)
             .await
             .map_err(instance(path))?,
         None => None,
     };
-    let page_version: Option<(Option<String>, Option<i32>, Option<OffsetDateTime>)> =
-        sqlx::query_as(
-            "SELECT v.body_text, v.version_number, v.published_at
+    let frozen_text = match active.as_ref() {
+        Some(document) => Some(document.frozen_text.clone()),
+        None => match version.as_deref() {
+            Some(version) => load_terms_text(&state.db, version)
+                .await
+                .map_err(instance(path))?,
+            None => None,
+        },
+    };
+    let page_version: Option<(Option<i32>, Option<OffsetDateTime>)> = sqlx::query_as(
+        "SELECT v.version_number, v.published_at
          FROM cms_pages p LEFT JOIN cms_page_versions v ON v.id = p.current_version_id
          WHERE p.store_id = $1 AND p.page_key = 'terms_of_sale'",
-        )
-        .bind(query.store_id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|err| {
-            ApiError::from(GelyanError::Internal {
-                message: format!("terms page lookup failed: {err}"),
-            })
-            .with_instance(path)
-        })?;
-    let (cms_text, cms_version, published_at) = match page_version {
-        Some((text, number, published)) => (text, number, published),
-        None => (None, None, None),
+    )
+    .bind(query.store_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|err| {
+        ApiError::from(GelyanError::Internal {
+            message: format!("terms page lookup failed: {err}"),
+        })
+        .with_instance(path)
+    })?;
+    let (cms_version, page_published_at) = match page_version {
+        Some((number, published)) => (number, published),
+        None => (None, None),
     };
-    let text = if state.terms_managed_by_deployment {
-        frozen_text.clone()
-    } else {
-        match (cms_text, frozen_text.as_deref(), mediator_block(&state)) {
-            (Some(text), _, _) => Some(text),
-            (None, Some(frozen), Some(mediator)) => Some(strip_mediator_block(
-                frozen,
-                &mediator.name,
-                &mediator.contact,
-                &mediator.website,
-            )),
-            (None, Some(frozen), None) => Some(frozen.to_owned()),
-            (None, None, _) => None,
-        }
-    };
+    // The source text is tied to the active contract document. Never substitute another
+    // document's CMS text: a deployment document can be newer than the last Admin edition.
+    let text = active.as_ref().and_then(|document| {
+        document.source_text.clone().or_else(|| {
+            mediator_block(&state)
+                .and_then(|mediator| derive_legacy_source(&document.frozen_text, &mediator))
+        })
+    });
+    let published_at = page_published_at.or_else(|| active.as_ref().map(|d| d.published_at));
     let read_only = state.terms_managed_by_deployment;
     Ok(Json(AdminTermsDto {
         version,
@@ -851,7 +852,7 @@ pub async fn post_terms_publication(
     )
     .await
     .map_err(instance(path))?;
-    state.invalidate_terms_cache();
+    state.invalidate_terms_cache(body.store_id);
     tracing::info!(
         target: "gelyan::audit",
         admin_id = %auth.session.admin.id,

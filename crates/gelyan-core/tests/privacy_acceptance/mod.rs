@@ -2044,16 +2044,29 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
     let lea_message = Uuid::now_v7();
     let other_message = Uuid::now_v7();
     let account_message = Uuid::now_v7();
+    let second_store: Uuid = sqlx::query_scalar(
+        "INSERT INTO stores (channel_id, code, name, locale, base_url, is_default, is_active)
+         SELECT channel_id, 'p14g_privacy_second_store', name, locale, base_url, FALSE, TRUE
+         FROM stores WHERE id = $1 RETURNING id",
+    )
+    .bind(store_id)
+    .fetch_one(&app)
+    .await
+    .unwrap();
+    let other_store_message = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO contact_messages (id, store_id, name, email, subject, message, created_at)
          VALUES ($1, $2, 'Léa', 'lea@example.invalid', 'product', 'Question export E2E', now()),
                 ($3, $2, 'Hugo', 'hugo@example.invalid', 'other', 'Autre message', now()),
-                ($4, $2, 'Léa', 'compte@example.invalid', 'other', 'Question compte E2E', now())",
+                ($4, $2, 'Léa', 'compte@example.invalid', 'other', 'Question compte E2E', now()),
+                ($5, $6, 'Léa', 'lea@example.invalid', 'other', 'Autre vendeur', now())",
     )
     .bind(lea_message)
     .bind(store_id)
     .bind(other_message)
     .bind(account_message)
+    .bind(other_store_message)
+    .bind(second_store)
     .execute(&app)
     .await
     .unwrap();
@@ -2065,15 +2078,31 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
         direct_delete.is_err(),
         "the privacy role deletes contact messages only through the journaled helper"
     );
-    let direct_purge = sqlx::query_scalar::<_, i64>(
-        "SELECT contact_purge_messages($1, now() + interval '1 day', now() + interval '1 day')",
-    )
-    .bind(store_id)
-    .fetch_one(&privacy)
-    .await;
+    let direct_purge = sqlx::query_scalar::<_, i64>("SELECT contact_purge_messages($1)")
+        .bind(store_id)
+        .fetch_one(&privacy)
+        .await;
     assert!(
         direct_purge.is_err(),
         "the privacy role cannot invoke the unjournaled housekeeping purge"
+    );
+    let helper_exists: bool = sqlx::query_scalar(
+        "SELECT to_regprocedure('privacy_erase_contact_messages(uuid,text[])') IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !helper_exists,
+        "the unguarded, caller-supplied-address helper must not exist"
+    );
+    let null_request = sqlx::query("SELECT privacy_execute_erasure(NULL, $1)")
+        .bind(admin)
+        .execute(&privacy)
+        .await;
+    assert!(
+        null_request.is_err(),
+        "the privacy role cannot erase without an authorised request"
     );
     let media_dir = std::env::temp_dir().join(format!("gelyan-privacy-p14g-{}", Uuid::now_v7()));
     let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(media_dir.clone()));
@@ -2161,6 +2190,15 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
     )
     .await
     .unwrap();
+    handling::verify_reply_address(
+        &privacy,
+        h,
+        erasure_id,
+        revision(&privacy, erasure_id).await,
+        "Synthetic confirmation of the reply mailbox for erasure",
+    )
+    .await
+    .unwrap();
     handling::add_record(
         &privacy,
         h,
@@ -2181,11 +2219,23 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
     .await
     .unwrap();
     let remaining: Vec<String> =
-        sqlx::query_scalar("SELECT email FROM contact_messages ORDER BY email")
+        sqlx::query_scalar("SELECT email FROM contact_messages WHERE store_id = $1 ORDER BY email")
+            .bind(store_id)
             .fetch_all(&app)
             .await
             .unwrap();
     assert_eq!(remaining, vec!["hugo@example.invalid".to_owned()]);
+    let other_store_remaining: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM contact_messages WHERE store_id = $1 ORDER BY email")
+            .bind(second_store)
+            .fetch_all(&app)
+            .await
+            .unwrap();
+    assert_eq!(
+        other_store_remaining,
+        vec!["lea@example.invalid".to_owned()],
+        "erasure in one store must not erase the same address at another store"
+    );
 
     // Simulate a restore from a backup taken before the erasure: the messages come back, the
     // journal replay must erase them again and report the state satisfied.
@@ -2212,11 +2262,82 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
         .unwrap();
     assert_eq!(applied, 2);
     let remaining: Vec<String> =
-        sqlx::query_scalar("SELECT email FROM contact_messages ORDER BY email")
+        sqlx::query_scalar("SELECT email FROM contact_messages WHERE store_id = $1 ORDER BY email")
+            .bind(store_id)
             .fetch_all(&app)
             .await
             .unwrap();
     assert_eq!(remaining, vec!["hugo@example.invalid".to_owned()]);
+    let other_store_remaining: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM contact_messages WHERE store_id = $1 ORDER BY email")
+            .bind(second_store)
+            .fetch_all(&app)
+            .await
+            .unwrap();
+    assert_eq!(
+        other_store_remaining,
+        vec!["lea@example.invalid".to_owned()],
+        "journal replay also stays inside the request store"
+    );
+
+    // An assisted identity check proves the person, not the reply address. Erasing an unverified
+    // reply address must not delete a third party's messages.
+    let unverified_email = "sans-preuve-adresse@example.invalid";
+    let unverified_message = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO contact_messages (id, store_id, name, email, subject, message, created_at)
+         VALUES ($1, $2, 'Léa', $3, 'other', 'Adresse non vérifiée', now())",
+    )
+    .bind(unverified_message)
+    .bind(store_id)
+    .bind(unverified_email)
+    .execute(&app)
+    .await
+    .unwrap();
+    submit_request(
+        &privacy,
+        request(&[PrivacyRight::Erasure], "Léa", "Martin", unverified_email),
+    )
+    .await
+    .unwrap();
+    let unverified_id = latest_request(&pool, unverified_email).await;
+    handling::verify_assisted(
+        &privacy,
+        h,
+        unverified_id,
+        revision(&privacy, unverified_id).await,
+        "Identity assistance without proof of control of the reply address",
+    )
+    .await
+    .unwrap();
+    let reply_verified: Option<time::OffsetDateTime> =
+        sqlx::query_scalar("SELECT reply_verified_at FROM privacy_requests WHERE id = $1")
+            .bind(unverified_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        reply_verified.is_none(),
+        "assisted identity verification does not verify the reply address"
+    );
+    handling::execute_erasure(
+        &privacy,
+        h,
+        unverified_id,
+        revision(&privacy, unverified_id).await,
+    )
+    .await
+    .unwrap();
+    let unverified_still_there: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM contact_messages WHERE id = $1)")
+            .bind(unverified_message)
+            .fetch_one(&app)
+            .await
+            .unwrap();
+    assert!(
+        unverified_still_there,
+        "an unverified reply address must not cause third-party deletion"
+    );
     let _ = std::fs::remove_dir_all(media_dir);
 }
 

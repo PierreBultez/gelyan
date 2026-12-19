@@ -322,6 +322,52 @@ pub async fn load_seller_info_for_store(
     row_to_info(&row)
 }
 
+/// Admin view of the seller information: the live draft when one exists, otherwise the public
+/// legal entity row. Public pages always keep using [`load_seller_info`] so an incomplete live
+/// draft is never exposed.
+pub async fn load_admin_seller_info_for_store(
+    pool: &PgPool,
+    store_id: Uuid,
+) -> Result<SellerInfo, GelyanError> {
+    let entity_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT c.legal_entity_id FROM stores s JOIN channels c ON c.id = s.channel_id
+         WHERE s.id = $1",
+    )
+    .bind(store_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?;
+    let entity_id = entity_id.ok_or_else(|| GelyanError::NotFound {
+        resource: format!("legal entity of store '{store_id}'"),
+    })?;
+    load_admin_seller_info(pool, entity_id).await
+}
+
+/// Admin view of one legal entity: draft if present, public row otherwise.
+pub async fn load_admin_seller_info(
+    pool: &PgPool,
+    legal_entity_id: Uuid,
+) -> Result<SellerInfo, GelyanError> {
+    let public = load_seller_info(pool, legal_entity_id).await?;
+    let draft: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT data FROM seller_info_drafts WHERE legal_entity_id = $1")
+            .bind(legal_entity_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+    let Some(draft) = draft else {
+        return Ok(public);
+    };
+    let mut info: SellerInfo =
+        serde_json::from_value(draft).map_err(|err| GelyanError::Internal {
+            message: format!("invalid seller draft: {err}"),
+        })?;
+    info.legal_entity_id = legal_entity_id;
+    info.is_vat_exempt = public.is_vat_exempt;
+    info.vat_exemption_mention = public.vat_exemption_mention;
+    Ok(info)
+}
+
 /// Load one legal entity.
 pub async fn load_seller_info(
     pool: &PgPool,
@@ -347,6 +393,26 @@ pub async fn seller_gaps(
     legal_entity_id: Uuid,
 ) -> Result<Vec<SellerGap>, GelyanError> {
     let info = load_seller_info(pool, legal_entity_id).await?;
+    let country_known = match info.country_code.as_deref() {
+        Some(code) => sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM countries WHERE code = upper($1))",
+        )
+        .bind(code)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)?,
+        None => false,
+    };
+    Ok(gaps_from_info(&info, country_known))
+}
+
+/// Missing fields shown to the Admin. A live incomplete draft is reported here while the public
+/// legal blocks continue to use the last complete seller row.
+pub async fn seller_gaps_admin(
+    pool: &PgPool,
+    legal_entity_id: Uuid,
+) -> Result<Vec<SellerGap>, GelyanError> {
+    let info = load_admin_seller_info(pool, legal_entity_id).await?;
     let country_known = match info.country_code.as_deref() {
         Some(code) => sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM countries WHERE code = upper($1))",
@@ -461,15 +527,47 @@ async fn validate_syntax(pool: &PgPool, input: &UpdateSellerInfoInput) -> Result
 }
 
 /// Update the seller fields, validate the provided values, and return the changed field names.
-/// Missing fields are allowed here so the dashboard can report them; the live guard enforces
-/// completeness at start-up.
+///
+/// In live mode an incomplete form is stored as a draft and the public legal blocks keep the
+/// last complete row. In pre-production and demo mode the incomplete form is applied directly so
+/// the operator can exercise the C3 warning. Every write is serialised on the legal entity row
+/// and the audit diff is computed against the draft/public state that was actually locked.
 pub async fn update_seller_info(
     pool: &PgPool,
     legal_entity_id: Uuid,
     input: &UpdateSellerInfoInput,
+    actor: Option<Uuid>,
+    allow_incomplete: bool,
 ) -> Result<SellerInfoUpdate, GelyanError> {
     validate_syntax(pool, input).await?;
-    let before = load_seller_info(pool, legal_entity_id).await?;
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let public_row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {SELLER_COLUMNS} FROM legal_entities WHERE id = $1 FOR UPDATE"
+    )))
+    .bind(legal_entity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .ok_or_else(|| GelyanError::NotFound {
+        resource: format!("legal entity '{legal_entity_id}'"),
+    })?;
+    let public = row_to_info(&public_row)?;
+    let draft: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT data FROM seller_info_drafts
+         WHERE legal_entity_id = $1 FOR UPDATE",
+    )
+    .bind(legal_entity_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let before = match draft {
+        Some(draft) => {
+            serde_json::from_value::<SellerInfo>(draft).map_err(|err| GelyanError::Internal {
+                message: format!("invalid seller draft: {err}"),
+            })?
+        }
+        None => public.clone(),
+    };
     let after = SellerInfo {
         legal_entity_id,
         legal_name: input.legal_name.trim().to_owned(),
@@ -493,24 +591,30 @@ pub async fn update_seller_info(
         postcode: clean_owned(&input.postcode),
         city: clean_owned(&input.city),
         country_code: clean_owned(&input.country_code).map(|c| c.to_ascii_uppercase()),
-        is_vat_exempt: before.is_vat_exempt,
-        vat_exemption_mention: before.vat_exemption_mention.clone(),
+        is_vat_exempt: public.is_vat_exempt,
+        vat_exemption_mention: public.vat_exemption_mention.clone(),
     };
     let changed_fields = changed_fields(&before, &after);
-    if changed_fields.is_empty() {
-        return Ok(SellerInfoUpdate {
-            info: after,
-            changed_fields,
+    let country_known = match after.country_code.as_deref() {
+        Some(code) => sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM countries WHERE code = upper($1))",
+        )
+        .bind(code)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?,
+        None => false,
+    };
+    let apply_public = allow_incomplete || gaps_from_info(&after, country_known).is_empty();
+    if apply_public {
+        let address = serde_json::json!({
+            "street_line1": after.street_line1,
+            "street_line2": after.street_line2,
+            "postcode": after.postcode,
+            "city": after.city,
+            "country_code": after.country_code,
         });
-    }
-    let address = serde_json::json!({
-        "street_line1": after.street_line1,
-        "street_line2": after.street_line2,
-        "postcode": after.postcode,
-        "city": after.city,
-        "country_code": after.country_code,
-    });
-    sqlx::query(
+        sqlx::query(
         "UPDATE legal_entities SET legal_name = $2, legal_form = $3, share_capital_display = $4,
             siren = $5, siret = $6, vat_number = $7, registration = $8, public_phone = $9,
             publication_director = $10, hosting_provider = $11, hosting_address = $12,
@@ -538,9 +642,35 @@ pub async fn update_seller_info(
     .bind(&after.privacy_transfers)
     .bind(&after.contact_email)
     .bind(address)
-    .execute(pool)
+    .execute(&mut *tx)
     .await
     .map_err(db_err)?;
+        sqlx::query("DELETE FROM seller_info_drafts WHERE legal_entity_id = $1")
+            .bind(legal_entity_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+    } else {
+        let data = serde_json::to_value(&after).map_err(|err| GelyanError::Internal {
+            message: format!("seller draft serialisation failed: {err}"),
+        })?;
+        sqlx::query(
+            "INSERT INTO seller_info_drafts (
+                 legal_entity_id, data, updated_by_admin_id, updated_at
+             ) VALUES ($1, $2, $3, now())
+             ON CONFLICT (legal_entity_id) DO UPDATE
+             SET data = EXCLUDED.data,
+                 updated_by_admin_id = EXCLUDED.updated_by_admin_id,
+                 updated_at = now()",
+        )
+        .bind(legal_entity_id)
+        .bind(data)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+    tx.commit().await.map_err(db_err)?;
     Ok(SellerInfoUpdate {
         info: after,
         changed_fields,

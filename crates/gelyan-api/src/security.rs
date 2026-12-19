@@ -227,7 +227,7 @@ pub struct KeyRateLimiter<K: Eq + std::hash::Hash + Copy> {
     max_requests: u32,
     window: Duration,
     max_tracked_keys: usize,
-    buckets: Mutex<HashMap<K, (u32, Instant)>>,
+    buckets: Mutex<HashMap<K, Vec<Instant>>>,
 }
 
 impl<K: Eq + std::hash::Hash + Copy> KeyRateLimiter<K> {
@@ -247,36 +247,35 @@ impl<K: Eq + std::hash::Hash + Copy> KeyRateLimiter<K> {
     }
 
     pub fn check(&self, key: K) -> Result<(), u64> {
-        let now = Instant::now();
+        self.check_at(key, Instant::now())
+    }
+
+    fn check_at(&self, key: K, now: Instant) -> Result<(), u64> {
         let Ok(mut map) = self.buckets.lock() else {
             return Ok(());
         };
         if map.len() >= self.max_tracked_keys && !map.contains_key(&key) {
-            map.retain(|_, (_, started)| now.duration_since(*started) < self.window);
-            if map.len() >= self.max_tracked_keys {
-                let excess = map.len() + 1 - self.max_tracked_keys;
-                let mut by_age: Vec<(K, Instant)> =
-                    map.iter().map(|(k, (_, s))| (*k, *s)).collect();
-                by_age.sort_by_key(|(_, s)| *s);
-                for (old_k, _) in by_age
-                    .into_iter()
-                    .take(excess.max(self.max_tracked_keys / 8))
-                {
-                    map.remove(&old_k);
-                }
+            map.retain(|_, times| times.iter().any(|t| now.duration_since(*t) < self.window));
+            while map.len() >= self.max_tracked_keys {
+                let oldest = map
+                    .iter()
+                    .filter_map(|(k, times)| times.first().map(|first| (*k, *first)))
+                    .min_by_key(|(_, first)| *first);
+                let Some((old_k, _)) = oldest else {
+                    break;
+                };
+                map.remove(&old_k);
             }
         }
-        let entry = map.entry(key).or_insert((0, now));
-        let elapsed = now.duration_since(entry.1);
-        if elapsed >= self.window {
-            *entry = (1, now);
-            return Ok(());
-        }
-        if entry.0 >= self.max_requests {
+        let entry = map.entry(key).or_default();
+        entry.retain(|at| now.duration_since(*at) < self.window);
+        if entry.len() >= self.max_requests as usize {
+            let oldest = entry.first().copied().unwrap_or(now);
+            let elapsed = now.duration_since(oldest);
             let remaining = self.window.saturating_sub(elapsed).as_secs().max(1);
             return Err(remaining);
         }
-        entry.0 += 1;
+        entry.push(now);
         Ok(())
     }
 }
@@ -632,6 +631,34 @@ mod tests {
             assert!(limiter.check(ip).is_ok());
         }
         assert!(limiter.tracked_ips() <= 64);
+    }
+
+    #[test]
+    fn key_rate_limiter_uses_a_rolling_window() {
+        let limiter = KeyRateLimiter::new(5, Duration::from_secs(3600));
+        let start = Instant::now();
+        assert!(limiter.check_at(1_u8, start).is_ok());
+        // Four requests 59 minutes later: five messages in the last hour.
+        for offset in 0..4 {
+            assert!(
+                limiter
+                    .check_at(1_u8, start + Duration::from_secs(59 * 60 + offset))
+                    .is_ok()
+            );
+        }
+        // One minute later the first message falls out of the rolling hour.
+        assert!(
+            limiter
+                .check_at(1_u8, start + Duration::from_secs(61 * 60))
+                .is_ok()
+        );
+        // A fixed-window limiter would have reset here and accepted the second message. The
+        // five messages at 10:59 and 11:01 are still within the same rolling hour.
+        assert!(
+            limiter
+                .check_at(1_u8, start + Duration::from_secs(61 * 60 + 1))
+                .is_err()
+        );
     }
 
     #[test]

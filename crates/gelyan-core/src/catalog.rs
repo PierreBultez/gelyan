@@ -514,6 +514,16 @@ pub(crate) async fn resolve_active_store(
     })
 }
 
+/// Active store id using the storefront's canonical default-store order. Shared by routes that
+/// accept an optional store selector (catalog, contact) so an omitted selector always targets
+/// the same merchant.
+pub async fn resolve_active_store_id(
+    pool: &PgPool,
+    store_code: Option<&str>,
+) -> Result<Uuid, GelyanError> {
+    Ok(resolve_active_store(pool, store_code).await?.store_id)
+}
+
 pub(crate) struct ActiveStoreRow {
     pub store_id: Uuid,
     pub store_code: String,

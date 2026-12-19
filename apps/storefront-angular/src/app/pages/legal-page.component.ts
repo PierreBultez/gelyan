@@ -116,6 +116,10 @@ class TermsComponent {
               Les demandes relatives aux données sont conservées {{ seller.privacy_days }} jours.
               Les liens de vérification expirent après 30 minutes et les exports après 24 heures.</p>
             <h2 class="kp-h2">Messages de contact</h2>
+            <p>Les demandes générales envoyées depuis le formulaire de contact sont traitées pour répondre
+              à votre demande, sur la base des mesures précontractuelles ou de notre intérêt légitime à y répondre.
+              Les champs nom, adresse e-mail et message sont obligatoires pour vous répondre ; sans eux, nous ne pouvons
+              pas traiter la demande.</p>
             <p>Les messages envoyés depuis le formulaire de contact sont conservés {{ store.contactRetentionHandledDays() }} jours
               après leur traitement, ou {{ store.contactRetentionUnhandledDays() }} jours après leur réception
               lorsqu’ils ne sont pas traités, puis supprimés.</p>

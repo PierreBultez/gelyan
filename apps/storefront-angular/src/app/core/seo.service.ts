@@ -54,7 +54,14 @@ export class SeoService {
     } else {
       this.meta.removeTag('name="description"');
     }
-    if (page.robots) {
+    if (this.store.demoMode()) {
+      // A public demo must never be indexed, even when a page type was written for a real shop.
+      const robots = page.robots ?? (page.noindex ? 'noindex' : null);
+      this.meta.updateTag({
+        name: 'robots',
+        content: robots && robots.toLowerCase().includes('noindex') ? robots : 'noindex',
+      });
+    } else if (page.robots) {
       this.meta.updateTag({ name: 'robots', content: page.robots });
     } else if (page.noindex) {
       this.meta.updateTag({ name: 'robots', content: 'noindex' });

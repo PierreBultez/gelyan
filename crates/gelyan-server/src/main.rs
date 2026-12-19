@@ -22,6 +22,7 @@ use gelyan_core::mail::{
     ContractDocumentKind, MailJobHandler, MailService, SmtpEmailTransport, SmtpProfileSource,
     WithdrawalDestination, register_contract_document, resolve_mail_settings,
 };
+use gelyan_core::terms::{DEMO_TERMS_VERSION, MediatorBlock};
 use gelyan_core::{
     AsyncWorker, ConfigService, JOB_TYPE_ADMIN_ALERT_PAYMENT_ANOMALY, JOB_TYPE_EMAIL_DELIVER,
     JOB_TYPE_PAYMENT_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXECUTE_REFUND,
@@ -240,11 +241,6 @@ where
     parse_bool_env(get_env("GELYAN_COOKIE_SECURE"), !demo_mode)
 }
 
-/// Published CGV version (`GELYAN_TERMS_VERSION`). The demo store ships synthetic terms
-/// and accepts orders against [`DEMO_TERMS_VERSION`]; a real store takes no order until the
-/// merchant publishes its CGV and sets the variable.
-const DEMO_TERMS_VERSION: &str = "demo-v2.0-fr";
-
 fn resolve_terms_version<F>(demo_mode: bool, get_env: F) -> Option<String>
 where
     F: Fn(&str) -> Option<String>,
@@ -412,6 +408,14 @@ fn published_terms(text: &str, mediator: &MediatorDto) -> String {
         &mediator.contact,
         &mediator.website,
     )
+}
+
+fn mediator_block_of(mediator: &MediatorDto) -> MediatorBlock {
+    MediatorBlock {
+        name: mediator.name.clone(),
+        contact: mediator.contact.clone(),
+        website: mediator.website.clone(),
+    }
 }
 
 fn resolve_withdrawal_url(
@@ -713,24 +717,40 @@ async fn serve() -> Result<(), GelyanError> {
     }
     let preproduction = !demo_mode && parse_bool_env(env("GELYAN_PREPRODUCTION"), false);
     let withdrawal_url = resolve_withdrawal_url(env)?;
-    let (terms_version, mediator, terms_document, terms_admin_managed) = if preproduction {
+    if preproduction {
         tracing::warn!("Pre-production: storefront checkout is closed");
-        // Pre-production keeps checkout closed (no terms exposed) but still lets the operator
-        // configure the mediator so the Admin terms screen can publish the first version.
-        (None, mediator(demo_mode, env).ok(), None, false)
+    }
+    let terms_checkout_closed = preproduction;
+    // Pre-production closes checkout but still honours GELYAN_TERMS_VERSION: the deployed
+    // document remains registered/read-only and has priority over the Admin.
+    let version = resolve_terms_version(demo_mode, env);
+    let mediator = if preproduction {
+        mediator(demo_mode, env).ok()
     } else {
-        let version = resolve_terms_version(demo_mode, env);
-        let mediator = mediator(demo_mode, env)?;
-        let document = match version.as_deref() {
-            Some(version) => resolve_terms_document(demo_mode, Some(version), env, |path| {
-                std::fs::read_to_string(path)
-            })?
-            .map(|(version, text)| (version, published_terms(&text, &mediator))),
-            None => None,
-        };
-        let admin_managed = version.is_none() && !demo_mode;
-        (version, Some(mediator), document, admin_managed)
+        Some(mediator(demo_mode, env)?)
     };
+    if version.is_some() && mediator.is_none() {
+        return Err(configuration_error(
+            "invalid_mediator",
+            "GELYAN_MEDIATOR_NAME, GELYAN_MEDIATOR_CONTACT and GELYAN_MEDIATOR_URL are required when a sale terms version is registered",
+        ));
+    }
+    let terms_document: Option<(String, String, String)> =
+        match (version.as_deref(), mediator.as_ref()) {
+            (Some(version), Some(mediator)) => {
+                resolve_terms_document(demo_mode, Some(version), env, |path| {
+                    std::fs::read_to_string(path)
+                })?
+                .map(|(version, source)| {
+                    let frozen = published_terms(&source, mediator);
+                    (version, source, frozen)
+                })
+            }
+            _ => None,
+        };
+    let terms_admin_managed = version.is_none() && !demo_mode;
+    let (terms_version, mediator, terms_document, terms_admin_managed) =
+        (version, mediator, terms_document, terms_admin_managed);
     let bank_transfer_base = build_bank_transfer_provider(demo_mode, |k| std::env::var(k).ok())?;
     let stripe_base = build_stripe_provider(demo_mode, |k| std::env::var(k).ok())?;
     if demo_mode && std::env::var("GELYAN_BANK_TRANSFER_IBAN").is_err() {
@@ -752,9 +772,23 @@ async fn serve() -> Result<(), GelyanError> {
     );
 
     let pool = gelyan_core::connect_pool(&database_url, 16).await?;
-    if terms_admin_managed {
-        let current = gelyan_core::terms::latest_terms_version(&pool).await?;
-        validate_admin_terms_start(current.as_deref())?;
+    if terms_admin_managed && let Some(mediator) = mediator.as_ref() {
+        let block = mediator_block_of(mediator);
+        // Databases created before P1.4g have no per-store reference. Adopt the last
+        // deployment-registered document (never an Admin publication of another store).
+        gelyan_core::terms::adopt_legacy_terms_for_active_store(&pool, &block).await?;
+        if !preproduction {
+            let current = gelyan_core::terms::current_terms_version_for_active_store(&pool).await?;
+            validate_admin_terms_start(current.as_deref())?;
+            if !gelyan_core::terms::active_terms_use_mediator_for_active_store(&pool, &block)
+                .await?
+            {
+                return Err(configuration_error(
+                    "terms_mediator_mismatch",
+                    "The active sale terms were frozen with another mediator: publish a new terms version with the current mediator before opening checkout",
+                ));
+            }
+        }
     }
     let privacy_database_url =
         std::env::var("GELYAN_PRIVACY_DATABASE_URL").map_err(|_| GelyanError::Validation {
@@ -855,10 +889,18 @@ async fn serve() -> Result<(), GelyanError> {
         )
     });
 
-    if let Some((version, text)) = &terms_document {
+    if let Some((version, source, frozen)) = &terms_document {
         let reference =
-            register_contract_document(&pool, ContractDocumentKind::Terms, version, text).await?;
+            register_contract_document(&pool, ContractDocumentKind::Terms, version, frozen).await?;
         tracing::info!(version = %reference.version, sha256 = %reference.sha256, "published CGV frozen");
+        let mediator = mediator.as_ref().map(mediator_block_of).ok_or_else(|| {
+            configuration_error(
+                "invalid_mediator",
+                "the terms mediator is required to synchronise the published sale terms",
+            )
+        })?;
+        gelyan_core::cms::sync_deployment_terms(&pool, reference.id, source, &mediator, None)
+            .await?;
     }
 
     // P1.3a transactional mail transports. The capture transport is registered under
@@ -1048,6 +1090,7 @@ async fn serve() -> Result<(), GelyanError> {
             demo_mode,
             terms_version,
             terms_admin_managed,
+            terms_checkout_closed,
             mediator,
             withdrawal_url,
             trusted_proxies,

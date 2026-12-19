@@ -50,7 +50,13 @@ const schema = new Schema({
       attrs: { order: { default: 1 } },
       content: 'list_item+',
       group: 'block',
-      parseDOM: [{ tag: 'ol', getAttrs: (dom) => ({ order: (dom as HTMLElement).hasAttribute('start') ? Number((dom as HTMLElement).getAttribute('start')) || 1 : 1 }) }],
+      parseDOM: [{
+        tag: 'ol',
+        getAttrs: (dom) => {
+          const raw = Number((dom as HTMLElement).getAttribute('start'));
+          return { order: Number.isInteger(raw) && raw >= 1 && raw <= 999_999 ? raw : 1 };
+        },
+      }],
       toDOM: (node) => {
         const order = Number(node.attrs['order']) || 1;
         return order === 1 ? ['ol', 0] : ['ol', { start: order }, 0];

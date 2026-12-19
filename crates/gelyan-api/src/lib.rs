@@ -74,6 +74,8 @@ pub struct AppState {
     pub terms_managed_by_deployment: bool,
     /// `true` when the current version is read from the database (Admin-managed terms).
     pub terms_admin_managed: bool,
+    /// Pre-production closes checkout while still allowing the Admin to prepare terms.
+    pub terms_checkout_closed: bool,
     /// Short in-process cache of the current Admin-published terms version.
     pub terms_cache: Arc<gelyan_core::terms::TermsCache>,
     /// External online withdrawal page (`GELYAN_WITHDRAWAL_URL`, Art. D221-5 du Code de la
@@ -141,6 +143,8 @@ pub struct AppStateConfig {
     pub terms_version: Option<String>,
     /// Read the current CGV version from the database when `terms_version` is unset (P1.4g).
     pub terms_admin_managed: bool,
+    /// Pre-production closes checkout while still allowing the Admin to prepare terms.
+    pub terms_checkout_closed: bool,
     pub mediator: Option<dto::MediatorDto>,
     /// See [`AppState::withdrawal_url`].
     pub withdrawal_url: Option<String>,
@@ -164,6 +168,7 @@ impl Default for AppStateConfig {
             demo_mode: false,
             terms_version: None,
             terms_admin_managed: false,
+            terms_checkout_closed: false,
             mediator: None,
             withdrawal_url: None,
             trusted_proxies: TrustedProxies::default(),
@@ -203,6 +208,7 @@ impl AppState {
             terms_version,
             terms_managed_by_deployment,
             terms_admin_managed: cfg.terms_admin_managed,
+            terms_checkout_closed: cfg.terms_checkout_closed,
             terms_cache: Arc::new(gelyan_core::terms::TermsCache::default()),
             withdrawal_url: cfg
                 .withdrawal_url
@@ -273,21 +279,60 @@ impl AppState {
         self
     }
 
-    /// Current CGV version accepted at checkout: the deployment-managed version, else the
-    /// latest Admin publication read through the short in-process cache.
+    /// Current CGV version accepted at checkout for the active default store: the
+    /// deployment-managed version, else the store's active Admin publication through the cache.
     pub async fn current_terms_version(&self) -> Result<Option<String>, gelyan_types::GelyanError> {
+        if self.terms_checkout_closed {
+            return Ok(None);
+        }
         if self.terms_managed_by_deployment {
             return Ok(self.terms_version.clone());
         }
         if self.terms_admin_managed {
-            return self.terms_cache.current_version(&self.db).await;
+            return self
+                .terms_cache
+                .current_version_for_active_store(&self.db)
+                .await;
+        }
+        Ok(None)
+    }
+
+    /// Current CGV version for a resolved store, used by storefront handlers that received a
+    /// store selector. Pre-production remains closed.
+    pub async fn current_terms_version_for_store(
+        &self,
+        store_id: uuid::Uuid,
+    ) -> Result<Option<String>, gelyan_types::GelyanError> {
+        if self.terms_checkout_closed {
+            return Ok(None);
+        }
+        if self.terms_managed_by_deployment {
+            return Ok(self.terms_version.clone());
+        }
+        if self.terms_admin_managed {
+            return self.terms_cache.current_version(&self.db, store_id).await;
+        }
+        Ok(None)
+    }
+
+    /// Current CGV version shown by the Admin. Unlike checkout, pre-production can read the
+    /// active version (or the deployment one) while preparing the first merchant terms.
+    pub async fn current_admin_terms_version_for_store(
+        &self,
+        store_id: uuid::Uuid,
+    ) -> Result<Option<String>, gelyan_types::GelyanError> {
+        if self.terms_managed_by_deployment {
+            return Ok(self.terms_version.clone());
+        }
+        if self.terms_admin_managed {
+            return self.terms_cache.current_version(&self.db, store_id).await;
         }
         Ok(None)
     }
 
     /// Drop this process's cached terms version after a publication.
-    pub fn invalidate_terms_cache(&self) {
-        self.terms_cache.invalidate();
+    pub fn invalidate_terms_cache(&self, store_id: uuid::Uuid) {
+        self.terms_cache.invalidate_store(store_id);
     }
 
     /// Override the pick-up search cache (e.g. deterministic clock in tests).

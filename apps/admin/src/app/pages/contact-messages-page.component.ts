@@ -30,7 +30,7 @@ import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
       } @else {
         <form class="flex flex-wrap items-end gap-x-4 gap-y-2" role="search" (submit)="search($event, q.value)">
           <label class="flex flex-col gap-1">
-            <span class="text-sm">Nom, adresse ou référence de commande</span>
+            <span class="text-sm">{{ list.value()?.can_see_addresses ? 'Nom, adresse ou référence de commande' : 'Nom' }}</span>
             <input #q class="min-h-11 rounded-md border border-control bg-surface px-3" type="search" name="q" autocomplete="off" [value]="query()" />
           </label>
           <label class="flex flex-col gap-1">

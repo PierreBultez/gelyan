@@ -150,6 +150,31 @@ impl MediaStorage for LocalMediaStorage {
         }
     }
 
+    async fn metadata(&self, storage_key: &str) -> Result<Option<u64>, GelyanError> {
+        let target = self.resolve_safe_path(storage_key)?;
+        match tokio::fs::metadata(&target).await {
+            Ok(metadata) => Ok(Some(metadata.len())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(GelyanError::Internal {
+                message: format!("failed to read media metadata: {err}"),
+            }),
+        }
+    }
+
+    async fn open(
+        &self,
+        storage_key: &str,
+    ) -> Result<Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>, GelyanError> {
+        let target = self.resolve_safe_path(storage_key)?;
+        match tokio::fs::File::open(&target).await {
+            Ok(file) => Ok(Some(Box::new(file))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(GelyanError::Internal {
+                message: format!("failed to open media file: {err}"),
+            }),
+        }
+    }
+
     async fn delete(&self, storage_key: &str) -> Result<(), GelyanError> {
         let target = self.resolve_safe_path(storage_key)?;
         match tokio::fs::remove_file(&target).await {

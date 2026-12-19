@@ -266,7 +266,7 @@ describe('CategoryPageComponent', () => {
     const httpMock = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(CategoryPageComponent);
     fixture.detectChanges();
-    flushBootstrap(httpMock);
+    flushBootstrap(httpMock, { demo_mode: false });
     const req = httpMock.expectOne((r) => r.url === '/api/store/v1/resolve');
     if (body) {
       req.flush(body);

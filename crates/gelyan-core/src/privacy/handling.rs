@@ -1151,29 +1151,12 @@ pub async fn execute_erasure(
             });
         }
     }
-    // Contact messages sent from the erased address (or an included account's address) go in
-    // the same transaction as the rest of the erasure.
-    let mut addresses: Vec<String> = Vec::new();
-    if let Some(email) = locked.reply_email.as_deref() {
-        addresses.push(email.to_owned());
-    }
-    let account_emails: Vec<String> = sqlx::query_scalar(
-        "SELECT c.email FROM privacy_request_records r JOIN customers c ON c.id = r.record_id
-         WHERE r.request_id = $1 AND r.record_type = 'customer' AND r.decision = 'included'
-           AND c.anonymized_at IS NULL AND c.email IS NOT NULL",
-    )
-    .bind(id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(db_error)?;
-    addresses.extend(account_emails);
     let summary: Value = sqlx::query_scalar("SELECT privacy_execute_erasure($1, $2)")
         .bind(id)
         .bind(handler.admin_id)
         .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
-    crate::contact::delete_messages_for_addresses_tx(&mut tx, id, &addresses).await?;
     tx.commit().await.map_err(db_error)?;
     Ok(summary)
 }

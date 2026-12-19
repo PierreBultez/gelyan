@@ -8,13 +8,12 @@ use gelyan_types::GelyanError;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Row};
 use subtle::ConstantTimeEq;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::accounts::admin::can_manage_customers;
-use crate::cms::load_cms_settings;
 use crate::mail::outbox::{
     EmailIntent, EmailTemplateId, RecipientRole, enqueue_email_tx, stable_message_id,
 };
@@ -98,12 +97,12 @@ impl ContactTokenKey {
         out
     }
 
-    /// Issue a token bound to the store and to `issued_at` (Unix seconds).
+    /// Issue a token bound to the store and to `issued_at` (Unix milliseconds).
     #[must_use]
     pub fn issue(&self, store_id: Uuid, issued_at: OffsetDateTime) -> String {
         let mut payload = Vec::with_capacity(1 + 8 + 16 + 16);
-        payload.push(1);
-        payload.extend_from_slice(&issued_at.unix_timestamp().to_be_bytes());
+        payload.push(2);
+        payload.extend_from_slice(&issued_at_millis(issued_at).to_be_bytes());
         payload.extend_from_slice(store_id.as_bytes());
         let mut nonce = [0_u8; 16];
         rand::RngCore::fill_bytes(&mut rand::rng(), &mut nonce);
@@ -113,15 +112,15 @@ impl ContactTokenKey {
         URL_SAFE_NO_PAD.encode(raw)
     }
 
-    /// Seconds elapsed since a valid token was issued for this store, or `None` when the token
-    /// is malformed, tampered, bound to another store, or older than the maximum age.
+    /// Milliseconds elapsed since a valid token was issued for this store, or `None` when the
+    /// token is malformed, tampered, bound to another store, or older than the maximum age.
     #[must_use]
-    pub fn age_seconds(&self, token: &str, store_id: Uuid, now: OffsetDateTime) -> Option<i64> {
+    pub fn age_millis(&self, token: &str, store_id: Uuid, now: OffsetDateTime) -> Option<i64> {
         if token.len() > 256 {
             return None;
         }
         let raw = URL_SAFE_NO_PAD.decode(token.trim()).ok()?;
-        if raw.len() != 1 + 8 + 16 + 16 + 32 || raw[0] != 1 {
+        if raw.len() != 1 + 8 + 16 + 16 + 32 || raw[0] != 2 {
             return None;
         }
         let payload = &raw[..1 + 8 + 16 + 16];
@@ -134,11 +133,24 @@ impl ContactTokenKey {
         if registered != store_id {
             return None;
         }
-        let age = now.unix_timestamp().saturating_sub(issued);
-        (0..=CONTACT_TOKEN_MAX_AGE_SECONDS)
+        let age = issued_at_millis(now).saturating_sub(issued);
+        (0..=CONTACT_TOKEN_MAX_AGE_SECONDS.saturating_mul(1000))
             .contains(&age)
             .then_some(age)
     }
+
+    /// Seconds elapsed, rounded down from the millisecond-precision token age.
+    #[must_use]
+    pub fn age_seconds(&self, token: &str, store_id: Uuid, now: OffsetDateTime) -> Option<i64> {
+        self.age_millis(token, store_id, now)
+            .map(|millis| millis / 1000)
+    }
+}
+
+fn issued_at_millis(at: OffsetDateTime) -> i64 {
+    at.unix_timestamp()
+        .saturating_mul(1000)
+        .saturating_add(i64::from(at.millisecond()))
 }
 
 /// Submitted contact form data (validated before any storage).
@@ -400,8 +412,8 @@ pub async fn mark_contact_message_handled(
 ) -> Result<ContactMessageView, GelyanError> {
     let updated = sqlx::query(
         "UPDATE contact_messages
-         SET handled_at = CASE WHEN $3 THEN now() ELSE NULL END,
-             handled_by_admin_id = CASE WHEN $3 THEN $4 ELSE NULL END
+         SET handled_at = CASE WHEN $3 THEN COALESCE(handled_at, now()) ELSE NULL END,
+             handled_by_admin_id = CASE WHEN $3 THEN COALESCE(handled_by_admin_id, $4) ELSE NULL END
          WHERE id = $1 AND store_id = $2",
     )
     .bind(id)
@@ -492,46 +504,24 @@ pub async fn create_contact_message(
 }
 
 /// Retention: delete messages 12 months after handling (default) or 18 months after receipt
-/// when never handled, using each store's settings. `now` is injected for deterministic tests.
-pub async fn purge_contact_messages(
-    pool: &PgPool,
-    now: OffsetDateTime,
-) -> Result<u64, GelyanError> {
-    let stores: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id, channel_id FROM stores")
+/// when never handled, using each store's settings. The cutoffs are computed inside the SQL
+/// helper from the server clock and the scoped settings, so no caller-supplied date can erase
+/// recent messages.
+pub async fn purge_contact_messages(pool: &PgPool) -> Result<u64, GelyanError> {
+    let stores: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM stores")
         .fetch_all(pool)
         .await
         .map_err(db_err)?;
     let mut total = 0_u64;
-    for (store_id, channel_id) in stores {
-        let settings = load_cms_settings(pool, channel_id, store_id).await?;
-        let handled_cutoff = now - Duration::days(settings.contact_retention_handled_days);
-        let unhandled_cutoff = now - Duration::days(settings.contact_retention_unhandled_days);
-        let deleted: i64 = sqlx::query_scalar("SELECT contact_purge_messages($1, $2, $3)")
+    for store_id in stores {
+        let deleted: i64 = sqlx::query_scalar("SELECT contact_purge_messages($1)")
             .bind(store_id)
-            .bind(handled_cutoff)
-            .bind(unhandled_cutoff)
             .fetch_one(pool)
             .await
             .map_err(db_err)?;
         total += deleted.max(0) as u64;
     }
     Ok(total)
-}
-
-/// Delete messages sent from an address as part of a P1.3c erasure (same transaction as the
-/// SQL erasure routine). The caller passes the verified reply address(es) of the request.
-pub async fn delete_messages_for_addresses_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    request_id: Uuid,
-    addresses: &[String],
-) -> Result<u64, GelyanError> {
-    let deleted: i64 = sqlx::query_scalar("SELECT privacy_erase_contact_messages($1, $2)")
-        .bind(request_id)
-        .bind(addresses)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db_err)?;
-    Ok(deleted.max(0) as u64)
 }
 
 /// One-way hash of an address for the P1.3c export document (used only for verification logs).
@@ -551,6 +541,7 @@ fn db_err(err: sqlx::Error) -> GelyanError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use time::Duration;
 
     #[test]
     fn subjects_match_the_four_offered_choices() {
@@ -610,6 +601,28 @@ mod tests {
                 issued + Duration::seconds(CONTACT_TOKEN_MAX_AGE_SECONDS + 1)
             ),
             None
+        );
+    }
+
+    #[test]
+    fn minimum_fill_delay_has_millisecond_precision() {
+        let key = ContactTokenKey::new([4; 32]);
+        let store = Uuid::now_v7();
+        let issued = OffsetDateTime::UNIX_EPOCH + Duration::milliseconds(10_950);
+        let token = key.issue(store, issued);
+        assert_eq!(
+            key.age_millis(&token, store, issued + Duration::milliseconds(2_060)),
+            Some(2_060),
+            "a submission after 2.060s is still too fast"
+        );
+        assert_eq!(
+            key.age_millis(&token, store, issued + Duration::milliseconds(2_999)),
+            Some(2_999)
+        );
+        assert_eq!(
+            key.age_millis(&token, store, issued + Duration::milliseconds(3_000)),
+            Some(3_000),
+            "exactly three seconds is accepted"
         );
     }
 

@@ -34,28 +34,14 @@ pub struct ContactFormTokenDto {
     pub min_fill_seconds: i64,
 }
 
-async fn resolve_store_id(state: &AppState, store_code: Option<&str>) -> Result<Uuid, ApiError> {
-    let store_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT s.id FROM stores s JOIN channels c ON c.id = s.channel_id
-         WHERE s.is_active AND c.is_active
-           AND ($1::text IS NULL OR s.code = $1)
-         ORDER BY s.is_default DESC, s.code ASC LIMIT 1",
-    )
-    .bind(store_code.map(str::trim).filter(|v| !v.is_empty()))
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|err| {
-        ApiError::from(GelyanError::Internal {
-            message: format!("store lookup failed: {err}"),
-        })
-        .with_instance("/api/store/v1/contact-form-token")
-    })?;
-    store_id.ok_or_else(|| {
-        ApiError::from(GelyanError::NotFound {
-            resource: "store".to_owned(),
-        })
-        .with_instance("/api/store/v1/contact-form-token")
-    })
+async fn resolve_store_id(
+    state: &AppState,
+    store_code: Option<&str>,
+    instance: &'static str,
+) -> Result<Uuid, ApiError> {
+    gelyan_core::catalog::resolve_active_store_id(&state.db, store_code)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))
 }
 
 /// Issue a signed minimum-fill token for the contact form. Never cached.
@@ -74,7 +60,12 @@ pub async fn get_contact_form_token(
     State(state): State<AppState>,
     Query(query): Query<ContactStoreQuery>,
 ) -> Result<Response, ApiError> {
-    let store_id = resolve_store_id(&state, query.store.as_deref()).await?;
+    let store_id = resolve_store_id(
+        &state,
+        query.store.as_deref(),
+        "/api/store/v1/contact-form-token",
+    )
+    .await?;
     let token = state
         .contact_token_key
         .issue(store_id, OffsetDateTime::now_utc());
@@ -150,6 +141,7 @@ fn validation(code: &str, field: &str, message: &str) -> ApiError {
         (status = 409, description = "The merchant has no valid contact address (merchant_contact_email_unavailable)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Invalid message, token or fill time", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 429, description = "Too many messages (per IP or per email address)", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Store not found", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn post_contact_message(
@@ -170,7 +162,12 @@ pub async fn post_contact_message(
         )
             .into_response());
     }
-    let store_id = resolve_store_id(&state, body.store.as_deref()).await?;
+    let store_id = resolve_store_id(
+        &state,
+        body.store.as_deref(),
+        "/api/store/v1/contact-messages",
+    )
+    .await?;
     let subject = ContactSubject::parse(&body.subject).ok_or_else(|| {
         validation(
             "invalid_contact_message",
@@ -196,7 +193,7 @@ pub async fn post_contact_message(
     };
     let age = state
         .contact_token_key
-        .age_seconds(token, store_id, OffsetDateTime::now_utc())
+        .age_millis(token, store_id, OffsetDateTime::now_utc())
         .ok_or_else(|| {
             validation(
                 "invalid_contact_form_token",
@@ -204,7 +201,7 @@ pub async fn post_contact_message(
                 "le jeton du formulaire est invalide ou expiré",
             )
         })?;
-    if age < CONTACT_MIN_FILL_SECONDS {
+    if age < CONTACT_MIN_FILL_SECONDS.saturating_mul(1000) {
         return Err(validation(
             "contact_form_too_fast",
             "form_token",

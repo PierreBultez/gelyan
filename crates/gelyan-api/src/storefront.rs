@@ -101,9 +101,13 @@ fn parse_qty(raw: &str) -> Result<Decimal, ApiError> {
     })
 }
 
-/// `Cache-Control` shared by the cookieless SSR endpoints (`/bootstrap`, `/resolve`), on both
-/// `200 OK` and `304 Not Modified` (NEVER `no-store`, `private`, or `Set-Cookie`).
+/// `Cache-Control` shared by the cookieless resolve endpoint, on both `200 OK` and `304 Not
+/// Modified` (NEVER `no-store`, `private`, or `Set-Cookie`); `/bootstrap` and `/terms` use
+/// `TERMS_SENSITIVE_CACHE_CONTROL` so a freshly published CGV version is revalidated.
 const PUBLIC_SSR_CACHE_CONTROL: &str = "public, max-age=60";
+/// Responses carrying the current terms version or terms text must be revalidated so a freshly
+/// published version is never hidden behind a previous public cache entry.
+const TERMS_SENSITIVE_CACHE_CONTROL: &str = "no-cache";
 
 /// Strong entity tag for a serialized JSON body: `"<sha256-hex>"` (`m23`). Deterministic for
 /// identical bytes, so every API node and every revalidation of the same payload agree.
@@ -140,7 +144,7 @@ pub(crate) fn if_none_match_matches(headers: &HeaderMap, current_etag: &str) -> 
 
 /// Serialize `payload` once, tag it with a SHA-256 `ETag`, and answer `304 Not Modified` (empty
 /// body) when the request's `If-None-Match` already holds that representation (`m23`). Both
-/// statuses carry `ETag` + `Cache-Control: public, max-age=60` so a reverse proxy / CDN can
+/// statuses carry `ETag` + the requested `Cache-Control` so a reverse proxy / CDN can
 /// revalidate instead of refetching; nothing here ever sets a cookie.
 fn public_cacheable_json<T: serde::Serialize>(
     request_headers: &HeaderMap,
@@ -195,7 +199,7 @@ pub(crate) fn public_cacheable_json_with<T: serde::Serialize>(
     tag = "storefront",
     params(StoreQuery),
     responses(
-        (status = 200, description = "Storefront bootstrap metadata (strong SHA-256 `ETag`, `Cache-Control: public, max-age=60`)", body = StorefrontBootstrapDto),
+        (status = 200, description = "Storefront bootstrap metadata (strong SHA-256 `ETag`, `Cache-Control: no-cache` because it carries the active terms version)", body = StorefrontBootstrapDto),
         (status = 304, description = "Not Modified: `If-None-Match` matches the current `ETag` (empty body)"),
         (status = 404, description = "Store not found", body = ProblemDetails, content_type = "application/problem+json"),
     )
@@ -226,7 +230,7 @@ pub async fn get_bootstrap(
         }
     }
     let terms_version = state
-        .current_terms_version()
+        .current_terms_version_for_store(bootstrap.store_id)
         .await
         .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
     let mut dto = StorefrontBootstrapDto::from_core(
@@ -312,7 +316,7 @@ pub async fn get_bootstrap(
             })
         })?,
     );
-    public_cacheable_json(&headers, &dto)
+    public_cacheable_json_with(&headers, &dto, TERMS_SENSITIVE_CACHE_CONTROL)
         .map_err(|err| err.with_instance("/api/store/v1/bootstrap"))
 }
 
@@ -346,8 +350,12 @@ pub async fn get_terms(
         .await
         .map_err(|err| ApiError::from(err).with_instance(path))?
         .ok_or_else(missing)?;
-    public_cacheable_json(&headers, &crate::dto::StorefrontTermsDto { version, text })
-        .map_err(|err| err.with_instance(path))
+    public_cacheable_json_with(
+        &headers,
+        &crate::dto::StorefrontTermsDto { version, text },
+        TERMS_SENSITIVE_CACHE_CONTROL,
+    )
+    .map_err(|err| err.with_instance(path))
 }
 
 /// Cookieless storefront route resolver backed by `route_aliases`.
@@ -1080,10 +1088,14 @@ pub async fn post_place_order(
     };
 
     // A closed pre-production storefront cannot be bypassed with a fabricated version.
-    let current_terms = state
-        .current_terms_version()
+    let cart_store = gelyan_core::accounts::cart_merge::cart_store_id(&state.db, token)
         .await
         .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
+    let current_terms = match cart_store {
+        Some(store_id) => state.current_terms_version_for_store(store_id).await,
+        None => state.current_terms_version().await,
+    }
+    .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/checkout/place-order"))?;
     let expected = current_terms.as_deref().ok_or_else(|| {
         ApiError::from(GelyanError::Conflict {
             code: "checkout_closed".into(),

@@ -695,7 +695,7 @@ pub async fn purge_housekeeping(
         })?;
 
     let purged_contact_messages =
-        crate::contact::purge_contact_messages(pool, time::OffsetDateTime::now_utc())
+        crate::contact::purge_contact_messages(pool)
             .await
             .map_err(|err| {
                 tracing::error!(error = %err, "contact message housekeeping failed");

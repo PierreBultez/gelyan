@@ -37,6 +37,7 @@ describe('ContactFormComponent (P1.4g)', () => {
     expect(el.textContent).toContain('30 jours');
     expect(el.textContent).toContain('60 jours');
     expect(el.textContent).toContain('Politique de confidentialité');
+    expect(el.textContent).toContain('mesures précontractuelles ou intérêt légitime');
     expect(el.querySelector('form')!.nextElementSibling?.textContent).toContain('Les informations saisies');
     el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit'));
     await settle(fixture);
@@ -81,5 +82,70 @@ describe('ContactFormComponent (P1.4g)', () => {
     await settle(fixture);
     expect(el.querySelector('[data-testid=contact-confirmation]')?.textContent).toContain('bien été envoyé');
     expect(el.querySelector('form')).toBeNull();
+  });
+
+  it('rejects whitespace-only fields and highlights the invalid input', async () => {
+    const { fixture, el, httpMock } = await render();
+    type(el, 'input[autocomplete=name]', '   ');
+    type(el, 'input[type=email]', 'lea@example.invalid');
+    type(el, 'textarea[rows="6"]', '   ');
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    const name = el.querySelector<HTMLInputElement>('input[autocomplete=name]')!;
+    const message = el.querySelector<HTMLTextAreaElement>('textarea[rows="6"]')!;
+    expect(name.getAttribute('aria-invalid')).toBe('true');
+    expect(name.getAttribute('aria-describedby')).toBe('contact-name-error');
+    expect(message.getAttribute('aria-invalid')).toBe('true');
+    expect(message.getAttribute('aria-describedby')).toBe('contact-message-error');
+    expect(el.querySelector('#contact-name-error')).not.toBeNull();
+    expect(el.querySelector('#contact-message-error')).not.toBeNull();
+    httpMock.expectNone((r) => r.url.endsWith('/api/store/v1/contact-messages'));
+  });
+
+  it('aligns the email subset: apostrophe accepted, domain without a dot refused', async () => {
+    const { fixture, el, httpMock } = await render();
+    type(el, 'input[autocomplete=name]', 'Léa Martin');
+    type(el, 'input[type=email]', 'lea@localhost');
+    type(el, 'textarea[rows="6"]', 'Bonjour.');
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    expect(el.querySelector<HTMLInputElement>('input[type=email]')!.getAttribute('aria-invalid')).toBe('true');
+    httpMock.expectNone((r) => r.url.endsWith('/api/store/v1/contact-messages'));
+
+    type(el, 'input[type=email]', "o'neil@example.org");
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    const post = httpMock.expectOne((r) => r.url.endsWith('/api/store/v1/contact-messages'));
+    expect(post.request.body.email).toBe("o'neil@example.org");
+    post.flush({ accepted: true }, { status: 202, statusText: 'Accepted' });
+    await settle(fixture);
+  });
+
+  it('renews an expired token without losing the draft', async () => {
+    const { fixture, el, httpMock } = await render();
+    type(el, 'input[autocomplete=name]', 'Léa Martin');
+    type(el, 'input[type=email]', 'lea@example.invalid');
+    type(el, 'textarea[rows="6"]', 'Texte conservé');
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    const first = httpMock.expectOne((r) => r.url.endsWith('/api/store/v1/contact-messages'));
+    first.flush(
+      { type: 'urn:gelyan:error:invalid_contact_form_token', status: 422 },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await settle(fixture);
+    const renewed = httpMock.expectOne((r) => r.url.includes('/api/store/v1/contact-form-token'));
+    renewed.flush({ token: 'new-signed-token', min_fill_seconds: 0 });
+    await settle(fixture);
+    expect(el.querySelector<HTMLTextAreaElement>('textarea[rows="6"]')!.value).toBe('Texte conservé');
+    expect(el.textContent).toContain('renouvelé');
+
+    el.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit'));
+    await settle(fixture);
+    const second = httpMock.expectOne((r) => r.url.endsWith('/api/store/v1/contact-messages'));
+    expect(second.request.body.form_token).toBe('new-signed-token');
+    expect(second.request.body.message).toBe('Texte conservé');
+    second.flush({ accepted: true }, { status: 202, statusText: 'Accepted' });
+    await settle(fixture);
   });
 });
