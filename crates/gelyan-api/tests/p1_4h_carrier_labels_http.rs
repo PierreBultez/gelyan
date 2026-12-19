@@ -1930,13 +1930,15 @@ async fn erasure_deletes_label_files_and_retries_after_a_storage_outage(owner: P
         "INSERT INTO privacy_requests
              (legal_entity_id, channel_id, store_id, rights, origin, filed_by,
               given_name, family_name, reply_email)
-         VALUES ($1, $2, $3, ARRAY['erasure'], 'assisted', $4, 'Camille', 'Laurent', $5)
+         VALUES ($1, $2, $3, ARRAY['erasure'], 'assisted', $4, $5, $6, $7)
          RETURNING id",
     )
     .bind(legal_entity_id)
     .bind(channel_id)
     .bind(store_id)
     .bind(shop.admin_id)
+    .bind("Camille")
+    .bind("Laurent")
     .bind("relais@example.test")
     .fetch_one(&shop.privacy)
     .await
