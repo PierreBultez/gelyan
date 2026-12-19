@@ -478,3 +478,54 @@ Chronopost shipment. Never put credential values in a file, the guide, the PR or
    row, and the roadmap poster checkbox (`p1-4h`) — **not before**. If an assumption is wrong, fix
    the carrier mapping, document the settled behaviour in §9/§10, rerun the fake-server and E2E
    checks, and only then close R5e. Until then the PR stays in **draft**.
+
+## Retest after fix (independent review)
+
+The fresh-context review of `b7cd08b` reported 1 blocker, 3 high, 2 medium and 6 low findings; all
+confirmed defects were fixed in `ffa02d8` (code, migration 37, tests, docs), the parallel log-test
+fixture in `5786932`, and the Admin erasure-file replay + residual documentation in `a622a81`. The
+full gate was rerun on the final code with a freshly recreated disposable base database
+`gelyan_p14h_check` (migrator); the owner's `gelyan` database was never touched.
+
+```bash
+psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" \
+  -c 'DROP DATABASE IF EXISTS gelyan_p14h_check WITH (FORCE)' \
+  -c 'CREATE DATABASE gelyan_p14h_check OWNER gelyan_migrator'
+DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_check" \
+  RUST_TEST_THREADS=8 ./scripts/check-all.sh
+```
+
+✅ `ALL DEFINITION-OF-DONE CHECKS PASSED.` — zero-Axum boundaries, precision guard, `cargo fmt --check`, Clippy, `cargo-deny`, SQLx offline metadata and PostgreSQL suite (P1.4h core 22, HTTP 17), OpenAPI/SDK regeneration, npm audit/licences, strict TypeScript build, Angular Vitest (storefront 35 files/290 tests, admin 57 files/433 tests), production/SSR builds, SSR hydration smoke, Playwright **144 passed** (spec 26 **8/8**), consumer rollout rehearsal, and Factur-X **11 PASS**.
+
+Targeted commands (also part of the gate):
+
+```bash
+set -a; source /home/pierre/Documents/Gelyan/.env; set +a
+export DATABASE_URL="$MIGRATOR_DATABASE_URL"
+SQLX_OFFLINE=true cargo test -p gelyan-core --test p1_4h_carrier_labels
+# 22 passed
+SQLX_OFFLINE=true cargo test -p gelyan-api --test p1_4h_carrier_labels_http
+# 17 passed (includes media 404, erasure 503 + replay, manual-URL guest/customer, HTTP-500 faults, MR refusal classes)
+SQLX_OFFLINE=true cargo test -p gelyan-shipping-chronopost
+# 79 passed; 6 ignored live tests
+npm run test:admin
+# 57 files / 433 tests
+```
+
+Impacted scenarios rechecked:
+
+| Review item | Retest evidence | Result |
+| --- | --- | --- |
+| Public `/media` label exposure | `download_requires_creation_and_detects_tampering_and_deletion` asserts `/media/<label key>` → 404 with no `%PDF-`; HTTP 17 passed | Fixed |
+| `carrier_reference` collisions | same-timestamp UUIDv7, burst and DB-unique tests in core 22; unique index in migration 37 | Fixed |
+| Chronopost HTTP-500/403 SOAP faults | Chronopost 79 tests + HTTP `chronopost_http_500_soap_faults_are_classified_before_the_http_status` + aligned E2E mock | Fixed |
+| Erasure under RLS, 503 and replay | core erasure/RLS tests; HTTP `erasure_deletes_label_files_and_retries_after_a_storage_outage` (503 `erasure_label_files_pending`, replay 200); Admin Vitest replay button; E2E 16/26 | Fixed |
+| Orphan files after void/crash | core `void_delete_failure_records_an_orphan_that_retention_cleans` and `crash_after_storage_write_records_an_orphan_that_retention_cleans`; retention sweep retries; E2E 26 | Fixed |
+| Manual tracking URLs | HTTP guest-tracking and customer-area assertions with an `https://attacker.example` URL while label links remain; E2E 26 | Fixed |
+| Retry on terminal shipment | core `retry_refuses_a_shipment_that_became_terminal`; `FOR SHARE` + 23514 mapping | Fixed |
+| Migration 37 on populated data | [Migration 37 upgrade check](#migration-37-on-an-existing-database-upgrade-check) (40 → 40, grants `t|t|f|t|t`); reviewer independently observed an old track keeping `source_label_id = NULL` | Fixed |
+| Operator masking wording | test/E2E names now say masked label recipient; existing order-level PII scope documented | Narrowed |
+| Accepted residuals | orphan already recorded for an erased order waits for the next hourly sweep; two concurrent carrier-mode voids can both reach cancellation (single DB winner) | Documented |
+
+R5e (real Mondial Relay API2 sandbox label and real Chronopost label/cancellation) was **not**
+executed during retest and remains blocking acceptance; no live carrier call was made.
