@@ -12,20 +12,26 @@ production these credentials come **only** from the server environment variables
 `.env.example`; the Admin never stores or displays their values.
 
 You need PostgreSQL 18 with the development roles, Meilisearch CE and the npm packages
-([setup](../development-setup.md)). The database `gelyan_p14h` is created for this test and dropped
-at the end. Port 8080 is not used.
+([setup](../development-setup.md)). The database `gelyan_p14h` is created for the manual part of
+this test, and `gelyan_p14h_check` is the disposable base database for the automated gate; both are
+dropped at the end. Port 8080 is not used.
 
 1. **Automated gate (terminal 1).**
 
    ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" \
+     -c 'DROP DATABASE IF EXISTS gelyan_p14h_check WITH (FORCE)' \
+     -c 'CREATE DATABASE gelyan_p14h_check OWNER gelyan_migrator'
    set -a; source .env; set +a
-   export DATABASE_URL="$MIGRATOR_DATABASE_URL"
+   export DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_check"
    RUST_TEST_THREADS=8 ./scripts/check-all.sh
    ```
 
-   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` The command uses the migrator login from
-   `.env` and bounds Rust test concurrency to avoid `max_locks_per_transaction` when other local
-   suites run.
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` `check-all` migrates `DATABASE_URL` and runs
+   the SQLx suite on that disposable base database; its E2E step uses its own disposable
+   `gelyan_e2e` database. The owner's `gelyan` database is never migrated or used. The command
+   uses the migrator login from `.env` and bounds Rust test concurrency to avoid
+   `max_locks_per_transaction` when other local suites run.
 
 2. **Start the disposable stack (terminal 1).** Keep this terminal open until cleanup.
 
@@ -377,12 +383,12 @@ at the end. Port 8080 is not used.
 14. **Cleanup (terminal 2).** Stop the stack with `Ctrl+C` in terminal 1, then run:
 
     ```bash
-    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE gelyan_p14h WITH (FORCE)"
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE gelyan_p14h WITH (FORCE)" -c "DROP DATABASE IF EXISTS gelyan_p14h_check WITH (FORCE)"
     rm -rf .gelyan-dev/p14h /tmp/p14h-cookies.txt /tmp/p14h-file.h /tmp/p14h-label.pdf /tmp/p14h-retention.json
     ```
 
-    ✅ The disposable database and local state are gone; the owner's `gelyan` database was never
-    touched.
+    ✅ Both disposable databases (`gelyan_p14h` and `gelyan_p14h_check`) and local state are gone;
+    the owner's `gelyan` database was never touched.
 
 ## Migration 37 on an existing database (upgrade check)
 
@@ -501,7 +507,7 @@ Targeted commands (also part of the gate):
 
 ```bash
 set -a; source /home/pierre/Documents/Gelyan/.env; set +a
-export DATABASE_URL="$MIGRATOR_DATABASE_URL"
+export DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_check"
 SQLX_OFFLINE=true cargo test -p gelyan-core --test p1_4h_carrier_labels
 # 22 passed
 SQLX_OFFLINE=true cargo test -p gelyan-api --test p1_4h_carrier_labels_http
