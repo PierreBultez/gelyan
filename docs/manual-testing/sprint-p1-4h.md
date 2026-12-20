@@ -365,7 +365,8 @@ dropped at the end. Port 8080 is not used.
     To see the same result in the browser, run the full RGPD erasure procedure of
     [sprint P1.3c](sprint-p1-3c.md) on an order that has a label: once the erasure transaction
     commits, the label file is removed immediately (the `shipment_labels` row keeps its parcel
-    number and digest) and the access export lists `shipment_labels`; the portability export lists
+    number and digest until final anonymisation, which wipes the parcel number and free-text
+    retry/void reasons) and the access export lists `shipment_labels`; the portability export lists
     the parcel numbers.
 
     The HTTP test `erasure_deletes_label_files_and_retries_after_a_storage_outage` proves the
@@ -377,9 +378,12 @@ dropped at the end. Port 8080 is not used.
     carrier-confirmed void or by a crash between the storage write and the result save are
     recorded in `label_orphan_files` and retried by the same sweep (covered by
     `void_delete_failure_records_an_orphan_that_retention_cleans` and
-    `crash_after_storage_write_records_an_orphan_that_retention_cleans`). An orphan already
-    recorded for an order that is erased later is removed by the next sweep (up to one hour), not
-    by the erasure endpoint itself; the live label files are deleted immediately.
+    `crash_after_storage_write_records_an_orphan_that_retention_cleans`). While the erasure is in
+    that failed-cleanup state, an Admin download of the PDF answers `409 label_file_deleted` without
+    any byte, even though the storage still holds the object (covered by the HTTP test). An orphan
+    already recorded for an order that is erased later is removed by a later sweep (failed
+    deletions are deferred with exponential backoff), not by the erasure endpoint itself; the live
+    label files are deleted immediately.
 
 14. **Cleanup (terminal 2).** Stop the stack with `Ctrl+C` in terminal 1, then run:
 
@@ -554,7 +558,7 @@ Impacted scenarios rechecked:
 | Retry on terminal shipment | core `retry_refuses_a_shipment_that_became_terminal`; `FOR SHARE` + 23514 mapping | Fixed |
 | Migration 37 on populated data | [Migration 37 upgrade check](#migration-37-on-an-existing-database-upgrade-check) (40 → 40, grants `t|t|f|t|t`); reviewer independently observed an old track keeping `source_label_id = NULL` | Fixed |
 | Operator masking wording | test/E2E names now say masked label recipient; existing order-level PII scope documented | Narrowed |
-| Accepted residuals | orphan already recorded for an erased order waits for the next hourly sweep; two concurrent carrier-mode voids can both reach cancellation (single DB winner) | Documented |
+| Accepted residuals | orphan already recorded for an erased order is cleared by a later sweep (failed deletions deferred with backoff); two concurrent carrier-mode voids can both reach cancellation (single DB winner, dialogs locked) | Documented |
 
 R5e (real Mondial Relay API2 sandbox label and real Chronopost label/cancellation) was **not**
 executed during retest; it is deferred to P1.7 and remains the production activation gate. No live
@@ -584,7 +588,7 @@ Targeted results on the fix commit (disposable databases only; owner `gelyan` un
 | Playwright `26` / adjacent `13`+`16`+`20`+`21` | `26`: **9/9**; adjacent: **18 passed** (on the integrated tree, `e2e` stack) |
 | R5e / P1.7 | Not executed, unchanged (production label credentials stay unset) |
 
-Full gate on the fix commit: PENDING_FULL_GATE
+Full gate on the fix commit: ✅ `ALL DEFINITION-OF-DONE CHECKS PASSED.` on `0a8f33f` (fresh `gelyan_p14h_check`, migrator): zero-Axum boundaries, precision guard, `cargo fmt --check`, Clippy, `cargo-deny`, SQLx suite (P1.4h core **37**, HTTP **20**), OpenAPI/SDK regeneration without diff, npm audit/licences, strict TypeScript build, Angular Vitest (storefront 35/290, admin **58/455**), production/SSR builds, SSR smoke, Playwright **145 passed** (spec 26 **9/9**), consumer rollout, and Factur-X **11 PASS**.
 
 Review-finding coverage (all IDs P14H-*): **001** open-order download guard and refusal after the
 erasure 503 (**002** recipient-filtered export; **033** final anonymisation wipes parcel number and
