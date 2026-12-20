@@ -632,8 +632,8 @@ Targeted results on the fix tree (disposable databases; no real carrier call):
 - `cargo test -p gelyan-api --test p1_4h_carrier_labels_http` → **22 passed**; `cargo test -p gelyan-api --lib` → **24 passed**.
 - `npm run test:admin` → **58 files / 456 tests**; `npm run build:admin`; `npm run sdk:generate` and `npm run sdk:build` success.
 - Playwright spec 26 on the integrated tree → **9/9 passed** (including the retry/void flows and portal reconciliation now carrying `attempt_version`).
-- Counter-review CI failure: the Rust/Factur-X job was blocked by repeated HTTP 429 while downloading the Factur-X validators (before any code validation). `.github/workflows/ci.yml` now caches the verified `target/facturx-validation/tools` and `scripts/check-facturx.sh` retries longer with network-error support; CI result on the fix commit: PENDING.
+- Counter-review CI failure: the Rust/Factur-X job was blocked by repeated HTTP 429 while downloading the Factur-X validators (before any code validation). `.github/workflows/ci.yml` now caches the verified `target/facturx-validation/tools` and `scripts/check-facturx.sh` retries longer with network-error support; CI result on the fix commit: ✅ green on `d2630af` — [run 50629629439](https://github.com/PierreBultez/gelyan/actions/runs/50629629439): Rust/SQLx/Factur-X **pass** (18m9s; Factur-X 11 PASS), Angular/SDK/Playwright **pass** (15m21s).
 
-Full gate on the fix commit: PENDING
+Full gate on the fix commit: ✅ `ALL DEFINITION-OF-DONE CHECKS PASSED.` on `d2630af` (fresh `gelyan_p14h_check`): P1.4h core **39**, HTTP **22**, API lib **24**, media **11**, Admin **58/456**, storefront **35/290**, Playwright **145 passed** (spec 26 **9/9**), consumer rollout, Factur-X **11 PASS**.
 
 Accepted low residuals remain R-012 (two concurrent carrier-mode calls; one DB winner, dialogs locked) and the deferred sweep of an orphan recorded before a later erasure. R5e stays deferred to P1.7 and production label credentials stay unset; `p1-4h` stays unchecked until review closes and the PR is merged.
