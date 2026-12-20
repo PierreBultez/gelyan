@@ -22,6 +22,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use super::db_error;
@@ -401,6 +402,13 @@ pub async fn replay_journal(
             });
         }
         tx.commit().await.map_err(db_error)?;
+        if entry.action == "order_restricted" {
+            // The journal restores the restriction, but a backup taken before the erasure may
+            // also have restored label PDFs (and orphan rows from a failed cleanup). Purge them
+            // offline so reopening never exposes them; a storage failure stops the replay and
+            // is retried on the next run. The function is idempotent.
+            purge_restored_order_label_files(pool, storage, entry.target_id).await?;
+        }
         let select_key = match entry.action.as_str() {
             "invoice_anonymized" => Some(
                 "SELECT pdf_storage_key FROM invoices WHERE id = $1 AND anonymized_at IS NOT NULL",
@@ -426,6 +434,87 @@ pub async fn replay_journal(
         }
     }
     Ok(applied)
+}
+
+/// Delete every private label object of an order restored from a backup, then clear the label
+/// keys and orphan rows. A missing object is already satisfied; a storage error propagates so
+/// the replay cannot report success while a PDF may remain on disk.
+async fn purge_restored_order_label_files(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    order_id: Uuid,
+) -> Result<u64, GelyanError> {
+    let labels: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT l.id, l.label_storage_key
+           FROM shipment_labels l
+           JOIN shipments s ON s.id = l.shipment_id
+          WHERE s.order_id = $1 AND l.label_storage_key IS NOT NULL
+          ORDER BY l.id",
+    )
+    .bind(order_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let orphan_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT o.storage_key
+           FROM label_orphan_files o
+           JOIN shipment_labels l ON l.id = o.label_id
+           JOIN shipments s ON s.id = l.shipment_id
+          WHERE s.order_id = $1
+          ORDER BY o.storage_key",
+    )
+    .bind(order_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+
+    let mut keys = BTreeSet::new();
+    for (_, key) in &labels {
+        if !key.starts_with("shipping-labels/") {
+            return Err(GelyanError::Internal {
+                message: "restored label key is outside the private label prefix".to_owned(),
+            });
+        }
+        keys.insert(key.clone());
+    }
+    for key in &orphan_keys {
+        if !key.starts_with("shipping-labels/") {
+            return Err(GelyanError::Internal {
+                message: "restored orphan label key is outside the private label prefix".to_owned(),
+            });
+        }
+        keys.insert(key.clone());
+    }
+
+    let mut deleted = 0_u64;
+    for key in &keys {
+        storage.delete(key).await?;
+        deleted += 1;
+    }
+
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    for (label_id, key) in &labels {
+        sqlx::query(
+            "UPDATE shipment_labels
+                SET label_storage_key = NULL, file_deleted_at = COALESCE(file_deleted_at, now()),
+                    updated_at = now()
+              WHERE id = $1 AND label_storage_key = $2",
+        )
+        .bind(label_id)
+        .bind(key)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    }
+    if !orphan_keys.is_empty() {
+        sqlx::query("DELETE FROM label_orphan_files WHERE storage_key = ANY($1)")
+            .bind(&orphan_keys)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    }
+    tx.commit().await.map_err(db_error)?;
+    Ok(deleted)
 }
 
 #[cfg(test)]

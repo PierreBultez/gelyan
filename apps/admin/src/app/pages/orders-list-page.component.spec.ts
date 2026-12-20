@@ -2,7 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { MAT_DIALOG_DEFAULT_OPTIONS, MatDialogConfig } from '@angular/material/dialog';
+import { MAT_DIALOG_DEFAULT_OPTIONS, MatDialog, MatDialogConfig } from '@angular/material/dialog';
 import { Component } from '@angular/core';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
@@ -403,5 +403,59 @@ describe('OrdersListPageComponent', () => {
     host().querySelector<HTMLButtonElement>('[data-testid="bulk-label-report-close"]')!.click();
     harness.detectChanges();
     expect(host().querySelector('[data-testid="bulk-label-report"]')).toBeNull();
+  });
+
+  it('keeps the bulk dialog open on Escape/backdrop while the request is in flight (P14H-020)', async () => {
+    await navigate('/orders?view=all');
+    countsRequest().flush(COUNTS);
+    listRequest().flush({ total: 2, items: [WIRE_ORDER, SECOND_ORDER] });
+    await settle();
+    host().querySelector<HTMLInputElement>('th input[type="checkbox"]')!.click();
+    harness.detectChanges();
+    host()
+      .querySelector<HTMLButtonElement>('[data-testid="bulk-generate-labels-button"]')!
+      .click();
+    await settle();
+    const dialogRef = TestBed.inject(MatDialog).openDialogs.at(-1)!;
+    document.querySelector<HTMLButtonElement>('[data-testid="bulk-label-submit"]')!.click();
+    harness.detectChanges();
+    const post = http.expectOne(
+      (request) => request.url === '/api/admin/v1/orders/labels' && request.method === 'POST',
+    );
+    expect(dialogRef.disableClose).toBe(true);
+    // Escape and a backdrop click while pending must not discard the report.
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        keyCode: 27,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    document.querySelector<HTMLElement>('.cdk-overlay-backdrop')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(TestBed.inject(MatDialog).openDialogs.length).toBe(1);
+    expect(host().querySelector('[data-testid="bulk-label-report"]')).toBeNull();
+
+    post.flush({
+      outcomes: [
+        {
+          order_id: 'order-1',
+          shipment_id: 'shp-1',
+          shipment_number: 'SHP-2026-000001',
+          carrier_code: 'mondial_relay',
+          status: 'requested',
+          label_id: 'lbl-1',
+          message: null,
+        },
+      ],
+    });
+    await vi.waitFor(() => {
+      expect(host().querySelector('[data-testid="bulk-label-report"]')).not.toBeNull();
+    });
+    await settle();
+    expect(host().querySelector('[data-testid="bulk-label-live"]')?.textContent).toContain(
+      '1 étiquette demandée',
+    );
   });
 });

@@ -84,6 +84,9 @@ pub struct MondialRelayCarrier {
     test_origin: Option<String>,
     /// Demo mode without a loopback mock: labels are synthetic PDFs, with no network call.
     demo_synthetic_labels: bool,
+    /// Label operations are disabled for this runtime (preproduction without a mock, or sandbox in
+    /// production): readiness is unavailable and no carrier call may be made.
+    labels_disabled: bool,
 }
 
 /// Server-injected API2 credentials. `Debug` never reveals a value.
@@ -126,6 +129,7 @@ impl std::fmt::Debug for MondialRelayCarrier {
             .field("api2_credentials", &self.api2_credentials)
             .field("loopback_test_origin", &self.test_origin.is_some())
             .field("demo_synthetic_labels", &self.demo_synthetic_labels)
+            .field("labels_disabled", &self.labels_disabled)
             .finish()
     }
 }
@@ -145,6 +149,7 @@ impl MondialRelayCarrier {
             api2_environment: Api2Environment::Sandbox,
             test_origin: None,
             demo_synthetic_labels: false,
+            labels_disabled: false,
         })
     }
 
@@ -195,6 +200,18 @@ impl MondialRelayCarrier {
     #[must_use]
     pub fn with_demo_synthetic_labels(mut self) -> Self {
         self.demo_synthetic_labels = true;
+        self
+    }
+
+    /// Disable label operations for this carrier without changing point search.
+    ///
+    /// The server uses it in preproduction without a loopback mock and in production while the
+    /// API2 origin is still the sandbox default (P14H-012, P14H-013). Readiness is `Unavailable`,
+    /// label settings and creation fail before any network call, and no sandbox parcel can become
+    /// the tracking number of a live shop.
+    #[must_use]
+    pub fn with_labels_disabled(mut self) -> Self {
+        self.labels_disabled = true;
         self
     }
 
@@ -815,6 +832,15 @@ impl ShippingCarrier for MondialRelayCarrier {
         let format = Some(cfg.label_format);
         let sender_state = cfg.label_sender_state();
         let sender_configured = matches!(sender_state, LabelSenderState::Complete(_));
+        if self.labels_disabled {
+            return LabelReadiness {
+                status: LabelReadinessStatus::Unavailable,
+                format,
+                product_code_configured: false,
+                credentials_present,
+                sender_configured,
+            };
+        }
         if self.demo_synthetic_labels {
             return LabelReadiness {
                 status: LabelReadinessStatus::Demo,
@@ -860,6 +886,11 @@ impl ShippingCarrier for MondialRelayCarrier {
         channel_id: Uuid,
         store_id: Uuid,
     ) -> Result<LabelSettings, LabelError> {
+        if self.labels_disabled {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
         let (cfg, invalid) = self
             .resolve_config_detailed(channel_id, store_id)
             .await
@@ -889,6 +920,11 @@ impl ShippingCarrier for MondialRelayCarrier {
     }
 
     async fn create_label(&self, request: &LabelRequest) -> Result<LabelResult, LabelError> {
+        if self.labels_disabled {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
         if self.demo_synthetic_labels {
             return self.demo_label_result(request);
         }

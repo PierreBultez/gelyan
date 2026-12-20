@@ -36,9 +36,12 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// Resolve the API2 PDF URL to the only URL Gelyan will download.
 ///
-/// * Official allowlisted hosts are always upgraded to `https` (and their default port normalised).
 /// * In test mode (`loopback_origin` = the validated test origin, e.g. `http://127.0.0.1:12113`),
-///   an URL on exactly that scheme, host and port is accepted unchanged (loopback stays `http`).
+///   only an URL on exactly that scheme, host and port is accepted unchanged (loopback stays
+///   `http`). Every other URL — including the official hosts — is refused, so a local mock can
+///   never make a demo or preproduction server reach the real network (P14H-011).
+/// * Without a test origin, official allowlisted hosts are upgraded to `https` (and their default
+///   port normalised).
 /// * Every other absolute URL is refused. A relative URL is refused (`Invalid`).
 pub fn resolve_mondial_relay_pdf_url(
     raw: &str,
@@ -76,6 +79,9 @@ pub fn resolve_mondial_relay_pdf_url(
         if exact_origin {
             return Ok(url.to_string());
         }
+        // A configured loopback mock must never fall through to an official host: a response
+        // pointing at the real network is refused before any GET.
+        return Err(PdfUrlRejection::HostNotAllowed);
     }
 
     if !MONDIAL_RELAY_PDF_HOSTS.contains(&host.as_str()) {
@@ -232,12 +238,32 @@ mod tests {
             .unwrap(),
             "http://[::1]:12113/etiquette/x.pdf"
         );
-        // Official hosts still work in test mode.
-        assert_eq!(
-            resolve_mondial_relay_pdf_url("http://connect.mondialrelay.com/x.pdf", Some(origin))
-                .unwrap(),
-            "https://connect.mondialrelay.com/x.pdf"
-        );
+        // A configured loopback mock never falls through to an official host, over http or https.
+        for host in MONDIAL_RELAY_PDF_HOSTS {
+            for raw in [
+                format!("http://{host}/label.pdf"),
+                format!("https://{host}/label.pdf"),
+                format!("http://{host}:80/label.pdf"),
+                format!("https://{host}:443/label.pdf"),
+            ] {
+                assert_eq!(
+                    resolve_mondial_relay_pdf_url(&raw, Some(origin)),
+                    Err(PdfUrlRejection::HostNotAllowed),
+                    "{raw}"
+                );
+            }
+        }
+        // An invalid configured origin refuses everything, including official hosts.
+        for raw in [
+            "http://connect.mondialrelay.com/x.pdf",
+            "http://127.0.0.1:12113/etiquette/x.pdf",
+        ] {
+            assert_eq!(
+                resolve_mondial_relay_pdf_url(raw, Some("not-an-origin")),
+                Err(PdfUrlRejection::HostNotAllowed),
+                "{raw}"
+            );
+        }
     }
 
     proptest! {
@@ -266,7 +292,12 @@ mod tests {
                             && o.port_or_known_default() == url.port_or_known_default()
                     })
                 });
-                prop_assert!(is_official || is_loopback, "escaped allowlist: {resolved}");
+                let allowed = if origin.is_some() {
+                    is_loopback
+                } else {
+                    is_official
+                };
+                prop_assert!(allowed, "escaped allowlist: {resolved}");
             }
         }
     }

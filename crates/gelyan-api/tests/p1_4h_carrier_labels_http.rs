@@ -1,11 +1,10 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 //! Sprint P1.4h HTTP tests against the real Axum Admin API, the real Mondial Relay and Chronopost
 //! crates and in-process fake carrier servers (R5a–R5d at the HTTP boundary).
 //!
 //! The fake carrier servers implement the published request/response shapes; nothing here proves
 //! anything about the real carrier services (R5e is the separate live check).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -49,6 +48,8 @@ use time::OffsetDateTime;
 use time::macros::{datetime, time};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
+use tracing_subscriber::Layer as _;
+use tracing_subscriber::layer::SubscriberExt as _;
 use uuid::Uuid;
 
 const ADMIN_PASSWORD: &str = "LabelAdmin!2026";
@@ -63,25 +64,9 @@ const T0: OffsetDateTime = datetime!(2026-07-01 10:00 UTC);
 
 // ---- Log capture ----------------------------------------------------------------------------
 
+/// In-memory buffer of the events formatted for one log-privacy scenario.
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
-    type Writer = Captured;
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
 
 impl Captured {
     fn text(&self) -> String {
@@ -89,18 +74,103 @@ impl Captured {
     }
 }
 
-fn captured_logs() -> &'static Captured {
-    static LOGS: OnceLock<Captured> = OnceLock::new();
-    LOGS.get_or_init(|| {
-        let captured = Captured::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(captured.clone())
-            .with_ansi(false)
-            .finish();
-        tracing::subscriber::set_global_default(subscriber).expect("first subscriber");
-        captured
-    })
+thread_local! {
+    /// Buffer of the scenario running on this thread, if any. `#[sqlx::test]` drives each test on
+    /// a current-thread runtime, so the test future and its in-process carrier mocks all run on
+    /// this thread; every other test thread has no active buffer and its events are discarded.
+    static ACTIVE_CAPTURE: RefCell<Option<Captured>> = const { RefCell::new(None) };
+}
+
+/// Routing writer of the process-wide subscriber. It never stores a line itself: it forwards the
+/// formatted event to the calling thread's active capture only. Tests running in parallel
+/// therefore share neither a buffer nor lines, and the log-privacy test reads only its own run.
+struct RoutingWriter;
+
+impl Write for RoutingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let _ = ACTIVE_CAPTURE.try_with(|active| {
+            if let Some(capture) = active.borrow().as_ref() {
+                capture.0.lock().unwrap().extend_from_slice(buf);
+            }
+        });
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RoutingWriter {
+    type Writer = RoutingWriter;
+    fn make_writer(&'a self) -> Self::Writer {
+        RoutingWriter
+    }
+}
+
+/// Dynamic per-layer filter: only a thread with an active capture formats events, so the other
+/// tests of this binary keep the no-subscriber fast path instead of paying for TRACE formatting.
+struct CaptureActive;
+
+impl<S: tracing::Subscriber> tracing_subscriber::layer::Filter<S> for CaptureActive {
+    fn enabled(
+        &self,
+        _meta: &tracing::Metadata<'_>,
+        _cx: &tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        ACTIVE_CAPTURE
+            .try_with(|active| active.borrow().is_some())
+            .unwrap_or(false)
+    }
+
+    fn callsite_enabled(
+        &self,
+        _meta: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        // A capture starts and stops during the run, so no callsite may cache always/never.
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn max_level_hint(&self) -> Option<tracing_subscriber::filter::LevelFilter> {
+        Some(tracing_subscriber::filter::LevelFilter::TRACE)
+    }
+}
+
+/// Clears the thread-local capture when the scenario ends.
+struct CaptureGuard;
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        let _ = ACTIVE_CAPTURE.try_with(|active| {
+            *active.borrow_mut() = None;
+        });
+    }
+}
+
+/// Start capturing TRACE events for the current test only.
+///
+/// The subscriber is installed once as the global default so `tracing`'s callsite interest cache
+/// is always evaluated against it. A thread-local subscriber (`set_default`) was tried first, but
+/// when other tests run in parallel and first hit a callsite without a subscriber, `tracing`
+/// caches that callsite as disabled and drops this test's lines depending on scheduling. The
+/// dynamic filter and thread-local routing keep the capture per test without that race.
+fn capture_logs() -> (Captured, CaptureGuard) {
+    static INSTALLED: OnceLock<()> = OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        let subscriber = tracing_subscriber::registry().with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(RoutingWriter)
+                .with_ansi(false)
+                .with_filter(CaptureActive),
+        );
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("the label log capture subscriber is installed once");
+        // Recompute callsites registered before this subscriber existed, including a callsite
+        // first hit by a parallel test while the subscriber was being installed.
+        tracing::callsite::rebuild_interest_cache();
+    });
+    let captured = Captured::default();
+    ACTIVE_CAPTURE.with(|active| *active.borrow_mut() = Some(captured.clone()));
+    (captured, CaptureGuard)
 }
 
 // ---- Storage --------------------------------------------------------------------------------
@@ -212,6 +282,7 @@ struct MrMock {
     mode: Mutex<MrMode>,
     label_calls: AtomicUsize,
     pdf_calls: AtomicUsize,
+    last_shipment_body: Mutex<String>,
 }
 
 impl MrMock {
@@ -226,6 +297,11 @@ impl MrMock {
     }
     fn pdf_calls(&self) -> usize {
         self.pdf_calls.load(Ordering::SeqCst)
+    }
+    /// Last API2 shipment-creation XML received, so the log-privacy test can prove its synthetic
+    /// recipient markers really left the product before asserting they never reach the logs.
+    fn last_shipment_body(&self) -> String {
+        self.last_shipment_body.lock().unwrap().clone()
     }
 }
 
@@ -242,6 +318,7 @@ fn mr_success_xml(origin: &str, shipment_number: &str) -> String {
 }
 
 async fn mr_shipment(State(mock): State<Arc<MrMock>>, body: String) -> Response {
+    *mock.last_shipment_body.lock().unwrap() = body.clone();
     let call = mock.label_calls.fetch_add(1, Ordering::SeqCst) + 1;
     let mode = mock.mode();
     if mode == MrMode::Timeout {
@@ -293,6 +370,7 @@ async fn serve_mr_mock() -> (String, Arc<MrMock>) {
         mode: Mutex::new(MrMode::Success),
         label_calls: AtomicUsize::new(0),
         pdf_calls: AtomicUsize::new(0),
+        last_shipment_body: Mutex::new(String::new()),
     });
     let app = Router::new()
         .route("/api/shipment", post(mr_shipment))
@@ -339,6 +417,8 @@ struct ChrMock {
     cancel_mode: Mutex<ChrCancelMode>,
     label_calls: AtomicUsize,
     cancel_calls: AtomicUsize,
+    last_shipping_body: Mutex<String>,
+    last_cancel_body: Mutex<String>,
 }
 
 impl ChrMock {
@@ -356,6 +436,14 @@ impl ChrMock {
     }
     fn cancel_calls(&self) -> usize {
         self.cancel_calls.load(Ordering::SeqCst)
+    }
+    /// Last `shippingMultiParcelV7` SOAP envelope received (see `MrMock::last_shipment_body`).
+    fn last_shipping_body(&self) -> String {
+        self.last_shipping_body.lock().unwrap().clone()
+    }
+    /// Last `cancelSkybill` SOAP envelope received.
+    fn last_cancel_body(&self) -> String {
+        self.last_cancel_body.lock().unwrap().clone()
     }
 }
 
@@ -385,6 +473,7 @@ fn chr_soap_fault(code: &str, message: &str) -> String {
 }
 
 async fn chr_shipping(State(mock): State<Arc<ChrMock>>, body: String) -> Response {
+    *mock.last_shipping_body.lock().unwrap() = body.clone();
     let call = mock.label_calls.fetch_add(1, Ordering::SeqCst) + 1;
     let mode = mock.mode();
     if mode == ChrMode::Timeout {
@@ -442,6 +531,7 @@ fn chr_cancel_xml(code: i32, message: &str) -> String {
 }
 
 async fn chr_cancel(State(mock): State<Arc<ChrMock>>, body: String) -> Response {
+    *mock.last_cancel_body.lock().unwrap() = body.clone();
     mock.cancel_calls.fetch_add(1, Ordering::SeqCst);
     let mode = *mock.cancel_mode.lock().unwrap();
     if mode == ChrCancelMode::Timeout {
@@ -468,6 +558,8 @@ async fn serve_chr_mock() -> (String, Arc<ChrMock>) {
         cancel_mode: Mutex::new(ChrCancelMode::Success),
         label_calls: AtomicUsize::new(0),
         cancel_calls: AtomicUsize::new(0),
+        last_shipping_body: Mutex::new(String::new()),
+        last_cancel_body: Mutex::new(String::new()),
     });
     let app = Router::new()
         .route("/shipping-cxf/ShippingServiceWS", post(chr_shipping))
@@ -624,7 +716,6 @@ impl Shop {
     }
 
     async fn open_with(owner: &PgPool, options: ShopOptions) -> Self {
-        captured_logs();
         install_demo_data(owner).await.expect("demo");
         let pool = sqlx::postgres::PgPoolOptions::new()
             .after_connect(|conn, _| {
@@ -1999,6 +2090,18 @@ async fn erasure_deletes_label_files_and_retries_after_a_storage_outage(owner: P
             .await
             .unwrap();
     assert!(restricted, "the erasure transaction itself committed");
+    // While the order is restricted, no Admin role may receive the still-present PDF, even
+    // though the storage deletion failure left its key for the retry (P14H-001).
+    let denied = shop.download_label(label_id, true).await;
+    assert_eq!(denied.status, StatusCode::CONFLICT, "{:?}", denied.body);
+    assert_eq!(
+        denied.body["type"],
+        json!("urn:gelyan:error:label_file_deleted")
+    );
+    assert!(
+        !denied.bytes.starts_with(b"%PDF-"),
+        "no label byte may be returned after restriction"
+    );
 
     // Replaying the same action is idempotent and retries the file deletion.
     let replay = shop
@@ -2142,6 +2245,401 @@ async fn retention_removes_the_file_but_keeps_the_label_record(owner: PgPool) {
         file.body["type"],
         json!("urn:gelyan:error:label_file_deleted")
     );
+}
+
+// ============================================================================
+// Tracking provenance, deletion lock and retry projection (P14H-014, P14H-022, P14H-023)
+// ============================================================================
+
+/// Add a manual tracking row through the Admin API and return its DTO.
+async fn add_manual_track(
+    shop: &Shop,
+    shipment_id: Uuid,
+    tracking_number: &str,
+    tracking_url: Option<&str>,
+) -> Value {
+    let mut body = json!({
+        "carrier_code": "mondial_relay",
+        "tracking_number": tracking_number,
+    });
+    if let Some(url) = tracking_url {
+        body["tracking_url"] = json!(url);
+    }
+    let reply = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipments/{shipment_id}/tracks"),
+            Some(&shop.admin),
+            Some(body),
+        )
+        .await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{:?}", reply.body);
+    reply.body
+}
+
+async fn delete_track(shop: &Shop, shipment_id: Uuid, track_id: Uuid) -> Reply {
+    shop.send(
+        Method::DELETE,
+        &format!("/api/admin/v1/shipments/{shipment_id}/tracks/{track_id}"),
+        Some(&shop.admin),
+        None,
+    )
+    .await
+}
+
+fn tracks_of(shipments: &Value) -> &[Value] {
+    shipments["items"][0]["tracks"]
+        .as_array()
+        .expect("tracks array")
+        .as_slice()
+}
+
+fn track_with_id(shipments: &Value, track_id: Uuid) -> Option<&Value> {
+    tracks_of(shipments)
+        .iter()
+        .find(|track| track["id"] == json!(track_id))
+}
+
+fn track_id_of(track: &Value) -> Uuid {
+    serde_json::from_value(track["id"].clone()).expect("track id")
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn label_generated_tracking_is_deletion_locked_and_manual_rows_stay_editable(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
+    let requested = shop.request_label(shipment_id, 1_000, true).await;
+    assert_eq!(
+        requested.status,
+        StatusCode::CREATED,
+        "{:?}",
+        requested.body
+    );
+    let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(label_id).await.unwrap();
+
+    let view = shop.order_shipments(order_id, true).await;
+    let tracks = tracks_of(&view);
+    assert_eq!(
+        tracks.len(),
+        1,
+        "the label created exactly one tracking row"
+    );
+    let label_track = &tracks[0];
+    let label_track_id = track_id_of(label_track);
+    assert_eq!(
+        label_track["source_label_id"],
+        json!(label_id),
+        "the generated tracking row records the label that created it"
+    );
+    assert_eq!(
+        label_track["tracking_number"],
+        label_from_shipments(&view)["parcel_number"],
+        "the label row carries the parcel number"
+    );
+
+    // A label-generated row cannot be removed by hand: only voiding the label removes it.
+    let refused = delete_track(&shop, shipment_id, label_track_id).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    assert_eq!(
+        refused.body["type"],
+        json!("urn:gelyan:error:label_tracking_locked")
+    );
+    let view = shop.order_shipments(order_id, true).await;
+    assert!(
+        track_with_id(&view, label_track_id).is_some(),
+        "the locked tracking row stays on the shipment"
+    );
+
+    // A manual row on the same shipment is still created with source_label_id = null and deleted.
+    let manual = add_manual_track(
+        &shop,
+        shipment_id,
+        "MANUAL-014",
+        Some("https://manual.example/014"),
+    )
+    .await;
+    assert!(manual["source_label_id"].is_null());
+    let manual_id = track_id_of(&manual);
+    let view = shop.order_shipments(order_id, true).await;
+    assert_eq!(tracks_of(&view).len(), 2);
+    let manual_in_view = track_with_id(&view, manual_id).expect("manual track");
+    assert!(manual_in_view["source_label_id"].is_null());
+    assert_eq!(
+        manual_in_view["tracking_url"],
+        json!("https://manual.example/014")
+    );
+    let deleted = delete_track(&shop, shipment_id, manual_id).await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT, "{:?}", deleted.body);
+    let view = shop.order_shipments(order_id, true).await;
+    assert!(track_with_id(&view, manual_id).is_none());
+    assert!(track_with_id(&view, label_track_id).is_some());
+
+    // Voiding the label removes only its own tracking row; a manual row left on the shipment stays.
+    let retained = add_manual_track(&shop, shipment_id, "MANUAL-KEPT", None).await;
+    let retained_id = track_id_of(&retained);
+    let voided = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
+            Some(&shop.admin),
+            Some(json!({ "mode": "portal", "confirm": true })),
+        )
+        .await;
+    assert_eq!(voided.status, StatusCode::OK, "{:?}", voided.body);
+    let view = shop.order_shipments(order_id, true).await;
+    assert!(
+        track_with_id(&view, label_track_id).is_none(),
+        "voiding removes the label-generated tracking row"
+    );
+    let kept = track_with_id(&view, retained_id).expect("manual row survives the void");
+    assert!(kept["source_label_id"].is_null());
+    assert_eq!(tracks_of(&view).len(), 1);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn homonym_tracking_rows_are_distinguished_by_source_label_id(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
+
+    // The first Mondial Relay mock call on a fresh Shop answers MR00000001. Two manual homonym
+    // rows are added before the label creates its own row with the same number, so the label row
+    // is not the first matching row: the Admin must link by source_label_id, not by number.
+    let predicted_parcel = "MR00000001";
+    let manual_with_url = add_manual_track(
+        &shop,
+        shipment_id,
+        predicted_parcel,
+        Some("https://manual.example/suivi"),
+    )
+    .await;
+    let manual_without_url = add_manual_track(&shop, shipment_id, predicted_parcel, None).await;
+    let manual_with_url_id = track_id_of(&manual_with_url);
+    let manual_without_url_id = track_id_of(&manual_without_url);
+    assert!(manual_with_url["source_label_id"].is_null());
+    assert!(manual_without_url["source_label_id"].is_null());
+
+    let requested = shop.request_label(shipment_id, 1_000, true).await;
+    assert_eq!(
+        requested.status,
+        StatusCode::CREATED,
+        "{:?}",
+        requested.body
+    );
+    let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(label_id).await.unwrap();
+
+    let view = shop.order_shipments(order_id, true).await;
+    let label = label_from_shipments(&view);
+    assert_eq!(label["status"], json!("created"));
+    let parcel = label["parcel_number"].as_str().unwrap().to_owned();
+    assert_eq!(
+        parcel, predicted_parcel,
+        "the manual homonym rows share the label's parcel number"
+    );
+    let tracks = tracks_of(&view);
+    assert_eq!(
+        tracks.len(),
+        3,
+        "two manual rows and the label row share the parcel number"
+    );
+    assert!(
+        tracks
+            .iter()
+            .all(|track| track["tracking_number"] == json!(parcel)),
+        "all three rows carry the same tracking number"
+    );
+    assert!(
+        tracks[0]["source_label_id"].is_null(),
+        "the first row with that number is a manual entry, not the label row"
+    );
+
+    let manual_url = track_with_id(&view, manual_with_url_id).expect("manual row with URL");
+    assert!(manual_url["source_label_id"].is_null());
+    assert_eq!(
+        manual_url["tracking_url"],
+        json!("https://manual.example/suivi")
+    );
+    let manual_none = track_with_id(&view, manual_without_url_id).expect("manual row without URL");
+    assert!(manual_none["source_label_id"].is_null());
+    assert!(manual_none["tracking_url"].is_null());
+
+    let label_rows: Vec<&Value> = tracks
+        .iter()
+        .filter(|track| track["source_label_id"] == json!(label_id))
+        .collect();
+    assert_eq!(label_rows.len(), 1, "exactly one row points at the label");
+    assert_eq!(
+        label_rows[0]["tracking_url"],
+        json!(format!(
+            "https://www.mondialrelay.fr/suivi-de-colis?numeroExpedition={parcel}"
+        )),
+        "the label row keeps the trusted carrier link"
+    );
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn uncertain_label_retry_projection_follows_shipment_and_carrier_state(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+
+    // Terminal shipment: the retry button disappears even though the portal link stays available.
+    for (index, terminal) in ["delivered", "canceled"].into_iter().enumerate() {
+        let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
+        shop.mr.set_mode(MrMode::InvalidPdf);
+        let requested = shop.request_label(shipment_id, 1_000, true).await;
+        assert_eq!(
+            requested.status,
+            StatusCode::CREATED,
+            "{terminal}: {:?}",
+            requested.body
+        );
+        let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+        shop.process_label_job(label_id).await.unwrap();
+        assert_eq!(shop.mr.label_calls(), index + 1);
+
+        let view = shop.order_shipments(order_id, true).await;
+        let label = label_from_shipments(&view);
+        assert_eq!(label["status"], json!("uncertain"));
+        assert_eq!(
+            label["retry_allowed"],
+            json!(true),
+            "{terminal}: ready and labelable before the transition"
+        );
+        assert_eq!(
+            label["portal_url"],
+            json!("https://connect.mondialrelay.com")
+        );
+
+        let transitioned = shop
+            .send(
+                Method::POST,
+                &format!("/api/admin/v1/shipments/{shipment_id}/transition"),
+                Some(&shop.admin),
+                Some(json!({ "status": terminal })),
+            )
+            .await;
+        assert_eq!(
+            transitioned.status,
+            StatusCode::OK,
+            "{terminal}: {:?}",
+            transitioned.body
+        );
+        assert_eq!(transitioned.body["status"], json!(terminal));
+        assert_eq!(transitioned.body["labels"][0]["status"], json!("uncertain"));
+        assert_eq!(
+            transitioned.body["labels"][0]["retry_allowed"],
+            json!(false),
+            "{terminal}: a terminal shipment cannot be retried"
+        );
+        assert_eq!(
+            transitioned.body["labels"][0]["portal_url"],
+            json!("https://connect.mondialrelay.com"),
+            "{terminal}: the portal link stays offered"
+        );
+
+        let view = shop.order_shipments(order_id, true).await;
+        let label = label_from_shipments(&view);
+        assert_eq!(label["retry_allowed"], json!(false), "{terminal}");
+        assert_eq!(
+            label["portal_url"],
+            json!("https://connect.mondialrelay.com")
+        );
+
+        let retried = shop
+            .send(
+                Method::POST,
+                &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
+                Some(&shop.admin),
+                Some(json!({ "confirm": true })),
+            )
+            .await;
+        assert_eq!(
+            retried.status,
+            StatusCode::CONFLICT,
+            "{terminal}: {:?}",
+            retried.body
+        );
+        assert_eq!(
+            retried.body["type"],
+            json!("urn:gelyan:error:shipment_not_labelable")
+        );
+        assert_eq!(
+            shop.mr.label_calls(),
+            index + 1,
+            "{terminal}: the refused retry never called the carrier"
+        );
+    }
+
+    // Active shipment but unready carrier: the projection and the retry endpoint agree.
+    shop.mr.set_mode(MrMode::InvalidPdf);
+    let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
+    let requested = shop.request_label(shipment_id, 1_000, true).await;
+    assert_eq!(
+        requested.status,
+        StatusCode::CREATED,
+        "{:?}",
+        requested.body
+    );
+    let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(label_id).await.unwrap();
+    let calls_before = shop.mr.label_calls();
+
+    let view = shop.order_shipments(order_id, true).await;
+    let label = label_from_shipments(&view);
+    assert_eq!(label["status"], json!("uncertain"));
+    assert_eq!(label["retry_allowed"], json!(true));
+    assert_eq!(view["items"][0]["label_capability"]["ready"], json!(true));
+
+    // Clearing a mandatory sender field makes the remaining sender invalid, so the carrier is
+    // no longer ready even though the shipment is still active and the label still uncertain.
+    shop.configure(json!([
+        { "module_id": "shipping_mondial_relay", "path": "label.sender.street_line1", "inherit": true }
+    ]))
+    .await;
+    let view = shop.order_shipments(order_id, true).await;
+    let capability = &view["items"][0]["label_capability"];
+    assert_eq!(capability["ready"], json!(false));
+    assert_eq!(capability["status"], json!("invalid_sender"));
+    let label = label_from_shipments(&view);
+    assert_eq!(label["status"], json!("uncertain"));
+    assert_eq!(
+        label["retry_allowed"],
+        json!(false),
+        "an unready carrier hides the retry action"
+    );
+    assert_eq!(
+        label["portal_url"],
+        json!("https://connect.mondialrelay.com"),
+        "the portal link is still offered"
+    );
+
+    let retried = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
+            Some(&shop.admin),
+            Some(json!({ "confirm": true })),
+        )
+        .await;
+    assert_eq!(retried.status, StatusCode::CONFLICT, "{:?}", retried.body);
+    assert_eq!(
+        retried.body["type"],
+        json!("urn:gelyan:error:label_configuration_incomplete")
+    );
+    assert_eq!(
+        shop.mr.label_calls(),
+        calls_before,
+        "the refused retry never called the carrier"
+    );
+
+    // Restoring the sender brings the projection back to retryable on the very next request.
+    shop.configure(json!([
+        { "module_id": "shipping_mondial_relay", "path": "label.sender.street_line1", "value": "4 avenue de l'Entrepot" }
+    ]))
+    .await;
+    let view = shop.order_shipments(order_id, true).await;
+    assert_eq!(view["items"][0]["label_capability"]["ready"], json!(true));
+    assert_eq!(label_from_shipments(&view)["retry_allowed"], json!(true));
 }
 
 // ============================================================================
@@ -2329,41 +2827,505 @@ async fn bulk_generation_reports_each_shipment_and_never_calls_a_carrier(owner: 
     assert_eq!(empty.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
+// ============================================================================
+// Label log privacy
+// ============================================================================
+
+/// Unique, non-sensitive token for one run of the log-privacy test.
+fn unique_scenario_token() -> String {
+    Uuid::now_v7()
+        .simple()
+        .to_string()
+        .chars()
+        .take(10)
+        .collect()
+}
+
+/// Emit a unique, non-sensitive witness inside the captured window and check the per-test
+/// subscriber caught it. Create and refusal paths also emit their own product witnesses; this
+/// brackets the paths that succeed silently (carrier cancellation accepted, portal cancellation)
+/// so the absence assertions below are provably scoped to a run where those paths executed.
+fn scenario_witness(logs: &Captured, name: &str, token: &str) {
+    let marker = format!("p14h-log-witness-{name}-{token}");
+    tracing::info!(marker = %marker, "label log privacy scenario");
+    assert!(
+        logs.text().contains(&marker),
+        "the per-test subscriber must capture its own witness {marker}"
+    );
+}
+
+/// Synthetic recipient PII sent to the carriers by one scenario.
+struct SyntheticRecipient {
+    first_name: String,
+    last_name: String,
+    email: String,
+    street: String,
+    phone: String,
+}
+
+impl SyntheticRecipient {
+    fn new(token: &str, scenario: &str) -> Self {
+        let seed = token.bytes().fold(0_u32, |acc, byte| {
+            acc.wrapping_mul(31).wrapping_add(u32::from(byte))
+        });
+        Self {
+            first_name: format!("Prenom-{scenario}-{token}"),
+            last_name: format!("Nom-{scenario}-{token}"),
+            email: format!("destinataire-{scenario}-{token}@example.test"),
+            // A leading letter avoids the Mondial Relay house-number split, so the full synthetic
+            // marker stays contiguous in the outgoing address.
+            street: format!("rue {scenario} {token}"),
+            phone: format!("+336{:08}", seed % 100_000_000),
+        }
+    }
+
+    fn sensitive_values(&self) -> [&str; 5] {
+        [
+            &self.first_name,
+            &self.last_name,
+            &self.email,
+            &self.street,
+            &self.phone,
+        ]
+    }
+}
+
+/// Replace the checkout PII of the order and its shipment by this scenario's synthetic markers
+/// before the label runs, so a leaked value is attributable to this scenario alone.
+async fn stamp_recipient_markers(
+    shop: &Shop,
+    order_id: Uuid,
+    shipment_id: Uuid,
+    recipient: &SyntheticRecipient,
+) {
+    let address = Address {
+        first_name: recipient.first_name.clone(),
+        last_name: recipient.last_name.clone(),
+        company: None,
+        street_line1: recipient.street.clone(),
+        street_line2: None,
+        city: "Paris".to_owned(),
+        region: None,
+        postcode: "75001".to_owned(),
+        country_code: "FR".to_owned(),
+        phone: Some(recipient.phone.clone()),
+    };
+    let snapshot = serde_json::to_value(&address).unwrap();
+    sqlx::query("UPDATE shipments SET shipping_address_snapshot = $2 WHERE id = $1")
+        .bind(shipment_id)
+        .bind(&snapshot)
+        .execute(&shop.owner)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE orders
+            SET customer_email = $2,
+                customer_first_name = $3,
+                customer_last_name = $4,
+                billing_address_snapshot = $5,
+                shipping_address_snapshot = $5
+          WHERE id = $1",
+    )
+    .bind(order_id)
+    .bind(&recipient.email)
+    .bind(&recipient.first_name)
+    .bind(&recipient.last_name)
+    .bind(&snapshot)
+    .execute(&shop.owner)
+    .await
+    .unwrap();
+}
+
+/// Assert one captured line contains every non-sensitive witness fragment.
+#[track_caller]
+fn assert_log_witness(logs: &str, needles: &[&str]) {
+    assert!(
+        logs.lines()
+            .any(|line| needles.iter().all(|needle| line.contains(needle))),
+        "missing non-sensitive log witness {needles:?} in captured logs:\n{logs}"
+    );
+}
+
+/// Prove the synthetic recipient markers really left the product towards the carrier, so their
+/// absence from the logs is not vacuous.
+#[track_caller]
+fn assert_request_carries_recipient(request: &str, recipient: &SyntheticRecipient) {
+    for value in recipient.sensitive_values() {
+        assert!(
+            request.contains(value),
+            "synthetic recipient marker {value:?} must reach the carrier request:\n{request}"
+        );
+    }
+}
+
+fn label_in_view(shipments: &Value, label_id: Uuid) -> &Value {
+    shipments["items"][0]["labels"]
+        .as_array()
+        .expect("labels array")
+        .iter()
+        .find(|label| label["id"] == json!(label_id))
+        .expect("requested label in the shipment view")
+}
+
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn label_logs_never_contain_personal_data_or_credentials(owner: PgPool) {
+    // Per-test capture: `set_default` installs a thread-local subscriber on the current-thread
+    // `#[sqlx::test]` runtime. No process-global subscriber is installed and no buffer is shared,
+    // so this test passes alone or in parallel with the rest of the binary without contamination.
+    let (logs, _guard) = capture_logs();
     let shop = Shop::open(&owner).await;
-    let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
-    let requested = shop.request_label(shipment_id, 1_000, true).await;
-    let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
-    shop.process_label_job(label_id).await.unwrap();
-    let _ = shop.download_label(label_id, true).await;
-    let _ = shop.order_shipments(order_id, true).await;
-    // Also exercise a definite refusal (carrier text must not reach the logs).
-    let (_o, s2) = shop.paid_order("mondial_relay", "relay", None).await;
-    shop.mr.set_mode(MrMode::RefusePoint);
-    let r2 = shop.request_label(s2, 1_000, true).await;
-    let l2: Uuid = serde_json::from_value(r2.body["id"].clone()).unwrap();
-    shop.process_label_job(l2).await.unwrap();
-    let _ = shop.order_shipments(_o, true).await;
+    let token = unique_scenario_token();
 
-    let logs = captured_logs().text();
-    for secret in [
-        MR_LOGIN,
-        MR_PASSWORD,
-        MR_CUSTOMER,
-        CHR_ACCOUNT,
-        CHR_PASSWORD,
-        "Camille",
-        "Laurent",
-        "relais@example.test",
-        "+33612345678",
-        "06 12 34 56 78",
-        "Location not allowed",
-        "Invalid user",
+    // ---- Mondial Relay: creation success, carrier-mode refusal, portal cancellation ----
+    let mr_ok_recipient = SyntheticRecipient::new(&token, "mr-ok");
+    let (mr_ok_order, mr_ok_shipment) = shop.paid_order("mondial_relay", "relay", None).await;
+    stamp_recipient_markers(&shop, mr_ok_order, mr_ok_shipment, &mr_ok_recipient).await;
+    let requested = shop.request_label(mr_ok_shipment, 1_000, true).await;
+    assert_eq!(
+        requested.status,
+        StatusCode::CREATED,
+        "{:?}",
+        requested.body
+    );
+    let mr_ok_label: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(mr_ok_label).await.unwrap();
+    let downloaded = shop.download_label(mr_ok_label, true).await;
+    assert_eq!(downloaded.status, StatusCode::OK, "{:?}", downloaded.body);
+    let view = shop.order_shipments(mr_ok_order, true).await;
+    assert_eq!(
+        label_in_view(&view, mr_ok_label)["status"],
+        json!("created")
+    );
+    let sent = shop.mr.last_shipment_body();
+    assert_request_carries_recipient(&sent, &mr_ok_recipient);
+    assert!(sent.contains(MR_LOGIN) && sent.contains(MR_PASSWORD) && sent.contains(MR_CUSTOMER));
+
+    // Mondial Relay has no carrier cancellation service: carrier mode is refused, portal succeeds.
+    let refused = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{mr_ok_label}/void"),
+            Some(&shop.admin),
+            Some(json!({ "mode": "carrier", "confirm": true })),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    assert_eq!(
+        refused.body["type"],
+        json!("urn:gelyan:error:label_cancel_unsupported")
+    );
+    scenario_witness(&logs, "mr-cancel-refused", &token);
+
+    let mr_void_reason = format!("portal-{token}");
+    let voided = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{mr_ok_label}/void"),
+            Some(&shop.admin),
+            Some(json!({ "mode": "portal", "confirm": true, "reason": mr_void_reason })),
+        )
+        .await;
+    assert_eq!(voided.status, StatusCode::OK, "{:?}", voided.body);
+    assert_eq!(voided.body["status"], json!("voided"));
+    let view = shop.order_shipments(mr_ok_order, true).await;
+    assert_eq!(label_in_view(&view, mr_ok_label)["status"], json!("voided"));
+    scenario_witness(&logs, "mr-cancel-ok", &token);
+
+    // ---- Mondial Relay: definite point refusal, then credentials refusal ----
+    let mr_refused_recipient = SyntheticRecipient::new(&token, "mr-refused");
+    let (mr_refused_order, mr_refused_shipment) =
+        shop.paid_order("mondial_relay", "relay", None).await;
+    stamp_recipient_markers(
+        &shop,
+        mr_refused_order,
+        mr_refused_shipment,
+        &mr_refused_recipient,
+    )
+    .await;
+    shop.mr.set_mode(MrMode::RefusePoint);
+    let first = shop.request_label(mr_refused_shipment, 1_000, true).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{:?}", first.body);
+    let mr_point_label: Uuid = serde_json::from_value(first.body["id"].clone()).unwrap();
+    shop.process_label_job(mr_point_label).await.unwrap();
+    let view = shop.order_shipments(mr_refused_order, true).await;
+    let label = label_in_view(&view, mr_point_label);
+    assert_eq!(label["status"], json!("failed"));
+    assert_eq!(label["failure_category"], json!("pickup_point_closed"));
+    let sent = shop.mr.last_shipment_body();
+    assert_request_carries_recipient(&sent, &mr_refused_recipient);
+    scenario_witness(&logs, "mr-refused-point", &token);
+
+    shop.mr.set_mode(MrMode::InvalidCredentials);
+    let second = shop.request_label(mr_refused_shipment, 1_000, true).await;
+    assert_eq!(second.status, StatusCode::CREATED, "{:?}", second.body);
+    let mr_credentials_label: Uuid = serde_json::from_value(second.body["id"].clone()).unwrap();
+    shop.process_label_job(mr_credentials_label).await.unwrap();
+    let view = shop.order_shipments(mr_refused_order, true).await;
+    let label = label_in_view(&view, mr_credentials_label);
+    assert_eq!(label["status"], json!("failed"));
+    assert_eq!(label["failure_category"], json!("credentials_refused"));
+    let sent = shop.mr.last_shipment_body();
+    assert_request_carries_recipient(&sent, &mr_refused_recipient);
+    scenario_witness(&logs, "mr-refused-credentials", &token);
+
+    // ---- Chronopost: creation success, cancellation refusals, cancellation success ----
+    let chr_ok_recipient = SyntheticRecipient::new(&token, "chr-ok");
+    let (chr_ok_order, chr_ok_shipment) = shop.paid_order("chronopost", "pickup", None).await;
+    stamp_recipient_markers(&shop, chr_ok_order, chr_ok_shipment, &chr_ok_recipient).await;
+    let requested = shop.request_label(chr_ok_shipment, 1_000, true).await;
+    assert_eq!(
+        requested.status,
+        StatusCode::CREATED,
+        "{:?}",
+        requested.body
+    );
+    let chr_ok_label: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(chr_ok_label).await.unwrap();
+    let view = shop.order_shipments(chr_ok_order, true).await;
+    let label = label_in_view(&view, chr_ok_label);
+    assert_eq!(label["status"], json!("created"));
+    let parcel = label["parcel_number"].as_str().unwrap().to_owned();
+    let sent = shop.chr.last_shipping_body();
+    assert_request_carries_recipient(&sent, &chr_ok_recipient);
+    assert!(sent.contains(CHR_ACCOUNT) && sent.contains(CHR_PASSWORD));
+
+    shop.chr.set_cancel_mode(ChrCancelMode::Refused);
+    let refused = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{chr_ok_label}/void"),
+            Some(&shop.admin),
+            Some(json!({ "mode": "carrier", "confirm": true })),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
+    assert_eq!(
+        refused.body["type"],
+        json!("urn:gelyan:error:label_cancel_refused")
+    );
+    let cancel_body = shop.chr.last_cancel_body();
+    assert!(
+        cancel_body.contains(CHR_ACCOUNT)
+            && cancel_body.contains(CHR_PASSWORD)
+            && cancel_body.contains(&parcel)
+    );
+    let view = shop.order_shipments(chr_ok_order, true).await;
+    assert_eq!(
+        label_in_view(&view, chr_ok_label)["status"],
+        json!("created")
+    );
+    scenario_witness(&logs, "chr-cancel-refused", &token);
+
+    shop.chr.set_cancel_mode(ChrCancelMode::InvalidCredentials);
+    let refused_credentials = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{chr_ok_label}/void"),
+            Some(&shop.admin),
+            Some(json!({ "mode": "carrier", "confirm": true })),
+        )
+        .await;
+    assert_eq!(
+        refused_credentials.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        refused_credentials.body
+    );
+    assert_eq!(
+        refused_credentials.body["type"],
+        json!("urn:gelyan:error:label_cancel_refused")
+    );
+    scenario_witness(&logs, "chr-cancel-refused-credentials", &token);
+
+    shop.chr.set_cancel_mode(ChrCancelMode::Success);
+    let chr_void_reason = format!("chr-void-{token}");
+    let voided = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{chr_ok_label}/void"),
+            Some(&shop.admin),
+            Some(json!({ "mode": "carrier", "confirm": true, "reason": chr_void_reason })),
+        )
+        .await;
+    assert_eq!(voided.status, StatusCode::OK, "{:?}", voided.body);
+    assert_eq!(voided.body["status"], json!("voided"));
+    assert_eq!(shop.chr.cancel_calls(), 3);
+    let view = shop.order_shipments(chr_ok_order, true).await;
+    assert_eq!(
+        label_in_view(&view, chr_ok_label)["status"],
+        json!("voided")
+    );
+    scenario_witness(&logs, "chr-cancel-ok", &token);
+
+    // ---- Chronopost: business refusal, then credentials refusal ----
+    let chr_refused_recipient = SyntheticRecipient::new(&token, "chr-refused");
+    let (chr_refused_order, chr_refused_shipment) =
+        shop.paid_order("chronopost", "pickup", None).await;
+    stamp_recipient_markers(
+        &shop,
+        chr_refused_order,
+        chr_refused_shipment,
+        &chr_refused_recipient,
+    )
+    .await;
+    shop.chr.set_mode(ChrMode::Refuse);
+    let first = shop.request_label(chr_refused_shipment, 1_000, true).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{:?}", first.body);
+    let chr_refused_label: Uuid = serde_json::from_value(first.body["id"].clone()).unwrap();
+    shop.process_label_job(chr_refused_label).await.unwrap();
+    let view = shop.order_shipments(chr_refused_order, true).await;
+    let label = label_in_view(&view, chr_refused_label);
+    assert_eq!(label["status"], json!("failed"));
+    assert_eq!(label["failure_category"], json!("carrier_refused"));
+    let sent = shop.chr.last_shipping_body();
+    assert_request_carries_recipient(&sent, &chr_refused_recipient);
+    scenario_witness(&logs, "chr-refused-business", &token);
+
+    shop.chr.set_mode(ChrMode::InvalidCredentials);
+    let second = shop.request_label(chr_refused_shipment, 1_000, true).await;
+    assert_eq!(second.status, StatusCode::CREATED, "{:?}", second.body);
+    let chr_credentials_label: Uuid = serde_json::from_value(second.body["id"].clone()).unwrap();
+    shop.process_label_job(chr_credentials_label).await.unwrap();
+    let view = shop.order_shipments(chr_refused_order, true).await;
+    let label = label_in_view(&view, chr_credentials_label);
+    assert_eq!(label["status"], json!("failed"));
+    assert_eq!(label["failure_category"], json!("credentials_refused"));
+    let sent = shop.chr.last_shipping_body();
+    assert_request_carries_recipient(&sent, &chr_refused_recipient);
+    assert!(sent.contains(CHR_ACCOUNT) && sent.contains(CHR_PASSWORD));
+    scenario_witness(&logs, "chr-refused-credentials", &token);
+
+    // ---- Witnesses: every exercised path logged non-sensitive proof of its execution ----
+    let text = logs.text();
+
+    let mr_ok_field = format!("label_id={mr_ok_label}");
+    assert_log_witness(
+        &text,
+        &[
+            "calling carrier to create shipment label",
+            &mr_ok_field,
+            "carrier=mondial_relay",
+        ],
+    );
+
+    let mr_point_field = format!("label_id={mr_point_label}");
+    assert_log_witness(
+        &text,
+        &[
+            "carrier refused the label",
+            &mr_point_field,
+            "carrier=mondial_relay",
+            "pickup_point_closed",
+            "changed=1",
+        ],
+    );
+
+    let mr_credentials_field = format!("label_id={mr_credentials_label}");
+    assert_log_witness(
+        &text,
+        &[
+            "carrier refused the label",
+            &mr_credentials_field,
+            "carrier=mondial_relay",
+            "credentials_refused",
+            "changed=1",
+        ],
+    );
+
+    let chr_ok_field = format!("label_id={chr_ok_label}");
+    assert_log_witness(
+        &text,
+        &[
+            "calling carrier to create shipment label",
+            &chr_ok_field,
+            "carrier=chronopost",
+        ],
+    );
+    assert_log_witness(
+        &text,
+        &[
+            "carrier refused label cancellation",
+            &chr_ok_field,
+            "carrier=chronopost",
+            "carrier_refused",
+        ],
+    );
+    assert_log_witness(&text, &["chronopost cancellation refused", "error_code=9"]);
+    assert_log_witness(
+        &text,
+        &[
+            "carrier refused label cancellation",
+            &chr_ok_field,
+            "carrier=chronopost",
+            "credentials_refused",
+        ],
+    );
+    assert_log_witness(&text, &["chronopost cancellation refused", "error_code=1"]);
+
+    let chr_refused_field = format!("label_id={chr_refused_label}");
+    assert_log_witness(
+        &text,
+        &[
+            "carrier refused the label",
+            &chr_refused_field,
+            "carrier=chronopost",
+            "carrier_refused",
+            "changed=1",
+        ],
+    );
+    assert_log_witness(
+        &text,
+        &["chronopost shipping request refused", "error_code=5"],
+    );
+
+    let chr_credentials_field = format!("label_id={chr_credentials_label}");
+    assert_log_witness(
+        &text,
+        &[
+            "carrier refused the label",
+            &chr_credentials_field,
+            "carrier=chronopost",
+            "credentials_refused",
+            "changed=1",
+        ],
+    );
+
+    // ---- Secrets: credentials, recipient PII, carrier texts and operator notes stay out ----
+    let mut secrets: Vec<String> = vec![
+        MR_LOGIN.to_owned(),
+        MR_PASSWORD.to_owned(),
+        MR_CUSTOMER.to_owned(),
+        CHR_ACCOUNT.to_owned(),
+        CHR_PASSWORD.to_owned(),
+        // Checkout PII placed before the synthetic markers replace it.
+        "Camille".to_owned(),
+        "Laurent".to_owned(),
+        "relais@example.test".to_owned(),
+        "+33612345678".to_owned(),
+        "06 12 34 56 78".to_owned(),
+        // Raw carrier refusal texts, never a log field.
+        "Location not allowed".to_owned(),
+        "Invalid user".to_owned(),
+        "Demande refusee".to_owned(),
+        "mot de passe invalide".to_owned(),
+        "colis deja pris en charge".to_owned(),
+        "compte inconnu".to_owned(),
+        // Free operator notes stored on the void audit trail.
+        mr_void_reason.clone(),
+        chr_void_reason.clone(),
+    ];
+    for recipient in [
+        &mr_ok_recipient,
+        &mr_refused_recipient,
+        &chr_ok_recipient,
+        &chr_refused_recipient,
     ] {
+        secrets.extend(recipient.sensitive_values().into_iter().map(str::to_owned));
+    }
+    for secret in &secrets {
         assert!(
-            !logs.contains(secret),
-            "label logs must not contain {secret:?}:\n{logs}"
+            !text.contains(secret.as_str()),
+            "label logs must not contain {secret:?}:\n{text}"
         );
     }
 }

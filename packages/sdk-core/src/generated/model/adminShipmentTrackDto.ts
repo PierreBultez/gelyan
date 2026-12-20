@@ -11,6 +11,12 @@ export interface AdminShipmentTrackDto {
   created_at: string;
   id: string;
   shipment_id: string;
+  /**
+     * Label that added this tracking row (P1.4h); `null` for a manually entered number.
+     * A label-generated row is removed only by voiding the label (P14H-014, P14H-022).
+     * @nullable
+     */
+  source_label_id?: string | null;
   tracking_number: string;
   /** @nullable */
   tracking_url?: string | null;

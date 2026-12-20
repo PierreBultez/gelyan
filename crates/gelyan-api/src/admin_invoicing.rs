@@ -1,7 +1,7 @@
 //! Admin HTTP endpoints for Shipments, Invoices, Credit Memos & Refunds (Sprint P1.2a,
 //! `docs/specs/invoicing-and-credit-memos.md §9.1`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
 use axum::Json;
@@ -13,15 +13,15 @@ use gelyan_core::invoicing::create_credit_memo_for_case;
 use gelyan_core::{
     AdminCreditMemoListFilter, AdminInvoiceListFilter, ConfirmPaymentRefundInput,
     CreateCreditMemoInput, CreateShipmentInput, CreditMemoAdjustmentInput, CreditMemoItemInput,
-    InvoiceItemInput, IssueInvoiceInput, LabelCarriers, LabelStatus, ShipmentItemInput,
-    ShipmentTrackInput, TransitionShipmentInput, add_shipment_track,
-    cancel_order_items_pre_invoice, confirm_payment_refund, create_shipment, delete_shipment_track,
-    get_credit_memo, get_invoice, issue_invoice, label_recipient_preview, list_credit_memos,
-    list_invoices, list_order_credit_memos, list_order_invoices, list_order_shipment_labels,
-    list_order_shipments, list_shipment_labels, retry_payment_refund, suggested_label_weight_grams,
-    suggested_label_weights_for_order, transition_shipment,
+    InvoiceItemInput, IssueInvoiceInput, LabelCarriers, LabelStatus, ShipmentDetail,
+    ShipmentItemInput, ShipmentLabelRecord, ShipmentTrackInput, TransitionShipmentInput,
+    add_shipment_track, cancel_order_items_pre_invoice, confirm_payment_refund, create_shipment,
+    delete_shipment_track, get_credit_memo, get_invoice, issue_invoice, label_recipient_preview,
+    list_credit_memos, list_invoices, list_order_credit_memos, list_order_invoices,
+    list_order_shipment_labels, list_order_shipments, list_shipment_labels, retry_payment_refund,
+    suggested_label_weight_grams, suggested_label_weights_for_order, transition_shipment,
 };
-use gelyan_ext::AccountingDocumentKind;
+use gelyan_ext::{AccountingDocumentKind, LabelReadiness};
 use gelyan_types::{GelyanError, ProblemDetails};
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -39,7 +39,9 @@ use crate::invoicing_dto::{
     CreateAdminCreditMemoRequestDto, CreateAdminShipmentRequestDto, IssueAdminInvoiceRequestDto,
     ShipmentTrackInputDto, TransitionAdminShipmentRequestDto,
 };
-use crate::labels_dto::{AdminLabelCapabilityDto, AdminLabelRecipientDto, AdminShipmentLabelDto};
+use crate::labels_dto::{
+    AdminLabelCapabilityDto, AdminLabelRecipientDto, AdminShipmentLabelDto, label_retry_allowed,
+};
 use crate::security::AuthenticatedAdmin;
 use crate::{ApiError, AppState};
 
@@ -131,25 +133,99 @@ pub async fn get_order_shipments(
     let weights = suggested_label_weights_for_order(&state.db, order_id)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
-    let carriers = LabelCarriers::from_registry(&state.registry);
-    let role = auth.session.admin.role_code.as_str();
-    let can_manage = gelyan_core::can_manage_shipment_labels(role);
-    let can_see_customer_data = gelyan_core::accounts::admin::can_manage_customers(role);
     let (channel_id, store_id) = order_scope.unwrap_or((Uuid::nil(), Uuid::nil()));
+    // One projector per request: readiness is resolved once per carrier for this order scope
+    // (P14H-031), so polling a multi-shipment order does not repeat the same carrier reads.
+    let mut projector = LabelProjector::new(&state, &auth, channel_id, store_id);
 
     let mut enriched = Vec::with_capacity(items.len());
     for detail in items {
-        let shipment_labels = labels.get(&detail.id).cloned().unwrap_or_default();
-        let carrier = carriers.get(&detail.carrier_code);
+        let shipment_labels: &[ShipmentLabelRecord] =
+            labels.get(&detail.id).map_or(&[], Vec::as_slice);
+        let suggested = weights.get(&detail.id).copied().unwrap_or(0);
+        enriched.push(projector.project(detail, shipment_labels, suggested).await);
+    }
+    Ok(Json(AdminOrderShipmentsResponseDto { items: enriched }))
+}
+
+/// Carrier readiness and metadata resolved once per carrier for one request scope.
+#[derive(Clone)]
+struct CarrierLabelReadiness {
+    supported: bool,
+    supports_cancellation: bool,
+    portal_url: Option<&'static str>,
+    readiness: LabelReadiness,
+}
+
+/// Shared label projection of the order shipments list and of the create/transition enrichment
+/// (P1.4h, P14H-031). Readiness is cached per carrier for the request scope, and the effective
+/// `retry_allowed` flag reflects the shipment status and readiness (P14H-023).
+struct LabelProjector<'a> {
+    state: &'a AppState,
+    carriers: LabelCarriers,
+    can_manage: bool,
+    can_see_customer_data: bool,
+    channel_id: Uuid,
+    store_id: Uuid,
+    readiness: HashMap<String, CarrierLabelReadiness>,
+}
+
+impl<'a> LabelProjector<'a> {
+    fn new(
+        state: &'a AppState,
+        auth: &AuthenticatedAdmin,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Self {
+        let role = auth.session.admin.role_code.as_str();
+        Self {
+            state,
+            carriers: LabelCarriers::from_registry(&state.registry),
+            can_manage: gelyan_core::can_manage_shipment_labels(role),
+            can_see_customer_data: gelyan_core::accounts::admin::can_manage_customers(role),
+            channel_id,
+            store_id,
+            readiness: HashMap::new(),
+        }
+    }
+
+    /// Resolve and cache the carrier readiness for this request scope (one resolution per carrier).
+    async fn carrier(&mut self, carrier_code: &str) -> CarrierLabelReadiness {
+        if let Some(cached) = self.readiness.get(carrier_code) {
+            return cached.clone();
+        }
+        let carrier = self.carriers.get(carrier_code);
         let supported = carrier.as_ref().is_some_and(|c| c.supports_labels());
         let supports_cancellation = carrier
             .as_ref()
             .is_some_and(|c| c.supports_label_cancellation());
         let portal_url = carrier.as_ref().and_then(|c| c.label_portal_url());
-        let readiness = match (carrier.as_ref(), supported) {
-            (Some(carrier), true) => carrier.label_readiness(channel_id, store_id).await,
-            _ => gelyan_ext::LabelReadiness::not_supported(),
+        let readiness = match carrier.as_ref() {
+            Some(carrier) if supported => {
+                carrier
+                    .label_readiness(self.channel_id, self.store_id)
+                    .await
+            }
+            _ => LabelReadiness::not_supported(),
         };
+        let resolved = CarrierLabelReadiness {
+            supported,
+            supports_cancellation,
+            portal_url,
+            readiness,
+        };
+        self.readiness
+            .insert(carrier_code.to_owned(), resolved.clone());
+        resolved
+    }
+
+    async fn project(
+        &mut self,
+        detail: ShipmentDetail,
+        shipment_labels: &[ShipmentLabelRecord],
+        suggested: i64,
+    ) -> AdminShipmentDetailDto {
+        let carrier = self.carrier(&detail.carrier_code).await;
         let has_active_label = shipment_labels.iter().any(|label| {
             matches!(
                 label.status,
@@ -158,106 +234,99 @@ pub async fn get_order_shipments(
         });
         let label_capability = AdminLabelCapabilityDto::from_readiness(
             &detail.carrier_code,
-            supported,
-            supports_cancellation,
-            &readiness,
-            can_manage,
+            carrier.supported,
+            carrier.supports_cancellation,
+            &carrier.readiness,
+            self.can_manage,
             detail.status.as_str(),
             has_active_label,
         );
-        let label_recipient = label_recipient_preview(&state.db, detail.id)
+        // `retry_shipment_label` refuses a terminal shipment or an unready carrier: the button
+        // must match so an operator cannot confirm an action doomed to a 409 (P14H-023).
+        let shipment_labelable =
+            matches!(detail.status.as_str(), "created" | "shipped" | "in_transit");
+        let labels = shipment_labels
+            .iter()
+            .map(|record| {
+                AdminShipmentLabelDto::from_record(record, self.can_manage, carrier.portal_url)
+                    .with_retry_allowed(label_retry_allowed(
+                        record,
+                        self.can_manage,
+                        shipment_labelable,
+                        carrier.supported,
+                        &carrier.readiness,
+                    ))
+            })
+            .collect();
+        let label_recipient = label_recipient_preview(&self.state.db, detail.id)
             .await
             .ok()
-            .map(|preview| AdminLabelRecipientDto::from_preview(&preview, can_see_customer_data));
-        let suggested = weights.get(&detail.id).copied().unwrap_or(0);
+            .map(|preview| {
+                AdminLabelRecipientDto::from_preview(&preview, self.can_see_customer_data)
+            });
         let base: AdminShipmentDetailDto = detail.into();
-        enriched.push(
-            base.with_labels(
-                shipment_labels
-                    .iter()
-                    .map(|record| {
-                        AdminShipmentLabelDto::from_record(record, can_manage, portal_url)
-                    })
-                    .collect(),
-                label_capability,
-                label_recipient,
-                suggested,
-            ),
-        );
+        base.with_labels(labels, label_capability, label_recipient, suggested)
     }
-    Ok(Json(AdminOrderShipmentsResponseDto { items: enriched }))
 }
 
 /// Enrich one shipment returned by a create/transition call with the same label information as
 /// the order shipments list (capability, recipient preview, labels and suggested weight).
+///
+/// The mutation already committed: a read failure here must never turn the response into an error
+/// (P14H-035). The validated detail is returned with labels marked temporarily unavailable and the
+/// Admin reloads the shipment list.
 async fn enrich_shipment(
     state: &AppState,
     auth: &AuthenticatedAdmin,
-    detail: gelyan_core::ShipmentDetail,
+    detail: ShipmentDetail,
     instance: &str,
-) -> Result<AdminShipmentDetailDto, ApiError> {
+) -> AdminShipmentDetailDto {
+    match enrich_shipment_inner(state, auth, &detail).await {
+        Ok(enriched) => enriched,
+        Err(error) => {
+            tracing::warn!(
+                instance,
+                error = ?error,
+                "shipment label enrichment failed after a committed mutation; returning the base detail"
+            );
+            degraded_shipment(detail)
+        }
+    }
+}
+
+async fn enrich_shipment_inner(
+    state: &AppState,
+    auth: &AuthenticatedAdmin,
+    detail: &ShipmentDetail,
+) -> Result<AdminShipmentDetailDto, GelyanError> {
     let order_scope: (Uuid, Uuid) =
         sqlx::query_as("SELECT channel_id, store_id FROM orders WHERE id = $1")
             .bind(detail.order_id)
             .fetch_optional(&state.db)
             .await
-            .map_err(|err| {
-                ApiError::from(GelyanError::Internal {
-                    message: format!("orders database error: {err}"),
-                })
-                .with_instance(instance)
+            .map_err(|err| GelyanError::Internal {
+                message: format!("orders database error: {err}"),
             })?
             .unwrap_or((Uuid::nil(), Uuid::nil()));
-    let shipment_labels = list_shipment_labels(&state.db, detail.id)
-        .await
-        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    let shipment_labels = list_shipment_labels(&state.db, detail.id).await?;
     let suggested = suggested_label_weight_grams(&state.db, detail.id)
         .await
         .unwrap_or(0);
-    let carriers = LabelCarriers::from_registry(&state.registry);
-    let role = auth.session.admin.role_code.as_str();
-    let can_manage = gelyan_core::can_manage_shipment_labels(role);
-    let can_see_customer_data = gelyan_core::accounts::admin::can_manage_customers(role);
-    let (channel_id, store_id) = order_scope;
-    let carrier = carriers.get(&detail.carrier_code);
-    let supported = carrier.as_ref().is_some_and(|c| c.supports_labels());
-    let supports_cancellation = carrier
-        .as_ref()
-        .is_some_and(|c| c.supports_label_cancellation());
-    let portal_url = carrier.as_ref().and_then(|c| c.label_portal_url());
-    let readiness = match (carrier.as_ref(), supported) {
-        (Some(carrier), true) => carrier.label_readiness(channel_id, store_id).await,
-        _ => gelyan_ext::LabelReadiness::not_supported(),
-    };
-    let has_active_label = shipment_labels.iter().any(|label| {
-        matches!(
-            label.status,
-            LabelStatus::Requested | LabelStatus::Created | LabelStatus::Uncertain
-        )
-    });
-    let label_capability = AdminLabelCapabilityDto::from_readiness(
-        &detail.carrier_code,
-        supported,
-        supports_cancellation,
-        &readiness,
-        can_manage,
-        detail.status.as_str(),
-        has_active_label,
-    );
-    let label_recipient = label_recipient_preview(&state.db, detail.id)
-        .await
-        .ok()
-        .map(|preview| AdminLabelRecipientDto::from_preview(&preview, can_see_customer_data));
+    let mut projector = LabelProjector::new(state, auth, order_scope.0, order_scope.1);
+    Ok(projector
+        .project(detail.clone(), &shipment_labels, suggested)
+        .await)
+}
+
+/// Validated shipment detail without its optional label projection (P14H-035).
+fn degraded_shipment(detail: ShipmentDetail) -> AdminShipmentDetailDto {
     let base: AdminShipmentDetailDto = detail.into();
-    Ok(base.with_labels(
-        shipment_labels
-            .iter()
-            .map(|record| AdminShipmentLabelDto::from_record(record, can_manage, portal_url))
-            .collect(),
-        label_capability,
-        label_recipient,
-        suggested,
-    ))
+    base.with_labels(
+        Vec::new(),
+        AdminLabelCapabilityDto::unavailable_after_mutation(),
+        None,
+        0,
+    )
 }
 
 /// Create a full or partial shipment for an order (deducts stock in ascending `product_id` order).
@@ -322,7 +391,8 @@ pub async fn post_order_shipment(
     let detail = create_shipment(&state.privacy_db, order_id, &input)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
-    let enriched = enrich_shipment(&state, &auth, detail, &instance).await?;
+    // The shipment is committed: the label projection is best effort (P14H-035).
+    let enriched = enrich_shipment(&state, &auth, detail, &instance).await;
     Ok((StatusCode::CREATED, Json(enriched)))
 }
 
@@ -363,7 +433,8 @@ pub async fn post_transition_shipment(
     let detail = transition_shipment(&state.privacy_db, id, &input)
         .await
         .map_err(|err| ApiError::from(err).with_instance(&instance))?;
-    let enriched = enrich_shipment(&state, &auth, detail, &instance).await?;
+    // The transition is committed: the label projection is best effort (P14H-035).
+    let enriched = enrich_shipment(&state, &auth, detail, &instance).await;
     Ok(Json(enriched))
 }
 
@@ -401,7 +472,10 @@ pub async fn post_shipment_track(
     Ok((StatusCode::CREATED, Json(track.into())))
 }
 
-/// Remove a tracking number from a shipment before delivery.
+/// Remove a manually entered tracking number from a shipment before delivery.
+///
+/// A tracking row added by a shipping label (`source_label_id`) is refused with
+/// `409 label_tracking_locked`: only voiding the label removes it (P14H-014).
 #[utoipa::path(
     delete,
     path = "/api/admin/v1/shipments/{id}/tracks/{track_id}",
@@ -415,7 +489,7 @@ pub async fn post_shipment_track(
         (status = 204, description = "Tracking number removed"),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Shipment or track not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Shipment no longer allows removing tracks", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Shipment no longer allows removing tracks, or the tracking row was added by a label (`label_tracking_locked`)", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
 pub async fn delete_shipment_track_handler(
@@ -984,4 +1058,53 @@ async fn accounting_pdf(
         pdf.bytes,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use gelyan_core::ShipmentStatus;
+
+    use super::*;
+
+    fn shipment(status: ShipmentStatus) -> ShipmentDetail {
+        ShipmentDetail {
+            id: Uuid::nil(),
+            shipment_number: "SHP-2026-000001".to_owned(),
+            legal_entity_id: Uuid::nil(),
+            order_id: Uuid::nil(),
+            source_code: "default".to_owned(),
+            carrier_code: "mondial_relay".to_owned(),
+            method_code: "relay".to_owned(),
+            pickup_point_snapshot: None,
+            shipping_address_snapshot: serde_json::json!({}),
+            status,
+            shipped_at: None,
+            delivered_at: None,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            updated_at: time::OffsetDateTime::UNIX_EPOCH,
+            items: Vec::new(),
+            tracks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn degraded_shipment_keeps_the_committed_detail_and_offers_no_label_action() {
+        let dto = degraded_shipment(shipment(ShipmentStatus::Shipped));
+        assert_eq!(dto.shipment_number, "SHP-2026-000001");
+        assert_eq!(dto.status, crate::invoicing_dto::ShipmentStatusDto::Shipped);
+        assert!(dto.labels.is_empty());
+        assert!(dto.label_recipient.is_none());
+        assert_eq!(dto.suggested_label_weight_grams, 0);
+        let capability = &dto.label_capability;
+        assert_eq!(capability.status, "unavailable");
+        assert!(!capability.ready);
+        assert!(!capability.can_generate);
+        assert!(!capability.supports_cancellation);
+        let reason = capability
+            .generate_blocked_reason
+            .as_deref()
+            .expect("blocked reason");
+        assert!(reason.contains("momentanément indisponibles"));
+        assert!(reason.contains("Rechargez la page"));
+    }
 }

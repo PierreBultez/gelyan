@@ -12,7 +12,8 @@
 //!   deletes them immediately; the row keeps the parcel number and the SHA-256 digest.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gelyan_ext::{
     CancelLabelRequest, GelyanRegistry, LabelError, LabelFailureReason, LabelFormat, LabelParty,
@@ -24,6 +25,7 @@ use serde_json::{Value as JsonValue, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use time::OffsetDateTime;
+use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
 use crate::pickup::PickupPointSnapshot;
@@ -36,16 +38,24 @@ pub const JOB_TYPE_SHIPPING_CREATE_LABEL: &str = "shipping.create_label";
 pub const LABEL_STORAGE_PREFIX: &str = "shipping-labels";
 /// Maximum label weight accepted by the database (highest mode ceiling of both carriers).
 pub const MAX_LABEL_WEIGHT_GRAMS: i64 = 30_000;
+/// Maximum accepted label PDF size (matching the carrier download validation, 5 MiB).
+pub const MAX_LABEL_PDF_BYTES: usize = 5 * 1024 * 1024;
 /// Days a label file is kept after the shipment is delivered, returned or canceled.
 pub const LABEL_RETENTION_DAYS: i64 = 90;
 /// A `requested` row with an attempt older than this is a crash: it becomes `uncertain`.
 pub const LABEL_ATTEMPT_TIMEOUT_SECS: i64 = 600;
+/// First deferral after a failed label-file deletion; doubles per attempt up to the cap.
+pub const LABEL_CLEANUP_RETRY_BASE_SECS: i64 = 300;
+/// Maximum deferral between two deletion attempts of the same file.
+pub const LABEL_CLEANUP_RETRY_MAX_SECS: i64 = 6 * 60 * 60;
 /// Default queue receiving label jobs (drained by the main worker).
 const LABEL_JOB_QUEUE: &str = "default";
 /// Attempts of the job itself (transient before-send errors only; never after a carrier call).
 const LABEL_JOB_MAX_ATTEMPTS: i32 = 4;
 /// Batch size of one retention sweep.
 const LABEL_PURGE_BATCH: i32 = 100;
+/// Bounded pagination budget of one retention sweep (at most 1000 due files and 1000 orphans).
+const LABEL_PURGE_MAX_PAGES: usize = 10;
 
 /// Registry view of the registered shipping carriers, cheap to clone and pass to background jobs.
 #[derive(Clone, Default)]
@@ -162,6 +172,8 @@ pub struct ShipmentLabelRecord {
     pub label_sha256: Option<String>,
     pub label_format: Option<LabelFormat>,
     pub failure_category: Option<String>,
+    /// Request/retry generation owning the current `shipping.create_label` job.
+    pub generation: i32,
     pub attempts: i32,
     pub attempt_started_at: Option<OffsetDateTime>,
     pub attempt_finished_at: Option<OffsetDateTime>,
@@ -310,31 +322,124 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
-/// Record a private label object that could not be deleted now so the housekeeping sweep retries
-/// it. Never fails the caller: the file is private, and a database outage here is logged.
-async fn record_label_orphan(pool: &PgPool, label_id: Uuid, storage_key: &str) {
-    if !storage_key.starts_with(&format!("{LABEL_STORAGE_PREFIX}/")) {
+fn orphan_key_is_private(label_id: Uuid, storage_key: &str) -> bool {
+    if storage_key.starts_with(&format!("{LABEL_STORAGE_PREFIX}/")) {
+        true
+    } else {
         tracing::error!(
             label_id = %label_id,
             "refusing to record an orphan label key outside the private prefix"
         );
-        return;
+        false
     }
-    let result = sqlx::query(
+}
+
+/// Insert one orphan key inside the caller's transaction. An insertion failure aborts the
+/// transition: when the transaction rolls back, no orphan row survives.
+async fn record_label_orphan_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    label_id: Uuid,
+    storage_key: &str,
+) -> Result<(), GelyanError> {
+    if !orphan_key_is_private(label_id, storage_key) {
+        return Err(GelyanError::Internal {
+            message: "refusing to record an orphan label key outside the private prefix".to_owned(),
+        });
+    }
+    sqlx::query(
+        "INSERT INTO label_orphan_files (storage_key, label_id) VALUES ($1, $2)
+         ON CONFLICT (storage_key) DO NOTHING",
+    )
+    .bind(storage_key)
+    .bind(label_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+async fn record_label_orphan_pool(
+    pool: &PgPool,
+    label_id: Uuid,
+    storage_key: &str,
+) -> Result<(), GelyanError> {
+    if !orphan_key_is_private(label_id, storage_key) {
+        return Err(GelyanError::Internal {
+            message: "refusing to record an orphan label key outside the private prefix".to_owned(),
+        });
+    }
+    sqlx::query(
         "INSERT INTO label_orphan_files (storage_key, label_id) VALUES ($1, $2)
          ON CONFLICT (storage_key) DO NOTHING",
     )
     .bind(storage_key)
     .bind(label_id)
     .execute(pool)
-    .await;
-    if let Err(err) = result {
-        tracing::error!(
-            label_id = %label_id,
-            error = %err,
-            "orphan label file could not be recorded for later deletion"
-        );
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Remove an attempt-scoped object that no row references anymore. The orphan row is recorded
+/// first so a crash or a deletion failure never loses track of the object; the row is cleared
+/// once the object is gone.
+async fn discard_unreferenced_label_file(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    label_id: Uuid,
+    storage_key: &str,
+) {
+    let recorded = match record_label_orphan_pool(pool, label_id, storage_key).await {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::error!(
+                label_id = %label_id,
+                error = %err,
+                "orphan label file could not be recorded for later deletion"
+            );
+            false
+        }
+    };
+    match storage.delete(storage_key).await {
+        Ok(()) => {
+            if recorded
+                && let Err(err) =
+                    sqlx::query("DELETE FROM label_orphan_files WHERE storage_key = $1")
+                        .bind(storage_key)
+                        .execute(pool)
+                        .await
+            {
+                tracing::warn!(
+                    label_id = %label_id,
+                    error = %err,
+                    "could not clear the orphan row of a deleted label file; the sweep will retry it"
+                );
+            }
+        }
+        Err(err) => {
+            tracing::error!(
+                label_id = %label_id,
+                error_kind = ?std::mem::discriminant(&err),
+                "unreferenced label file could not be deleted; the orphan queue retries it"
+            );
+        }
     }
+}
+
+/// Deferral for a failed label-file deletion: exponential backoff from the base delay, capped.
+fn cleanup_retry_delay(attempts: i32) -> time::Duration {
+    let exponent = u32::try_from(attempts.saturating_sub(1).max(0))
+        .unwrap_or(0)
+        .min(16);
+    let multiplier = 1_i64.checked_shl(exponent).unwrap_or(i64::MAX);
+    let seconds = LABEL_CLEANUP_RETRY_BASE_SECS
+        .saturating_mul(multiplier)
+        .min(LABEL_CLEANUP_RETRY_MAX_SECS);
+    time::Duration::seconds(seconds)
+}
+
+fn next_cleanup_attempt_at(now: OffsetDateTime, attempts: i32) -> OffsetDateTime {
+    now + cleanup_retry_delay(attempts)
 }
 
 fn validate_weight_grams(weight_grams: i64) -> Result<i32, GelyanError> {
@@ -425,6 +530,35 @@ pub async fn suggested_label_weight_grams(
     .await
     .map_err(db_err)?;
     Ok(weight.max(0))
+}
+
+/// Suggested weight for bulk generation, with a completeness flag: every physical line must have
+/// a known positive product weight. The single-shipment dialog lets the operator enter a weight,
+/// but a bulk request must never send a parcel priced from only part of its physical contents
+/// (P14H-015).
+async fn suggested_label_weight_for_bulk(
+    pool: &PgPool,
+    shipment_id: Uuid,
+) -> Result<(i64, bool), GelyanError> {
+    let (weight, complete): (i64, bool) = sqlx::query_as(
+        "SELECT COALESCE(CEIL(SUM(
+                    CASE WHEN oi.product_type IN ('virtual', 'downloadable') THEN 0
+                         ELSE COALESCE(p.weight_grams, 0)::numeric * si.qty END
+                )), 0)::bigint,
+                COALESCE(bool_and(
+                    oi.product_type IN ('virtual', 'downloadable')
+                    OR (p.weight_grams IS NOT NULL AND p.weight_grams > 0)
+                ), TRUE)
+           FROM shipment_items si
+           JOIN order_items oi ON oi.id = si.order_item_id
+           LEFT JOIN products p ON p.id = oi.product_id
+          WHERE si.shipment_id = $1",
+    )
+    .bind(shipment_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+    Ok((weight.max(0), complete))
 }
 
 /// Suggested parcel weight for every shipment of an order, in one query.
@@ -609,7 +743,8 @@ macro_rules! label_select_sql {
             r#"
             SELECT l.id, l.shipment_id, l.carrier_code, l.status, l.weight_grams, l.carrier_reference,
                    l.parcel_number, l.label_storage_key, l.label_sha256, l.label_format,
-                   l.failure_category, l.attempts, l.attempt_started_at, l.attempt_finished_at,
+                   l.failure_category, l.generation, l.attempts, l.attempt_started_at,
+                   l.attempt_finished_at,
                    l.requested_by_admin_id, l.operator_retry_at, l.operator_retry_by_admin_id,
                    l.operator_retry_reason, l.voided_at, l.voided_by_admin_id, l.void_mode,
                    l.void_reason, l.created_at, l.updated_at, l.file_deleted_at,
@@ -662,6 +797,7 @@ fn label_from_row(row: &sqlx::postgres::PgRow) -> Result<ShipmentLabelRecord, Ge
         label_sha256: row.try_get("label_sha256").map_err(db_err)?,
         label_format,
         failure_category: row.try_get("failure_category").map_err(db_err)?,
+        generation: row.try_get("generation").map_err(db_err)?,
         attempts: row.try_get("attempts").map_err(db_err)?,
         attempt_started_at: row.try_get("attempt_started_at").map_err(db_err)?,
         attempt_finished_at: row.try_get("attempt_finished_at").map_err(db_err)?,
@@ -858,11 +994,12 @@ pub async fn request_shipment_label(
     let label_id = Uuid::now_v7();
     let carrier_reference = carrier_reference_for_label(label_id);
     let shipment_number: String = locked.try_get("shipment_number").map_err(db_err)?;
+    let generation: i32 = 1;
     let insert = sqlx::query(
         "INSERT INTO shipment_labels
              (id, shipment_id, carrier_code, status, weight_grams, carrier_reference,
-              requested_by_admin_id)
-         VALUES ($1, $2, $3, 'requested', $4, $5, $6)",
+              requested_by_admin_id, generation)
+         VALUES ($1, $2, $3, 'requested', $4, $5, $6, $7)",
     )
     .bind(label_id)
     .bind(shipment_id)
@@ -870,6 +1007,7 @@ pub async fn request_shipment_label(
     .bind(weight)
     .bind(&carrier_reference)
     .bind(requested_by_admin_id)
+    .bind(generation)
     .execute(&mut *tx)
     .await;
     if let Err(err) = insert {
@@ -894,7 +1032,7 @@ pub async fn request_shipment_label(
         &mut tx,
         LABEL_JOB_QUEUE,
         JOB_TYPE_SHIPPING_CREATE_LABEL,
-        &json!({ "label_id": label_id, "shipment_id": shipment_id }),
+        &json!({ "label_id": label_id, "shipment_id": shipment_id, "generation": generation }),
         LABEL_JOB_MAX_ATTEMPTS,
     )
     .await?;
@@ -988,24 +1126,24 @@ pub async fn request_labels_for_orders(
                 });
                 continue;
             }
-            let weight = match suggested_label_weight_grams(pool, shipment_id).await {
-                Ok(w) if w > 0 => w,
-                _ => {
-                    outcomes.push(BulkLabelOutcome {
-                        order_id,
-                        shipment_id: Some(shipment_id),
-                        shipment_number: Some(shipment_number),
-                        carrier_code: Some(carrier_code),
-                        status: "rejected".to_owned(),
-                        label_id: None,
-                        message: Some(
-                            "Poids des articles inconnu : ouvrez la commande pour saisir le poids."
-                                .to_owned(),
-                        ),
-                    });
-                    continue;
-                }
-            };
+            let (weight, complete) = suggested_label_weight_for_bulk(pool, shipment_id)
+                .await
+                .unwrap_or_default();
+            if !complete || weight <= 0 {
+                outcomes.push(BulkLabelOutcome {
+                    order_id,
+                    shipment_id: Some(shipment_id),
+                    shipment_number: Some(shipment_number),
+                    carrier_code: Some(carrier_code),
+                    status: "rejected".to_owned(),
+                    label_id: None,
+                    message: Some(
+                        "Poids des articles inconnu : ouvrez la commande pour saisir le poids."
+                            .to_owned(),
+                    ),
+                });
+                continue;
+            }
             match request_shipment_label(
                 pool,
                 carriers,
@@ -1118,6 +1256,7 @@ pub async fn retry_shipment_label(
     let reason = clean_optional(reason, 500)?;
     let row = sqlx::query(
         "SELECT l.status, l.carrier_code, l.shipment_id, s.status AS shipment_status,
+                l.generation, l.attempts, l.attempt_started_at,
                 s.shipment_number, s.order_id, o.channel_id, o.store_id
            FROM shipment_labels l
            JOIN shipments s ON s.id = l.shipment_id
@@ -1151,6 +1290,10 @@ pub async fn retry_shipment_label(
     let shipment_id: Uuid = row.try_get("shipment_id").map_err(db_err)?;
     let shipment_number: String = row.try_get("shipment_number").map_err(db_err)?;
     let order_id: Uuid = row.try_get("order_id").map_err(db_err)?;
+    let generation: i32 = row.try_get("generation").map_err(db_err)?;
+    let attempts: i32 = row.try_get("attempts").map_err(db_err)?;
+    let attempt_started_at: Option<OffsetDateTime> =
+        row.try_get("attempt_started_at").map_err(db_err)?;
     let carrier = carriers
         .get(&carrier_code)
         .ok_or_else(|| GelyanError::Validation {
@@ -1194,6 +1337,7 @@ pub async fn retry_shipment_label(
     let updated = sqlx::query(
         "UPDATE shipment_labels
             SET status = 'requested',
+                generation = generation + 1,
                 operator_retry_at = now(),
                 operator_retry_by_admin_id = $2,
                 operator_retry_reason = $3,
@@ -1207,11 +1351,16 @@ pub async fn retry_shipment_label(
                 file_deleted_at = NULL,
                 updated_at = now()
           WHERE id = $1 AND status = 'uncertain'
-          RETURNING carrier_reference, attempts",
+            AND generation = $4 AND attempts = $5
+            AND attempt_started_at IS NOT DISTINCT FROM $6
+          RETURNING carrier_reference, attempts, generation",
     )
     .bind(label_id)
     .bind(operator_admin_id)
     .bind(reason.as_deref())
+    .bind(generation)
+    .bind(attempts)
+    .bind(attempt_started_at)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|err| {
@@ -1228,16 +1377,17 @@ pub async fn retry_shipment_label(
     let Some(updated) = updated else {
         return Err(GelyanError::Conflict {
             code: "label_retry_not_allowed".to_owned(),
-            message: "the label is no longer uncertain".to_owned(),
+            message: "the label is no longer uncertain or its attempt changed".to_owned(),
         });
     };
     let carrier_reference: String = updated.try_get("carrier_reference").map_err(db_err)?;
     let attempts: i32 = updated.try_get("attempts").map_err(db_err)?;
+    let generation: i32 = updated.try_get("generation").map_err(db_err)?;
     enqueue_async_job_on(
         &mut tx,
         LABEL_JOB_QUEUE,
         JOB_TYPE_SHIPPING_CREATE_LABEL,
-        &json!({ "label_id": label_id, "shipment_id": shipment_id }),
+        &json!({ "label_id": label_id, "shipment_id": shipment_id, "generation": generation }),
         LABEL_JOB_MAX_ATTEMPTS,
     )
     .await?;
@@ -1288,7 +1438,8 @@ pub async fn void_shipment_label(
     let reason = clean_optional(reason, 500)?;
     let row = sqlx::query(
         "SELECT l.status, l.carrier_code, l.parcel_number, l.label_storage_key, l.shipment_id,
-                l.carrier_reference, l.attempts, s.shipment_number, s.order_id, s.legal_entity_id,
+                l.carrier_reference, l.attempts, l.generation, l.attempt_started_at,
+                s.shipment_number, s.order_id, s.legal_entity_id,
                 o.channel_id, o.store_id
            FROM shipment_labels l
            JOIN shipments s ON s.id = l.shipment_id
@@ -1310,6 +1461,9 @@ pub async fn void_shipment_label(
     let order_id: Uuid = row.try_get("order_id").map_err(db_err)?;
     let carrier_reference: String = row.try_get("carrier_reference").map_err(db_err)?;
     let attempts: i32 = row.try_get("attempts").map_err(db_err)?;
+    let generation: i32 = row.try_get("generation").map_err(db_err)?;
+    let attempt_started_at: Option<OffsetDateTime> =
+        row.try_get("attempt_started_at").map_err(db_err)?;
     let shipment_id: Uuid = row.try_get("shipment_id").map_err(db_err)?;
     let legal_entity_id: Uuid = row.try_get("legal_entity_id").map_err(db_err)?;
     let channel_id: Uuid = row.try_get("channel_id").map_err(db_err)?;
@@ -1397,6 +1551,10 @@ pub async fn void_shipment_label(
     // the housekeeping sweep and never leaves a downloadable label behind. An uncertain label
     // has no recorded key, but a crash between its storage write and result save may have left
     // its attempt-scoped object behind: remove it too.
+    //
+    // The key is recorded in `label_orphan_files` inside the void transaction below, so a
+    // rolled-back void can never leave an orphan row that the sweep would use to delete a file
+    // still referenced by a `created` row (P14H-006).
     let mut orphan_file_key: Option<String> = None;
     if let Some(key) = storage_key.as_deref()
         && let Err(err) = storage.delete(key).await
@@ -1424,12 +1582,93 @@ pub async fn void_shipment_label(
             error_kind = ?std::mem::discriminant(&err),
             "uncertain label attempt file could not be deleted during void"
         );
-        record_label_orphan(pool, label_id, &attempt_key).await;
+        orphan_file_key = Some(attempt_key.clone());
     }
 
+    let transition = VoidTransition {
+        label_id,
+        previous_status: if status == "created" {
+            LabelStatus::Created
+        } else {
+            LabelStatus::Uncertain
+        },
+        mode,
+        generation,
+        attempts,
+        attempt_started_at,
+        operator_admin_id,
+        reason: reason.as_deref(),
+        orphan_file_key: orphan_file_key.as_deref(),
+        order_id,
+        carrier_reference: &carrier_reference,
+        shipment_number: &shipment_number,
+        actor_name,
+    };
+    match apply_void_transition(pool, &transition).await {
+        Ok(VoidTransitionOutcome::Applied) => {}
+        Ok(VoidTransitionOutcome::LabelChanged) => {
+            return Err(GelyanError::Conflict {
+                code: "label_void_not_allowed".to_owned(),
+                message: "the label changed while it was being voided".to_owned(),
+            });
+        }
+        Err(err) => {
+            if mode == LabelVoidMode::Carrier {
+                tracing::error!(
+                    label_id = %label_id,
+                    error = %err,
+                    "carrier-confirmed label void could not be recorded; the local state is unchanged"
+                );
+                return Err(GelyanError::ServiceUnavailableCode {
+                    code: "label_cancel_uncertain".to_owned(),
+                    message: "the carrier confirmed the cancellation but the local void could not be recorded; check the carrier portal and confirm the cancellation".to_owned(),
+                });
+            }
+            return Err(err);
+        }
+    }
+    if orphan_file_key.is_some() {
+        tracing::error!(
+            label_id = %label_id,
+            "voided label left an orphan file in private storage; recorded for the retention sweep"
+        );
+    }
+    get_shipment_label(pool, label_id).await
+}
+
+enum VoidTransitionOutcome {
+    Applied,
+    LabelChanged,
+}
+
+struct VoidTransition<'a> {
+    label_id: Uuid,
+    previous_status: LabelStatus,
+    mode: LabelVoidMode,
+    generation: i32,
+    attempts: i32,
+    attempt_started_at: Option<OffsetDateTime>,
+    operator_admin_id: Uuid,
+    reason: Option<&'a str>,
+    orphan_file_key: Option<&'a str>,
+    order_id: Uuid,
+    carrier_reference: &'a str,
+    shipment_number: &'a str,
+    actor_name: Option<&'a str>,
+}
+
+/// Apply the void transition, the tracking-row removal, the audit note and the orphan-key record
+/// in one transaction. The final predicate compares the attempt generation and markers read
+/// before the carrier/storage work, so a portal confirmation can never be attributed to a newer
+/// attempt that started meanwhile (P14H-016). When the transaction rolls back, no orphan row and
+/// no audit note survive (P14H-006).
+async fn apply_void_transition(
+    pool: &PgPool,
+    transition: &VoidTransition<'_>,
+) -> Result<VoidTransitionOutcome, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
-    let updated = match status.as_str() {
-        "created" => sqlx::query(
+    let updated = match transition.previous_status {
+        LabelStatus::Created => sqlx::query(
             "UPDATE shipment_labels
                 SET status = 'voided',
                     voided_at = now(),
@@ -1440,12 +1679,17 @@ pub async fn void_shipment_label(
                     file_deleted_at = COALESCE(file_deleted_at, now()),
                     updated_at = now()
               WHERE id = $1 AND status = 'created'
+                AND generation = $5 AND attempts = $6
+                AND attempt_started_at IS NOT DISTINCT FROM $7
               RETURNING id",
         )
-        .bind(label_id)
-        .bind(operator_admin_id)
-        .bind(mode.as_str())
-        .bind(reason.as_deref())
+        .bind(transition.label_id)
+        .bind(transition.operator_admin_id)
+        .bind(transition.mode.as_str())
+        .bind(transition.reason)
+        .bind(transition.generation)
+        .bind(transition.attempts)
+        .bind(transition.attempt_started_at)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?,
@@ -1458,49 +1702,57 @@ pub async fn void_shipment_label(
                     void_reason = $3,
                     updated_at = now()
               WHERE id = $1 AND status = 'uncertain'
+                AND generation = $4 AND attempts = $5
+                AND attempt_started_at IS NOT DISTINCT FROM $6
               RETURNING id",
         )
-        .bind(label_id)
-        .bind(operator_admin_id)
-        .bind(reason.as_deref())
+        .bind(transition.label_id)
+        .bind(transition.operator_admin_id)
+        .bind(transition.reason)
+        .bind(transition.generation)
+        .bind(transition.attempts)
+        .bind(transition.attempt_started_at)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?,
     };
     if updated.is_none() {
-        return Err(GelyanError::Conflict {
-            code: "label_void_not_allowed".to_owned(),
-            message: "the label changed while it was being voided".to_owned(),
-        });
+        tx.rollback().await.map_err(db_err)?;
+        return Ok(VoidTransitionOutcome::LabelChanged);
     }
-    if let Some(key) = orphan_file_key.as_deref() {
-        record_label_orphan(pool, label_id, key).await;
+    if let Some(key) = transition.orphan_file_key {
+        record_label_orphan_tx(&mut tx, transition.label_id, key).await?;
     }
     // Remove exactly the tracking row added by this label; manually entered rows stay.
     sqlx::query("DELETE FROM shipment_tracks WHERE source_label_id = $1")
-        .bind(label_id)
+        .bind(transition.label_id)
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-    let comment = match reason.as_deref() {
+    let comment = match transition.reason {
         Some(note) => format!(
-            "Shipment label {carrier_reference} voided for shipment {shipment_number} ({mode}); note: {note}",
-            mode = mode.as_str()
+            "Shipment label {} voided for shipment {} ({}); note: {note}",
+            transition.carrier_reference,
+            transition.shipment_number,
+            transition.mode.as_str()
         ),
         None => format!(
-            "Shipment label {carrier_reference} voided for shipment {shipment_number} ({mode})",
-            mode = mode.as_str()
+            "Shipment label {} voided for shipment {} ({})",
+            transition.carrier_reference,
+            transition.shipment_number,
+            transition.mode.as_str()
         ),
     };
-    insert_label_history_tx(&mut tx, order_id, &comment, operator_admin_id, actor_name).await?;
+    insert_label_history_tx(
+        &mut tx,
+        transition.order_id,
+        &comment,
+        transition.operator_admin_id,
+        transition.actor_name,
+    )
+    .await?;
     tx.commit().await.map_err(db_err)?;
-    if orphan_file_key.is_some() {
-        tracing::error!(
-            label_id = %label_id,
-            "voided label left an orphan file in private storage; recorded for the retention sweep"
-        );
-    }
-    get_shipment_label(pool, label_id).await
+    Ok(VoidTransitionOutcome::Applied)
 }
 
 // ============================================================================
@@ -1517,6 +1769,28 @@ pub async fn download_shipment_label(
     label_id: Uuid,
 ) -> Result<LabelFile, GelyanError> {
     let label = get_shipment_label(pool, label_id).await?;
+    // The PDF is personal data of the recipient. Once the order is restricted (erasure, purpose
+    // ended) or anonymised, no byte may be delivered to any Admin role, even when the storage
+    // deletion failed and the key still exists for the retry/sweep (P14H-001).
+    let order_open: bool = sqlx::query_scalar(
+        "SELECT privacy_order_open(s.order_id)
+           FROM shipment_labels l
+           JOIN shipments s ON s.id = l.shipment_id
+          WHERE l.id = $1",
+    )
+    .bind(label_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(db_err)?
+    .unwrap_or(false);
+    if !order_open {
+        return Err(GelyanError::Conflict {
+            code: "label_file_deleted".to_owned(),
+            message:
+                "the order is no longer open for label download; the file is reserved for cleanup"
+                    .to_owned(),
+        });
+    }
     // A deleted file (void, retention, erasure) always answers with the clear deleted message,
     // even when the label is no longer `created` (a voided label).
     if label.file_deleted_at.is_some() {
@@ -1544,35 +1818,43 @@ pub async fn download_shipment_label(
             message: "the label file is no longer available".to_owned(),
         });
     };
-    let Some(bytes) = storage
-        .get(key)
-        .await
-        .map_err(|_| GelyanError::ServiceUnavailableCode {
-            code: "label_storage_unavailable".to_owned(),
-            message: "private label storage is unavailable".to_owned(),
-        })?
-    else {
-        // The database thought the file existed: reconcile and report a clear, non-retryable
-        // state instead of an internal error.
-        let now = OffsetDateTime::now_utc();
-        let _ = sqlx::query(
-            "UPDATE shipment_labels
-                SET label_storage_key = NULL, file_deleted_at = $2, updated_at = $2
-              WHERE id = $1 AND status = 'created' AND file_deleted_at IS NULL",
-        )
-        .bind(label_id)
-        .bind(now)
-        .execute(pool)
-        .await;
-        tracing::error!(
-            label_id = %label_id,
-            shipment_id = %label.shipment_id,
-            "label file missing from private storage; row marked deleted"
-        );
-        return Err(GelyanError::Conflict {
-            code: "label_file_deleted".to_owned(),
-            message: "the label file is missing from private storage".to_owned(),
-        });
+    let bytes = match read_bounded_label_pdf(storage, key).await? {
+        LabelPdfRead::Missing => {
+            // The database thought the file existed: reconcile and report a clear,
+            // non-retryable state instead of an internal error.
+            let now = OffsetDateTime::now_utc();
+            let _ = sqlx::query(
+                "UPDATE shipment_labels
+                    SET label_storage_key = NULL, file_deleted_at = $2, updated_at = $2
+                  WHERE id = $1 AND status = 'created' AND file_deleted_at IS NULL",
+            )
+            .bind(label_id)
+            .bind(now)
+            .execute(pool)
+            .await;
+            tracing::error!(
+                label_id = %label_id,
+                shipment_id = %label.shipment_id,
+                "label file missing from private storage; row marked deleted"
+            );
+            return Err(GelyanError::Conflict {
+                code: "label_file_deleted".to_owned(),
+                message: "the label file is missing from private storage".to_owned(),
+            });
+        }
+        LabelPdfRead::Oversized => {
+            tracing::error!(
+                label_id = %label_id,
+                shipment_id = %label.shipment_id,
+                max_bytes = MAX_LABEL_PDF_BYTES,
+                "label file exceeds the accepted size; download refused"
+            );
+            return Err(GelyanError::Conflict {
+                code: "label_integrity_failed".to_owned(),
+                message: "the label file exceeds the accepted size; download refused".to_owned(),
+            });
+        }
+        LabelPdfRead::Bytes(bytes) => bytes,
     };
     let expected = label.label_sha256.as_deref().unwrap_or_default();
     let actual = sha256_hex(&bytes);
@@ -1601,6 +1883,59 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     left.len() == right.len() && bool::from(left.ct_eq(right))
 }
 
+enum LabelPdfRead {
+    Missing,
+    Oversized,
+    Bytes(Vec<u8>),
+}
+
+fn label_storage_unavailable() -> GelyanError {
+    GelyanError::ServiceUnavailableCode {
+        code: "label_storage_unavailable".to_owned(),
+        message: "private label storage is unavailable".to_owned(),
+    }
+}
+
+/// Read one label object with a hard memory bound. The metadata probe refuses an oversized
+/// object on backends that can report a size without reading it (local disk), and the bounded
+/// `open` read (`MAX_LABEL_PDF_BYTES + 1` bytes) still protects against an object that grew after
+/// the probe or a backend whose metadata is unavailable/lies. The accepted buffer is then
+/// verified against the recorded SHA-256 digest before any byte is returned.
+async fn read_bounded_label_pdf(
+    storage: &dyn MediaStorage,
+    key: &str,
+) -> Result<LabelPdfRead, GelyanError> {
+    let max_bytes = u64::try_from(MAX_LABEL_PDF_BYTES).unwrap_or(u64::MAX);
+    let Some(size) = storage
+        .metadata(key)
+        .await
+        .map_err(|_| label_storage_unavailable())?
+    else {
+        return Ok(LabelPdfRead::Missing);
+    };
+    if size > max_bytes {
+        return Ok(LabelPdfRead::Oversized);
+    }
+    let Some(reader) = storage
+        .open(key)
+        .await
+        .map_err(|_| label_storage_unavailable())?
+    else {
+        return Ok(LabelPdfRead::Missing);
+    };
+    let mut limited = reader.take(max_bytes.saturating_add(1));
+    let initial_capacity = usize::try_from(size).unwrap_or(0).min(MAX_LABEL_PDF_BYTES);
+    let mut bytes = Vec::with_capacity(initial_capacity);
+    limited
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|_| label_storage_unavailable())?;
+    if bytes.len() > MAX_LABEL_PDF_BYTES {
+        return Ok(LabelPdfRead::Oversized);
+    }
+    Ok(LabelPdfRead::Bytes(bytes))
+}
+
 // ============================================================================
 // Worker
 // ============================================================================
@@ -1617,6 +1952,7 @@ struct LabelSource {
     label_status: String,
     weight_grams: i32,
     carrier_reference: String,
+    generation: i32,
     attempts: i32,
     attempt_started_at: Option<OffsetDateTime>,
 }
@@ -1627,7 +1963,8 @@ async fn load_label_source(
 ) -> Result<Option<LabelSource>, GelyanError> {
     let row = sqlx::query(
         "SELECT l.shipment_id, l.carrier_code, l.status AS label_status,
-                l.weight_grams, l.carrier_reference, l.attempts, l.attempt_started_at,
+                l.weight_grams, l.carrier_reference, l.generation, l.attempts,
+                l.attempt_started_at,
                 s.status AS shipment_status, s.method_code, s.legal_entity_id,
                 o.order_number, o.channel_id, o.store_id
            FROM shipment_labels l
@@ -1654,9 +1991,87 @@ async fn load_label_source(
         label_status: row.try_get("label_status").map_err(db_err)?,
         weight_grams: row.try_get("weight_grams").map_err(db_err)?,
         carrier_reference: row.try_get("carrier_reference").map_err(db_err)?,
+        generation: row.try_get("generation").map_err(db_err)?,
         attempts: row.try_get("attempts").map_err(db_err)?,
         attempt_started_at: row.try_get("attempt_started_at").map_err(db_err)?,
     }))
+}
+
+/// Test-only fault injection for the label worker (hidden from documentation; production code
+/// always uses the default no-op hooks installed by [`ShipmentLabelJobHandler::new`]).
+#[doc(hidden)]
+#[derive(Default)]
+pub struct LabelHandlerTestHooks {
+    save_fault: AtomicU8,
+    reconcile_unavailable: AtomicBool,
+    recovery_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+}
+
+impl LabelHandlerTestHooks {
+    const SAVE_FAULT_AFTER_COMMIT: u8 = 1;
+    const SAVE_FAULT_ROLLBACK: u8 = 2;
+
+    /// Make the next `save_created` commit for real and then report a lost acknowledgement.
+    #[doc(hidden)]
+    pub fn fail_next_save_after_commit(&self) {
+        self.save_fault
+            .store(Self::SAVE_FAULT_AFTER_COMMIT, Ordering::SeqCst);
+    }
+
+    /// Make the next `save_created` roll its transaction back and report an error.
+    #[doc(hidden)]
+    pub fn fail_next_save_with_rollback(&self) {
+        self.save_fault
+            .store(Self::SAVE_FAULT_ROLLBACK, Ordering::SeqCst);
+    }
+
+    /// Make the next post-save reconciliation report that the database state is unavailable.
+    #[doc(hidden)]
+    pub fn make_next_reconcile_unavailable(&self) {
+        self.reconcile_unavailable.store(true, Ordering::SeqCst);
+    }
+
+    /// Pause the interrupted-attempt recovery after loading the label and before its transition.
+    #[doc(hidden)]
+    pub fn pause_recovery_before_transition(
+        &self,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    ) {
+        if let Ok(mut gate) = self.recovery_gate.lock() {
+            *gate = Some((entered, release));
+        }
+    }
+
+    fn take_save_fault(&self) -> u8 {
+        self.save_fault.swap(0, Ordering::SeqCst)
+    }
+
+    fn take_reconcile_unavailable(&self) -> bool {
+        self.reconcile_unavailable.swap(false, Ordering::SeqCst)
+    }
+
+    async fn wait_recovery_gate(&self) {
+        let gate = self
+            .recovery_gate
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some((entered, release)) = gate {
+            entered.notify_one();
+            release.notified().await;
+        }
+    }
+}
+
+enum SaveCreatedOutcome {
+    Created,
+    AttemptNoLongerCurrent,
+}
+
+enum CloseAttemptOutcome {
+    Closed,
+    LostRace,
 }
 
 /// Background handler for `shipping.create_label`.
@@ -1664,6 +2079,7 @@ pub struct ShipmentLabelJobHandler {
     pool: PgPool,
     carriers: LabelCarriers,
     storage: Arc<dyn MediaStorage>,
+    hooks: LabelHandlerTestHooks,
 }
 
 impl ShipmentLabelJobHandler {
@@ -1674,21 +2090,33 @@ impl ShipmentLabelJobHandler {
             pool,
             carriers,
             storage,
+            hooks: LabelHandlerTestHooks::default(),
         }
+    }
+
+    /// Install test-only fault injection (integration tests only; the worker never calls this).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_test_hooks(mut self, hooks: LabelHandlerTestHooks) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     async fn fail_without_attempt(
         &self,
         label_id: Uuid,
         shipment_id: Uuid,
+        generation: i32,
         reason: LabelFailureReason,
     ) -> Result<(), GelyanError> {
         let changed = sqlx::query(
             "UPDATE shipment_labels
-                SET status = 'failed', failure_category = $2, updated_at = now()
-              WHERE id = $1 AND status = 'requested' AND attempt_started_at IS NULL",
+                SET status = 'failed', failure_category = $3, updated_at = now()
+              WHERE id = $1 AND status = 'requested' AND generation = $2
+                AND attempt_started_at IS NULL",
         )
         .bind(label_id)
+        .bind(generation)
         .bind(reason.as_str())
         .execute(&self.pool)
         .await
@@ -1705,24 +2133,44 @@ impl ShipmentLabelJobHandler {
         Ok(())
     }
 
+    /// Move the current attempt to `uncertain` only when it is still the attempt that produced
+    /// this result. A late response from an older attempt is ignored (P14H-003).
     async fn mark_uncertain(
         &self,
         label_id: Uuid,
         shipment_id: Uuid,
+        generation: i32,
+        attempt_number: i32,
+        started_at: OffsetDateTime,
         reason: LabelFailureReason,
     ) -> Result<bool, GelyanError> {
         let changed = sqlx::query(
             "UPDATE shipment_labels
-                SET status = 'uncertain', failure_category = $2,
+                SET status = 'uncertain', failure_category = $5,
                     attempt_finished_at = now(), updated_at = now()
-              WHERE id = $1 AND status = 'requested' AND attempt_started_at IS NOT NULL",
+              WHERE id = $1 AND status = 'requested' AND generation = $2
+                AND attempts = $3 AND attempt_started_at = $4",
         )
         .bind(label_id)
+        .bind(generation)
+        .bind(attempt_number)
+        .bind(started_at)
         .bind(reason.as_str())
         .execute(&self.pool)
         .await
         .map_err(db_err)?
         .rows_affected();
+        if changed == 0 {
+            tracing::warn!(
+                label_id = %label_id,
+                shipment_id = %shipment_id,
+                generation,
+                attempt = attempt_number,
+                failure_category = reason.as_str(),
+                "late label result ignored: the attempt or generation changed"
+            );
+            return Ok(false);
+        }
         tracing::warn!(
             label_id = %label_id,
             shipment_id = %shipment_id,
@@ -1730,7 +2178,296 @@ impl ShipmentLabelJobHandler {
             changed,
             "label outcome is uncertain; no automatic retry"
         );
-        Ok(changed > 0)
+        Ok(true)
+    }
+
+    /// Recover an attempt left open by a vanished worker (crash or lost lease). The worker must
+    /// never call the carrier again for this attempt: it wins the conditional
+    /// `requested -> uncertain` transition and records the attempt-scoped file key as an orphan
+    /// in the same transaction **before** deleting anything. If a concurrent creation or a
+    /// newer request already changed the label, the transition loses and the file is left
+    /// untouched (P14H-005).
+    async fn recover_interrupted_attempt(
+        &self,
+        source: &LabelSource,
+        label_id: Uuid,
+    ) -> Result<(), GelyanError> {
+        let Some(started_at) = source.attempt_started_at else {
+            return Ok(());
+        };
+        let attempt_number = source.attempts;
+        let attempt_key = label_storage_key(
+            source.legal_entity_id,
+            source.shipment_id,
+            label_id,
+            attempt_number,
+        );
+        self.hooks.wait_recovery_gate().await;
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let updated = sqlx::query(
+            "UPDATE shipment_labels
+                SET status = 'uncertain', failure_category = $5,
+                    attempt_finished_at = now(), updated_at = now()
+              WHERE id = $1 AND status = 'requested' AND generation = $2
+                AND attempts = $3 AND attempt_started_at = $4
+              RETURNING id",
+        )
+        .bind(label_id)
+        .bind(source.generation)
+        .bind(attempt_number)
+        .bind(started_at)
+        .bind(LabelFailureReason::Interrupted.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if updated.is_none() {
+            tx.rollback().await.map_err(db_err)?;
+            tracing::warn!(
+                label_id = %label_id,
+                shipment_id = %source.shipment_id,
+                attempt = attempt_number,
+                "interrupted attempt recovery lost the transition; the winning attempt is left untouched"
+            );
+            return Ok(());
+        }
+        record_label_orphan_tx(&mut tx, label_id, &attempt_key).await?;
+        tx.commit().await.map_err(db_err)?;
+        // We won the transition and the orphan key is durably queued: only now delete the object.
+        match self.storage.delete(&attempt_key).await {
+            Ok(()) => {
+                if let Err(err) =
+                    sqlx::query("DELETE FROM label_orphan_files WHERE storage_key = $1")
+                        .bind(&attempt_key)
+                        .execute(&self.pool)
+                        .await
+                {
+                    tracing::warn!(
+                        label_id = %label_id,
+                        error = %err,
+                        "could not clear the orphan row of the recovered attempt file; the sweep will retry it"
+                    );
+                }
+                tracing::warn!(
+                    label_id = %label_id,
+                    shipment_id = %source.shipment_id,
+                    attempt = attempt_number,
+                    "interrupted label attempt recovered as uncertain"
+                );
+            }
+            Err(err) => {
+                tracing::error!(
+                    label_id = %label_id,
+                    error_kind = ?std::mem::discriminant(&err),
+                    "interrupted attempt label file could not be deleted; orphan recorded for the sweep"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Conditionally close an attempt that is still open and uncreated after a save error, and
+    /// queue its attempt-scoped PDF as an orphan in the same transaction. The PDF is deleted only
+    /// after the transaction commits for the winner.
+    async fn close_uncreated_attempt_with_orphan(
+        &self,
+        label_id: Uuid,
+        generation: i32,
+        attempt_number: i32,
+        started_at: OffsetDateTime,
+        storage_key: &str,
+    ) -> Result<CloseAttemptOutcome, GelyanError> {
+        let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let updated = sqlx::query(
+            "UPDATE shipment_labels
+                SET status = 'uncertain', failure_category = $5,
+                    attempt_finished_at = now(), updated_at = now()
+              WHERE id = $1 AND status = 'requested' AND generation = $2
+                AND attempts = $3 AND attempt_started_at = $4
+              RETURNING id",
+        )
+        .bind(label_id)
+        .bind(generation)
+        .bind(attempt_number)
+        .bind(started_at)
+        .bind(LabelFailureReason::Interrupted.as_str())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        if updated.is_none() {
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(CloseAttemptOutcome::LostRace);
+        }
+        record_label_orphan_tx(&mut tx, label_id, storage_key).await?;
+        tx.commit().await.map_err(db_err)?;
+        match self.storage.delete(storage_key).await {
+            Ok(()) => {
+                if let Err(err) =
+                    sqlx::query("DELETE FROM label_orphan_files WHERE storage_key = $1")
+                        .bind(storage_key)
+                        .execute(&self.pool)
+                        .await
+                {
+                    tracing::warn!(
+                        label_id = %label_id,
+                        error = %err,
+                        "could not clear the orphan row after closing an unrecorded attempt; the sweep will retry it"
+                    );
+                }
+                tracing::warn!(
+                    label_id = %label_id,
+                    attempt = attempt_number,
+                    "unrecorded label attempt closed as uncertain; attempt PDF removed"
+                );
+            }
+            Err(err) => {
+                tracing::error!(
+                    label_id = %label_id,
+                    error_kind = ?std::mem::discriminant(&err),
+                    "unrecorded label attempt PDF could not be deleted; orphan recorded for the sweep"
+                );
+            }
+        }
+        Ok(CloseAttemptOutcome::Closed)
+    }
+
+    /// Reconcile a failed or superseded `save_created` on a fresh connection (P14H-007).
+    ///
+    /// - If the row is now `created` with our attempt key, digest and parcel number, the commit
+    ///   actually succeeded despite the error: keep the PDF.
+    /// - If our attempt is still open and uncreated, close it conditionally with an orphan record.
+    /// - If the attempt/generation changed, leave the newer work untouched and remove only our
+    ///   attempt-scoped object.
+    /// - If the database state cannot be established, leave the attempt and the file for recovery.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "reconciliation needs the exact attempt identity and the artifact triple that identifies our committed row"
+    )]
+    async fn reconcile_save_failure(
+        &self,
+        label_id: Uuid,
+        shipment_id: Uuid,
+        generation: i32,
+        attempt_number: i32,
+        started_at: OffsetDateTime,
+        storage_key: &str,
+        sha256: &str,
+        parcel_number: &str,
+    ) -> Result<(), GelyanError> {
+        if self.hooks.take_reconcile_unavailable() {
+            tracing::error!(
+                label_id = %label_id,
+                shipment_id = %shipment_id,
+                "label save reconciliation is unavailable; leaving the attempt and file for recovery"
+            );
+            return Err(GelyanError::Internal {
+                message: "label save outcome could not be reconciled; attempt left for recovery"
+                    .to_owned(),
+            });
+        }
+        let row = sqlx::query(
+            "SELECT status, generation, attempts, attempt_started_at,
+                    label_storage_key, label_sha256, parcel_number
+               FROM shipment_labels WHERE id = $1",
+        )
+        .bind(label_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| {
+            tracing::error!(
+                label_id = %label_id,
+                error = %err,
+                "label save reconciliation failed; leaving the attempt and file for recovery"
+            );
+            db_err(err)
+        })?
+        .ok_or_else(|| {
+            tracing::error!(
+                label_id = %label_id,
+                "label disappeared during save reconciliation; leaving the file for recovery"
+            );
+            GelyanError::Internal {
+                message: "label save outcome could not be reconciled".to_owned(),
+            }
+        })?;
+        let status: String = row.try_get("status").map_err(db_err)?;
+        let row_generation: i32 = row.try_get("generation").map_err(db_err)?;
+        let row_attempts: i32 = row.try_get("attempts").map_err(db_err)?;
+        let row_started_at: Option<OffsetDateTime> =
+            row.try_get("attempt_started_at").map_err(db_err)?;
+        let row_key: Option<String> = row.try_get("label_storage_key").map_err(db_err)?;
+        let row_sha: Option<String> = row.try_get("label_sha256").map_err(db_err)?;
+        let row_parcel: Option<String> = row.try_get("parcel_number").map_err(db_err)?;
+        let ours = row_generation == generation
+            && row_attempts == attempt_number
+            && row_started_at == Some(started_at);
+        if status == "created"
+            && row_key.as_deref() == Some(storage_key)
+            && row_sha.as_deref() == Some(sha256)
+            && row_parcel.as_deref() == Some(parcel_number)
+        {
+            tracing::info!(
+                label_id = %label_id,
+                shipment_id = %shipment_id,
+                attempt = attempt_number,
+                "saved label confirmed after a commit ambiguity; keeping the live PDF"
+            );
+            return Ok(());
+        }
+        if status == "created" && row_key.as_deref() == Some(storage_key) {
+            // A created row references our key (only possible after an unexpected metadata
+            // divergence): never delete a file a row may still reference.
+            tracing::warn!(
+                label_id = %label_id,
+                shipment_id = %shipment_id,
+                "created label references the attempt key; leaving the PDF in place"
+            );
+            return Ok(());
+        }
+        if status == "requested" && ours && row_key.is_none() {
+            return match self
+                .close_uncreated_attempt_with_orphan(
+                    label_id,
+                    generation,
+                    attempt_number,
+                    started_at,
+                    storage_key,
+                )
+                .await?
+            {
+                CloseAttemptOutcome::Closed => Ok(()),
+                CloseAttemptOutcome::LostRace => {
+                    // Another actor changed the attempt between our probe and our transition;
+                    // our attempt-scoped key is unreferenced, so remove only that object.
+                    tracing::warn!(
+                        label_id = %label_id,
+                        shipment_id = %shipment_id,
+                        attempt = attempt_number,
+                        "attempt changed during save reconciliation; removing only our attempt-scoped file"
+                    );
+                    discard_unreferenced_label_file(
+                        &self.pool,
+                        self.storage.as_ref(),
+                        label_id,
+                        storage_key,
+                    )
+                    .await;
+                    Ok(())
+                }
+            };
+        }
+        tracing::warn!(
+            label_id = %label_id,
+            shipment_id = %shipment_id,
+            attempt = attempt_number,
+            generation,
+            row_status = %status,
+            row_attempts,
+            row_generation,
+            "label result belongs to a superseded attempt; removing only its attempt-scoped file"
+        );
+        discard_unreferenced_label_file(&self.pool, self.storage.as_ref(), label_id, storage_key)
+            .await;
+        Ok(())
     }
 }
 
@@ -1747,17 +2484,40 @@ impl AsyncJobHandler for ShipmentLabelJobHandler {
                 message: "shipping.create_label job is missing a valid label_id".to_owned(),
                 fields: BTreeMap::new(),
             })?;
-        self.process(label_id).await
+        let generation = job
+            .payload
+            .get("generation")
+            .and_then(JsonValue::as_i64)
+            .and_then(|value| i32::try_from(value).ok())
+            .filter(|value| *value >= 1)
+            .ok_or_else(|| GelyanError::Validation {
+                code: "invalid_job_payload".to_owned(),
+                message: "shipping.create_label job is missing a valid generation".to_owned(),
+                fields: BTreeMap::new(),
+            })?;
+        self.process(label_id, generation).await
     }
 }
 
 impl ShipmentLabelJobHandler {
-    async fn process(&self, label_id: Uuid) -> Result<(), GelyanError> {
+    async fn process(&self, label_id: Uuid, job_generation: i32) -> Result<(), GelyanError> {
         let Some(source) = load_label_source(&self.pool, label_id).await? else {
             tracing::warn!(label_id = %label_id, "label job references a missing label");
             return Ok(());
         };
         let shipment_id = source.shipment_id;
+        if source.generation != job_generation {
+            // A confirmed operator retry opened a new generation with a new job: this older job
+            // must not touch the label, mark an attempt uncertain or delete a file (P14H-004).
+            tracing::warn!(
+                label_id = %label_id,
+                shipment_id = %shipment_id,
+                job_generation,
+                current_generation = source.generation,
+                "stale label job ignored: a newer request generation owns the label"
+            );
+            return Ok(());
+        }
         if source.label_status != "requested" {
             // Already resolved (created, failed, uncertain or voided): replay is a no-op.
             return Ok(());
@@ -1765,44 +2525,36 @@ impl ShipmentLabelJobHandler {
         if source.attempt_started_at.is_some() {
             // A previous worker started an attempt and vanished (crash or lost lease). Never call
             // the carrier again for this label: the outcome is uncertain until an operator acts.
-            // The attempt-scoped object may exist (crash between the storage write and the result
-            // save); remove it or record it as an orphan for the housekeeping sweep.
-            let attempt_key = label_storage_key(
-                source.legal_entity_id,
-                shipment_id,
-                label_id,
-                source.attempts,
-            );
-            if let Err(err) = self.storage.delete(&attempt_key).await {
-                tracing::error!(
-                    label_id = %label_id,
-                    error_kind = ?std::mem::discriminant(&err),
-                    "interrupted attempt label file could not be deleted"
-                );
-                record_label_orphan(&self.pool, label_id, &attempt_key).await;
-            }
-            let _ = self
-                .mark_uncertain(label_id, shipment_id, LabelFailureReason::Interrupted)
-                .await?;
-            return Ok(());
+            return self.recover_interrupted_attempt(&source, label_id).await;
         }
         if !shipment_status_labelable(&source.shipment_status) {
             self.fail_without_attempt(
                 label_id,
                 shipment_id,
+                source.generation,
                 LabelFailureReason::ShipmentNotLabelable,
             )
             .await?;
             return Ok(());
         }
         let Some(carrier) = self.carriers.get(&source.carrier_code) else {
-            self.fail_without_attempt(label_id, shipment_id, LabelFailureReason::NotSupported)
-                .await?;
+            self.fail_without_attempt(
+                label_id,
+                shipment_id,
+                source.generation,
+                LabelFailureReason::NotSupported,
+            )
+            .await?;
             return Ok(());
         };
         if !carrier.supports_labels() {
-            self.fail_without_attempt(label_id, shipment_id, LabelFailureReason::NotSupported)
-                .await?;
+            self.fail_without_attempt(
+                label_id,
+                shipment_id,
+                source.generation,
+                LabelFailureReason::NotSupported,
+            )
+            .await?;
             return Ok(());
         }
         let settings = match carrier
@@ -1814,7 +2566,7 @@ impl ShipmentLabelJobHandler {
                 let reason = error
                     .failure_reason()
                     .unwrap_or(LabelFailureReason::InvalidRequest);
-                self.fail_without_attempt(label_id, shipment_id, reason)
+                self.fail_without_attempt(label_id, shipment_id, source.generation, reason)
                     .await?;
                 return Ok(());
             }
@@ -1825,6 +2577,7 @@ impl ShipmentLabelJobHandler {
                 self.fail_without_attempt(
                     label_id,
                     shipment_id,
+                    source.generation,
                     LabelFailureReason::InvalidRecipient,
                 )
                 .await?;
@@ -1833,8 +2586,13 @@ impl ShipmentLabelJobHandler {
         };
         let recipient = party_from_preview(&preview);
         if !recipient.is_complete() {
-            self.fail_without_attempt(label_id, shipment_id, LabelFailureReason::InvalidRecipient)
-                .await?;
+            self.fail_without_attempt(
+                label_id,
+                shipment_id,
+                source.generation,
+                LabelFailureReason::InvalidRecipient,
+            )
+            .await?;
             return Ok(());
         }
         let pickup_point = preview.pickup_point.clone();
@@ -1842,6 +2600,7 @@ impl ShipmentLabelJobHandler {
             self.fail_without_attempt(
                 label_id,
                 shipment_id,
+                source.generation,
                 LabelFailureReason::PickupPointUnknown,
             )
             .await?;
@@ -1853,6 +2612,7 @@ impl ShipmentLabelJobHandler {
             self.fail_without_attempt(
                 label_id,
                 shipment_id,
+                source.generation,
                 LabelFailureReason::PickupPointUnknown,
             )
             .await?;
@@ -1890,6 +2650,7 @@ impl ShipmentLabelJobHandler {
                 self.fail_without_attempt(
                     label_id,
                     shipment_id,
+                    source.generation,
                     LabelFailureReason::ShipmentNotLabelable,
                 )
                 .await?;
@@ -1901,10 +2662,12 @@ impl ShipmentLabelJobHandler {
                         attempt_started_at = now(),
                         attempt_finished_at = NULL,
                         updated_at = now()
-                  WHERE id = $1 AND status = 'requested' AND attempt_started_at IS NULL
+                  WHERE id = $1 AND status = 'requested' AND generation = $2
+                    AND attempt_started_at IS NULL
                   RETURNING attempts, attempt_started_at",
             )
             .bind(label_id)
+            .bind(source.generation)
             .fetch_optional(&mut *tx)
             .await
             .map_err(db_err)?;
@@ -1958,12 +2721,29 @@ impl ShipmentLabelJobHandler {
                         "label PDF could not be stored; marking uncertain"
                     );
                     let _ = self
-                        .mark_uncertain(label_id, shipment_id, LabelFailureReason::StorageError)
+                        .mark_uncertain(
+                            label_id,
+                            shipment_id,
+                            source.generation,
+                            attempt_number,
+                            started_at,
+                            LabelFailureReason::StorageError,
+                        )
                         .await?;
+                    // A failed put normally leaves nothing, but a backend could have written the
+                    // object before reporting an error. The key is attempt-scoped and no row
+                    // references it in any case: remove it (or queue it as an orphan).
+                    discard_unreferenced_label_file(
+                        &self.pool,
+                        self.storage.as_ref(),
+                        label_id,
+                        &storage_key,
+                    )
+                    .await;
                     return Ok(());
                 }
                 let tracking_url = carrier.label_tracking_url(&label_result.parcel_number);
-                let saved = self
+                match self
                     .save_created(
                         label_id,
                         shipment_id,
@@ -1973,35 +2753,70 @@ impl ShipmentLabelJobHandler {
                         &sha256,
                         label_result.format,
                         tracking_url.as_deref(),
+                        source.generation,
                         attempt_number,
                         started_at,
                     )
-                    .await;
-                if saved.is_err() {
-                    // The carrier label exists but its result could not be recorded. The object
-                    // key is attempt-scoped, so deleting it can never remove a newer retry's
-                    // file. Delete it (or record it as an orphan) and move the label to uncertain
-                    // (never call the carrier again).
-                    if let Err(err) = self.storage.delete(&storage_key).await {
+                    .await
+                {
+                    Ok(SaveCreatedOutcome::Created) => Ok(()),
+                    Ok(SaveCreatedOutcome::AttemptNoLongerCurrent) => {
+                        tracing::warn!(
+                            label_id = %label_id,
+                            shipment_id = %shipment_id,
+                            attempt = attempt_number,
+                            "created label result could not be attached: the attempt changed; reconciling"
+                        );
+                        self.reconcile_save_failure(
+                            label_id,
+                            shipment_id,
+                            source.generation,
+                            attempt_number,
+                            started_at,
+                            &storage_key,
+                            &sha256,
+                            &label_result.parcel_number,
+                        )
+                        .await
+                    }
+                    Err(err) => {
+                        // Never delete the PDF merely because `save_created` returned an error:
+                        // the commit may have applied and its acknowledgement been lost. Probe
+                        // the label on a fresh connection before deciding (P14H-007).
                         tracing::error!(
                             label_id = %label_id,
-                            error_kind = ?std::mem::discriminant(&err),
-                            "orphan label file could not be deleted"
+                            shipment_id = %shipment_id,
+                            error = %err,
+                            "recording the created label failed; reconciling the save outcome"
                         );
-                        record_label_orphan(&self.pool, label_id, &storage_key).await;
+                        self.reconcile_save_failure(
+                            label_id,
+                            shipment_id,
+                            source.generation,
+                            attempt_number,
+                            started_at,
+                            &storage_key,
+                            &sha256,
+                            &label_result.parcel_number,
+                        )
+                        .await
                     }
-                    let _ = self
-                        .mark_uncertain(label_id, shipment_id, LabelFailureReason::Interrupted)
-                        .await;
-                    return Ok(());
                 }
-                Ok(())
             }
             Err(error) if error.is_uncertain() => {
                 let reason = error
                     .failure_reason()
                     .unwrap_or(LabelFailureReason::CarrierUnavailable);
-                let _ = self.mark_uncertain(label_id, shipment_id, reason).await?;
+                let _ = self
+                    .mark_uncertain(
+                        label_id,
+                        shipment_id,
+                        source.generation,
+                        attempt_number,
+                        started_at,
+                        reason,
+                    )
+                    .await?;
                 Ok(())
             }
             Err(error) if error.is_definite_failure() => {
@@ -2013,12 +2828,14 @@ impl ShipmentLabelJobHandler {
                         SET status = 'failed', failure_category = $2,
                             attempt_finished_at = now(), updated_at = now()
                       WHERE id = $1 AND status = 'requested'
+                        AND generation = $5
                         AND attempts = $3 AND attempt_started_at = $4",
                 )
                 .bind(label_id)
                 .bind(reason.as_str())
                 .bind(attempt_number)
                 .bind(started_at)
+                .bind(source.generation)
                 .execute(&self.pool)
                 .await
                 .map_err(db_err)?
@@ -2040,11 +2857,13 @@ impl ShipmentLabelJobHandler {
                     "UPDATE shipment_labels
                         SET attempt_started_at = NULL, attempt_finished_at = NULL, updated_at = now()
                       WHERE id = $1 AND status = 'requested'
+                        AND generation = $4
                         AND attempts = $2 AND attempt_started_at = $3",
                 )
                 .bind(label_id)
                 .bind(attempt_number)
                 .bind(started_at)
+                .bind(source.generation)
                 .execute(&self.pool)
                 .await
                 .map_err(db_err)?
@@ -2079,7 +2898,14 @@ impl ShipmentLabelJobHandler {
                     "unclassified label error; marking uncertain"
                 );
                 let _ = self
-                    .mark_uncertain(label_id, shipment_id, LabelFailureReason::Unknown)
+                    .mark_uncertain(
+                        label_id,
+                        shipment_id,
+                        source.generation,
+                        attempt_number,
+                        started_at,
+                        LabelFailureReason::Unknown,
+                    )
                     .await?;
                 Ok(())
             }
@@ -2100,10 +2926,12 @@ impl ShipmentLabelJobHandler {
         sha256: &str,
         format: LabelFormat,
         tracking_url: Option<&str>,
+        generation: i32,
         attempt_number: i32,
         started_at: OffsetDateTime,
-    ) -> Result<(), GelyanError> {
+    ) -> Result<SaveCreatedOutcome, GelyanError> {
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        let fault = self.hooks.take_save_fault();
         let updated = sqlx::query(
             "UPDATE shipment_labels
                 SET status = 'created',
@@ -2114,6 +2942,7 @@ impl ShipmentLabelJobHandler {
                     attempt_finished_at = now(),
                     updated_at = now()
               WHERE id = $1 AND status = 'requested'
+                AND generation = $8
                 AND attempts = $6 AND attempt_started_at = $7
               RETURNING id",
         )
@@ -2124,14 +2953,13 @@ impl ShipmentLabelJobHandler {
         .bind(format.as_str())
         .bind(attempt_number)
         .bind(started_at)
+        .bind(generation)
         .fetch_optional(&mut *tx)
         .await
         .map_err(db_err)?;
         if updated.is_none() {
-            return Err(GelyanError::Conflict {
-                code: "label_changed".to_owned(),
-                message: "the label was modified while its result was being saved".to_owned(),
-            });
+            tx.rollback().await.map_err(db_err)?;
+            return Ok(SaveCreatedOutcome::AttemptNoLongerCurrent);
         }
         sqlx::query(
             "INSERT INTO shipment_tracks (shipment_id, carrier_code, tracking_number, tracking_url, source_label_id)
@@ -2146,7 +2974,22 @@ impl ShipmentLabelJobHandler {
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-        tx.commit().await.map_err(db_err)
+        if fault == LabelHandlerTestHooks::SAVE_FAULT_ROLLBACK {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(GelyanError::Internal {
+                message: "injected label save rollback".to_owned(),
+            });
+        }
+        if fault == LabelHandlerTestHooks::SAVE_FAULT_AFTER_COMMIT {
+            // Commit for real, then report a lost acknowledgement: the caller must reconcile on a
+            // fresh connection instead of deleting a valid PDF (P14H-007).
+            tx.commit().await.map_err(db_err)?;
+            return Err(GelyanError::Internal {
+                message: "injected lost label commit acknowledgement".to_owned(),
+            });
+        }
+        tx.commit().await.map_err(db_err)?;
+        Ok(SaveCreatedOutcome::Created)
     }
 }
 
@@ -2180,6 +3023,7 @@ pub async fn recover_label_attempts(
                 SELECT 1 FROM async_jobs j
                  WHERE j.job_type = 'shipping.create_label'
                    AND j.payload ->> 'label_id' = l.id::text
+                   AND j.payload ->> 'generation' = l.generation::text
                    AND j.status IN ('pending', 'processing')
             )",
     )
@@ -2210,112 +3054,198 @@ pub async fn purge_due_label_files(
     now: OffsetDateTime,
 ) -> Result<LabelPurgeReport, GelyanError> {
     let cutoff = now - time::Duration::days(LABEL_RETENTION_DAYS);
-    let due = sqlx::query(
-        // SECURITY DEFINER helper: the worker's `gelyan_app` role cannot see restricted erasure
-        // archives or anonymised orders through RLS, so a direct join would skip the very
-        // customers whose label files must be retried after a failed deletion.
-        "SELECT label_id AS id, storage_key AS label_storage_key, legal_entity_id
-           FROM label_files_due_for_retention($1, $2)",
-    )
-    .bind(cutoff)
-    .bind(LABEL_PURGE_BATCH)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-    let mut report = LabelPurgeReport {
-        scanned: due.len(),
-        ..LabelPurgeReport::default()
-    };
-    for row in due {
-        let label_id: Uuid = row.try_get("id").map_err(db_err)?;
-        let key: String = row.try_get("label_storage_key").map_err(db_err)?;
-        let legal_entity_id: Uuid = row.try_get("legal_entity_id").map_err(db_err)?;
-        let expected_prefix = format!("{LABEL_STORAGE_PREFIX}/{legal_entity_id}/");
-        if !key.starts_with(&expected_prefix) {
-            tracing::error!(
-                label_id = %label_id,
-                "refusing to delete a label file outside its private prefix"
-            );
-            report.skipped += 1;
-            continue;
-        }
-        if let Err(err) = storage.delete(&key).await {
-            tracing::warn!(
-                label_id = %label_id,
-                error_kind = ?std::mem::discriminant(&err),
-                "label file retention deletion failed; retried next run"
-            );
-            report.failures += 1;
-            continue;
-        }
-        let marked = sqlx::query(
-            "UPDATE shipment_labels
-                SET label_storage_key = NULL, file_deleted_at = $2, updated_at = $2
-              WHERE id = $1 AND status = 'created' AND file_deleted_at IS NULL",
+    let mut report = LabelPurgeReport::default();
+    let batch_limit = usize::try_from(LABEL_PURGE_BATCH).unwrap_or(100);
+
+    // Due label files. Each sweep processes at most `LABEL_PURGE_MAX_PAGES` pages of
+    // `LABEL_PURGE_BATCH` keys. A failed deletion is deferred (exponential backoff in
+    // `file_cleanup_next_attempt_at`) and ends the current page loop, so the next sweep starts
+    // with the rotated queue instead of retrying the same failing keys forever (P14H-017).
+    let mut pages = 0_usize;
+    while pages < LABEL_PURGE_MAX_PAGES {
+        pages += 1;
+        let due = sqlx::query(
+            // SECURITY DEFINER helper: the worker's `gelyan_app` role cannot see restricted
+            // erasure archives or anonymised orders through RLS, so a direct join would skip the
+            // very customers whose label files must be retried after a failed deletion.
+            "SELECT label_id AS id, storage_key AS label_storage_key, legal_entity_id,
+                    cleanup_attempts
+               FROM label_files_due_for_retention($1, $2, $3)",
         )
-        .bind(label_id)
+        .bind(cutoff)
         .bind(now)
-        .execute(pool)
+        .bind(LABEL_PURGE_BATCH)
+        .fetch_all(pool)
         .await
-        .map_err(db_err)?
-        .rows_affected();
-        if marked > 0 {
-            report.deleted += 1;
-        } else {
-            report.skipped += 1;
+        .map_err(db_err)?;
+        if due.is_empty() {
+            break;
+        }
+        let batch_len = due.len();
+        report.scanned += batch_len;
+        let mut deferred = false;
+        for row in due {
+            let label_id: Uuid = row.try_get("id").map_err(db_err)?;
+            let key: String = row.try_get("label_storage_key").map_err(db_err)?;
+            let legal_entity_id: Uuid = row.try_get("legal_entity_id").map_err(db_err)?;
+            let previous_attempts: i32 = row.try_get("cleanup_attempts").map_err(db_err)?;
+            let expected_prefix = format!("{LABEL_STORAGE_PREFIX}/{legal_entity_id}/");
+            if !key.starts_with(&expected_prefix) {
+                tracing::error!(
+                    label_id = %label_id,
+                    "refusing to delete a label file outside its private prefix"
+                );
+                defer_label_file_cleanup(pool, label_id, now, previous_attempts).await?;
+                report.skipped += 1;
+                deferred = true;
+                continue;
+            }
+            if let Err(err) = storage.delete(&key).await {
+                tracing::warn!(
+                    label_id = %label_id,
+                    error_kind = ?std::mem::discriminant(&err),
+                    "label file retention deletion failed; retried later"
+                );
+                defer_label_file_cleanup(pool, label_id, now, previous_attempts).await?;
+                report.failures += 1;
+                deferred = true;
+                continue;
+            }
+            let marked = sqlx::query(
+                "UPDATE shipment_labels
+                    SET label_storage_key = NULL, file_deleted_at = $2, updated_at = $2
+                  WHERE id = $1 AND status = 'created' AND file_deleted_at IS NULL",
+            )
+            .bind(label_id)
+            .bind(now)
+            .execute(pool)
+            .await
+            .map_err(db_err)?
+            .rows_affected();
+            if marked > 0 {
+                report.deleted += 1;
+            } else {
+                report.skipped += 1;
+            }
+        }
+        if deferred || batch_len < batch_limit {
+            break;
         }
     }
+
     // Retry the private files whose deletion failed earlier (void after a carrier cancellation,
     // crash between the storage write and the result save, erasure under a storage outage).
-    let orphans = sqlx::query(
-        "SELECT storage_key FROM label_orphan_files
-          ORDER BY created_at ASC, storage_key ASC
-          LIMIT $1",
-    )
-    .bind(LABEL_PURGE_BATCH)
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-    report.scanned += orphans.len();
-    for row in orphans {
-        let key: String = row.try_get("storage_key").map_err(db_err)?;
-        if !key.starts_with(&format!("{LABEL_STORAGE_PREFIX}/")) {
-            tracing::error!(
-                storage_key = %key,
-                "refusing to delete an orphan label file outside the private prefix"
-            );
-            report.failures += 1;
-            continue;
+    // Same bounded pagination and deferral as the due-file sweep.
+    let mut pages = 0_usize;
+    while pages < LABEL_PURGE_MAX_PAGES {
+        pages += 1;
+        let orphans = sqlx::query(
+            "SELECT storage_key, cleanup_attempts
+               FROM label_orphan_files
+              WHERE next_attempt_at IS NULL OR next_attempt_at <= $1
+              ORDER BY next_attempt_at ASC NULLS FIRST, created_at ASC, storage_key ASC
+              LIMIT $2",
+        )
+        .bind(now)
+        .bind(LABEL_PURGE_BATCH)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?;
+        if orphans.is_empty() {
+            break;
         }
-        match storage.delete(&key).await {
-            Ok(()) => {
-                sqlx::query("DELETE FROM label_orphan_files WHERE storage_key = $1")
-                    .bind(&key)
-                    .execute(pool)
-                    .await
-                    .map_err(db_err)?;
-                report.deleted += 1;
-            }
-            Err(err) => {
-                tracing::warn!(
-                    error_kind = ?std::mem::discriminant(&err),
-                    "orphan label file deletion failed; retried next run"
+        let batch_len = orphans.len();
+        report.scanned += batch_len;
+        let mut deferred = false;
+        for row in orphans {
+            let key: String = row.try_get("storage_key").map_err(db_err)?;
+            let previous_attempts: i32 = row.try_get("cleanup_attempts").map_err(db_err)?;
+            if !key.starts_with(&format!("{LABEL_STORAGE_PREFIX}/")) {
+                tracing::error!(
+                    storage_key = %key,
+                    "refusing to delete an orphan label file outside the private prefix"
                 );
-                sqlx::query(
-                    "UPDATE label_orphan_files
-                        SET cleanup_attempts = cleanup_attempts + 1, last_attempt_at = $2
-                      WHERE storage_key = $1",
-                )
-                .bind(&key)
-                .bind(now)
-                .execute(pool)
-                .await
-                .map_err(db_err)?;
+                defer_orphan_cleanup(pool, &key, now, previous_attempts).await?;
                 report.failures += 1;
+                deferred = true;
+                continue;
             }
+            match storage.delete(&key).await {
+                Ok(()) => {
+                    sqlx::query("DELETE FROM label_orphan_files WHERE storage_key = $1")
+                        .bind(&key)
+                        .execute(pool)
+                        .await
+                        .map_err(db_err)?;
+                    report.deleted += 1;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error_kind = ?std::mem::discriminant(&err),
+                        "orphan label file deletion failed; retried later"
+                    );
+                    defer_orphan_cleanup(pool, &key, now, previous_attempts).await?;
+                    report.failures += 1;
+                    deferred = true;
+                }
+            }
+        }
+        if deferred || batch_len < batch_limit {
+            break;
         }
     }
     Ok(report)
+}
+
+/// Defer one due label file after a failed deletion; `previous_attempts` comes from
+/// `label_files_due_for_retention`.
+async fn defer_label_file_cleanup(
+    pool: &PgPool,
+    label_id: Uuid,
+    now: OffsetDateTime,
+    previous_attempts: i32,
+) -> Result<(), GelyanError> {
+    let attempts = previous_attempts.saturating_add(1);
+    let next_attempt_at = next_cleanup_attempt_at(now, attempts);
+    sqlx::query(
+        "UPDATE shipment_labels
+            SET file_cleanup_attempts = $3,
+                file_cleanup_last_attempt_at = $2,
+                file_cleanup_next_attempt_at = $4
+          WHERE id = $1 AND status = 'created' AND file_deleted_at IS NULL",
+    )
+    .bind(label_id)
+    .bind(now)
+    .bind(attempts)
+    .bind(next_attempt_at)
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Defer one orphan key after a failed deletion.
+async fn defer_orphan_cleanup(
+    pool: &PgPool,
+    storage_key: &str,
+    now: OffsetDateTime,
+    previous_attempts: i32,
+) -> Result<(), GelyanError> {
+    let attempts = previous_attempts.saturating_add(1);
+    let next_attempt_at = next_cleanup_attempt_at(now, attempts);
+    sqlx::query(
+        "UPDATE label_orphan_files
+            SET cleanup_attempts = $2, last_attempt_at = $3, next_attempt_at = $4
+          WHERE storage_key = $1",
+    )
+    .bind(storage_key)
+    .bind(attempts)
+    .bind(now)
+    .bind(next_attempt_at)
+    .execute(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(())
 }
 
 /// Delete the label files of the orders included in a verified erasure request, immediately after

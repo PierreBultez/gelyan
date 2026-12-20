@@ -40,6 +40,7 @@ const LABEL_ERROR_CODES = [
   'shipment_changed',
   'label_changed',
   'invalid_shipping_address_snapshot',
+  'label_tracking_locked',
   'insufficient_role',
 ];
 
@@ -68,6 +69,9 @@ describe('admin-error (RFC 9457 → French business wording)', () => {
     expect(translateAdminApiError(problem('label_cancel_uncertain'), 'Repli.')).toContain(
       'portail du transporteur',
     );
+    expect(translateAdminApiError(problem('label_cancel_uncertain'), 'Repli.')).toContain(
+      'réconciliation',
+    );
     expect(translateAdminApiError(problem('label_cancel_unsupported'), 'Repli.')).toContain(
       'annulation automatique',
     );
@@ -77,6 +81,20 @@ describe('admin-error (RFC 9457 → French business wording)', () => {
     expect(translateAdminApiError(problem('label_configuration_incomplete'), 'Repli.')).toContain(
       'configuration d’étiquette',
     );
+    // P14H-037: credentials are server environment variables, sender/product live in Livraison.
+    const configuration = translateAdminApiError(
+      problem('label_configuration_incomplete'),
+      'Repli.',
+    );
+    expect(configuration).toContain('administrateur du serveur');
+    expect(configuration).toContain('variables d’environnement');
+    expect(configuration).toContain('Livraison');
+    expect(configuration).toContain('adresse d’expédition');
+    expect(configuration).toContain('code produit');
+    // P14H-014: a label-generated tracking row cannot be deleted by hand.
+    const locked = translateAdminApiError(problem('label_tracking_locked'), 'Repli.');
+    expect(locked).toContain('ajouté par une étiquette');
+    expect(locked).toContain('Annulez l’étiquette');
   });
 
   it('falls back to the caller wording for an unknown code or a non-problem error', () => {

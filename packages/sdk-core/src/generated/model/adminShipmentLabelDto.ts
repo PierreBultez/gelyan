@@ -81,7 +81,11 @@ export interface AdminShipmentLabelDto {
   requested_by_admin_id: string;
   /** @nullable */
   requested_by_admin_name?: string | null;
-  /** The current Admin may retry this label (uncertain + label permission). */
+  /**
+     * The current Admin may retry this label now: uncertain label, label permission, shipment
+     * still labelable and carrier label configuration ready (P14H-023). The portal link stays
+     * available even when retrying is refused.
+     */
   retry_allowed: boolean;
   shipment_id: string;
   status: ShipmentLabelStatusDto;

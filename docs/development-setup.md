@@ -123,7 +123,11 @@ change it. See [PostgreSQL 18 lock management](https://www.postgresql.org/docs/1
    media volume, set the migrator connection to the restored database, and run
    `gelyan-cli privacy journal-replay --input erasure-journal.json --media-dir <restored-media-root>`
    with the key that authenticated the snapshot. Confirm the command finishes successfully. A
-   blocked action or a failed file deletion must be corrected and replayed before reopening.
+   blocked action or a failed file deletion must be corrected and replayed before reopening. The
+   replay also deletes restored carrier-label PDFs and label orphan keys for every restricted
+   order, then clears their keys; a storage failure interrupts the replay and is retried
+   idempotently. See the label hold and reconciliation steps in the
+   [merchant runbook](consumer-operations.md#restore-of-production).
 
 ## 2b. Install Native Meilisearch Community Edition (MIT, Zero Docker)
 

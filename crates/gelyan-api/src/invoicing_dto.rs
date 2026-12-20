@@ -135,6 +135,9 @@ pub struct AdminShipmentTrackDto {
     pub carrier_code: String,
     pub tracking_number: String,
     pub tracking_url: Option<String>,
+    /// Label that added this tracking row (P1.4h); `null` for a manually entered number.
+    /// A label-generated row is removed only by voiding the label (P14H-014, P14H-022).
+    pub source_label_id: Option<Uuid>,
     pub created_at: String,
 }
 
@@ -146,6 +149,7 @@ impl From<ShipmentTrackDetail> for AdminShipmentTrackDto {
             carrier_code: t.carrier_code,
             tracking_number: t.tracking_number,
             tracking_url: t.tracking_url,
+            source_label_id: t.source_label_id,
             created_at: format_rfc3339(t.created_at),
         }
     }

@@ -128,7 +128,7 @@ pub fn parse_xml_tree_bounded(body: &[u8], max_bytes: usize) -> Option<XmlNode> 
                 if root.is_some() || nodes > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return None;
                 }
-                let (node, frame) = open_node(&e, &scopes);
+                let (node, frame) = open_node(&e, &scopes)?;
                 stack.push(node);
                 scopes.push(frame);
             }
@@ -137,7 +137,7 @@ pub fn parse_xml_tree_bounded(body: &[u8], max_bytes: usize) -> Option<XmlNode> 
                 if nodes > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return None;
                 }
-                let (node, _) = open_node(&e, &scopes);
+                let (node, _) = open_node(&e, &scopes)?;
                 match stack.last_mut() {
                     Some(parent) => parent.children.push(node),
                     None if root.is_none() => root = Some(node),
@@ -174,21 +174,26 @@ pub fn parse_xml_tree_bounded(body: &[u8], max_bytes: usize) -> Option<XmlNode> 
 }
 
 /// Open one element. Returns it with its namespace resolved, and its own declarations.
+///
+/// Malformed attributes, duplicate attributes (including business attributes) and attribute
+/// normalization errors refuse the whole document: the caller then treats the answer as uncertain
+/// instead of reading a first value from an incoherent element (P14H-038).
 fn open_node(
     start: &BytesStart<'_>,
     scopes: &[Vec<(String, String)>],
-) -> (XmlNode, Vec<(String, String)>) {
+) -> Option<(XmlNode, Vec<(String, String)>)> {
     let qname = start.name();
     let raw: &str = qname.as_ref();
     let mut is_nil = false;
     let mut frame: Vec<(String, String)> = Vec::new();
     let mut attributes: Vec<(String, String)> = Vec::new();
-    for attr in start.attributes().flatten() {
+    for attr in start.attributes() {
+        let attr = attr.ok()?;
         let key: &str = attr.key.as_ref();
         let value = attr
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            .map(|v| v.into_owned())
-            .unwrap_or_default();
+            .ok()?
+            .into_owned();
         if key == "xmlns" {
             frame.push((String::new(), value));
         } else if let Some(prefix) = key.strip_prefix("xmlns:") {
@@ -215,7 +220,7 @@ fn open_node(
         is_nil,
         ..XmlNode::default()
     };
-    (node, frame)
+    Some((node, frame))
 }
 
 #[cfg(test)]
@@ -258,6 +263,27 @@ mod tests {
         assert_eq!(prefixed.attr("Code"), None);
         assert!(parse_xml_tree_bounded(b"<a/>", 3).is_none());
         assert!(parse_xml_tree_bounded(b"<a/>", 4).is_some());
+    }
+
+    #[test]
+    fn malformed_or_duplicate_attributes_refuse_the_document() {
+        for bad in [
+            br#"<r ShipmentNumber="101" ShipmentNumber="102"/>"#.as_slice(),
+            br#"<r Code="10034" Code="10034"/>"#.as_slice(),
+            br#"<r ShipmentNumber=101/>"#.as_slice(),
+            br#"<r ShipmentNumber="&unknown;"/>"#.as_slice(),
+            br#"<r xmlns:x="urn:x" xmlns:x="urn:y"/>"#.as_slice(),
+        ] {
+            assert!(
+                parse_xml_tree(bad).is_none(),
+                "must refuse {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        // Predefined and numeric references still normalize normally.
+        let root = parse_xml_tree(br#"<r ShipmentNumber="A&amp;B" Code="&#49;"/>"#).unwrap();
+        assert_eq!(root.attr("ShipmentNumber"), Some("A&B"));
+        assert_eq!(root.attr("Code"), Some("1"));
     }
 
     #[test]

@@ -79,12 +79,26 @@ export type LabelCarrier = 'mondial_relay' | 'chronopost';
 // Fake carriers: `/health`, `/__state`, `/__control`, `/__reset`
 // ============================================================================
 
+/** One API2 label creation call received by the Mondial Relay mock, in arrival order. */
+export interface LabelCallLogEntry {
+  /** The `OrderNo` sent by the carrier crate: the label's `carrier_reference` (`LBL-…`). */
+  orderNo: string;
+  at: string;
+  /** `true` when the call was parked at the explicit `labelHold` barrier. */
+  held: boolean;
+}
+
 export interface CarrierMockState {
   callCount?: number;
   searchCalls: number;
   lookupCalls: number;
   labelCalls: number;
   labelPdfCalls?: number;
+  /** Explicit barrier state: while `true`, every API2 label creation parks in the mock handler. */
+  labelHold?: boolean;
+  /** Number of API2 label creation calls currently parked at the barrier. */
+  labelHeld?: number;
+  labelCallLog?: LabelCallLogEntry[];
   cancelCalls?: number;
   labelMode: string;
   labelDelayMs?: number;
@@ -235,6 +249,8 @@ export interface ShipmentTrackView {
   carrier_code: string;
   tracking_number: string;
   tracking_url: string | null;
+  /** Label that added this tracking row (`null`/absent for a manually entered number, P14H-014/022). */
+  source_label_id?: string | null;
   created_at: string;
 }
 

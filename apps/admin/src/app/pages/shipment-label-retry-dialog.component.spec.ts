@@ -59,6 +59,7 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
   function setup(overrides: Partial<AdminShipmentLabelDto> = {}) {
     const close = vi.fn();
     const refresh = vi.fn();
+    const dialogRef = { close, disableClose: false };
     const data: ShipmentLabelRetryDialogData = {
       label: { ...UNCERTAIN_LABEL, ...overrides },
       shipmentNumber: 'SHP-2026-000001',
@@ -71,13 +72,13 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: MAT_DIALOG_DATA, useValue: data },
-        { provide: MatDialogRef, useValue: { close } },
+        { provide: MatDialogRef, useValue: dialogRef },
       ],
     });
     http = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(ShipmentLabelRetryDialogComponent);
     fixture.detectChanges();
-    return { fixture, root: fixture.nativeElement as HTMLElement, close, refresh };
+    return { fixture, root: fixture.nativeElement as HTMLElement, close, refresh, dialogRef };
   }
 
   function toggleConfirm(root: HTMLElement, fixture: { detectChanges(): void }): void {
@@ -166,13 +167,16 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
   });
 
   it('maps a 409 label_retry_not_allowed to French and refreshes the shipment state', async () => {
-    const { root, fixture, close, refresh } = setup();
+    const { root, fixture, close, refresh, dialogRef } = setup();
     toggleConfirm(root, fixture);
     root.querySelector<HTMLButtonElement>('[data-testid="label-retry-submit"]')!.click();
     fixture.detectChanges();
-    http
-      .expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/retry')
-      .flush(
+    const post = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/retry');
+    // Escape/backdrop stay locked while the retry request is in flight (P14H-020).
+    expect(dialogRef.disableClose).toBe(true);
+    (fixture.componentInstance as unknown as { cancel(): void }).cancel();
+    expect(close).not.toHaveBeenCalled();
+    post.flush(
         { type: 'urn:gelyan:error:label_retry_not_allowed', title: 'Conflict' },
         { status: 409, statusText: 'Conflict' },
       );
@@ -183,6 +187,7 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
     expect(error).not.toContain('label_retry_not_allowed');
     expect(refresh).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
+    expect(dialogRef.disableClose).toBe(false);
     fixture.destroy();
   });
 

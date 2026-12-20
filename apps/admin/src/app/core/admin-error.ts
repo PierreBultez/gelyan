@@ -133,13 +133,13 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   shipment_not_physical:
     "Cette expédition ne contient aucun article physique : aucune étiquette n’est possible.",
   label_configuration_incomplete:
-    "La configuration d’étiquette du transporteur est incomplète. Renseignez les identifiants, l’adresse d’expédition et le code produit dans les réglages de livraison.",
+    "La configuration d’étiquette du transporteur est incomplète. Les identifiants d’étiquette sont des variables d’environnement du serveur : seul l’administrateur du serveur peut les définir. L’adresse d’expédition et le code produit se règlent dans Livraison › réglages du transporteur.",
   label_cancel_refused:
     "Le transporteur a refusé d’annuler la lettre de transport. Vérifiez l’état du colis sur son portail.",
   label_cancel_unsupported:
     "Ce transporteur ne propose pas d’annulation automatique : annulez la lettre de transport sur son portail, puis confirmez l’annulation ici.",
   label_cancel_uncertain:
-    "L’annulation n’a pas pu être confirmée auprès du transporteur. Vérifiez le portail du transporteur avant de réessayer : l’étiquette reste créée.",
+    "L’annulation n’a pas pu être confirmée auprès du transporteur. Vérifiez sur le portail du transporteur si la lettre de transport est annulée, puis confirmez la réconciliation.",
   label_void_not_allowed:
     "Cette étiquette ne peut plus être annulée (état modifié entre-temps). La page a été actualisée.",
   label_retry_not_allowed:
@@ -159,6 +159,8 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
     "L’étiquette a été modifiée entre-temps. Actualisez la page avant de réessayer.",
   invalid_shipping_address_snapshot:
     "L’adresse d’expédition enregistrée sur l’expédition est illisible. Vérifiez l’adresse de la commande avant de générer une étiquette.",
+  label_tracking_locked:
+    "Ce numéro de suivi a été ajouté par une étiquette : il ne peut pas être supprimé manuellement. Annulez l’étiquette pour le retirer.",
 };
 
 /**

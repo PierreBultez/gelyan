@@ -70,12 +70,17 @@ import { RECIPIENT_PHONE_E164, mailedMessage } from '../support/pickup';
  * - R5c: second label request while `requested` then `created` → `409 label_already_exists`; the UI
  *   hides the generate button while an active label exists.
  * - Bulk generation from the orders list: per-shipment report (requested / already_exists /
- *   not_supported / rejected), live region, and no carrier call in the bulk request (the single
- *   worker is deterministically busy on a slow label call started beforehand).
+ *   not_supported / rejected), live region, and no carrier call in the bulk request. The mock's
+ *   explicit `labelHold` barrier parks the single worker on one identified carrier call until the
+ *   HTTP response has been checked; no delay or timing threshold is involved (P14H-039).
  * - Settings readiness: label panels for both carriers, write-only credentials, product code and
  *   format, schema-driven sender/format fields visible and saved.
  * - Operator role: label states readable, write buttons and bulk action absent, recipient preview
  *   masked server-side.
+ * - P14H-020/P14H-021: the carrier-cancellation dialog refuses Escape and backdrop while its
+ *   request is in flight; an ambiguous Chronopost cancellation is reconciled on the carrier portal
+ *   with no second carrier call; order-history label events are displayed in French without raw
+ *   storage codes (P14H-029) and a label-created tracking row cannot be deleted by hand (P14H-014).
  * - axe WCAG 2.1 AA + no horizontal overflow at 375 px and 1280 px on the order detail label panel
  *   (created, uncertain, voided), the generate / retry / void / bulk dialogs, the bulk report and
  *   the settings readiness panels; keyboard focus (Enter/Escape/Tab) and focus restoration.
@@ -316,6 +321,16 @@ test('R5a Mondial Relay: Admin dialog → created label → PDF digest → parce
     tracking_number: parcel,
     tracking_url: trackingUrl,
   });
+  expect(afterCreate.tracks[0].source_label_id, 'tracking row is linked to its label (P14H-014/022)').toBe(
+    label.id,
+  );
+  // P14H-014: a label-created tracking row cannot be deleted like a manual one; only voiding the
+  // label removes it.
+  const manualTrackDelete = await api.delete(
+    `/api/admin/v1/shipments/${shipment.id}/tracks/${afterCreate.tracks[0].id}`,
+  );
+  expect(manualTrackDelete.status(), 'manual delete of a label-created tracking row').toBe(409);
+  expect((await manualTrackDelete.json()).type).toBe('urn:gelyan:error:label_tracking_locked');
   expect(afterCreate.label_capability.can_generate, 'active label blocks generation').toBe(false);
   expect(afterCreate.label_capability.generate_blocked_reason).toContain('déjà demandée, créée ou incertaine');
 
@@ -334,12 +349,31 @@ test('R5a Mondial Relay: Admin dialog → created label → PDF digest → parce
   const trackRowLink = row.getByRole('link', { name: 'Suivi transporteur' });
   await expect(trackRowLink).toHaveAttribute('href', trackingUrl);
   await expect(row.getByText(parcel, { exact: true }).first()).toBeVisible();
+  // P14H-014: the label-created tracking row is flagged as label-origin and cannot be deleted by
+  // hand from the Admin panel.
+  const labelTrackRow = row.locator(
+    `[data-testid="shipment-track"][data-track-id="${afterCreate.tracks[0].id}"]`,
+  );
+  await expect(labelTrackRow.getByTestId('track-label-origin')).toContainText("Ajouté par l'étiquette");
+  await expect(
+    labelTrackRow.getByRole('button', { name: `Supprimer le numéro de suivi ${parcel}` }),
+  ).toHaveCount(0);
   await expect(panel.getByTestId('generate-label-button')).toHaveCount(0);
   await expect(panel.getByTestId('label-blocked-reason')).toContainText('déjà demandée, créée ou incertaine');
 
-  // Order-history audit trail: request names the operator, the label reference and the weight.
-  await expect(orderHistorySection(page)).toContainText(
-    `Shipment label ${label.carrier_reference} requested for shipment ${shipment.shipment_number} (mondial_relay, ${UNIT_WEIGHT_GRAMS} g)`,
+  // Order-history audit trail (P14H-029): the automatic label note is displayed in French with the
+  // carrier title, the label reference, the shipment and the weight — never the raw English
+  // sentence or storage codes.
+  const history = orderHistorySection(page);
+  await expect(history).toContainText(
+    `Étiquette demandée · Mondial Relay · référence ${label.carrier_reference} · expédition ${shipment.shipment_number} · poids ${UNIT_WEIGHT_GRAMS} g`,
+  );
+  const requestHistoryText = await history.innerText();
+  expect(requestHistoryText, 'P14H-029: raw English label note never reaches the screen').not.toContain(
+    'Shipment label ',
+  );
+  expect(requestHistoryText, 'P14H-029: raw carrier code never reaches the screen').not.toContain(
+    'mondial_relay',
   );
 
   // R5c: a second request while a created label exists answers 409 label_already_exists.
@@ -429,7 +463,9 @@ test('R5a portal void: created Mondial Relay label cancelled after portal confir
   await expect(voidButton).toHaveText("Annuler l'étiquette");
   await voidButton.focus();
   await page.keyboard.press('Enter');
-  let dialog = page.getByRole('dialog', { name: "Annuler l'étiquette ?" });
+  // Portal mode (Mondial Relay has no cancellation service): the dialog title names the portal
+  // confirmation (P14H-021 wording shared with the reconciliation path).
+  let dialog = page.getByRole('dialog', { name: "Confirmer l'annulation sur le portail ?" });
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('Annulation à confirmer sur le portail du transporteur');
   await expect(dialog).toContainText('Mondial Relay');
@@ -458,7 +494,7 @@ test('R5a portal void: created Mondial Relay label cancelled after portal confir
 
   const reason = 'Colis annulé sur le portail Mondial Relay';
   await voidButton.click();
-  dialog = page.getByRole('dialog', { name: "Annuler l'étiquette ?" });
+  dialog = page.getByRole('dialog', { name: "Confirmer l'annulation sur le portail ?" });
   await expect(dialog).toBeVisible();
   const confirmAgain = dialog.getByRole('checkbox', {
     name: /Je confirme avoir annulé la lettre de transport sur le portail de Mondial Relay/,
@@ -518,8 +554,10 @@ test('R5a portal void: created Mondial Relay label cancelled after portal confir
   await expect(voidedItem.getByTestId('label-download-button')).toHaveCount(0);
   await expect(voidedItem.getByTestId('label-tracking-link')).toHaveCount(0);
   await expect(voidedItem.getByTestId('label-void-button')).toHaveCount(0);
+  await expect(voidedItem.getByTestId('label-void-portal-button')).toHaveCount(0);
   await expect(voidedItem.getByTestId('label-retry-button')).toHaveCount(0);
   await expect(row.getByRole('link', { name: 'Suivi transporteur' })).toHaveCount(0);
+  await expect(row.getByTestId('track-label-origin')).toHaveCount(0);
   await expect(row).toContainText('Aucun numéro de suivi.');
   // The voided label row keeps the parcel number for audit, while the shipment tracking row is gone.
   await expect(voidedItem.getByTestId('label-parcel-number')).toHaveText(mrParcel);
@@ -527,9 +565,16 @@ test('R5a portal void: created Mondial Relay label cancelled after portal confir
   // The active-label slot is released: the generate button is back and the order history records the void.
   await expect(panel.getByTestId('generate-label-button')).toBeVisible();
   await expect(panel.getByTestId('label-blocked-reason')).toHaveCount(0);
-  await expect(orderHistorySection(page)).toContainText(
-    `Shipment label ${voided.label.carrier_reference} voided for shipment ${mrShipmentNumber} (portal); note: ${reason}`,
+  // Order history (P14H-029): French timeline event carrying the reference and shipment, with the
+  // free operator reason kept as the note and no raw English sentence or `(portal)` code.
+  const history = orderHistorySection(page);
+  await expect(history).toContainText(
+    `Étiquette annulée sur le portail du transporteur · référence ${voided.label.carrier_reference} · expédition ${mrShipmentNumber}`,
   );
+  await expect(history).toContainText(reason);
+  const voidHistoryText = await history.innerText();
+  expect(voidHistoryText).not.toContain('Shipment label ');
+  expect(voidHistoryText).not.toMatch(/\((portal|carrier)\)/);
   const apiAfterVoid = await orderShipments(api, mrOrderId);
   expect(apiAfterVoid[0].label_capability.can_generate, 'active-label slot released').toBe(true);
 
@@ -662,6 +707,8 @@ test('R5a + R5b Chronopost: invalid PDF → uncertain label, confirmed retry, PD
   const retryButton = uncertainItem.getByTestId('label-retry-button');
   await expect(retryButton).toHaveText('Relancer quand même');
   await expect(uncertainItem.getByTestId('label-void-button')).toHaveText("Annuler l'étiquette");
+  // The explicit portal-confirmation entry point is offered for a `created` label only (P14H-021).
+  await expect(uncertainItem.getByTestId('label-void-portal-button')).toHaveCount(0);
   await expect(uncertainItem.getByTestId('label-download-button')).toHaveCount(0);
   await expect(uncertainItem.getByTestId('label-parcel-number')).toHaveCount(0);
   await expect(panel.getByTestId('generate-label-button')).toHaveCount(0);
@@ -746,6 +793,15 @@ test('R5a + R5b Chronopost: invalid PDF → uncertain label, confirmed retry, PD
     download_allowed: true,
     file_available: true,
   });
+  // The tracking row added by the label carries the trusted carrier URL and its source label id.
+  const afterRetry = (await orderShipments(api, orderId)).find((item) => item.id === shipment.id)!;
+  expect(afterRetry.tracks).toHaveLength(1);
+  expect(afterRetry.tracks[0]).toMatchObject({
+    carrier_code: 'chronopost',
+    tracking_number: parcel,
+    tracking_url: trackingUrl,
+    source_label_id: created.id,
+  });
 
   // UI after retry: Créée, parcel number, retry & attempt audit, download, void.
   const createdItem = await expectLabelStatus(row, created.id, 'created');
@@ -759,14 +815,25 @@ test('R5a + R5b Chronopost: invalid PDF → uncertain label, confirmed retry, PD
   await expect(createdItem.getByTestId('label-attempt-audit')).toBeVisible();
   await expect(createdItem.getByTestId('label-download-button')).toBeVisible();
   await expect(createdItem.getByTestId('label-void-button')).toBeVisible();
+  // P14H-021: a created Chronopost label also offers the explicit portal-reconciliation entry point.
+  await expect(createdItem.getByTestId('label-void-portal-button')).toHaveText(
+    'Confirmer une annulation sur le portail',
+  );
   await expect(createdItem.getByTestId('label-retry-button')).toHaveCount(0);
   await expect(createdItem.getByTestId('label-portal-link')).toHaveCount(0);
   await expect(createdItem.getByTestId('label-uncertain-note')).toHaveCount(0);
   await expect(createdItem.getByTestId('label-tracking-link')).toHaveAttribute('href', trackingUrl);
   await expect(row.getByRole('link', { name: 'Suivi transporteur' })).toHaveAttribute('href', trackingUrl);
-  await expect(orderHistorySection(page)).toContainText(
-    `Shipment label ${created.carrier_reference} retry confirmed by operator for shipment ${shipment.shipment_number} (previous attempts: 1); note: ${retryReason}`,
+  await expect(row.getByTestId('track-label-origin')).toContainText("Ajouté par l'étiquette");
+  // Order history (P14H-029): French retry event, free operator reason kept as the note, no raw code.
+  const retryHistory = orderHistorySection(page);
+  await expect(retryHistory).toContainText(
+    `Étiquette relancée après vérification · référence ${created.carrier_reference} · expédition ${shipment.shipment_number} · 1 tentative précédente`,
   );
+  await expect(retryHistory).toContainText(retryReason);
+  const retryHistoryText = await retryHistory.innerText();
+  expect(retryHistoryText).not.toContain('Shipment label ');
+  expect(retryHistoryText).not.toContain('retry confirmed');
 
   // Download the PDF created by the retry: UI download, SHA-256 = label_sha256 = ETag.
   const apiFile = await labelFileApi(api, created.id);
@@ -860,16 +927,24 @@ test('R5a + R5b Chronopost: invalid PDF → uncertain label, confirmed retry, PD
   await expect(voidedItem.getByTestId('label-download-button')).toHaveCount(0);
   await expect(voidedItem.getByTestId('label-tracking-link')).toHaveCount(0);
   await expect(voidedItem.getByTestId('label-void-button')).toHaveCount(0);
+  await expect(voidedItem.getByTestId('label-void-portal-button')).toHaveCount(0);
   await expect(row.getByRole('link', { name: 'Suivi transporteur' })).toHaveCount(0);
+  await expect(row.getByTestId('track-label-origin')).toHaveCount(0);
   await expect(row).toContainText('Aucun numéro de suivi.');
   // The voided label row keeps the parcel number for audit, while the shipment tracking row is gone.
   await expect(voidedItem.getByTestId('label-parcel-number')).toHaveText(parcel);
   await expect(voidedItem.getByTestId('label-tracking-note')).toHaveCount(0);
   await expect(panel.getByTestId('generate-label-button')).toBeVisible();
   await expect(panel.getByTestId('label-blocked-reason')).toHaveCount(0);
-  await expect(orderHistorySection(page)).toContainText(
-    `Shipment label ${created.carrier_reference} voided for shipment ${shipment.shipment_number} (carrier); note: ${voidReason}`,
+  // Order history (P14H-029): French carrier-cancellation event with the free reason; no raw code.
+  const voidHistory = orderHistorySection(page);
+  await expect(voidHistory).toContainText(
+    `Étiquette annulée auprès du transporteur · référence ${created.carrier_reference} · expédition ${shipment.shipment_number}`,
   );
+  await expect(voidHistory).toContainText(voidReason);
+  const voidHistoryText = await voidHistory.innerText();
+  expect(voidHistoryText).not.toContain('Shipment label ');
+  expect(voidHistoryText).not.toMatch(/\((portal|carrier)\)/);
   await auditAtViewports(page, 'order detail with voided Chronopost label');
   await api.dispose();
 });
@@ -894,25 +969,34 @@ test('R5c: second label request while requested and while created answers 409 la
   const panel = row.getByTestId('shipment-label-panel');
   await expect(panel.getByTestId('generate-label-button')).toBeVisible();
 
-  // A slow carrier call keeps the label `requested` long enough to observe the duplicate refusal
-  // while the first request is still pending. The mock adds `labelDelayMs` to both the API2
-  // shipment POST and the label PDF GET (6 s client timeout each), so 4 s per call stays below
-  // the timeout and keeps the label `requested` for about 8 s.
-  await mrControl({ labelDelayMs: 4_000 });
+  // Pin the worker on the mock's explicit label barrier: the label stays `requested` for exactly
+  // as long as this test keeps the barrier armed, without any time-based delay. Nothing below
+  // depends on how fast the browser executes: the worker cannot finish until the barrier is
+  // released after the duplicate request and the `requested` UI assertions.
+  await mrControl({ labelHold: true });
   await panel.getByTestId('generate-label-button').click();
   const dialog = page.getByRole('dialog', { name: "Générer l'étiquette" });
   await expect(dialog.getByTestId('label-weight-input')).toHaveValue(String(UNIT_WEIGHT_GRAMS));
   await dialog.getByTestId('label-generate-submit').click();
   await expect(dialog).toHaveCount(0);
 
+  // The worker's carrier call is parked at the barrier: one API2 creation call, for this label.
+  await until(async () => (await mrState()).labelHeld === 1, 'worker label call parked at the mock barrier');
   const requested = await waitForShipmentLabel(
     api,
     orderId,
     shipment.id,
     (label) => label.status === 'requested',
-    'label requested and waiting for the slow carrier',
+    'label requested while the worker is parked at the barrier',
   );
   expect(requested.label.status).toBe('requested');
+  const parked = await mrState();
+  expect(parked.labelCalls, 'only the worker call reached the mock').toBe(1);
+  expect(parked.labelCallLog?.map((call) => call.orderNo), 'the parked call is this label’s reference').toEqual([
+    requested.label.carrier_reference,
+  ]);
+  expect(parked.labelCallLog?.[0]?.held, 'the worker call is parked at the barrier').toBe(true);
+
   const duplicatePending = await requestLabelApi(api, shipment.id);
   expect(duplicatePending.status(), 'second request while requested').toBe(409);
   expect((await duplicatePending.json()).type).toBe('urn:gelyan:error:label_already_exists');
@@ -922,18 +1006,25 @@ test('R5c: second label request while requested and while created answers 409 la
   await expect(panel.getByTestId('generate-label-button')).toHaveCount(0);
   await expect(panel.getByTestId('label-blocked-reason')).toContainText('déjà demandée, créée ou incertaine');
   await expect(row.locator('[data-testid="shipment-label"]')).toHaveCount(1);
-  // Release the per-call delay: the label PDF GET of the in-flight job is then immediate.
-  await mrControl({ labelDelayMs: 0 });
 
-  // The slow call finishes: created. The duplicate refusal still holds and the button stays hidden.
+  // Release the barrier: the same parked worker call now completes and the label becomes created.
+  await mrControl({ labelHold: false });
   const created = await waitForShipmentLabel(
     api,
     orderId,
     shipment.id,
     (label) => label.status === 'created',
-    'slow label created',
+    'parked label created after the barrier was released',
   );
   expect(created.label.parcel_number).toBeTruthy();
+  const afterRelease = await mrState();
+  expect(afterRelease.labelHeld, 'no worker call remains parked at the barrier').toBe(0);
+  expect(afterRelease.labelCalls, 'the released worker call is the only carrier call').toBe(1);
+  expect(afterRelease.labelPdfCalls, 'one label PDF fetch for the created label').toBe(1);
+  expect(afterRelease.labelCallLog?.map((call) => call.orderNo)).toEqual([
+    requested.label.carrier_reference,
+  ]);
+
   const duplicateCreated = await requestLabelApi(api, shipment.id);
   expect(duplicateCreated.status(), 'second request while created').toBe(409);
   const problem = await duplicateCreated.json();
@@ -943,7 +1034,6 @@ test('R5c: second label request while requested and while created answers 409 la
   await expect(panel.getByTestId('label-blocked-reason')).toContainText('déjà demandée, créée ou incertaine');
   await expect(row.locator('[data-testid="shipment-label"]')).toHaveCount(1);
   await expect(row.getByTestId('label-download-button')).toBeVisible();
-  expect((await mrState()).labelCalls, 'the slow label made one carrier call').toBe(1);
   await api.dispose();
 });
 
@@ -964,7 +1054,7 @@ test('Bulk generation from the orders list: per-shipment report, no carrier call
   const eligible = await placeGuestPickupOrder(page, 'mondial_relay', `bulk.eligible.${stamp}@example.test`);
   const { orderId: eligibleOrderId } = await confirmBankTransfer(api, eligible.orderNumber);
   const eligibleShipment = await createFullShipment(api, eligibleOrderId);
-  // 2. Mondial Relay order whose label is already active: it is also the slow worker blocker below.
+  // 2. Mondial Relay order whose label is already active: its label call is the pinned worker call.
   const existing = await placeGuestPickupOrder(page, 'mondial_relay', `bulk.existing.${stamp}@example.test`);
   const { orderId: existingOrderId } = await confirmBankTransfer(api, existing.orderNumber);
   const existingShipment = await createFullShipment(api, existingOrderId);
@@ -995,7 +1085,7 @@ test('Bulk generation from the orders list: per-shipment report, no carrier call
   await expect(bulkButton).toContainText('Générer les étiquettes');
 
   // Keyboard: Enter opens the bulk dialog, Escape closes it and restores focus to the bulk button.
-  // Done before the blocker starts so the no-carrier-call window below stays as short as possible.
+  // Done before the barrier is armed.
   await bulkButton.focus();
   await page.keyboard.press('Enter');
   let dialog = page.getByRole('dialog', { name: 'Générer les étiquettes' });
@@ -1008,39 +1098,47 @@ test('Bulk generation from the orders list: per-shipment report, no carrier call
     'bulk-generate-labels-button',
   );
 
-  // Reopen the bulk dialog and leave it ready: only the submit click and its response then sit
-  // inside the short "no carrier call" window below.
+  // Reopen the bulk dialog and leave it ready.
   await bulkButton.click();
   dialog = page.getByRole('dialog', { name: 'Générer les étiquettes' });
   await expect(dialog).toBeVisible();
   for (const orderNumber of selectedNumbers) await expect(dialog).toContainText(orderNumber);
 
-  // Occupy the single async worker with a slow Mondial Relay label call started before the bulk
-  // request: the mock adds `labelDelayMs` to both the API2 shipment POST and the PDF GET (4 s each,
-  // below the 6 s client timeout), so the worker stays inside that carrier call for about 4 s after
-  // `labelCalls` increments. While it is busy no bulk job can be claimed, so `labelCalls` staying
-  // flat proves that `POST /orders/labels` itself never calls a carrier.
-  await mrControl({ labelDelayMs: 4_000 });
-  const blocker = await requestLabelApi(api, existingShipment.id);
-  expect(blocker.status(), 'blocker label requested').toBe(201);
-  await until(async () => (await mrState()).labelCalls >= 1, 'blocker label call started by the worker', 30_000);
-  const blockerStartedAt = Date.now();
-  const callsAtStart = (await mrState()).labelCalls;
-  expect(callsAtStart, 'only the blocker carrier call is in flight').toBe(1);
+  // --- Explicit mock/worker barrier (P14H-039) ----------------------------------------------
+  // Arm the API2 label-creation barrier and request the existing-label order's label: the worker's
+  // carrier call parks inside the mock handler (`labelHeld === 1`) and cannot return until this
+  // test releases it. The single async worker is therefore provably busy on one identified call,
+  // and no bulk job can be claimed while the dialog is submitted. No delay and no timing threshold
+  // is involved.
+  await mrControl({ labelHold: true });
+  const blockerResponse = await requestLabelApi(api, existingShipment.id);
+  expect(blockerResponse.status(), 'blocker label requested').toBe(201);
+  const blockerLabel = (await blockerResponse.json()) as { carrier_reference: string };
+  const blockerRef = blockerLabel.carrier_reference;
+  await until(async () => (await mrState()).labelHeld === 1, 'blocker worker call parked at the mock barrier');
+  const atBarrier = await mrState();
+  expect(atBarrier.labelCalls, 'one carrier call reached the mock before the bulk request').toBe(1);
+  expect(atBarrier.labelCallLog, 'the only carrier call is the pinned worker call of the existing-label order').toEqual([
+    expect.objectContaining({ orderNo: blockerRef, held: true }),
+  ]);
 
-  // Submit the bulk request through the UI (while the worker is still busy with the blocker).
+  // Submit the bulk request through the UI while the worker is parked.
   const bulkResponsePromise = page.waitForResponse(
     (response) =>
       response.request().method() === 'POST' && response.url().endsWith('/api/admin/v1/orders/labels'),
   );
   await dialog.getByTestId('bulk-label-submit').click();
   const bulkResponse = await bulkResponsePromise;
-  expect(bulkResponse.status(), 'bulk request answered 200').toBe(200);
-  const requestMs = Date.now() - blockerStartedAt;
-  expect(requestMs, 'bulk request returns without waiting for any carrier').toBeLessThan(3_000);
-  expect((await mrState()).labelCalls, 'no carrier call during the bulk request').toBe(callsAtStart);
-  // Release the per-call delay before the blocker's PDF GET: the queued jobs then run with no delay.
-  await mrControl({ labelDelayMs: 0 });
+  const responseStatus = bulkResponse.status();
+  // Snapshot the mock the instant the HTTP response is received, while the barrier is STILL held,
+  // then release it immediately — before reading the body or running any assertion. The snapshot
+  // is the control of the response: the report is fixed and the mock holds exactly the pinned
+  // worker call. Any carrier call made synchronously by the bulk request handler would have
+  // appeared in `labelCalls` / `labelHeld` / `labelCallLog`; none did. The pinned call is
+  // identified by its label reference, so worker calls and handler calls are distinct.
+  const mockAtResponse = await mrState();
+  await mrControl({ labelHold: false });
+  expect(responseStatus, 'bulk request answered 200').toBe(200);
   const body = (await bulkResponse.json()) as {
     outcomes: { order_id: string; status: string; shipment_number?: string | null }[];
   };
@@ -1050,12 +1148,51 @@ test('Bulk generation from the orders list: per-shipment report, no carrier call
   expect(statusFor(emptyOrderId), 'order without a shipment').toBe('rejected');
   expect(statusFor(standardOrderId), 'carrier without label support').toBe('not_supported');
   expect(body.outcomes).toHaveLength(4);
+  expect(mockAtResponse.labelCalls, 'the bulk handler made no carrier call').toBe(1);
+  expect(mockAtResponse.labelHeld, 'the pinned worker call was still parked at the response').toBe(1);
+  expect(mockAtResponse.labelCallLog?.map((call) => call.orderNo)).toEqual([blockerRef]);
+  expect(mockAtResponse.labelCallLog?.[0]?.held, 'the pinned call is the barrier-held worker call').toBe(true);
+
+  // The barrier is released and the worker may now legitimately advance. We let it finish both
+  // jobs before asserting the report, so the report assertions cannot depend on worker timing:
+  // delaying them cannot change the report, which is the HTTP response snapshot captured above.
+  const blockerCreated = await waitForShipmentLabel(
+    api,
+    existingOrderId,
+    existingShipment.id,
+    (label) => label.status === 'created',
+    'pinned blocker label created after the barrier was released',
+  );
+  expect(blockerCreated.label.parcel_number).toBeTruthy();
+  expect(blockerCreated.label.carrier_reference, 'the pinned call created the existing-label order').toBe(blockerRef);
+  const bulkCreated = await waitForShipmentLabel(
+    api,
+    eligibleOrderId,
+    eligibleShipment.id,
+    (label) => label.status === 'created',
+    'bulk-requested label created by its own worker job',
+  );
+  expect(bulkCreated.label.parcel_number).toBeTruthy();
+  expect(bulkCreated.label.weight_grams, 'bulk weight prefilled from the shipment items').toBe(UNIT_WEIGHT_GRAMS);
+  const afterWorker = await mrState();
+  expect(afterWorker.labelHeld, 'no worker call remains parked at the barrier').toBe(0);
+  expect(afterWorker.labelCalls, 'one carrier call per label: blocker + bulk-requested').toBe(2);
+  expect(afterWorker.labelPdfCalls, 'one label PDF fetch per created label').toBe(2);
+  expect(
+    afterWorker.labelCallLog?.map((call) => ({ orderNo: call.orderNo, held: call.held })),
+    'worker calls map one-to-one to the blocker then the bulk-requested label',
+  ).toEqual([
+    { orderNo: blockerRef, held: true },
+    { orderNo: bulkCreated.label.carrier_reference, held: false },
+  ]);
+
   await expect(dialog).toHaveCount(0);
 
-  // Per-shipment report inline in the orders list.
+  // Per-shipment report inline in the orders list. Both labels are already `created` by now, yet
+  // the report is the HTTP snapshot taken at request time: it still shows `requested` for the
+  // bulk-eligible shipment. No carrier-call counter or worker-timing assertion is made here.
   const report = page.getByTestId('bulk-label-report');
   await expect(report).toBeVisible();
-  expect((await mrState()).labelCalls, 'still no carrier call while the report is shown').toBe(callsAtStart);
   const outcomes = report.getByTestId('bulk-label-outcome');
   await expect(outcomes).toHaveCount(4);
   for (const [orderNumber, status, badge] of [
@@ -1082,36 +1219,12 @@ test('Bulk generation from the orders list: per-shipment report, no carrier call
   const expectedSummary =
     'Génération terminée : 1 étiquette demandée · 1 étiquette déjà existante · 1 expédition non prise en charge · 1 demande refusée.';
   await expect(report.getByTestId('bulk-label-summary')).toHaveText(expectedSummary);
-  // Polite completion live region for screen readers (asserted while still no carrier call was made).
+  // Polite completion live region for screen readers.
   const live = page.getByTestId('bulk-label-live');
   await expect(live).toHaveAttribute('role', 'status');
   await expect(live).toHaveAttribute('aria-live', 'polite');
   await expect(live).toHaveAttribute('aria-atomic', 'true');
   await expect(live).toHaveText(expectedSummary);
-  expect((await mrState()).labelCalls, 'the whole report was served without a carrier call').toBe(callsAtStart);
-
-  // Release the blocker delay: the queued worker jobs now run (one label per eligible shipment).
-  await mrControl({ labelDelayMs: 0 });
-  const blockerCreated = await waitForShipmentLabel(
-    api,
-    existingOrderId,
-    existingShipment.id,
-    (label) => label.status === 'created',
-    'blocker label created after its slow carrier call',
-  );
-  expect(blockerCreated.label.parcel_number).toBeTruthy();
-  const bulkCreated = await waitForShipmentLabel(
-    api,
-    eligibleOrderId,
-    eligibleShipment.id,
-    (label) => label.status === 'created',
-    'bulk-requested label created by its own job',
-  );
-  expect(bulkCreated.label.parcel_number).toBeTruthy();
-  expect(bulkCreated.label.weight_grams, 'bulk weight prefilled from the shipment items').toBe(UNIT_WEIGHT_GRAMS);
-  expect((await mrState()).labelCalls, 'blocker + bulk label → two separate carrier calls').toBe(
-    callsAtStart + 1,
-  );
 
   bulkEligibleOrderId = eligibleOrderId;
   bulkEligibleOrderNumber = eligible.orderNumber;
@@ -1337,4 +1450,218 @@ test('Permissions: operator reads label states without any write action and with
     await owner.dispose();
     await ops.dispose();
   }
+});
+
+// ============================================================================
+// 9. P14H-020 + P14H-021 — locked carrier-cancel dialog and portal reconciliation
+// ============================================================================
+
+test('P14H-020 + P14H-021: a carrier cancellation holds the dialog while in flight and an ambiguous outcome is reconciled on the portal with one carrier call', async ({
+  page,
+  context,
+}) => {
+  const api = await adminApi();
+  await configureLabelCarriers(api);
+  await addAdminCookies(context, api);
+  const email = `chr.reconcile.${Date.now()}@example.test`;
+  // The carrier cancellation will answer a SOAP Server fault: an ambiguous outcome that keeps the
+  // label `created` and must be reconciled by the operator on the carrier portal (P14H-021).
+  await chrControl({ labelMode: 'success', cancelMode: 'fault_server' });
+  const { orderNumber } = await placeGuestPickupOrder(page, 'chronopost', email);
+  const { orderId } = await confirmBankTransfer(api, orderNumber);
+  const shipment = await createFullShipment(api, orderId);
+
+  const requested = await requestLabelApi(api, shipment.id);
+  expect(requested.status(), 'label requested').toBe(201);
+  const created = (
+    await waitForShipmentLabel(
+      api,
+      orderId,
+      shipment.id,
+      (label) => label.status === 'created',
+      'Chronopost label created before the cancellation scenario',
+    )
+  ).label;
+  const parcel = created.parcel_number!;
+  const labelCallsBefore = (await chrState()).labelCalls;
+  expect(labelCallsBefore, 'one carrier call for the created label').toBe(1);
+
+  await page.goto(adminOrderUrl(orderId));
+  const row = shipmentRow(page, shipment.shipment_number);
+  await expect(row).toBeVisible();
+  const panel = row.getByTestId('shipment-label-panel');
+  const item = await expectLabelStatus(row, created.id, 'created');
+  const voidButton = item.getByTestId('label-void-button');
+  const portalButton = item.getByTestId('label-void-portal-button');
+  await expect(voidButton).toBeVisible();
+  await expect(portalButton).toBeVisible();
+
+  // Before any request, the dialog closes normally on Escape and on a backdrop click, and focus
+  // returns to the trigger (P14H-020: only an in-flight request locks the dialog).
+  await voidButton.click();
+  let dialog = page.getByRole('dialog', { name: "Annuler l'étiquette ?" });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => activeTestId(page), { message: 'focus restored after Escape before the request' }).toBe(
+    'label-void-button',
+  );
+  await voidButton.click();
+  dialog = page.getByRole('dialog', { name: "Annuler l'étiquette ?" });
+  await expect(dialog).toBeVisible();
+  await page.mouse.click(4, 4); // top-left corner: the modal backdrop
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => activeTestId(page), { message: 'focus restored after a backdrop click' }).toBe(
+    'label-void-button',
+  );
+  expect((await chrState()).cancelCalls ?? 0, 'no carrier call before submitting').toBe(0);
+
+  // Hold the next POST /void inside the browser so the dialog is observed with its request in
+  // flight. The gate is released explicitly; no timing threshold is involved.
+  const voidPattern = '**/api/admin/v1/shipment-labels/*/void';
+  let releaseVoid!: () => void;
+  const voidGate = new Promise<void>((resolve) => {
+    releaseVoid = resolve;
+  });
+  await page.route(voidPattern, async (route) => {
+    await voidGate;
+    await route.fallback();
+  });
+  let voidRequests = 0;
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      request.url().endsWith(`/api/admin/v1/shipment-labels/${created.id}/void`)
+    ) {
+      voidRequests += 1;
+    }
+  });
+
+  await voidButton.click();
+  dialog = page.getByRole('dialog', { name: "Annuler l'étiquette ?" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByTestId('label-void-submit').click();
+  await expect(dialog.getByTestId('label-void-submit')).toContainText('Annulation en cours…');
+  await expect.poll(() => voidRequests, { message: 'one void request issued' }).toBe(1);
+
+  // While the request is in flight, Escape and a backdrop click must neither close the dialog nor
+  // trigger a second send (P14H-020).
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeVisible();
+  await page.mouse.click(4, 4);
+  await expect(dialog).toBeVisible();
+  expect(voidRequests, 'Escape and backdrop must not send a second request').toBe(1);
+  expect((await chrState()).cancelCalls ?? 0, 'the held request has not reached the carrier yet').toBe(0);
+
+  // Release the request: the carrier SOAP Server fault is classified as an ambiguous cancellation
+  // (503 label_cancel_uncertain). The dialog unlocks and switches to portal reconciliation.
+  releaseVoid();
+  const reconcileDialog = page.getByRole('dialog', { name: "Confirmer l'annulation sur le portail ?" });
+  await expect(reconcileDialog).toBeVisible();
+  await page.unroute(voidPattern);
+  await expect(reconcileDialog.getByTestId('label-void-error')).toContainText(
+    'a pas pu être confirmée auprès du transporteur',
+  );
+  await expect(reconcileDialog.getByTestId('label-void-reconcile')).toContainText(
+    "Réconcilier l'annulation sur le portail du transporteur",
+  );
+  const reconcileLink = reconcileDialog.getByTestId('label-void-portal-link');
+  await expect(reconcileLink).toHaveAttribute('href', CHRONOPOST_PORTAL_URL);
+  await expect(reconcileLink).toHaveAttribute('target', '_blank');
+  await expect(reconcileLink).toHaveAttribute('rel', /noopener/);
+  const reconcileConfirm = reconcileDialog.getByRole('checkbox', {
+    name: /Je confirme avoir annulé la lettre de transport sur le portail de Chronopost/,
+  });
+  await expect(reconcileConfirm).toBeVisible();
+  await expect(reconcileDialog.getByTestId('label-void-submit')).toBeDisabled();
+  await expect(reconcileDialog.getByTestId('label-void-submit')).toHaveText(
+    "Confirmer l'annulation sur le portail",
+  );
+  expect((await chrState()).cancelCalls ?? 0, 'exactly one carrier cancellation call').toBe(1);
+  expect((await chrState()).labelCalls, 'no new label call').toBe(labelCallsBefore);
+  await auditDialogAtViewports(page, reconcileDialog, 'reconciliation after ambiguous Chronopost cancellation');
+
+  // The failure unlocked the dialog: Escape closes it and focus returns to the void button.
+  await page.keyboard.press('Escape');
+  await expect(reconcileDialog).toHaveCount(0);
+  await expect.poll(() => activeTestId(page), { message: 'focus restored after the failed carrier call' }).toBe(
+    'label-void-button',
+  );
+  // The label is still `created`: its tracking row and PDF are intact after the ambiguous outcome.
+  const afterFailure = (await orderShipments(api, orderId)).find((entry) => entry.id === shipment.id)!;
+  const failedLabel = afterFailure.labels.find((label) => label.id === created.id)!;
+  expect(failedLabel.status).toBe('created');
+  expect(failedLabel.file_available).toBe(true);
+  expect(afterFailure.tracks.map((track) => track.tracking_number)).toEqual([parcel]);
+  await expect(item.getByTestId('label-download-button')).toBeVisible();
+
+  // Explicit portal reconciliation through the dedicated entry point (P14H-021): the operator
+  // declares the cancellation seen on the carrier portal; no second carrier call is sent.
+  const voidReason = 'Annulation constatée sur le portail Chronopost';
+  await portalButton.click();
+  dialog = page.getByRole('dialog', { name: "Confirmer l'annulation sur le portail ?" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Annulation à confirmer sur le portail du transporteur');
+  const portalConfirm = dialog.getByRole('checkbox', {
+    name: /Je confirme avoir annulé la lettre de transport sur le portail de Chronopost/,
+  });
+  await expect(dialog.getByTestId('label-void-submit')).toBeDisabled();
+  await portalConfirm.check();
+  await expect(portalConfirm).toBeChecked();
+  await dialog.getByTestId('label-void-reason').fill(voidReason);
+  await expect(dialog.getByTestId('label-void-submit')).toBeEnabled();
+  const voidResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      response.url().endsWith(`/api/admin/v1/shipment-labels/${created.id}/void`),
+  );
+  await dialog.getByTestId('label-void-submit').click();
+  expect((await voidResponse).status(), 'portal reconciliation answered 200').toBe(200);
+  await expect(dialog).toHaveCount(0);
+
+  const voided = await waitForShipmentLabel(
+    api,
+    orderId,
+    shipment.id,
+    (label) => label.id === created.id && label.status === 'voided',
+    'Chronopost label voided by portal reconciliation',
+  );
+  expect((await chrState()).cancelCalls, 'the portal reconciliation made no second carrier call').toBe(1);
+  expect((await chrState()).labelCalls, 'no label call during the reconciliation').toBe(labelCallsBefore);
+  expect(voidRequests, 'one carrier attempt + one portal confirmation request').toBe(2);
+  expect(voided.label).toMatchObject({
+    status: 'voided',
+    void_mode: 'portal',
+    void_reason: voidReason,
+    parcel_number: parcel,
+    file_available: false,
+    download_allowed: false,
+  });
+  expect(voided.label.file_deleted_at).toBeTruthy();
+  expect(voided.shipment.tracks, 'tracking row removed by the portal reconciliation').toEqual([]);
+  const deletedFile = await labelFileApi(api, created.id);
+  expect(deletedFile.response.status()).toBe(409);
+  expect((await deletedFile.response.json()).type).toBe('urn:gelyan:error:label_file_deleted');
+
+  const voidedItem = await expectLabelStatus(row, created.id, 'voided');
+  await expect(voidedItem.getByTestId('label-status-badge')).toContainText('Annulée');
+  const audit = voidedItem.getByTestId('label-void-audit');
+  await expect(audit).toContainText('Annulée sur le portail du transporteur');
+  await expect(audit).toContainText(voidReason);
+  await expect(voidedItem.getByTestId('label-download-button')).toHaveCount(0);
+  await expect(voidedItem.getByTestId('label-void-button')).toHaveCount(0);
+  await expect(voidedItem.getByTestId('label-void-portal-button')).toHaveCount(0);
+  await expect(row.getByTestId('track-label-origin')).toHaveCount(0);
+  await expect(row.getByRole('link', { name: 'Suivi transporteur' })).toHaveCount(0);
+  await expect(row).toContainText('Aucun numéro de suivi.');
+  await expect(panel.getByTestId('generate-label-button')).toBeVisible();
+  const history = orderHistorySection(page);
+  await expect(history).toContainText(
+    `Étiquette annulée sur le portail du transporteur · référence ${created.carrier_reference} · expédition ${shipment.shipment_number}`,
+  );
+  await expect(history).toContainText(voidReason);
+  const historyText = await history.innerText();
+  expect(historyText).not.toContain('Shipment label ');
+  expect(historyText).not.toMatch(/\((portal|carrier)\)/);
+  await api.dispose();
 });

@@ -461,27 +461,49 @@ fn parse_level(raw: &str) -> Option<StatusLevel> {
     }
 }
 
-fn child_ci<'a>(node: &'a XmlNode, name: &str) -> Option<&'a str> {
-    node.children
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(name) && !c.is_nil)
-        .map(|c| c.text.trim())
-        .filter(|t| !t.is_empty())
+/// Return the unique value of a business field, accepting either an attribute or a child element
+/// (case-insensitive local names).
+///
+/// A conflicting or repeated source — two attributes, two child elements, an attribute and a child
+/// element, even with identical text — or a present-but-blank/nil source is refused as uncertain
+/// (P14H-038). The XML parser already refuses exact duplicate attribute names; this also covers
+/// case variants and attribute/element coexistence.
+fn unique_business_field(node: &XmlNode, name: &str) -> Result<Option<String>, LabelError> {
+    let mut values: Vec<Option<String>> = Vec::new();
+    for (key, value) in &node.attributes {
+        let local = key
+            .rsplit_once(':')
+            .map_or(key.as_str(), |(_, local)| local);
+        if local.eq_ignore_ascii_case(name) {
+            let trimmed = value.trim();
+            values.push((!trimmed.is_empty()).then(|| trimmed.to_owned()));
+        }
+    }
+    for child in &node.children {
+        if child.name.eq_ignore_ascii_case(name) {
+            let trimmed = child.text.trim();
+            values.push((!child.is_nil && !trimmed.is_empty()).then(|| trimmed.to_owned()));
+        }
+    }
+    match values.len() {
+        0 => Ok(None),
+        1 => values
+            .pop()
+            .flatten()
+            .map(Some)
+            .ok_or_else(invalid_response),
+        _ => Err(invalid_response()),
+    }
 }
 
-/// Read `Code` and `Level` from a `Status` element, accepting both attribute and child forms.
-fn status_fields(node: &XmlNode) -> Option<(i64, StatusLevel)> {
-    let code = node
-        .attr_ci("Code")
-        .or_else(|| child_ci(node, "Code"))
-        .map(str::trim)?
-        .parse::<i64>()
-        .ok()?;
-    let level = node
-        .attr_ci("Level")
-        .or_else(|| child_ci(node, "Level"))
-        .and_then(parse_level)?;
-    Some((code, level))
+/// Read `Code` and `Level` from a `Status` element, accepting either attribute or child form but
+/// never both and never a duplicate.
+fn status_fields(node: &XmlNode) -> Result<(i64, StatusLevel), LabelError> {
+    let code_text = unique_business_field(node, "Code")?.ok_or_else(invalid_response)?;
+    let code = code_text.parse::<i64>().map_err(|_| invalid_response())?;
+    let level_text = unique_business_field(node, "Level")?.ok_or_else(invalid_response)?;
+    let level = parse_level(&level_text).ok_or_else(invalid_response)?;
+    Ok((code, level))
 }
 
 /// Why an answer carries no usable shipment. Never holds carrier text.
@@ -502,7 +524,7 @@ fn read_statuses(root: &XmlNode) -> Result<Option<LabelError>, LabelError> {
         if child.name != "Status" {
             return Err(invalid_response());
         }
-        let (code, level) = status_fields(child).ok_or_else(invalid_response)?;
+        let (code, level) = status_fields(child)?;
         let class = classify_code(code);
         if class == CodeClass::Unknown {
             return Err(uncertain(LabelFailureReason::InvalidResponse));
@@ -561,12 +583,11 @@ pub fn parse_shipment_response(body: &[u8]) -> Result<ShipmentSuccess, LabelErro
     }
     let shipments_list = single_non_nil(&root, "ShipmentsList").ok_or_else(invalid_response)?;
     let shipment = single_non_nil(shipments_list, "Shipment").ok_or_else(invalid_response)?;
-    let shipment_number = shipment
-        .attr("ShipmentNumber")
-        .or_else(|| shipment.attr_ci("ShipmentNumber"))
-        .map(str::trim)
-        .filter(|value| is_safe_parcel_number(value))
-        .ok_or_else(invalid_response)?;
+    let shipment_number =
+        unique_business_field(shipment, "ShipmentNumber")?.ok_or_else(invalid_response)?;
+    if !is_safe_parcel_number(&shipment_number) {
+        return Err(invalid_response());
+    }
     let label_list = single_non_nil(shipment, "LabelList").ok_or_else(invalid_response)?;
     let label = single_non_nil(label_list, "Label").ok_or_else(invalid_response)?;
     let output = single_non_nil(label, "Output").ok_or_else(invalid_response)?;
@@ -578,7 +599,7 @@ pub fn parse_shipment_response(body: &[u8]) -> Result<ShipmentSuccess, LabelErro
         return Err(invalid_response());
     }
     Ok(ShipmentSuccess {
-        shipment_number: shipment_number.to_owned(),
+        shipment_number,
         pdf_url: pdf_url.to_owned(),
     })
 }
@@ -771,6 +792,31 @@ mod tests {
             .unwrap();
         assert_eq!(address.value("Firstname"), Some("A<B>&\"C"));
         assert_eq!(address.value("City"), Some("Saint-<Denis>&Co"));
+    }
+
+    #[test]
+    fn padded_customer_id_and_password_are_sent_verbatim() {
+        let xml = build_shipment_request(&ShipmentRequest {
+            login: "  test-api2@gelyan.local  ",
+            password: "  p<a>ss  ",
+            customer_id: "BDTEST  ",
+            carrier_reference: "GEL_LABEL_3",
+            format: LabelFormat::A4,
+            method_code: METHOD_RELAY,
+            weight_grams: 500,
+            sender: &sender(),
+            recipient: &recipient(),
+            pickup_point: &point(),
+        })
+        .unwrap();
+        let root = parse_xml_tree_bounded(xml.as_bytes(), 64 * 1024).unwrap();
+        let context = root.child("Context").unwrap();
+        assert_eq!(context.value("Login"), Some("test-api2@gelyan.local"));
+        // Raw element text keeps the significant padding; `value()` trims by design.
+        assert_eq!(context.child("Password").unwrap().text, "  p<a>ss  ");
+        assert_eq!(context.child("CustomerId").unwrap().text, "BDTEST  ");
+        assert!(xml.contains("<Password>  p&lt;a&gt;ss  </Password>"));
+        assert!(xml.contains("<CustomerId>BDTEST  </CustomerId>"));
     }
 
     #[test]
@@ -1009,6 +1055,140 @@ mod tests {
         let full = response("", true);
         for cut in 0..full.len() {
             assert_eq!(parse(&full[..cut]), Err(invalid_response()), "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn duplicate_or_conflicting_business_fields_are_uncertain() {
+        let output = "<LabelList><Label><Output>https://connect.mondialrelay.com/label.pdf</Output></Label></LabelList>";
+        let with_shipment = |attrs: &str, children: &str| {
+            format!(
+                "<ShipmentCreationResponse xmlns=\"{API2_RESPONSE_NAMESPACE}\"><ShipmentsList><Shipment {attrs}>{children}{output}</Shipment></ShipmentsList><StatusList/></ShipmentCreationResponse>"
+            )
+        };
+        for (name, body) in [
+            (
+                "identical duplicate attribute",
+                with_shipment(r#"ShipmentNumber="101" ShipmentNumber="101""#, ""),
+            ),
+            (
+                "conflicting duplicate attribute",
+                with_shipment(r#"ShipmentNumber="101" ShipmentNumber="102""#, ""),
+            ),
+            (
+                "case-variant duplicate attribute",
+                with_shipment(r#"ShipmentNumber="101" shipmentnumber="102""#, ""),
+            ),
+            (
+                "attribute and identical child element",
+                with_shipment(
+                    r#"ShipmentNumber="101""#,
+                    "<ShipmentNumber>101</ShipmentNumber>",
+                ),
+            ),
+            (
+                "attribute and conflicting child element",
+                with_shipment(
+                    r#"ShipmentNumber="101""#,
+                    "<ShipmentNumber>102</ShipmentNumber>",
+                ),
+            ),
+            (
+                "identical duplicate child elements",
+                with_shipment(
+                    "",
+                    "<ShipmentNumber>101</ShipmentNumber><ShipmentNumber>101</ShipmentNumber>",
+                ),
+            ),
+            (
+                "conflicting child elements",
+                with_shipment(
+                    "",
+                    "<ShipmentNumber>101</ShipmentNumber><ShipmentNumber>102</ShipmentNumber>",
+                ),
+            ),
+            (
+                "nil and value child elements",
+                with_shipment(
+                    "",
+                    r#"<ShipmentNumber xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"/><ShipmentNumber>101</ShipmentNumber>"#,
+                ),
+            ),
+            (
+                "unquoted attribute",
+                with_shipment("ShipmentNumber=101", ""),
+            ),
+            (
+                "unknown entity in attribute",
+                with_shipment(r#"ShipmentNumber="&xxe;""#, ""),
+            ),
+        ] {
+            assert_eq!(parse(&body), Err(invalid_response()), "{name}");
+        }
+
+        for (name, body) in [
+            (
+                "status code attribute and child identical",
+                response(
+                    r#"<Status Code="10012" Level="Error"><Code>10012</Code></Status>"#,
+                    false,
+                ),
+            ),
+            (
+                "status code attribute and child conflicting",
+                response(
+                    r#"<Status Code="10012" Level="Error"><Code>10034</Code></Status>"#,
+                    false,
+                ),
+            ),
+            (
+                "status code case-variant attributes",
+                response(
+                    r#"<Status Code="10012" code="10012" Level="Error"/>"#,
+                    false,
+                ),
+            ),
+            (
+                "status code identical duplicate children",
+                response(
+                    r#"<Status><Code>10012</Code><Code>10012</Code><Level>Error</Level></Status>"#,
+                    false,
+                ),
+            ),
+            (
+                "status level attribute and child",
+                response(
+                    r#"<Status Code="10012" Level="Error"><Level>Error</Level></Status>"#,
+                    false,
+                ),
+            ),
+            (
+                "status level case-variant attributes",
+                response(
+                    r#"<Status Code="10012" Level="Error" level="Error"/>"#,
+                    false,
+                ),
+            ),
+            (
+                "status level duplicate children",
+                response(
+                    r#"<Status><Code>10012</Code><Level>Error</Level><Level>Error</Level></Status>"#,
+                    false,
+                ),
+            ),
+            (
+                "status code exact duplicate attributes",
+                response(
+                    r#"<Status Code="10012" Code="10012" Level="Error"/>"#,
+                    false,
+                ),
+            ),
+            (
+                "status malformed attribute",
+                response(r#"<Status Code=10012 Level="Error"/>"#, false),
+            ),
+        ] {
+            assert_eq!(parse(&body), Err(invalid_response()), "{name}");
         }
     }
 

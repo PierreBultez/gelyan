@@ -124,7 +124,9 @@ pub struct AdminShipmentLabelDto {
     /// Carrier portal URL: opened to verify an uncertain label, and offered when a created label
     /// must be cancelled on the portal (Mondial Relay has no published cancellation service).
     pub portal_url: Option<String>,
-    /// The current Admin may retry this label (uncertain + label permission).
+    /// The current Admin may retry this label now: uncertain label, label permission, shipment
+    /// still labelable and carrier label configuration ready (P14H-023). The portal link stays
+    /// available even when retrying is refused.
     pub retry_allowed: bool,
     /// The current Admin may void this label (created/uncertain + label permission).
     pub void_allowed: bool,
@@ -263,6 +265,32 @@ impl AdminShipmentLabelDto {
             download_allowed: can_manage && file_available,
         }
     }
+
+    /// Apply the effective retry permission computed from the shipment status and the carrier's
+    /// label readiness (P14H-023); the label row alone cannot tell whether a retry would succeed.
+    #[must_use]
+    pub fn with_retry_allowed(mut self, retry_allowed: bool) -> Self {
+        self.retry_allowed = retry_allowed;
+        self
+    }
+}
+
+/// Effective retry permission of one label, matching what the retry endpoint enforces
+/// (`retry_shipment_label`): the permission, an `uncertain` label, a shipment that still accepts a
+/// label, a label-capable carrier whose configuration is ready (P14H-023).
+#[must_use]
+pub fn label_retry_allowed(
+    record: &ShipmentLabelRecord,
+    can_manage: bool,
+    shipment_labelable: bool,
+    supported: bool,
+    readiness: &LabelReadiness,
+) -> bool {
+    can_manage
+        && record.status == LabelStatus::Uncertain
+        && shipment_labelable
+        && supported
+        && readiness.is_ready()
 }
 
 /// Label readiness of a shipment's carrier, scoped to that shipment's channel and store.
@@ -309,26 +337,28 @@ pub fn label_readiness_message_fr(
             "Mode démo : une étiquette synthétique « DÉMO » est produite localement, sans appel au transporteur."
         }
         LabelReadinessStatus::MissingCredentials => {
-            "Identifiants d’étiquette absents : renseignez les variables d’environnement du serveur."
+            "Identifiants d’étiquette absents : ils sont définis côté serveur par l’administrateur du serveur (variables d’environnement)."
         }
         LabelReadinessStatus::InvalidCredentials => {
-            "Identifiants d’étiquette invalides : vérifiez le format des variables d’environnement du serveur."
+            "Identifiants d’étiquette invalides : demandez à l’administrateur du serveur de vérifier les variables d’environnement."
         }
         LabelReadinessStatus::MissingSender => {
-            "Adresse d’expédition incomplète : renseignez l’expéditeur dans les réglages du transporteur."
+            "Adresse d’expédition incomplète : renseignez l’expéditeur dans Livraison › réglages du transporteur, puis enregistrez."
         }
         LabelReadinessStatus::InvalidSender => {
-            "Adresse d’expédition invalide : vérifiez les champs de l’expéditeur dans les réglages."
+            "Adresse d’expédition invalide : vérifiez les champs de l’expéditeur dans Livraison › réglages du transporteur."
         }
         LabelReadinessStatus::MissingProductCode => match carrier_code {
             "chronopost" => {
-                "Code produit Chronopost manquant : renseignez-le dans les réglages du transporteur."
+                "Code produit Chronopost manquant : renseignez-le dans Livraison › réglages du transporteur."
             }
-            _ => "Code produit du contrat manquant dans les réglages du transporteur.",
+            _ => "Code produit du contrat manquant dans Livraison › réglages du transporteur.",
         },
         LabelReadinessStatus::InvalidProductCode => match carrier_code {
-            "chronopost" => "Code produit Chronopost invalide : vérifiez votre contrat.",
-            _ => "Code produit du contrat invalide.",
+            "chronopost" => {
+                "Code produit Chronopost invalide : vérifiez votre contrat dans Livraison › réglages du transporteur."
+            }
+            _ => "Code produit du contrat invalide dans Livraison › réglages du transporteur.",
         },
         LabelReadinessStatus::Unavailable => {
             "La configuration d’étiquette du transporteur est illisible pour le moment."
@@ -405,6 +435,28 @@ impl AdminLabelCapabilityDto {
             supports_cancellation,
             can_generate: can_manage && ready && blocked.is_none(),
             generate_blocked_reason: blocked,
+        }
+    }
+
+    /// Fallback capability used when a shipment has just been mutated (created or transitioned)
+    /// but its label projection could not be read (P14H-035). The shipment detail itself is valid;
+    /// no label action is offered and the Admin is invited to reload for the full projection.
+    #[must_use]
+    pub fn unavailable_after_mutation() -> Self {
+        const MESSAGE: &str = "Les informations d’étiquettes sont momentanément indisponibles. Rechargez la page pour les afficher.";
+        Self {
+            supported: true,
+            ready: false,
+            status: "unavailable".to_owned(),
+            message: MESSAGE.to_owned(),
+            format: None,
+            credentials_present: false,
+            sender_configured: false,
+            product_code_configured: false,
+            demo: false,
+            supports_cancellation: false,
+            can_generate: false,
+            generate_blocked_reason: Some(MESSAGE.to_owned()),
         }
     }
 }
@@ -582,4 +634,157 @@ pub struct AdminLabelCarrierStatusDto {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminLabelCarriersStatusResponseDto {
     pub carriers: Vec<AdminLabelCarrierStatusDto>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(status: LabelStatus) -> ShipmentLabelRecord {
+        ShipmentLabelRecord {
+            id: Uuid::nil(),
+            shipment_id: Uuid::nil(),
+            carrier_code: "mondial_relay".to_owned(),
+            status,
+            weight_grams: 1_000,
+            carrier_reference: "REF-1".to_owned(),
+            parcel_number: None,
+            label_storage_key: None,
+            label_sha256: None,
+            label_format: None,
+            failure_category: None,
+            generation: 0,
+            attempts: 1,
+            attempt_started_at: None,
+            attempt_finished_at: None,
+            requested_by_admin_id: Uuid::nil(),
+            requested_by_admin_name: None,
+            operator_retry_at: None,
+            operator_retry_by_admin_id: None,
+            operator_retry_by_admin_name: None,
+            operator_retry_reason: None,
+            voided_at: None,
+            voided_by_admin_id: None,
+            voided_by_admin_name: None,
+            void_mode: None,
+            void_reason: None,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            updated_at: time::OffsetDateTime::UNIX_EPOCH,
+            file_deleted_at: None,
+            job_status: None,
+            job_attempts: None,
+        }
+    }
+
+    fn readiness(status: LabelReadinessStatus) -> LabelReadiness {
+        LabelReadiness {
+            status,
+            format: None,
+            product_code_configured: false,
+            credentials_present: false,
+            sender_configured: false,
+        }
+    }
+
+    #[test]
+    fn retry_allowed_matches_role_label_shipment_status_and_readiness() {
+        let uncertain = record(LabelStatus::Uncertain);
+        let ready = readiness(LabelReadinessStatus::Ready);
+        assert!(label_retry_allowed(&uncertain, true, true, true, &ready));
+        // Demo mode produces a synthetic label locally: the retry endpoint accepts it.
+        assert!(label_retry_allowed(
+            &uncertain,
+            true,
+            true,
+            true,
+            &readiness(LabelReadinessStatus::Demo)
+        ));
+        // Operator without the label permission.
+        assert!(!label_retry_allowed(&uncertain, false, true, true, &ready));
+        // Terminal shipment (delivered, returned, canceled).
+        assert!(!label_retry_allowed(&uncertain, true, false, true, &ready));
+        // Carrier without label support.
+        assert!(!label_retry_allowed(&uncertain, true, true, false, &ready));
+        // Any other label state is not retryable.
+        for status in [
+            LabelStatus::Requested,
+            LabelStatus::Created,
+            LabelStatus::Failed,
+            LabelStatus::Voided,
+        ] {
+            assert!(!label_retry_allowed(
+                &record(status),
+                true,
+                true,
+                true,
+                &ready
+            ));
+        }
+        // Configuration not ready: missing/invalid credentials, sender or product code.
+        for status in [
+            LabelReadinessStatus::NotSupported,
+            LabelReadinessStatus::MissingCredentials,
+            LabelReadinessStatus::InvalidCredentials,
+            LabelReadinessStatus::MissingSender,
+            LabelReadinessStatus::InvalidSender,
+            LabelReadinessStatus::MissingProductCode,
+            LabelReadinessStatus::InvalidProductCode,
+            LabelReadinessStatus::Unavailable,
+        ] {
+            assert!(
+                !label_retry_allowed(&uncertain, true, true, true, &readiness(status)),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_retry_allowed_restricts_only_the_retry_flag() {
+        let projected = AdminShipmentLabelDto::from_record(
+            &record(LabelStatus::Uncertain),
+            true,
+            Some("https://portal.example.test"),
+        );
+        assert!(projected.retry_allowed);
+        let restricted = projected.clone().with_retry_allowed(false);
+        assert!(!restricted.retry_allowed);
+        assert_eq!(restricted.void_allowed, projected.void_allowed);
+        assert_eq!(restricted.download_allowed, projected.download_allowed);
+        assert_eq!(restricted.portal_url, projected.portal_url);
+    }
+
+    #[test]
+    fn degraded_capability_offers_no_action_and_invites_a_reload() {
+        let capability = AdminLabelCapabilityDto::unavailable_after_mutation();
+        assert_eq!(capability.status, "unavailable");
+        assert!(!capability.ready);
+        assert!(!capability.can_generate);
+        assert!(capability.supported);
+        let reason = capability.generate_blocked_reason.expect("blocked reason");
+        assert!(reason.contains("momentanément indisponibles"));
+        assert!(reason.contains("Rechargez la page"));
+        assert_eq!(capability.message, reason);
+    }
+
+    #[test]
+    fn readiness_messages_point_credentials_to_the_server_admin_and_settings_to_delivery() {
+        let credentials =
+            label_readiness_message_fr(LabelReadinessStatus::MissingCredentials, "chronopost");
+        assert!(credentials.contains("Identifiants d’étiquette absents"));
+        assert!(credentials.contains("administrateur du serveur"));
+        let invalid =
+            label_readiness_message_fr(LabelReadinessStatus::InvalidCredentials, "chronopost");
+        assert!(invalid.contains("administrateur du serveur"));
+        let sender =
+            label_readiness_message_fr(LabelReadinessStatus::MissingSender, "mondial_relay");
+        assert!(sender.contains("Adresse d’expédition incomplète"));
+        assert!(sender.contains("Livraison"));
+        let product =
+            label_readiness_message_fr(LabelReadinessStatus::MissingProductCode, "chronopost");
+        assert!(product.contains("Code produit Chronopost manquant"));
+        assert!(product.contains("Livraison"));
+        let product_invalid =
+            label_readiness_message_fr(LabelReadinessStatus::InvalidProductCode, "chronopost");
+        assert!(product_invalid.contains("Livraison"));
+    }
 }

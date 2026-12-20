@@ -55,6 +55,10 @@ import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component
           <p class="text-sm text-text-muted">{{ st.message }}</p>
         }
 
+        @if (guidance(); as help) {
+          <p class="text-sm text-text-muted" data-testid="label-carrier-guidance">{{ help }}</p>
+        }
+
         <dl class="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
           <dt class="text-text-muted">Identifiants du transporteur</dt>
           <dd data-testid="label-credentials-presence">
@@ -145,6 +149,26 @@ export class SettingsLabelStatusComponent {
 
   protected readonly statusLabel = labelCarrierStatusLabel;
   protected readonly formatLabel = shipmentLabelFormatLabel;
+
+  /**
+   * Where the merchant can fix the readiness (P14H-037): credentials are server environment
+   * variables, while the sender address and the contract product code live in this Livraison page.
+   */
+  protected readonly guidance = computed(() => {
+    const status = this.carrierStatus()?.status;
+    if (status === 'missing_credentials' || status === 'invalid_credentials') {
+      return "Les identifiants d’étiquette sont des variables d’environnement du serveur : seul l’administrateur du serveur peut les définir ou les corriger.";
+    }
+    if (
+      status === 'missing_sender' ||
+      status === 'invalid_sender' ||
+      status === 'missing_product_code' ||
+      status === 'invalid_product_code'
+    ) {
+      return 'L’adresse d’expédition et le code produit se renseignent dans les réglages du transporteur ci-dessous, puis s’enregistrent avec le bouton « Enregistrer ».';
+    }
+    return null;
+  });
 
   /** Statuses that keep labels unavailable until the merchant completes the configuration. */
   protected readonly alertTitles: Readonly<Record<string, string | undefined>> = {

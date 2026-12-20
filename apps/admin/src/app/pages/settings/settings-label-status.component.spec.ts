@@ -123,7 +123,7 @@ describe('SettingsLabelStatusComponent (P1.4h)', () => {
 
   it('explains missing credentials in an alert and shows absent presence without any value', async () => {
     const message =
-      'Identifiants d’étiquette absents : renseignez les variables d’environnement du serveur.';
+      'Identifiants d’étiquette absents : ils sont définis côté serveur par l’administrateur du serveur (variables d’environnement).';
     const { fixture, root } = await render('shipping_mondial_relay', {
       carriers: [
         carrier({
@@ -183,6 +183,52 @@ describe('SettingsLabelStatusComponent (P1.4h)', () => {
       root.querySelector('[data-testid="label-product-code-configured"]')?.textContent,
     ).toContain('Configuré');
     fixture.destroy();
+  });
+
+  it('points credentials to the server administrator and sender/product to Livraison (P14H-037)', async () => {
+    const credentials = await render('shipping_chronopost', {
+      carriers: [
+        carrier({
+          status: 'missing_credentials',
+          ready: false,
+          credentials_present: false,
+          message:
+            'Identifiants d’étiquette absents : ils sont définis côté serveur par l’administrateur du serveur (variables d’environnement).',
+        }),
+      ],
+    });
+    const credentialsHelp =
+      credentials.root.querySelector('[data-testid="label-carrier-guidance"]')?.textContent ?? '';
+    expect(credentialsHelp).toContain('administrateur du serveur');
+    expect(credentialsHelp).toContain('variables d’environnement');
+    credentials.fixture.destroy();
+
+    const sender = await render('shipping_mondial_relay', {
+      carriers: [
+        carrier({
+          carrier_code: 'mondial_relay',
+          carrier_title: 'Mondial Relay',
+          config_module_id: 'shipping_mondial_relay',
+          status: 'missing_sender',
+          ready: false,
+          sender_configured: false,
+          message:
+            'Adresse d’expédition incomplète : renseignez l’expéditeur dans Livraison › réglages du transporteur, puis enregistrez.',
+        }),
+      ],
+    });
+    const senderHelp =
+      sender.root.querySelector('[data-testid="label-carrier-guidance"]')?.textContent ?? '';
+    expect(senderHelp).toContain('réglages du transporteur');
+    expect(senderHelp).toContain('Enregistrer');
+    expect(sender.root.querySelector('[data-testid="label-carrier-status-alert"]')?.textContent).toContain(
+      'Livraison',
+    );
+    sender.fixture.destroy();
+
+    const ready = await render('shipping_chronopost', { carriers: [carrier()] });
+    expect(ready.root.querySelector('[data-testid="label-carrier-guidance"]')).toBeNull();
+    ready.fixture.destroy();
   });
 
   it.each([

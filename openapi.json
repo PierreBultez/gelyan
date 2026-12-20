@@ -22097,7 +22097,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Remove a tracking number from a shipment before delivery.",
+        "summary": "Remove a manually entered tracking number from a shipment before delivery.",
+        "description": "A tracking row added by a shipping label (`source_label_id`) is refused with\n`409 label_tracking_locked`: only voiding the label removes it (P14H-014).",
         "operationId": "deleteAdminShipmentTrack",
         "parameters": [
           {
@@ -22215,7 +22216,7 @@
             }
           },
           "409": {
-            "description": "Shipment no longer allows removing tracks",
+            "description": "Shipment no longer allows removing tracks, or the tracking row was added by a label (`label_tracking_locked`)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -34237,7 +34238,7 @@
           },
           "retry_allowed": {
             "type": "boolean",
-            "description": "The current Admin may retry this label (uncertain + label permission)."
+            "description": "The current Admin may retry this label now: uncertain label, label permission, shipment\nstill labelable and carrier label configuration ready (P14H-023). The portal link stays\navailable even when retrying is refused."
           },
           "shipment_id": {
             "type": "string",
@@ -34313,6 +34314,14 @@
           "shipment_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "source_label_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Label that added this tracking row (P1.4h); `null` for a manually entered number.\nA label-generated row is removed only by voiding the label (P14H-014, P14H-022)."
           },
           "tracking_number": {
             "type": "string"

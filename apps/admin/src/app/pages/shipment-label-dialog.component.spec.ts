@@ -57,20 +57,21 @@ describe('ShipmentLabelDialogComponent (P1.4h)', () => {
   function setup(data: ShipmentLabelDialogData) {
     const close = vi.fn();
     const refresh = data.onRefresh ?? vi.fn();
+    const dialogRef = { close, disableClose: false };
     TestBed.configureTestingModule({
       imports: [ShipmentLabelDialogComponent],
       providers: [
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: MAT_DIALOG_DATA, useValue: { ...data, onRefresh: refresh } },
-        { provide: MatDialogRef, useValue: { close } },
+        { provide: MatDialogRef, useValue: dialogRef },
       ],
     });
     http = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(ShipmentLabelDialogComponent);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
-    return { fixture, root, close, refresh };
+    return { fixture, root, close, refresh, dialogRef };
   }
 
   function typeWeight(fixture: { detectChanges(): void }, root: HTMLElement, value: string): void {
@@ -167,7 +168,7 @@ describe('ShipmentLabelDialogComponent (P1.4h)', () => {
   });
 
   it('disables the controls while saving and maps a 409 refusal to French, refreshing the state', async () => {
-    const { root, fixture, close, refresh } = setup(makeData());
+    const { root, fixture, close, refresh, dialogRef } = setup(makeData());
     root.querySelector<HTMLButtonElement>('[data-testid="label-generate-submit"]')!.click();
     fixture.detectChanges();
     const post = http.expectOne(
@@ -177,6 +178,11 @@ describe('ShipmentLabelDialogComponent (P1.4h)', () => {
     const submit = root.querySelector<HTMLButtonElement>('[data-testid="label-generate-submit"]')!;
     expect(submit.disabled).toBe(true);
     expect(submit.textContent).toContain('Demande en cours…');
+    expect(close).not.toHaveBeenCalled();
+    // Escape/backdrop are locked for the duration of the request (P14H-020).
+    expect(dialogRef.disableClose).toBe(true);
+    // A late Escape-like cancel cannot close the dialog while the request is in flight.
+    (fixture.componentInstance as unknown as { cancel(): void }).cancel();
     expect(close).not.toHaveBeenCalled();
     post.flush(
       { type: 'urn:gelyan:error:label_already_exists', title: 'Conflict' },
@@ -190,6 +196,27 @@ describe('ShipmentLabelDialogComponent (P1.4h)', () => {
     expect(refresh).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
     expect(submit.disabled).toBe(false);
+    // A refusal restores Escape/backdrop closing.
+    expect(dialogRef.disableClose).toBe(false);
+    (fixture.componentInstance as unknown as { cancel(): void }).cancel();
+    expect(close).toHaveBeenCalledWith(undefined);
+    fixture.destroy();
+  });
+
+  it('sends a single request even if submit is triggered twice while saving', async () => {
+    const { root, fixture, close, dialogRef } = setup(makeData());
+    const component = fixture.componentInstance as unknown as { submit(): Promise<void> };
+    root.querySelector<HTMLButtonElement>('[data-testid="label-generate-submit"]')!.click();
+    fixture.detectChanges();
+    const pending = component.submit();
+    const post = http.expectOne((r) => r.url === '/api/admin/v1/shipments/shp-1/labels');
+    // No second POST is opened while the first one is in flight.
+    http.expectNone((r) => r.url === '/api/admin/v1/shipments/shp-1/labels');
+    expect(dialogRef.disableClose).toBe(true);
+    post.flush({ id: 'lbl-1', status: 'requested' });
+    await pending;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(close).toHaveBeenCalledOnce();
     fixture.destroy();
   });
 
@@ -226,6 +253,9 @@ describe('ShipmentLabelDialogComponent (P1.4h)', () => {
     expect(root.querySelector('[data-testid="label-generate-error"]')?.textContent).toContain(
       'La configuration d’étiquette du transporteur est incomplète.',
     );
+    const message = root.querySelector('[data-testid="label-generate-error"]')?.textContent ?? '';
+    expect(message).toContain('administrateur du serveur');
+    expect(message).toContain('Livraison');
     fixture.destroy();
   });
 

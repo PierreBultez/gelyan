@@ -151,7 +151,6 @@ export function validateLabelWeight(raw: string): string | null {
             type="text"
             inputmode="numeric"
             autocomplete="off"
-            cdkFocusInitial
             data-testid="label-weight-input"
             aria-describedby="label-weight-help"
             [formField]="labelForm.weight"
@@ -249,10 +248,15 @@ export class ShipmentLabelDialogComponent {
     const weightGrams = Number(raw);
     this.busy.set(true);
     this.error.set(null);
+    // While the request is in flight, Escape and the backdrop must not close the dialog: the
+    // server action continues and its result must not be lost (P14H-020). A refusal unlocks it.
+    this.dialogRef.disableClose = true;
+    let succeeded = false;
     try {
       const label = await firstValueFrom(
         this.api.createAdminShipmentLabel(this.data.shipmentId, { weight_grams: weightGrams }),
       );
+      succeeded = true;
       this.dialogRef.close(label);
     } catch (error) {
       const message =
@@ -263,6 +267,7 @@ export class ShipmentLabelDialogComponent {
       this.data.onRefresh?.();
     } finally {
       this.busy.set(false);
+      if (!succeeded) this.dialogRef.disableClose = false;
     }
   }
 

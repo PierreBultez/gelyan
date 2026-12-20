@@ -5,6 +5,7 @@ import {
   type AdminLabelPickupPointDto,
   type AdminShipmentDetailDto,
   type AdminShipmentLabelDto,
+  type AdminShipmentTrackDto,
   type VoidLabelModeDto,
 } from '@gelyan/sdk-angular';
 
@@ -60,7 +61,7 @@ const WEIGHT_FORMAT = new Intl.NumberFormat('fr-FR');
           </h3>
           @if (capability().can_generate) {
             <button
-              matButton="filled"
+              matButton="outlined"
               type="button"
               (click)="openGenerate()"
               data-testid="generate-label-button"
@@ -69,6 +70,14 @@ const WEIGHT_FORMAT = new Intl.NumberFormat('fr-FR');
             </button>
           }
         </div>
+
+        @if (lateTrackingWarning()) {
+          <gelyan-admin-alert family="warn" data-testid="label-late-tracking-warning">
+            L'e-mail d'expédition a déjà été envoyé au client : un lien de suivi ajouté après cet
+            envoi n'y figurera pas. Le lien reste disponible dans l'espace client et dans le suivi
+            invité.
+          </gelyan-admin-alert>
+        }
 
         @if (!capability().can_generate) {
           @if (blockedReason(); as reason) {
@@ -158,6 +167,20 @@ const WEIGHT_FORMAT = new Intl.NumberFormat('fr-FR');
                         Annuler l'étiquette
                       </button>
                     }
+                    @if (
+                      label.void_allowed &&
+                      label.status === 'created' &&
+                      capability().supports_cancellation
+                    ) {
+                      <button
+                        matButton
+                        type="button"
+                        (click)="openVoid(label, 'portal')"
+                        data-testid="label-void-portal-button"
+                      >
+                        Confirmer une annulation sur le portail
+                      </button>
+                    }
                   </div>
                 </div>
 
@@ -242,22 +265,30 @@ const WEIGHT_FORMAT = new Intl.NumberFormat('fr-FR');
                 </dl>
                 @if (label.status === 'created') {
                   <div class="space-y-1 text-sm">
-                    @if (labelTrackingUrl(label); as url) {
-                      <p>
-                        <a
-                          class="text-link underline"
-                          [href]="url"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-testid="label-tracking-link"
-                          >Suivre le colis {{ label.parcel_number }} chez le transporteur</a
-                        >
+                    @if (labelTrack(label); as track) {
+                      @if (track.tracking_url) {
+                        <p>
+                          <a
+                            class="text-link underline"
+                            [href]="track.tracking_url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid="label-tracking-link"
+                            >Suivre le colis {{ track.tracking_number }} chez le transporteur</a
+                          >
+                        </p>
+                      }
+                      <p class="text-text-muted" data-testid="label-tracking-note">
+                        Numéro de suivi de l'étiquette :
+                        <span class="font-mono">{{ track.tracking_number }}</span> (également dans
+                        les numéros de suivi de l'expédition).
+                      </p>
+                    } @else {
+                      <p class="text-text-muted" data-testid="label-tracking-note">
+                        Le numéro de colis est ajouté aux numéros de suivi de l'expédition ; le lien
+                        transporteur y figure.
                       </p>
                     }
-                    <p class="text-text-muted" data-testid="label-tracking-note">
-                      Le numéro de colis est ajouté aux numéros de suivi de l'expédition ; le lien
-                      transporteur y figure.
-                    </p>
                   </div>
                 }
               </li>
@@ -297,6 +328,10 @@ export class ShipmentLabelPanelComponent {
       "La génération d'étiquette n'est pas disponible pour le moment."
     );
   });
+  /** A dispatch e-mail already sent cannot include a tracking link added afterwards (P14H-036). */
+  protected readonly lateTrackingWarning = computed(() =>
+    ['shipped', 'in_transit'].includes(this.shipment().status),
+  );
   protected readonly downloadError = signal<string | null>(null);
   protected readonly downloadingId = signal<string | null>(null);
 
@@ -308,13 +343,12 @@ export class ShipmentLabelPanelComponent {
     return shippingCarrierLabel(label.carrier_code);
   }
 
-  /** Tracking link of the parcel added by this label, when the shipment already carries it. */
-  protected labelTrackingUrl(label: AdminShipmentLabelDto): string | null {
-    if (!label.parcel_number) return null;
-    return (
-      this.shipment().tracks.find((track) => track.tracking_number === label.parcel_number)
-        ?.tracking_url ?? null
-    );
+  /**
+   * Tracking row added by this label, matched by provenance (`source_label_id`), never by a
+   * same-number row typed by hand (P14H-022). Unlike a manual row, it cannot be deleted directly.
+   */
+  protected labelTrack(label: AdminShipmentLabelDto): AdminShipmentTrackDto | null {
+    return this.shipment().tracks.find((track) => track.source_label_id === label.id) ?? null;
   }
 
   protected weight(grams: number): string {
@@ -383,7 +417,8 @@ export class ShipmentLabelPanelComponent {
       },
       width: '640px',
       maxWidth: 'calc(100vw - 32px)',
-      autoFocus: 'first-tabbable',
+      // Initial focus on the weight field (README §9); the selector also works headless.
+      autoFocus: '#labelWeight',
       restoreFocus: true,
     });
     ref.afterClosed().subscribe((label) => {
@@ -422,13 +457,14 @@ export class ShipmentLabelPanelComponent {
     });
   }
 
-  protected openVoid(label: AdminShipmentLabelDto): void {
+  protected openVoid(label: AdminShipmentLabelDto, requestedMode?: VoidLabelModeDto): void {
     if (!label.void_allowed) return;
     const shipment = this.shipment();
     const mode: VoidLabelModeDto =
-      shipment.label_capability.supports_cancellation && label.status === 'created'
+      requestedMode ??
+      (shipment.label_capability.supports_cancellation && label.status === 'created'
         ? 'carrier'
-        : 'portal';
+        : 'portal');
     this.downloadError.set(null);
     const ref = this.dialog.open<
       ShipmentLabelVoidDialogComponent,

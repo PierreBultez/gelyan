@@ -138,6 +138,9 @@ pub struct ShipmentTrackDetail {
     pub carrier_code: String,
     pub tracking_number: String,
     pub tracking_url: Option<String>,
+    /// Label that added this tracking row (P1.4h), `None` for a manually entered number. A
+    /// label-generated row is only removed when the label is voided.
+    pub source_label_id: Option<Uuid>,
     pub created_at: OffsetDateTime,
 }
 
@@ -395,7 +398,8 @@ async fn get_shipment_tx(
 
     let track_rows = sqlx::query(
         r#"
-        SELECT id, shipment_id, carrier_code, tracking_number, tracking_url, created_at
+        SELECT id, shipment_id, carrier_code, tracking_number, tracking_url, source_label_id,
+               created_at
         FROM shipment_tracks
         WHERE shipment_id = $1
         ORDER BY created_at ASC, id ASC
@@ -414,6 +418,7 @@ async fn get_shipment_tx(
             carrier_code: r.try_get("carrier_code").map_err(db_err)?,
             tracking_number: r.try_get("tracking_number").map_err(db_err)?,
             tracking_url: r.try_get("tracking_url").map_err(db_err)?,
+            source_label_id: r.try_get("source_label_id").map_err(db_err)?,
             created_at: r.try_get("created_at").map_err(db_err)?,
         });
     }
@@ -1220,7 +1225,8 @@ pub async fn add_shipment_track(
         r#"
         INSERT INTO shipment_tracks (shipment_id, carrier_code, tracking_number, tracking_url)
         VALUES ($1, $2, $3, $4)
-        RETURNING id, shipment_id, carrier_code, tracking_number, tracking_url, created_at
+        RETURNING id, shipment_id, carrier_code, tracking_number, tracking_url, source_label_id,
+                  created_at
         "#,
     )
     .bind(shipment_id)
@@ -1245,11 +1251,17 @@ pub async fn add_shipment_track(
         carrier_code: row.try_get("carrier_code").map_err(db_err)?,
         tracking_number: row.try_get("tracking_number").map_err(db_err)?,
         tracking_url: row.try_get("tracking_url").map_err(db_err)?,
+        source_label_id: row.try_get("source_label_id").map_err(db_err)?,
         created_at: row.try_get("created_at").map_err(db_err)?,
     })
 }
 
-/// Remove a tracking number from a shipment while `status IN ('created', 'shipped', 'in_transit')`.
+/// Remove a manually entered tracking number while the shipment status is
+/// `created`, `shipped` or `in_transit`.
+///
+/// A tracking row added by a shipping label (`source_label_id IS NOT NULL`) is refused with
+/// `409 label_tracking_locked`: only voiding the label removes it, so the PDF, the parcel number
+/// and the tracking link cannot drift apart (P14H-014).
 pub async fn delete_shipment_track(
     pool: &PgPool,
     shipment_id: Uuid,
@@ -1266,8 +1278,34 @@ pub async fn delete_shipment_track(
         });
     }
 
+    // Lock and inspect the row first: a label-generated tracking row must never be removed by
+    // hand while its label is still active.
+    let source_label_id: Option<Option<Uuid>> = sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT source_label_id FROM shipment_tracks WHERE id = $1 AND shipment_id = $2 FOR UPDATE",
+    )
+    .bind(track_id)
+    .bind(shipment_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some(source_label_id) = source_label_id else {
+        return Err(GelyanError::NotFound {
+            resource: format!("shipment_track {track_id}"),
+        });
+    };
+    if source_label_id.is_some() {
+        return Err(GelyanError::Conflict {
+            code: "label_tracking_locked".to_owned(),
+            message:
+                "a tracking number added by a shipping label is removed only by voiding the label"
+                    .to_owned(),
+        });
+    }
+
     let deleted: Option<Uuid> = sqlx::query_scalar(
-        "DELETE FROM shipment_tracks WHERE id = $1 AND shipment_id = $2 RETURNING id",
+        "DELETE FROM shipment_tracks
+          WHERE id = $1 AND shipment_id = $2 AND source_label_id IS NULL
+          RETURNING id",
     )
     .bind(track_id)
     .bind(shipment_id)

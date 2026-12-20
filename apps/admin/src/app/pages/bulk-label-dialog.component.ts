@@ -104,12 +104,17 @@ export class BulkLabelDialogComponent {
     if (this.busy() || !this.data.orders.length) return;
     this.busy.set(true);
     this.error.set(null);
+    // While the bulk request is in flight, Escape and the backdrop must not discard the report;
+    // a refusal unlocks the dialog (P14H-020).
+    this.dialogRef.disableClose = true;
+    let succeeded = false;
     try {
       const response = await firstValueFrom(
         this.api.createAdminOrderLabelsBulk({
           order_ids: this.data.orders.map((order) => order.id),
         }),
       );
+      succeeded = true;
       this.dialogRef.close(response);
     } catch (error) {
       const message =
@@ -122,6 +127,7 @@ export class BulkLabelDialogComponent {
       this.error.set(message);
     } finally {
       this.busy.set(false);
+      if (!succeeded) this.dialogRef.disableClose = false;
     }
   }
 

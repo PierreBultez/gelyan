@@ -414,7 +414,7 @@ end. Run it from the repository root after step 2 (it needs the built `gelyan-cl
    ```bash
    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -v ON_ERROR_STOP=1 -q -f crates/gelyan-core/migrations/20260101000037_p1_4h_carrier_labels.sql
    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -Atc "SELECT count(*) FROM products"
-   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -Atc "SELECT to_regclass('public.shipment_labels') IS NOT NULL, to_regclass('public.label_orphan_files') IS NOT NULL, has_table_privilege('gelyan_app','shipment_labels','DELETE'), has_table_privilege('gelyan_app','shipment_labels','INSERT'), has_function_privilege('gelyan_app','label_files_due_for_retention(timestamptz,integer)','EXECUTE')"
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14h_upgrade" -Atc "SELECT to_regclass('public.shipment_labels') IS NOT NULL, to_regclass('public.label_orphan_files') IS NOT NULL, has_table_privilege('gelyan_app','shipment_labels','DELETE'), has_table_privilege('gelyan_app','shipment_labels','INSERT'), has_function_privilege('gelyan_app','label_files_due_for_retention(timestamptz,timestamptz,integer)','EXECUTE')"
    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c 'DROP DATABASE gelyan_p14h_upgrade WITH (FORCE)'
    ```
 
@@ -490,6 +490,24 @@ the logs.
    in §9/§10, rerun the fake-server and E2E checks, and only then close R5e. Do not mark R5e passed
    before both real checks succeed.
 
+   **A successful creation or cancellation is not enough to close R5e.** The three ignored tests
+   prove the happy path only; they print the parcel/skybill, format, PDF size and cancellation
+   acceptance. Record the assumptions of §9/§10 in a small evidence table, with a distinct proof
+   for each item that is actually claimed:
+
+   - Mondial Relay: `StatusList` shape and error codes, PDF URL host, sender/recipient field
+     mappings, `Location`/`OrderNo` formats, wrong-weight and unknown-point refusals.
+   - Chronopost: weight unit and decimals, `shipHour`, dimensions, `mode=PDF`, `customerValue`,
+     accepted relay/product fields, the real error numbers/texts and whether an invalid
+     account/password/product is an HTTP 500/403 SOAP Fault, the relay-address recipient shape,
+     cancellation timing and the refusal for a parcel already taken in charge.
+
+   A negative probe (wrong credential/product/weight, unknown or closed point, already-taken
+   parcel) is a separate carrier call and needs its own authorisation; never infer those results
+   from the happy path and never extend the billable approval to extra calls. Leave any assumption
+   without direct evidence explicitly open in §9/§10 and in the P1.7 entry; do not mark R5e or the
+   activation gate closed in that case.
+
 ## Retest after fix (independent review)
 
 The fresh-context review of `b7cd08b` reported 1 blocker, 3 high, 2 medium and 6 low findings; all
@@ -541,3 +559,49 @@ Impacted scenarios rechecked:
 R5e (real Mondial Relay API2 sandbox label and real Chronopost label/cancellation) was **not**
 executed during retest; it is deferred to P1.7 and remains the production activation gate. No live
 carrier call was made.
+
+## Retest after second review (exhaustive review, 41 findings)
+
+The exhaustive second review of `906b83d` reported **41 findings** (0 critical, 16 high, 19 moderate,
+5 low, 1 suggestion), 22 of them blocking before merge, and returned *CORRECTIONS REQUISES AVANT
+FUSION*. All 41 were triaged and the fixes were integrated; R5e stays deferred to P1.7 (it was out
+of scope for this review). The main corrections are: attempt/generation ownership in every worker
+and void transition; local storage temp cleanup and bounded PDF reads; sweep deferral/pagination;
+reviewer-identified RLS/recipient/anonymisation gaps; atomic void orphan; PDF URL/XML/runtime
+safety; locked label-generated tracking rows; partial-weight bulk rejection; Admin interaction,
+polling, enrichment and history fixes; and the P1.4g cache-test isolation.
+
+Targeted results on the fix commit (disposable databases only; owner `gelyan` untouched):
+
+| Check | Result |
+| --- | --- |
+| `cargo test -p gelyan-core --test p1_4h_carrier_labels` | **37 passed** (includes attempt ownership, commit ambiguity, void rollback, bounded read, sweep 101st, export recipient filter, anonymisation wipe, bulk partial weight, offline journal replay) |
+| `cargo test -p gelyan-api --test p1_4h_carrier_labels_http` | **20 passed** (includes erasure download refusal after 503, lock of label tracking, homonym tracking rows, retry projection, isolated log-privacy) |
+| `cargo test -p gelyan-core --test p1_4g_legal_cms` | **30 passed** (cache test no longer races wall-clock publication) |
+| Carrier crates | support **31**, Mondial Relay **49** (+3 ignored), Chronopost **82** (+6 ignored) |
+| `cargo test -p gelyan-server` / `-p gelyan-api --lib` | **22** / **22** passed |
+| `npm run test:admin` / `npm run build:admin` | **58 files / 455 tests** passed; strict build clean |
+| Playwright `26` / adjacent `13`+`16`+`20`+`21` | `26`: **9/9**; adjacent: **18 passed** (on the integrated tree, `e2e` stack) |
+| R5e / P1.7 | Not executed, unchanged (production label credentials stay unset) |
+
+Full gate on the fix commit: PENDING_FULL_GATE
+
+Review-finding coverage (all IDs P14H-*): **001** open-order download guard and refusal after the
+erasure 503 (**002** recipient-filtered export; **033** final anonymisation wipes parcel number and
+free-text reasons); **003/004/005/007/016** attempt/generation ownership, recovery-before-delete,
+commit reconciliation and void identity; **006** orphan insert inside the void transaction with
+portal reconciliation; **008/041** local temp cleanup and bounded PDF read; **017** sweep deferral
+and pagination; **009/010** restored label jobs held and offline journal replay purging restored
+PDFs/orphans; **011/012/013/019/038** loopback PDF origin, preproduction/sandbox label runtime
+guards, padded API2 credentials and strict XML attributes; **014/015/022/035/036** locked tracking
+rows, bulk partial-weight refusal, Admin link by `source_label_id`, enrichment fallback and late
+dispatch-email warning; **018/021/023/026–029/037/040/041** job index, portal reconciliation,
+retry projection, live fixtures, R5e proof checklist, French history, configuration message,
+secondary action and bounded reads; **020/024/039** dialog locking, resilient polling and the bulk
+E2E barrier; **025/030/032** isolated log-privacy test, removed lint allowances and deterministic
+cache test; **031** shared projection/readiness cache; **034** export retention notice. The two
+accepted low residuals remain R-012 (two concurrent carrier-mode calls; one DB winner) and the
+orphan sweep delay.
+
+The review also confirmed that a `LIVE_APPROVED` flag applies only to the ignored Chronopost
+tests, never to the merchant server; production label credentials stay unset until P1.7 closes R5e.

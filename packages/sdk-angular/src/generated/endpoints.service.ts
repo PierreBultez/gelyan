@@ -6833,7 +6833,9 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
   }
 
 /**
- * @summary Remove a tracking number from a shipment before delivery.
+ * A tracking row added by a shipping label (`source_label_id`) is refused with
+ * `409 label_tracking_locked`: only voiding the label removes it (P14H-014).
+ * @summary Remove a manually entered tracking number from a shipment before delivery.
  */
  deleteAdminShipmentTrack<TData = void>(id: string,
     trackId: string, options?: HttpClientBodyOptions): Observable<TData>;

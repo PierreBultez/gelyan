@@ -67,6 +67,7 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
   ) {
     const close = vi.fn();
     const refresh = vi.fn();
+    const dialogRef = { close, disableClose: false };
     const data: ShipmentLabelVoidDialogData = {
       label: label(overrides.label),
       shipmentNumber: 'SHP-2026-000001',
@@ -80,13 +81,13 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: MAT_DIALOG_DATA, useValue: data },
-        { provide: MatDialogRef, useValue: { close } },
+        { provide: MatDialogRef, useValue: dialogRef },
       ],
     });
     http = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(ShipmentLabelVoidDialogComponent);
     fixture.detectChanges();
-    return { fixture, root: fixture.nativeElement as HTMLElement, close, refresh };
+    return { fixture, root: fixture.nativeElement as HTMLElement, close, refresh, dialogRef };
   }
 
   function typeReason(root: HTMLElement, fixture: { detectChanges(): void }, value: string): void {
@@ -136,6 +137,7 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
       },
     });
     const text = root.textContent ?? '';
+    expect(root.querySelector('h2')?.textContent).toBe("Confirmer l'annulation sur le portail ?");
     expect(text).toContain("Aucun service d'annulation automatique");
     expect(text).toContain('portail de Mondial Relay');
     expect(text).toContain("Gelyan n'appelle aucun service d'annulation du transporteur");
@@ -224,6 +226,197 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
     cancel.click();
     expect(close).toHaveBeenCalledWith(undefined);
     http.expectNone(() => true);
+    fixture.destroy();
+  });
+
+  it('offers explicit portal reconciliation after an ambiguous carrier cancellation, with no second carrier call', async () => {
+    const { root, fixture, close, refresh } = setup({
+      mode: 'carrier',
+      carrierTitle: 'Chronopost',
+      label: {
+        carrier_code: 'chronopost',
+        status: 'created',
+        portal_url: 'https://portal.chronopost.example/suivi',
+        parcel_number: 'CHR-123',
+      },
+    });
+    const submit = root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')!;
+    expect(submit.textContent).toContain("Annuler l'étiquette");
+    submit.click();
+    fixture.detectChanges();
+    const first = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
+    expect(first.request.body).toEqual({ mode: 'carrier', confirm: true, reason: null });
+    first.flush(
+      { type: 'urn:gelyan:error:label_cancel_uncertain', title: 'Unavailable' },
+      { status: 503, statusText: 'Service Unavailable' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    // The dialog switches to an explicit « Réconcilier sur le portail » step; no automatic retry.
+    expect(root.querySelector('[data-testid="label-void-error"]')?.textContent).toContain(
+      'L’annulation n’a pas pu être confirmée auprès du transporteur',
+    );
+    const reconcile = root.querySelector('[data-testid="label-void-reconcile"]');
+    expect(reconcile?.textContent).toContain("L'annulation n'a pas été confirmée par Gelyan");
+    expect(reconcile?.textContent).toContain("aucun nouvel appel au transporteur");
+    expect(root.querySelector('h2')?.textContent).toBe("Confirmer l'annulation sur le portail ?");
+    expect(root.querySelector('[data-testid="label-void-portal-link"]')?.getAttribute('href')).toBe(
+      'https://portal.chronopost.example/suivi',
+    );
+    expect(submit.textContent).toContain("Confirmer l'annulation sur le portail");
+    expect(submit.disabled).toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+    http.expectNone((r) => r.url.includes('/void'));
+
+    root.querySelector<HTMLInputElement>('[data-testid="label-void-confirm"] input')!.click();
+    fixture.detectChanges();
+    expect(submit.disabled).toBe(false);
+    submit.click();
+    fixture.detectChanges();
+    const second = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
+    // Reconciliation is a local declaration: portal mode, no carrier cancellation call.
+    expect(second.request.body).toEqual({ mode: 'portal', confirm: true, reason: null });
+    second.flush(label({ status: 'voided', void_mode: 'portal' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(close).toHaveBeenCalledWith(label({ status: 'voided', void_mode: 'portal' }));
+    http.expectNone((r) => r.url.includes('/void'));
+    fixture.destroy();
+  });
+
+  it('offers the same portal reconciliation after a carrier refusal', async () => {
+    const { root, fixture, close } = setup({
+      mode: 'carrier',
+      carrierTitle: 'Chronopost',
+      label: { carrier_code: 'chronopost', status: 'created', parcel_number: 'CHR-1' },
+    });
+    root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')!.click();
+    fixture.detectChanges();
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void')
+      .flush(
+        { type: 'urn:gelyan:error:label_cancel_refused', title: 'Conflict' },
+        { status: 409, statusText: 'Conflict' },
+      );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="label-void-reconcile"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="label-void-confirm"]')).not.toBeNull();
+    // The operator still has to declare the portal cancellation explicitly.
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')?.disabled,
+    ).toBe(true);
+    expect(close).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('does not switch to portal reconciliation for a non-ambiguous refusal', async () => {
+    const { root, fixture, close } = setup({ mode: 'carrier' });
+    root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')!.click();
+    fixture.detectChanges();
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void')
+      .flush(
+        { type: 'urn:gelyan:error:label_void_not_allowed', title: 'Conflict' },
+        { status: 409, statusText: 'Conflict' },
+      );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="label-void-reconcile"]')).toBeNull();
+    expect(root.querySelector('[data-testid="label-void-confirm"]')).toBeNull();
+    expect(root.querySelector('h2')?.textContent).toBe("Annuler l'étiquette ?");
+    expect(
+      root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')?.textContent,
+    ).toContain("Annuler l'étiquette");
+    expect(close).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('locks Escape/backdrop while the void request is in flight and unlocks after a refusal', async () => {
+    const { root, fixture, close, dialogRef } = setup({ mode: 'carrier' });
+    const submit = root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')!;
+    submit.click();
+    fixture.detectChanges();
+    const post = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
+    expect(dialogRef.disableClose).toBe(true);
+    // A late cancel while pending does not close the dialog.
+    (fixture.componentInstance as unknown as { cancel(): void }).cancel();
+    expect(close).not.toHaveBeenCalled();
+    post.flush(
+      { type: 'urn:gelyan:error:label_void_not_allowed', title: 'Conflict' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(dialogRef.disableClose).toBe(false);
+    (fixture.componentInstance as unknown as { cancel(): void }).cancel();
+    expect(close).toHaveBeenCalledWith(undefined);
+    fixture.destroy();
+  });
+
+  it('keeps the reconciliation step after a portal-mode error and maps its message', async () => {
+    const { root, fixture, close, refresh } = setup({
+      mode: 'carrier',
+      carrierTitle: 'Chronopost',
+      label: { carrier_code: 'chronopost', status: 'created', parcel_number: 'CHR-1' },
+    });
+    root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')!.click();
+    fixture.detectChanges();
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void')
+      .flush(
+        { type: 'urn:gelyan:error:label_cancel_uncertain', title: 'Unavailable' },
+        { status: 503, statusText: 'Service Unavailable' },
+      );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    root.querySelector<HTMLInputElement>('[data-testid="label-void-confirm"] input')!.click();
+    fixture.detectChanges();
+    root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')!.click();
+    fixture.detectChanges();
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void')
+      .flush(
+        { type: 'urn:gelyan:error:label_file_delete_failed', title: 'Unavailable' },
+        { status: 503, statusText: 'Service Unavailable' },
+      );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(root.querySelector('[data-testid="label-void-error"]')?.textContent).toContain(
+      'Le fichier de l’étiquette n’a pas pu être supprimé',
+    );
+    // Still in reconciliation mode, so the operator can retry the local confirmation.
+    expect(root.querySelector('[data-testid="label-void-reconcile"]')).not.toBeNull();
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('opens a created Chronopost label in portal mode from the explicit reconciliation entry', async () => {
+    const { root, fixture, close } = setup({
+      mode: 'portal',
+      carrierTitle: 'Chronopost',
+      label: {
+        carrier_code: 'chronopost',
+        status: 'created',
+        portal_url: 'https://portal.chronopost.example/suivi',
+        parcel_number: 'CHR-9',
+      },
+    });
+    expect(root.querySelector('h2')?.textContent).toBe("Confirmer l'annulation sur le portail ?");
+    const text = root.textContent ?? '';
+    expect(text).toContain('portail de Chronopost');
+    expect(text).toContain("Gelyan n'appelle aucun service d'annulation du transporteur");
+    const submit = root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')!;
+    expect(submit.disabled).toBe(true);
+    root.querySelector<HTMLInputElement>('[data-testid="label-void-confirm"] input')!.click();
+    fixture.detectChanges();
+    submit.click();
+    fixture.detectChanges();
+    const post = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
+    expect(post.request.body).toEqual({ mode: 'portal', confirm: true, reason: null });
+    post.flush(label({ status: 'voided', void_mode: 'portal' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(close).toHaveBeenCalled();
     fixture.destroy();
   });
 });

@@ -853,35 +853,73 @@ async fn terms_cache_converges_within_its_ttl_and_invalidates_locally(owner: PgP
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
     let block = mediator();
+
+    // `TermsCache` compares `std::time::Instant` directly, so there is no clock to inject at the
+    // test level. Instead of racing a publication against a short TTL (a remote CI runner can
+    // take longer than the TTL to publish v2), the two cache states are driven by two instances:
+    // - `bounded` has a TTL far above any plausible publication time, so the read after
+    //   publishing v2 is guaranteed to still sit inside the cached window (read-before-expiry);
+    // - `expiring` is loaded while v2 is current and gets a 20 ms TTL; v3 is published and the
+    //   test then sleeps 150 ms, so the next read is guaranteed to be past expiry even if the
+    //   publication itself is slow (convergence-after-expiry).
+    // Neither assertion depends on how fast PostgreSQL answers on a loaded CI machine.
+    let bounded = TermsCache::new(std::time::Duration::from_secs(3_600));
+    let expiring = TermsCache::new(std::time::Duration::from_millis(20));
+
     publish_terms(&app, store_id, actor, &block, "v1").await;
-    let cache = TermsCache::new(std::time::Duration::from_millis(30));
     assert_eq!(
-        cache.current_version(&app, store_id).await.expect("read"),
+        bounded.current_version(&app, store_id).await.expect("read"),
         Some("v1".to_owned())
     );
+
     publish_terms(&app, store_id, actor, &block, "v2").await;
     assert_eq!(
-        cache.current_version(&app, store_id).await.expect("cached"),
+        bounded
+            .current_version(&app, store_id)
+            .await
+            .expect("cached"),
         Some("v1".to_owned()),
         "the other instance still serves its bounded cache"
     );
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    // Load the short-TTL cache while v2 is current, publish v3, then wait past that TTL.
     assert_eq!(
-        cache
+        expiring
+            .current_version(&app, store_id)
+            .await
+            .expect("loaded"),
+        Some("v2".to_owned())
+    );
+    publish_terms(&app, store_id, actor, &block, "v3").await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(
+        expiring
             .current_version(&app, store_id)
             .await
             .expect("converged"),
-        Some("v2".to_owned()),
-        "another instance converges within the documented TTL"
+        Some("v3".to_owned()),
+        "another instance converges once the TTL has expired"
     );
-    publish_terms(&app, store_id, actor, &block, "v3").await;
-    cache.invalidate_store(store_id);
+
+    // The long-lived cache still holds v1 after v2, v3 and v4 were published to the database;
+    // only the explicit local invalidation makes it observe v4.
+    publish_terms(&app, store_id, actor, &block, "v4").await;
     assert_eq!(
-        cache
+        bounded
+            .current_version(&app, store_id)
+            .await
+            .expect("still cached"),
+        Some("v1".to_owned()),
+        "publication never invalidates another instance's cache"
+    );
+    bounded.invalidate_store(store_id);
+    assert_eq!(
+        bounded
             .current_version(&app, store_id)
             .await
             .expect("invalidated"),
-        Some("v3".to_owned())
+        Some("v4".to_owned()),
+        "local invalidation drops the cached version immediately"
     );
 }
 

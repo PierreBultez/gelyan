@@ -382,13 +382,38 @@ fn label_soap_body(body: &[u8]) -> Option<XmlNode> {
     bodies.next().is_none().then_some(body)
 }
 
-fn fault_code_local(fault: &XmlNode) -> Option<&str> {
-    let raw = fault.value("faultcode")?;
-    Some(raw.rsplit_once(':').map_or(raw, |(_, local)| local))
+/// Return the unique direct child with this local name (case-insensitive). Two occurrences —
+/// even identical — or an attribute/element conflict are refused as uncertain (P14H-038).
+fn unique_child<'a>(node: &'a XmlNode, name: &str) -> Result<Option<&'a XmlNode>, LabelError> {
+    let mut found: Option<&XmlNode> = None;
+    for child in &node.children {
+        if child.name.eq_ignore_ascii_case(name) {
+            if found.is_some() {
+                return Err(invalid_response());
+            }
+            found = Some(child);
+        }
+    }
+    Ok(found)
+}
+
+/// Trimmed text of a unique child; `None` when absent, nil or blank. Duplicates are uncertain.
+fn unique_child_text<'a>(node: &'a XmlNode, name: &str) -> Result<Option<&'a str>, LabelError> {
+    match unique_child(node, name)? {
+        Some(child) if !child.is_nil => {
+            let text = child.text.trim();
+            Ok((!text.is_empty()).then_some(text))
+        }
+        _ => Ok(None),
+    }
 }
 
 fn classify_fault(fault: &XmlNode, for_cancel: bool) -> LabelError {
-    let code = fault_code_local(fault);
+    let code_raw = match unique_child_text(fault, "faultcode") {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    let code = code_raw.map(|raw| raw.rsplit_once(':').map_or(raw, |(_, local)| local));
     let is_server = code.is_some_and(|c| c.eq_ignore_ascii_case("Server"));
     let is_client = code.is_some_and(|c| {
         c.split('.')
@@ -403,7 +428,12 @@ fn classify_fault(fault: &XmlNode, for_cancel: bool) -> LabelError {
     if !is_client {
         return uncertain(LabelFailureReason::CarrierUnavailable);
     }
-    let text = clean_text(fault.value("faultstring").unwrap_or_default(), None);
+    let faultstring = match unique_child(fault, "faultstring") {
+        Ok(Some(node)) if !node.is_nil => node.text.clone(),
+        Ok(_) => String::new(),
+        Err(error) => return error,
+    };
+    let text = clean_text(&faultstring, None);
     match refusal_from_text(&text, Operation::Detail) {
         Some(Refusal::Credentials) => misconfigured(LabelFailureReason::CredentialsRefused),
         Some(Refusal::Product) if !for_cancel => misconfigured(LabelFailureReason::ProductRefused),
@@ -432,22 +462,24 @@ fn response_return<'a>(
 }
 
 fn error_code(return_node: &XmlNode) -> Result<i32, LabelError> {
-    let nodes: Vec<&XmlNode> = return_node
-        .children_named("errorCode")
-        .filter(|c| !c.is_nil)
-        .collect();
-    if nodes.len() != 1 {
+    let Some(node) = unique_child(return_node, "errorCode")? else {
+        return Err(invalid_response());
+    };
+    if node.is_nil {
         return Err(invalid_response());
     }
-    nodes[0]
-        .text
+    node.text
         .trim()
         .parse::<i32>()
         .map_err(|_| invalid_response())
 }
 
 fn business_refusal(return_node: &XmlNode, code: i32, for_cancel: bool) -> LabelError {
-    let text = clean_text(return_node.value("errorMessage").unwrap_or_default(), None);
+    let message = match unique_child_text(return_node, "errorMessage") {
+        Ok(value) => value.unwrap_or_default(),
+        Err(error) => return error,
+    };
+    let text = clean_text(message, None);
     let refusal = refusal_from_text(&text, Operation::Detail);
     if for_cancel {
         tracing::warn!(error_code = code, "chronopost cancellation refused");
@@ -499,28 +531,26 @@ pub fn parse_shipping_reply(status: u16, body: &[u8]) -> Result<LabelSuccess, La
         return Err(invalid_response());
     }
     let parcel = parcels[0];
-    let numbers: Vec<&XmlNode> = parcel
-        .children_named("skybillNumber")
-        .filter(|c| !c.is_nil)
-        .collect();
-    if numbers.len() != 1 {
+    let Some(number) = unique_child(parcel, "skybillNumber")? else {
+        return Err(invalid_response());
+    };
+    if number.is_nil {
         return Err(invalid_response());
     }
-    let skybill_number = numbers[0].text.trim();
+    let skybill_number = number.text.trim();
     if !is_safe_parcel_number(skybill_number) {
         return Err(invalid_response());
     }
-    let etiquettes: Vec<&XmlNode> = parcel
-        .children_named("pdfEtiquette")
-        .filter(|c| !c.is_nil)
-        .collect();
-    if etiquettes.len() != 1 {
+    let Some(etiquette) = unique_child(parcel, "pdfEtiquette")? else {
+        return Err(invalid_response());
+    };
+    if etiquette.is_nil {
         return Err(invalid_response());
     }
-    if !etiquettes[0].children.is_empty() {
+    if !etiquette.children.is_empty() {
         return Err(invalid_response());
     }
-    let raw_pdf = &etiquettes[0].text;
+    let raw_pdf = &etiquette.text;
     if raw_pdf.trim().is_empty() {
         return Err(uncertain(LabelFailureReason::InvalidPdf));
     }
@@ -1025,6 +1055,165 @@ mod tests {
                 ),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn duplicate_or_conflicting_business_fields_are_uncertain() {
+        let pdf = base64_pdf();
+        let result = format!(
+            "<resultMultiParcelValue><pdfEtiquette>{pdf}</pdfEtiquette><skybillNumber>CR900000001FR</skybillNumber></resultMultiParcelValue>"
+        );
+        let reply = |code: &str, extra: &str, values: &str| {
+            format!(
+                r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ns2:shippingMultiParcelV7Response xmlns:ns2="{SHIPPING_NAMESPACE}"><return>{code}{extra}{values}</return></ns2:shippingMultiParcelV7Response></soap:Body></soap:Envelope>"#
+            )
+        };
+        for (name, body) in [
+            (
+                "identical duplicate errorCode",
+                reply("<errorCode>0</errorCode><errorCode>0</errorCode>", "", &result),
+            ),
+            (
+                "conflicting duplicate errorCode",
+                reply("<errorCode>0</errorCode><errorCode>2</errorCode>", "", ""),
+            ),
+            (
+                "nil and value errorCode",
+                reply(
+                    r#"<errorCode xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"/><errorCode>0</errorCode>"#,
+                    "",
+                    &result,
+                ),
+            ),
+            (
+                "duplicate errorMessage",
+                reply(
+                    "<errorCode>2</errorCode>",
+                    "<errorMessage>Compte inconnu</errorMessage><errorMessage>ok</errorMessage>",
+                    "",
+                ),
+            ),
+            (
+                "conflicting errorMessage and credential text",
+                reply(
+                    "<errorCode>2</errorCode>",
+                    "<errorMessage>ok</errorMessage><errorMessage>mot de passe invalide</errorMessage>",
+                    "",
+                ),
+            ),
+            (
+                "duplicate errorMessage with one nil",
+                reply(
+                    r#"<errorCode>2</errorCode><errorMessage xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"/>"#,
+                    "<errorMessage>Compte inconnu</errorMessage>",
+                    "",
+                ),
+            ),
+            (
+                "duplicate skybillNumber",
+                reply(
+                    "<errorCode>0</errorCode>",
+                    "",
+                    &format!(
+                        "<resultMultiParcelValue><pdfEtiquette>{pdf}</pdfEtiquette><skybillNumber>CR900000001FR</skybillNumber><skybillNumber>CR900000002FR</skybillNumber></resultMultiParcelValue>"
+                    ),
+                ),
+            ),
+            (
+                "identical duplicate skybillNumber",
+                reply(
+                    "<errorCode>0</errorCode>",
+                    "",
+                    &format!(
+                        "<resultMultiParcelValue><pdfEtiquette>{pdf}</pdfEtiquette><skybillNumber>CR900000001FR</skybillNumber><skybillNumber>CR900000001FR</skybillNumber></resultMultiParcelValue>"
+                    ),
+                ),
+            ),
+            (
+                "duplicate pdfEtiquette",
+                reply(
+                    "<errorCode>0</errorCode>",
+                    "",
+                    &format!(
+                        "<resultMultiParcelValue><pdfEtiquette>{pdf}</pdfEtiquette><pdfEtiquette>{pdf}</pdfEtiquette><skybillNumber>CR900000001FR</skybillNumber></resultMultiParcelValue>"
+                    ),
+                ),
+            ),
+            (
+                "nil and value pdfEtiquette",
+                reply(
+                    "<errorCode>0</errorCode>",
+                    "",
+                    &format!(
+                        r#"<resultMultiParcelValue><pdfEtiquette xsi:nil="true" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"/><pdfEtiquette>{pdf}</pdfEtiquette><skybillNumber>CR900000001FR</skybillNumber></resultMultiParcelValue>"#
+                    ),
+                ),
+            ),
+            (
+                "duplicate return",
+                format!(
+                    r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ns2:shippingMultiParcelV7Response xmlns:ns2="{SHIPPING_NAMESPACE}"><return><errorCode>0</errorCode>{result}</return><return><errorCode>0</errorCode>{result}</return></ns2:shippingMultiParcelV7Response></soap:Body></soap:Envelope>"#
+                ),
+            ),
+            (
+                "duplicate attribute on return",
+                r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ns2:shippingMultiParcelV7Response xmlns:ns2="http://cxf.shipping.soap.chronopost.fr/"><return errorCode="0" errorCode="0"><errorCode>0</errorCode></return></ns2:shippingMultiParcelV7Response></soap:Body></soap:Envelope>"#.to_owned(),
+            ),
+            (
+                "unquoted business attribute",
+                r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ns2:shippingMultiParcelV7Response xmlns:ns2="http://cxf.shipping.soap.chronopost.fr/"><return errorCode=0><errorCode>0</errorCode></return></ns2:shippingMultiParcelV7Response></soap:Body></soap:Envelope>"#.to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                parse_shipping_reply(200, body.as_bytes()),
+                Err(LabelError::Uncertain {
+                    reason: LabelFailureReason::InvalidResponse
+                }),
+                "{name}"
+            );
+        }
+
+        for (name, body) in [
+            (
+                "duplicate faultcode",
+                r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>soap:Client</faultcode><faultcode>soap:Client</faultcode><faultstring>Compte inconnu</faultstring></soap:Fault></soap:Body></soap:Envelope>"#.to_owned(),
+            ),
+            (
+                "conflicting faultcode",
+                r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>soap:Client</faultcode><faultcode>soap:Server</faultcode><faultstring>Compte inconnu</faultstring></soap:Fault></soap:Body></soap:Envelope>"#.to_owned(),
+            ),
+            (
+                "duplicate faultstring",
+                r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><soap:Fault><faultcode>soap:Client</faultcode><faultstring>Compte inconnu</faultstring><faultstring>ok</faultstring></soap:Fault></soap:Body></soap:Envelope>"#.to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                parse_shipping_reply(200, body.as_bytes()),
+                Err(LabelError::Uncertain {
+                    reason: LabelFailureReason::InvalidResponse
+                }),
+                "{name}"
+            );
+        }
+
+        // Cancellation answers follow the same uniqueness rules.
+        let cancel_with = |code: &str, extra: &str| {
+            format!(
+                r#"<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><ns2:cancelSkybillResponse xmlns:ns2="{TRACKING_NAMESPACE}"><return>{code}{extra}<statusCode>0</statusCode></return></ns2:cancelSkybillResponse></soap:Body></soap:Envelope>"#
+            )
+        };
+        for body in [
+            cancel_with("<errorCode>0</errorCode><errorCode>0</errorCode>", ""),
+            cancel_with(
+                "<errorCode>5</errorCode>",
+                "<errorMessage>Annulation refusée</errorMessage><errorMessage>ok</errorMessage>",
+            ),
+        ] {
+            assert!(matches!(
+                parse_cancel_reply(200, body.as_bytes()),
+                Err(LabelError::Uncertain { .. })
+            ));
         }
     }
 

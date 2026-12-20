@@ -199,8 +199,8 @@ A database contains queued messages, refunds, encrypted credentials and the call
 
 **Restore of production.** The shop must resume without repeating what left after the backup.
 
-1. Keep every server stopped and traffic closed. Restore the database and the private media, then [replay the erasure journal](development-setup.md#restore-privacy-erasure-after-a-backup).
-2. Hold the messages that the backup considered unsent, the invoices not rendered yet and the pending refunds. It prints four counts, then the privacy cases concerned.
+1. Keep every server stopped and traffic closed. Restore the database and the private media, then [replay the erasure journal](development-setup.md#restore-privacy-erasure-after-a-backup). The replay also deletes restored label PDFs and orphan keys of every restricted order; a storage failure stops the replay, so fix the volume and replay again before reopening.
+2. Hold the messages that the backup considered unsent, the invoices not rendered yet, the pending refunds **and the carrier label jobs**. It prints five counts, then the privacy cases concerned.
 
    ```bash
    psql "$MIGRATOR_DATABASE_URL" -f scripts/hold-restored-mail.sql
@@ -233,6 +233,14 @@ A database contains queued messages, refunds, encrypted credentials and the call
    ```bash
    psql "$MIGRATOR_DATABASE_URL" -v job=<id> <<< "UPDATE async_jobs SET queue = 'default', run_at = now() WHERE id = :'job' AND queue = 'restored'"
    ```
+
+   **Held carrier-label jobs.** The restore script moves every pending or processing `shipping.create_label` job to `restored` and counts them. A parcel may already have been created after the backup; releasing blindly could create a second parcel. Keep the label credentials unset and reconcile before any release:
+
+   ```bash
+   psql "$MIGRATOR_DATABASE_URL" -c "SELECT j.id, j.payload->>'label_id' AS label_id, l.carrier_code, l.carrier_reference, l.status, l.parcel_number FROM async_jobs j LEFT JOIN shipment_labels l ON l.id = (j.payload->>'label_id')::uuid WHERE j.queue = 'restored' AND j.job_type = 'shipping.create_label'"
+   ```
+
+   Search each `carrier_reference` on the carrier portal. If no parcel exists, release that job with the same `UPDATE ... queue = 'default'` statement; if a parcel exists, **do not release it** and keep real label credentials disabled until the carrier cancellation or a traced manual correction is completed. A label job restored with an open attempt is never called again automatically; the maintenance sweep marks it uncertain.
 
 6. Send a test and check the signed callback, then reopen.
 
@@ -380,11 +388,15 @@ After changing an environment variable, restart `gelyan-server`. The service ref
 3. One label may be requested, created or uncertain per shipment. A second click or a concurrent request answers `label_already_exists` and shows the existing label.
 4. When the job ends, the dialog/list refreshes: **Créée** shows the parcel number, the format and **Télécharger l’étiquette**; **Échec** shows the French reason (weight above the limit, closed point, refused credentials…); **Incertaine** is handled below. The panel also announces the change in a live region for keyboard and screen-reader users.
 5. Downloading the label PDF is checked against the recorded SHA-256 before any byte is sent. A mismatch refuses the download and logs an alert. Before creation the API answers `409 label_not_ready`; after file deletion it answers `409 label_file_deleted`.
-6. From the **Commandes** list, select several orders and click **Générer les étiquettes**. One label and one job are created per eligible shipment of the selected orders, never one grouped carrier call. The report shows, per shipment: **Étiquette demandée**, **Étiquette déjà existante**, **Non prise en charge** or **Refusée** with its reason. Orders without a shipment, or shipments whose item weight is unknown, are reported as refused; open the order to enter the weight.
+6. From the **Commandes** list, select several orders and click **Générer les étiquettes**. One label and one job are created per eligible shipment of the selected orders, never one grouped carrier call. The report shows, per shipment: **Étiquette demandée**, **Étiquette déjà existante**, **Non prise en charge** or **Refusée** with its reason. Orders without a shipment, or shipments where **at least one physical item has no known positive weight**, are reported as refused and no job is created; open the order to enter the full weight.
 
 ### 4. Mark the shipment shipped (the label does not do it)
 
 Generating a label leaves the shipment status under the merchant's control. When you are ready to dispatch, click **Expédier** on the shipment. The parcel number was added as the shipment's tracking number when the label was created; the P1.3a shipment e-mail then includes the parcel number and the carrier's tracking link, and the customer area and guest tracking page show the same number and link. A tracking number or URL typed by hand is never turned into a link in the e-mail.
+
+A tracking number added by a label is locked: **Supprimer** is hidden in the Admin and the API answers `409 label_tracking_locked`; void the label to remove it. Manually entered tracking numbers remain editable.
+
+The shipment e-mail is frozen when the shipment is marked shipped. If you generate or retry a label **after** the shipment was already dispatched, the tracking number still appears in the customer area and guest tracking, but the e-mail already sent is not re-emitted with the link. Generate the label before marking the shipment shipped, or inform the customer separately.
 
 ### 5. Handle an uncertain label
 
@@ -399,6 +411,7 @@ A timeout after the request was sent, a truncated answer, a server error, an inv
 Click **Annuler l’étiquette** on a **Créée** or **Incertaine** label and confirm explicitly.
 
 - **Chronopost (Créée):** Gelyan calls the published `TrackingServiceWS.cancelSkybill` service outside any transaction. The Chronopost guide recommends waiting a few minutes after label creation and says only letters not yet taken in charge can be cancelled. If the carrier refuses or does not answer in time, the label **stays Créée** (the tracking number and file remain) and the Admin says so: an unconfirmed cancellation is never recorded. If the carrier confirms, the label becomes **Annulée**, its file is deleted and its tracking row removed.
+- **Chronopost (Créée), après une réponse ambiguë ou un refus au second appel :** vérifiez l'annulation sur le portail Chronopost. Si la lettre y est bien annulée, utilisez l'action explicite **Réconcilier sur le portail** : elle enregistre l'annulation confirmée par l'opérateur (`mode: portal`), sans nouvel appel automatique au transporteur, et supprime le fichier et le suivi.
 - **Mondial Relay (Créée), and any Incertaine label:** the approved Mondial Relay sources publish no cancellation service. Cancel the letter of transport on the Mondial Relay portal or the Chronopost portal, then confirm in Gelyan that you cancelled it; the label becomes **Annulée**, its file is deleted and its tracking row removed. An uncertain label can only be voided through this portal confirmation, never through a carrier API call.
 
 A cancelled label releases the active-label slot, so a new label can be requested for the shipment. The `shipment_labels` row keeps the parcel number and the SHA-256 digest for audit. If the shipment was already marked shipped, its status is not changed automatically: inform the customer separately and follow your own process.
@@ -406,15 +419,16 @@ A cancelled label releases the active-label slot, so a new label can be requeste
 ### 7. Retention, erasure and RGPD
 
 - The label PDF is personal data. It is stored privately under `shipping-labels/{legal_entity_id}/{shipment_id}/{label_id}-a{attempt}.pdf` and never served by the public `/media` route; the attempt suffix keeps a stale worker from touching a newer retry's file.
-- Housekeeping deletes the file **90 days after the shipment is delivered, returned or cancelled**, then clears the storage key and stamps `file_deleted_at`. The row keeps the parcel number and the SHA-256 digest. Voiding and erasure delete the file at once.
-- P1.3c erasure deletes the label files of the erased customer's orders immediately after the erasure transaction commits. The RGPD export (`gelyan.privacy-export` 2.5) lists the parcel numbers and label statuses, including a voided label whose tracking row was removed.
-- If a label file cannot be deleted when the erasure commits, the erasure itself has succeeded and the Admin answers `503 erasure_label_files_pending` with a message saying so: the detail page then offers **Relancer la suppression des fichiers** (idempotent replay), or the housekeeping sweep retries. The sweep also retries private files whose deletion failed after a carrier-confirmed void or a worker crash; it reaches erased customers' restricted archive through a dedicated `SECURITY DEFINER` helper. A file already recorded in `label_orphan_files` for an order erased later is cleared by the next sweep (up to one hour), not by the erasure call itself.
+- Housekeeping deletes the file **90 days after the shipment is delivered, returned or cancelled**, then clears the storage key and stamps `file_deleted_at`. The row keeps the parcel number and the SHA-256 digest until final anonymisation. Voiding and erasure delete the file at once. While the order is restricted or anonymised, no Admin role may download the PDF, even if a failed storage deletion left its key for the sweep; the label download answers `409 label_file_deleted`.
+- Failed deletions are retried by the sweep with exponential backoff (5 minutes up to 6 hours), in bounded pages; a permanently failing key is deferred so it cannot starve the others. The sweep also removes abandoned local temp files of a label key and reaches erased customers' restricted archive through a dedicated `SECURITY DEFINER` helper. A file already recorded in `label_orphan_files` for an order erased later is cleared by a later sweep, not by the erasure call itself.
+- P1.3c erasure deletes the label files of the erased customer's orders immediately after the erasure transaction commits. The RGPD export (`gelyan.privacy-export` 2.5) lists the parcel numbers and label statuses, including a voided label whose tracking row was removed; it applies the same recipient filter as the shipments export (a label for a different recipient is omitted). At final anonymisation, the label's parcel number and free-text retry/void reasons are wiped; the digest, format, carrier reference and non-nominative audit stay.
+- If a label file cannot be deleted when the erasure commits, the erasure itself has succeeded and the Admin answers `503 erasure_label_files_pending` with a message saying so: the detail page then offers **Relancer la suppression des fichiers** (idempotent replay), or the housekeeping sweep retries.
 - Two concurrent carrier-mode void confirmations can both reach the cancellation service; the database keeps one winner and the Admin disables the button while the action runs. This is an accepted low-risk residual.
 - An operator without the customer-data permission never sees the recipient's address or phone in the label screens, and cannot generate, retry, void or download labels: those actions require the **Expéditions — étiquettes** permission (`super_admin` or `admin`).
 
 ### 8. Demo mode and local fake carriers
 
-In demo mode (`GELYAN_DEMO_MODE=true`), Gelyan never calls a real carrier for labels. With `--mondial-relay-mock`/`--chronopost-mock` (or the E2E stack), labels go to the local fake servers, which simulate success, weight/point refusal, invalid credentials, quota, timeout, truncated answer, invalid PDF and cancellation outcomes. Without a mock, the carriers produce a synthetic PDF clearly marked **« DÉMO »** with a `DEMO-…` parcel number and no network call; the readiness panel shows **Démo**.
+In demo mode (`GELYAN_DEMO_MODE=true`), Gelyan never calls a real carrier for labels. With `--mondial-relay-mock`/`--chronopost-mock` (or the E2E stack), labels go to the local fake servers, which simulate success, weight/point refusal, invalid credentials, quota, timeout, truncated answer, invalid PDF and cancellation outcomes. Without a mock, the carriers produce a synthetic PDF clearly marked **« DÉMO »** with a `DEMO-…` parcel number and no network call; the readiness panel shows **Démo**. In pre-production without a mock, label operations are disabled; in production, Mondial Relay label operations stay disabled while `GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT` is still `sandbox`. The Admin panel warns when a label is generated after the dispatch e-mail was already sent; that e-mail is not re-emitted (the link is visible in the customer area and guest tracking).
 
 ## Import products from Magento (P1.4d)
 

@@ -8,9 +8,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use gelyan_ext::{ConfigResolver, LabelFormat};
-use gelyan_shipping_support::{MAX_MONDIAL_RELAY_API2_XML_BYTES, validate_label_pdf};
+use gelyan_ext::{ConfigResolver, LabelFormat, LabelPickupPoint};
+use gelyan_shipping_support::{
+    MAX_MONDIAL_RELAY_API2_XML_BYTES, parse_xml_tree_bounded, validate_label_pdf,
+};
 use gelyan_types::{ConfigFieldType, GelyanError, Scope};
+use sha2::{Digest, Sha256};
 use time::macros::datetime;
 
 use super::*;
@@ -642,6 +645,66 @@ async fn readiness_maps_credentials_sender_format_and_demo() {
     );
 }
 
+#[tokio::test]
+async fn padded_api2_customer_id_and_password_remain_valid() {
+    let (ch, st) = (Uuid::nil(), Uuid::nil());
+    let carrier = carrier_with(
+        label_cfg(),
+        None,
+        Some((LOGIN, "  test-api2-password  ", "BDTEST  ")),
+        Api2Environment::Sandbox,
+        false,
+    );
+    let readiness = carrier.label_readiness(ch, st).await;
+    assert_eq!(readiness.status, LabelReadinessStatus::Ready);
+    assert!(readiness.credentials_present);
+    // The trimmed six-character form is not a valid eight-position CustomerId.
+    let trimmed = carrier_with(
+        label_cfg(),
+        None,
+        Some((LOGIN, "  test-api2-password  ", "BDTEST")),
+        Api2Environment::Sandbox,
+        false,
+    );
+    assert_eq!(
+        trimmed.label_readiness(ch, st).await.status,
+        LabelReadinessStatus::InvalidCredentials
+    );
+}
+
+#[tokio::test]
+async fn labels_disabled_blocks_readiness_settings_and_creation_without_network() {
+    let (origin, seen) = serve_routes(|_| (MockReply::empty(200), Duration::ZERO));
+    let carrier = carrier_with(
+        label_cfg(),
+        Some(&origin),
+        Some((LOGIN, PASSWORD, CUSTOMER_ID)),
+        Api2Environment::Sandbox,
+        false,
+    )
+    .with_labels_disabled();
+    let (ch, st) = (Uuid::nil(), Uuid::nil());
+    let readiness = carrier.label_readiness(ch, st).await;
+    assert_eq!(readiness.status, LabelReadinessStatus::Unavailable);
+    assert_eq!(readiness.format, Some(LabelFormat::A4));
+    assert_eq!(
+        carrier.label_settings(ch, st).await,
+        Err(LabelError::Misconfigured {
+            reason: LabelFailureReason::InvalidRequest
+        })
+    );
+    assert_eq!(
+        carrier.create_label(&label_request(LabelFormat::A4)).await,
+        Err(LabelError::Misconfigured {
+            reason: LabelFailureReason::InvalidRequest
+        })
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "disabled labels must never reach the carrier"
+    );
+}
+
 #[test]
 fn tracking_portal_and_cancellation_are_fixed_and_safe() {
     let carrier = carrier_with(
@@ -994,6 +1057,12 @@ async fn api2_truncated_invalid_pdf_and_untrusted_url_are_uncertain() {
                 reason: LabelFailureReason::InvalidPdf,
             },
         ),
+        (
+            "official PDF host under mock",
+            LabelError::Uncertain {
+                reason: LabelFailureReason::InvalidPdf,
+            },
+        ),
     ];
     for (name, expected) in cases {
         let (origin, seen) = serve_routes(move |req| {
@@ -1001,6 +1070,9 @@ async fn api2_truncated_invalid_pdf_and_untrusted_url_are_uncertain() {
                 let body = match name {
                     "truncated XML" => success_body("placeholder", "96408887")[..120].to_owned(),
                     "untrusted PDF host" => success_body("evil.example", "96408887"),
+                    "official PDF host under mock" => {
+                        success_body("connect-api.mondialrelay.com", "96408887")
+                    }
                     _ => success_body(&req.host, "96408887"),
                 };
                 return (MockReply::xml(200, body), Duration::ZERO);
@@ -1020,7 +1092,7 @@ async fn api2_truncated_invalid_pdf_and_untrusted_url_are_uncertain() {
             "{name}"
         );
         let requests = seen.lock().unwrap().clone();
-        if name == "untrusted PDF host" {
+        if matches!(name, "untrusted PDF host" | "official PDF host under mock") {
             assert_eq!(requests.len(), 1, "untrusted URL must never be fetched");
         }
     }
@@ -1082,15 +1154,179 @@ fn api2_request_timeout_and_limits_are_the_documented_constants() {
     assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(3));
 }
 
-// ---- Ignored live test ------------------------------------------------------------------------
+// ---- Coherent live fixture and ignored live test ----------------------------------------------
+
+/// Relay fixture matching the local mock's `000101` entry. P1.7 replaces this whole fixture (point
+/// id and frozen address together) with a contract-validated relay point before closing R5e.
+#[derive(Debug, Clone, Copy)]
+struct LiveRelay {
+    point_id: &'static str,
+    name: &'static str,
+    street_lines: &'static [&'static str],
+    postcode: &'static str,
+    city: &'static str,
+    country_code: &'static str,
+}
+
+const LIVE_RELAY: LiveRelay = LiveRelay {
+    point_id: "000101",
+    name: "LIBRAIRIE VOLTAIRE RELAIS",
+    street_lines: &["14 BOULEVARD VOLTAIRE", "ANGLE RUE OBERKAMPF"],
+    postcode: "75011",
+    city: "PARIS",
+    country_code: "FR",
+};
+
+fn live_relay_point() -> LabelPickupPoint {
+    LabelPickupPoint {
+        point_id: LIVE_RELAY.point_id.to_owned(),
+        name: LIVE_RELAY.name.to_owned(),
+        street_lines: LIVE_RELAY
+            .street_lines
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect(),
+        postcode: LIVE_RELAY.postcode.to_owned(),
+        city: LIVE_RELAY.city.to_owned(),
+        country_code: LIVE_RELAY.country_code.to_owned(),
+    }
+}
+
+/// Frozen relay address as the real worker builds it for a pick-up order
+/// (`build_relay_shipping_address` + `party_from_preview`): the point's frozen name/address, the
+/// shopper's names, E.164 mobile and customer email.
+fn frozen_relay_recipient(point: &LabelPickupPoint) -> LabelParty {
+    LabelParty {
+        first_name: "Jean".to_owned(),
+        last_name: "Test".to_owned(),
+        company: Some(point.name.clone()),
+        street_line1: point
+            .street_lines
+            .first()
+            .cloned()
+            .unwrap_or_else(|| point.name.clone()),
+        street_line2: (point.street_lines.len() > 1).then(|| point.street_lines[1..].join(", ")),
+        postcode: point.postcode.clone(),
+        city: point.city.clone(),
+        country_code: point.country_code.clone(),
+        phone: Some("+33612345678".to_owned()),
+        email: Some("destinataire@example.invalid".to_owned()),
+    }
+}
+
+/// Production-shaped reference: SHA-256 of the whole UUID, first 11 hex digits, `LBL-` prefix (15
+/// characters), so two UUIDv7s in the same timestamp range cannot share a reference (P14H-028).
+fn live_carrier_reference(label_id: Uuid) -> String {
+    let digest = Sha256::digest(label_id.as_bytes());
+    let short: String = hex::encode(digest)
+        .chars()
+        .take(11)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    format!("LBL-{short}")
+}
+
+fn live_label_request() -> LabelRequest {
+    let mut request = label_request(LabelFormat::A4);
+    request.label_id = Uuid::now_v7();
+    request.carrier_reference = live_carrier_reference(request.label_id);
+    let point = live_relay_point();
+    request.recipient = frozen_relay_recipient(&point);
+    request.pickup_point = Some(point);
+    request
+}
+
+#[test]
+fn live_fixture_uses_the_frozen_relay_address_and_a_whole_uuid_reference() {
+    let request = live_label_request();
+    assert_eq!(request.carrier_reference.len(), 15);
+    assert!(request.carrier_reference.starts_with("LBL-"));
+    assert!(
+        request.carrier_reference[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+    );
+    let first = Uuid::from_u128(0x0190_1234_5678_7000_8000_0000_0000_0001);
+    let second = Uuid::from_u128(0x0190_1234_5678_7000_8000_0000_0000_0002);
+    assert_eq!(
+        &first.simple().to_string()[..7],
+        &second.simple().to_string()[..7],
+        "same UUIDv7 timestamp prefix"
+    );
+    assert_ne!(
+        live_carrier_reference(first),
+        live_carrier_reference(second)
+    );
+
+    let point = request.pickup_point.as_ref().expect("live point");
+    let recipient = &request.recipient;
+    assert_eq!(
+        recipient.company.as_deref(),
+        Some("LIBRAIRIE VOLTAIRE RELAIS")
+    );
+    assert_eq!(recipient.street_line1, "14 BOULEVARD VOLTAIRE");
+    assert_eq!(
+        recipient.street_line2.as_deref(),
+        Some("ANGLE RUE OBERKAMPF")
+    );
+    assert_eq!(recipient.postcode, "75011");
+    assert_eq!(recipient.city, "PARIS");
+    assert_eq!(recipient.country_code, "FR");
+    assert_eq!(recipient.phone.as_deref(), Some("+33612345678"));
+    assert_eq!(
+        recipient.email.as_deref(),
+        Some("destinataire@example.invalid")
+    );
+
+    let xml = build_shipment_request(&ShipmentRequest {
+        login: LOGIN,
+        password: PASSWORD,
+        customer_id: CUSTOMER_ID,
+        carrier_reference: &request.carrier_reference,
+        format: request.format,
+        method_code: &request.method_code,
+        weight_grams: request.weight_grams,
+        sender: &request.sender,
+        recipient: &request.recipient,
+        pickup_point: point,
+    })
+    .expect("API2 request");
+    let root = parse_xml_tree_bounded(xml.as_bytes(), 64 * 1024).expect("API2 XML");
+    let shipment = root
+        .child("ShipmentsList")
+        .and_then(|list| list.child("Shipment"))
+        .expect("Shipment");
+    let delivery = shipment.child("DeliveryMode").expect("DeliveryMode");
+    assert_eq!(delivery.attr("Location"), Some("000101"));
+    assert_eq!(delivery.attr("Mode"), Some("24R"));
+    let address = shipment
+        .child("Recipient")
+        .and_then(|recipient| recipient.child("Address"))
+        .expect("Recipient Address");
+    assert_eq!(address.value("Firstname"), Some("Jean"));
+    assert_eq!(address.value("Lastname"), Some("Test"));
+    assert_eq!(
+        address.value("AddressAdd2"),
+        Some("LIBRAIRIE VOLTAIRE RELAIS")
+    );
+    assert_eq!(address.value("AddressAdd3"), Some("ANGLE RUE OBERKAMPF"));
+    assert_eq!(address.value("HouseNo"), Some("14"));
+    assert_eq!(address.value("Streetname"), Some("BOULEVARD VOLTAIRE"));
+    assert_eq!(address.value("PostCode"), Some("75011"));
+    assert_eq!(address.value("City"), Some("PARIS"));
+    assert_eq!(address.value("CountryCode"), Some("FR"));
+    assert_eq!(address.value("MobileNo"), Some("+33612345678"));
+    assert_eq!(address.value("Email"), Some("destinataire@example.invalid"));
+}
 
 /// Live acceptance against the Mondial Relay API2 **sandbox** only.
 ///
 /// Requires `GELYAN_MONDIAL_RELAY_API2_LOGIN`, `GELYAN_MONDIAL_RELAY_API2_PASSWORD` and
 /// `GELYAN_MONDIAL_RELAY_API2_CUSTOMER_ID`. The production endpoint is never selected here. The
-/// point id can be overridden with `GELYAN_MONDIAL_RELAY_API2_POINT_ID` (defaults to the public
-/// API2 example location `FR-66974`); the recipient is synthetic. Only the parcel number, format
-/// and PDF size are printed: never credentials, the request or the full response.
+/// request uses the coherent frozen relay fixture above (point id and address together), the same
+/// recipient shape as the real worker, and a production-shaped reference derived from the whole
+/// UUID. Only the parcel number, format and PDF size are printed: never credentials, the request
+/// or the full response.
 #[tokio::test]
 #[ignore = "calls live Mondial Relay API2 sandbox; run with --ignored and sandbox credentials"]
 async fn live_api2_sandbox_create_label() {
@@ -1103,11 +1339,6 @@ async fn live_api2_sandbox_create_label() {
             "set GELYAN_MONDIAL_RELAY_API2_LOGIN, GELYAN_MONDIAL_RELAY_API2_PASSWORD and GELYAN_MONDIAL_RELAY_API2_CUSTOMER_ID to a Mondial Relay API2 sandbox account"
         );
     };
-    let point_id = std::env::var("GELYAN_MONDIAL_RELAY_API2_POINT_ID")
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "FR-66974".to_owned());
     let cfg = MondialRelayConfig {
         enabled: true,
         label_format: LabelFormat::A4,
@@ -1120,18 +1351,7 @@ async fn live_api2_sandbox_create_label() {
         .with_api2_credentials(login, password, customer_id)
         .with_api2_environment(Api2Environment::Sandbox)
         .with_clock(Arc::new(|| datetime!(2026-12-14 09:00 UTC)));
-    let mut request = label_request(LabelFormat::A4);
-    request.label_id = Uuid::now_v7();
-    let label_hex = request.label_id.simple().to_string();
-    request.carrier_reference = format!("GELTEST{}", &label_hex[..7]).to_ascii_uppercase();
-    request.pickup_point = Some(gelyan_ext::LabelPickupPoint {
-        point_id,
-        name: "Point relais de test".to_owned(),
-        street_lines: Vec::new(),
-        postcode: String::new(),
-        city: String::new(),
-        country_code: "FR".to_owned(),
-    });
+    let request = live_label_request();
     match carrier.create_label(&request).await {
         Ok(result) => {
             validate_label_pdf(&result.pdf, MAX_LABEL_PDF_BYTES)

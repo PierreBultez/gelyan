@@ -9,6 +9,8 @@
 --      shipment. `failed` and `voided` labels release it.
 --   3. A durable attempt marker (`attempts`, `attempt_started_at`) written before the carrier
 --      call lets the worker recognise a crash between the carrier call and the result save.
+--      A durable `generation` identifies the operator request/retry that owns the current job, so
+--      a job from an earlier request can never interrupt a later confirmed retry.
 --   4. The label PDF is private personal data: `label_storage_key` (attempt-scoped, so a retry
 --      can never collide with a stale attempt) is only set while the file exists; deleting the
 --      file clears the key and stamps `file_deleted_at`, while the row keeps the parcel number,
@@ -39,6 +41,10 @@ CREATE TABLE shipment_labels (
     label_sha256              TEXT NULL,
     label_format              TEXT NULL,
     failure_category          TEXT NULL,
+    -- Request/retry generation: 1 on the initial request, incremented on every audited
+    -- uncertain -> requested retry. It is copied into the `shipping.create_label` job payload so
+    -- an older job can never act on a newer request.
+    generation                INTEGER NOT NULL DEFAULT 1,
     attempts                  INTEGER NOT NULL DEFAULT 0,
     attempt_started_at        TIMESTAMPTZ NULL,
     attempt_finished_at       TIMESTAMPTZ NULL,
@@ -53,6 +59,17 @@ CREATE TABLE shipment_labels (
     created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
     file_deleted_at           TIMESTAMPTZ NULL,
+    -- Housekeeping retry scheduling for a due file whose deletion failed. `next_attempt_at` NULL
+    -- means immediately eligible; a failed deletion defers the row behind healthy keys so a
+    -- permanently failing key can never starve the rest of the sweep.
+    file_cleanup_attempts     INTEGER NOT NULL DEFAULT 0,
+    file_cleanup_last_attempt_at TIMESTAMPTZ NULL,
+    file_cleanup_next_attempt_at TIMESTAMPTZ NULL,
+    -- Final statutory anonymisation (P1.3c): the parcel number and the free-text operator
+    -- retry/void reasons are personal data and are cleared with the order; the digest, format,
+    -- carrier reference and non-nominative audit stay. Set only by the order anonymisation
+    -- trigger, never by the Admin runtime (P14H-033).
+    anonymized_at             TIMESTAMPTZ NULL,
 
     CONSTRAINT chk_shipment_labels_carrier_nonempty
         CHECK (btrim(carrier_code) <> ''),
@@ -77,8 +94,14 @@ CREATE TABLE shipment_labels (
         CHECK (label_format IS NULL OR label_format IN ('a4', 'a5', '10x15')),
     CONSTRAINT chk_shipment_labels_failure_category
         CHECK (failure_category IS NULL OR failure_category ~ '^[a-z][a-z0-9_]{0,63}$'),
+    CONSTRAINT chk_shipment_labels_generation
+        CHECK (generation >= 1),
     CONSTRAINT chk_shipment_labels_attempts
         CHECK (attempts >= 0),
+    CONSTRAINT chk_shipment_labels_file_cleanup_attempts
+        CHECK (file_cleanup_attempts >= 0),
+    CONSTRAINT chk_shipment_labels_file_cleanup_last_attempt
+        CHECK (file_cleanup_last_attempt_at IS NULL OR file_cleanup_attempts > 0),
     CONSTRAINT chk_shipment_labels_attempt_markers
         CHECK (attempt_finished_at IS NULL OR attempt_started_at IS NOT NULL),
     CONSTRAINT chk_shipment_labels_attempt_order
@@ -94,7 +117,7 @@ CREATE TABLE shipment_labels (
         CHECK (
             status <> 'created'
             OR (label_sha256 IS NOT NULL
-                AND parcel_number IS NOT NULL
+                AND (parcel_number IS NOT NULL OR anonymized_at IS NOT NULL)
                 AND label_format IS NOT NULL)
         ),
     CONSTRAINT chk_shipment_labels_created_attempt
@@ -188,6 +211,13 @@ CREATE TABLE shipment_labels (
             (operator_retry_reason IS NULL OR char_length(operator_retry_reason) <= 500)
             AND (void_reason IS NULL OR char_length(void_reason) <= 500)
         ),
+    CONSTRAINT chk_shipment_labels_anonymized_clean
+        CHECK (
+            anonymized_at IS NULL
+            OR (operator_retry_reason IS NULL
+                AND void_reason IS NULL
+                AND (status <> 'created' OR parcel_number IS NULL))
+        ),
     CONSTRAINT chk_shipment_labels_storage_key_shape
         CHECK (
             label_storage_key IS NULL
@@ -217,6 +247,18 @@ CREATE INDEX idx_shipment_labels_open_attempt
 
 CREATE INDEX idx_shipment_labels_live_file
     ON shipment_labels (shipment_id)
+    WHERE status = 'created' AND file_deleted_at IS NULL AND label_storage_key IS NOT NULL;
+
+-- The label projection reads the latest `shipping.create_label` job per label on every poll
+-- (P14H-018); this partial expression index avoids scanning the whole job queue for each label.
+CREATE INDEX idx_async_jobs_shipping_label_latest
+    ON async_jobs ((payload ->> 'label_id'), created_at DESC, id DESC)
+    WHERE job_type = 'shipping.create_label';
+
+-- Fair retention-sweep ordering: eligible keys first (never-attempted / retry due), failing keys
+-- deferred behind them.
+CREATE INDEX idx_shipment_labels_file_cleanup_due
+    ON shipment_labels (file_cleanup_next_attempt_at ASC NULLS FIRST, id ASC)
     WHERE status = 'created' AND file_deleted_at IS NULL AND label_storage_key IS NOT NULL;
 
 -- Link the tracking row added by a label to that label. Manually entered tracking numbers keep
@@ -253,6 +295,7 @@ BEGIN
                 USING ERRCODE = 'check_violation';
         END IF;
         IF NEW.attempts <> 0
+           OR NEW.generation IS DISTINCT FROM 1
            OR NEW.attempt_started_at IS NOT NULL
            OR NEW.attempt_finished_at IS NOT NULL
            OR NEW.operator_retry_at IS NOT NULL
@@ -264,6 +307,7 @@ BEGIN
            OR NEW.label_sha256 IS NOT NULL
            OR NEW.parcel_number IS NOT NULL
            OR NEW.label_format IS NOT NULL
+           OR NEW.anonymized_at IS NOT NULL
         THEN
             RAISE EXCEPTION 'a new shipment label cannot carry attempt, file, retry, failure or void data'
                 USING ERRCODE = 'check_violation';
@@ -292,6 +336,63 @@ BEGIN
     END IF;
 
     -- UPDATE
+    -- Final statutory anonymisation of the parent order (P1.3c): clear the recipient data kept on
+    -- the label. Only the order-anonymisation trigger (owner) may enter this transition, and it
+    -- may only clear the parcel number and the free-text reasons; digest, format, carrier
+    -- reference and audit identities stay for accounting and dispute evidence (P14H-033).
+    IF OLD.anonymized_at IS NULL AND NEW.anonymized_at IS NOT NULL THEN
+        IF current_user IN ('gelyan_app', 'gelyan_privacy') THEN
+            RAISE EXCEPTION 'only the order anonymisation transition may anonymise a shipment label'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1
+              FROM orders o
+              JOIN shipments s ON s.order_id = o.id
+             WHERE s.id = NEW.shipment_id AND o.anonymized_at IS NOT NULL
+        ) THEN
+            RAISE EXCEPTION 'a shipment label can only be anonymised with its order'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.id IS DISTINCT FROM OLD.id
+           OR NEW.shipment_id IS DISTINCT FROM OLD.shipment_id
+           OR NEW.carrier_code IS DISTINCT FROM OLD.carrier_code
+           OR NEW.status IS DISTINCT FROM OLD.status
+           OR NEW.weight_grams IS DISTINCT FROM OLD.weight_grams
+           OR NEW.carrier_reference IS DISTINCT FROM OLD.carrier_reference
+           OR NEW.label_storage_key IS DISTINCT FROM OLD.label_storage_key
+           OR NEW.label_sha256 IS DISTINCT FROM OLD.label_sha256
+           OR NEW.label_format IS DISTINCT FROM OLD.label_format
+           OR NEW.failure_category IS DISTINCT FROM OLD.failure_category
+           OR NEW.generation IS DISTINCT FROM OLD.generation
+           OR NEW.attempts IS DISTINCT FROM OLD.attempts
+           OR NEW.attempt_started_at IS DISTINCT FROM OLD.attempt_started_at
+           OR NEW.attempt_finished_at IS DISTINCT FROM OLD.attempt_finished_at
+           OR NEW.requested_by_admin_id IS DISTINCT FROM OLD.requested_by_admin_id
+           OR NEW.operator_retry_at IS DISTINCT FROM OLD.operator_retry_at
+           OR NEW.operator_retry_by_admin_id IS DISTINCT FROM OLD.operator_retry_by_admin_id
+           OR NEW.voided_at IS DISTINCT FROM OLD.voided_at
+           OR NEW.voided_by_admin_id IS DISTINCT FROM OLD.voided_by_admin_id
+           OR NEW.void_mode IS DISTINCT FROM OLD.void_mode
+           OR NEW.created_at IS DISTINCT FROM OLD.created_at
+           OR NEW.file_deleted_at IS DISTINCT FROM OLD.file_deleted_at
+           OR NEW.file_cleanup_attempts IS DISTINCT FROM OLD.file_cleanup_attempts
+           OR NEW.file_cleanup_last_attempt_at IS DISTINCT FROM OLD.file_cleanup_last_attempt_at
+           OR NEW.file_cleanup_next_attempt_at IS DISTINCT FROM OLD.file_cleanup_next_attempt_at
+           OR (NEW.parcel_number IS DISTINCT FROM OLD.parcel_number AND NEW.parcel_number IS NOT NULL)
+           OR (NEW.operator_retry_reason IS DISTINCT FROM OLD.operator_retry_reason
+               AND NEW.operator_retry_reason IS NOT NULL)
+           OR (NEW.void_reason IS DISTINCT FROM OLD.void_reason AND NEW.void_reason IS NOT NULL)
+        THEN
+            RAISE EXCEPTION 'shipment label anonymisation may only clear the parcel number and free-text reasons'
+                USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF OLD.anonymized_at IS NOT NULL AND NEW.anonymized_at IS DISTINCT FROM OLD.anonymized_at THEN
+        RAISE EXCEPTION 'shipment label anonymisation is immutable once recorded'
+            USING ERRCODE = 'check_violation';
+    END IF;
     IF OLD.status IN ('voided', 'failed') THEN
         RAISE EXCEPTION 'a % shipment label is immutable', OLD.status
             USING ERRCODE = 'check_violation';
@@ -319,6 +420,21 @@ BEGIN
     IF NEW.attempts < OLD.attempts THEN
         RAISE EXCEPTION 'label attempts cannot decrease'
             USING ERRCODE = 'check_violation';
+    END IF;
+
+    -- The generation is the durable owner of the current request/job. It only advances on an
+    -- audited operator-confirmed retry, which re-opens the label with a brand-new job.
+    IF NEW.generation IS DISTINCT FROM OLD.generation THEN
+        IF NOT (
+            OLD.status = 'uncertain'
+            AND NEW.status = 'requested'
+            AND NEW.generation = OLD.generation + 1
+            AND NEW.operator_retry_at IS NOT NULL
+            AND NEW.operator_retry_by_admin_id IS NOT NULL
+        ) THEN
+            RAISE EXCEPTION 'label generation can only be incremented on an operator-confirmed retry'
+                USING ERRCODE = 'check_violation';
+        END IF;
     END IF;
     IF NEW.attempts > OLD.attempts AND NOT (
         OLD.status = 'requested'
@@ -528,6 +644,7 @@ BEGIN
             END IF;
             IF NEW.operator_retry_at IS NULL
                OR NEW.operator_retry_by_admin_id IS NULL
+               OR NEW.generation IS NOT DISTINCT FROM OLD.generation
                OR NEW.attempt_started_at IS NOT NULL
                OR NEW.attempt_finished_at IS NOT NULL
                OR NEW.failure_category IS NOT NULL
@@ -594,7 +711,11 @@ BEGIN
      WHERE r.request_id = req.id
        AND r.record_type = 'order'
        AND r.decision = 'included'
-       AND o.anonymized_at IS NULL;
+       AND o.anonymized_at IS NULL
+       -- Same recipient filter as the shipments/tracking projection of migration 33: a label
+       -- generated for a different recipient (e.g. a gift) is not the requesting buyer's data.
+       AND privacy_address_for_subject(s.shipping_address_snapshot,
+               o.customer_first_name, o.customer_last_name) IS NOT NULL;
     RETURN result;
 END;
 $$;
@@ -623,26 +744,31 @@ $$;
 -- NULL`) and anonymised orders. A plain join in the worker would silently skip exactly the
 -- erased customers whose label files must be retried after a storage failure. This SECURITY
 -- DEFINER function returns only the files whose retention delay is over, never any other data.
-CREATE FUNCTION label_files_due_for_retention(p_cutoff TIMESTAMPTZ, p_limit INTEGER)
-RETURNS TABLE(label_id UUID, storage_key TEXT, legal_entity_id UUID)
+CREATE FUNCTION label_files_due_for_retention(
+    p_cutoff TIMESTAMPTZ,
+    p_now TIMESTAMPTZ,
+    p_limit INTEGER
+)
+RETURNS TABLE(label_id UUID, storage_key TEXT, legal_entity_id UUID, cleanup_attempts INTEGER)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
-    SELECT l.id, l.label_storage_key, s.legal_entity_id
+    SELECT l.id, l.label_storage_key, s.legal_entity_id, l.file_cleanup_attempts
       FROM shipment_labels l
       JOIN shipments s ON s.id = l.shipment_id
       JOIN orders o ON o.id = s.order_id
      WHERE l.status = 'created'
        AND l.file_deleted_at IS NULL
        AND l.label_storage_key IS NOT NULL
+       AND (l.file_cleanup_next_attempt_at IS NULL OR l.file_cleanup_next_attempt_at <= p_now)
        AND (
            (s.status = 'delivered' AND COALESCE(s.delivered_at, s.updated_at) <= p_cutoff)
            OR (s.status IN ('returned', 'canceled') AND s.updated_at <= p_cutoff)
            OR o.anonymized_at IS NOT NULL
            OR (o.restricted_at IS NOT NULL AND o.restriction_reason = 'erasure')
        )
-     ORDER BY l.id
+     ORDER BY l.file_cleanup_next_attempt_at ASC NULLS FIRST, l.id ASC
      LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 1000);
 $$;
-REVOKE ALL ON FUNCTION label_files_due_for_retention(TIMESTAMPTZ, INTEGER) FROM PUBLIC;
+REVOKE ALL ON FUNCTION label_files_due_for_retention(TIMESTAMPTZ, TIMESTAMPTZ, INTEGER) FROM PUBLIC;
 
 -- Private label files that could not be deleted at the moment (a carrier-confirmed void whose
 -- storage delete failed, a crash between the storage write and the result save). The housekeeping
@@ -653,8 +779,16 @@ CREATE TABLE label_orphan_files (
     label_id          UUID NOT NULL,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     cleanup_attempts  INTEGER NOT NULL DEFAULT 0 CHECK (cleanup_attempts >= 0),
-    last_attempt_at   TIMESTAMPTZ NULL
+    last_attempt_at   TIMESTAMPTZ NULL,
+    -- NULL means immediately eligible. A failed deletion records a future next attempt so the
+    -- exact same key cannot stay at the head of every sweep and starve the other orphans.
+    next_attempt_at   TIMESTAMPTZ NULL,
+    CONSTRAINT chk_label_orphan_files_last_attempt
+        CHECK (last_attempt_at IS NULL OR cleanup_attempts > 0)
 );
+
+CREATE INDEX idx_label_orphan_files_due
+    ON label_orphan_files (next_attempt_at ASC NULLS FIRST, created_at ASC, storage_key ASC);
 
 -- Crash recovery in one database call: a stale open attempt becomes `uncertain` and its
 -- attempt-scoped file key is recorded as an orphan in the same statement. SECURITY DEFINER so the
@@ -690,6 +824,66 @@ END;
 $$;
 REVOKE ALL ON FUNCTION recover_label_attempts_with_orphans(TIMESTAMPTZ, TIMESTAMPTZ) FROM PUBLIC;
 
+-- Extend the P1.3c order-anonymisation scrub to the P1.4h label rows: the parcel number and the
+-- free-text retry/void reasons are personal data and must not outlive the ordinary order data.
+-- The digest, format, carrier reference and non-nominative audit stay; the file key, if a storage
+-- deletion is still pending, stays reserved for the retention/erasure sweep (P14H-033).
+CREATE OR REPLACE FUNCTION scrub_order_children_on_anonymization() RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF OLD.anonymized_at IS NULL AND NEW.anonymized_at IS NOT NULL THEN
+        UPDATE order_items
+           SET attributes_snapshot = '{}'::jsonb,
+               extension_data = '{}'::jsonb
+         WHERE order_id = NEW.id;
+
+        UPDATE order_payments
+           SET metadata = '{}'::jsonb, provider_transaction_id = NULL,
+               updated_at = now()
+         WHERE order_id = NEW.id;
+
+        UPDATE shipments
+           SET shipping_address_snapshot = '{"anonymized": true}'::jsonb,
+               pickup_point_snapshot = NULL,
+               updated_at = now()
+         WHERE order_id = NEW.id;
+
+        UPDATE shipment_tracks t
+           SET tracking_number = 'ANONYMIZED', tracking_url = NULL
+          FROM shipments s
+         WHERE s.id = t.shipment_id AND s.order_id = NEW.id;
+
+        UPDATE shipment_labels l
+           SET anonymized_at = now(),
+               parcel_number = NULL,
+               operator_retry_reason = NULL,
+               void_reason = NULL,
+               updated_at = now()
+          FROM shipments s
+         WHERE s.id = l.shipment_id AND s.order_id = NEW.id;
+
+        UPDATE payment_refunds r
+           SET metadata = jsonb_strip_nulls(jsonb_build_object(
+                   'refund_mode', r.metadata ->> 'refund_mode', 'order_id', r.metadata ->> 'order_id')),
+               updated_at = now()
+          FROM order_payments p
+         WHERE p.id = r.order_payment_id AND p.order_id = NEW.id;
+
+        UPDATE payment_alerts SET details = '{}'::jsonb WHERE order_id = NEW.id;
+
+        UPDATE email_outbox_recipients r
+           SET recipient_email = NULL, erased_at = now()
+          FROM email_outbox e
+         WHERE e.id = r.email_id AND r.recipient_email IS NOT NULL
+           AND e.payload ->> 'order_id' = NEW.id::text;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_privacy') THEN
@@ -699,7 +893,7 @@ BEGIN
         GRANT EXECUTE ON FUNCTION privacy_erasure_label_files(UUID) TO gelyan_privacy;
     END IF;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_app') THEN
-        GRANT EXECUTE ON FUNCTION label_files_due_for_retention(TIMESTAMPTZ, INTEGER) TO gelyan_app;
+        GRANT EXECUTE ON FUNCTION label_files_due_for_retention(TIMESTAMPTZ, TIMESTAMPTZ, INTEGER) TO gelyan_app;
         GRANT EXECUTE ON FUNCTION recover_label_attempts_with_orphans(TIMESTAMPTZ, TIMESTAMPTZ) TO gelyan_app;
     END IF;
 END $$;

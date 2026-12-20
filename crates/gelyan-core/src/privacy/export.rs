@@ -176,6 +176,7 @@ fn article_15_context_with_retention(
             "Compte, adresses et paniers : jusqu'à votre demande d'effacement ou la clôture du compte.",
             "Commandes, factures et avoirs : dix ans à compter de la fin de l'exercice comptable (Code de commerce L123-22), prolongés si la livraison est postérieure, en archive restreinte une fois l'usage courant terminé, puis anonymisés.",
             "Dossiers de rétractation et de demandes RGPD : durée de preuve fixée par le marchand, indiquée dans la réponse à votre demande.",
+            "Étiquettes transporteur : le PDF est supprimé 90 jours après la livraison, le retour ou l'annulation de l'expédition, ou immédiatement en cas d'effacement ; le transporteur, le numéro de colis, le statut et la date restent attachés à la commande jusqu'à son anonymisation.",
             contact_retention_line
         ],
         "rights": [
@@ -663,5 +664,8 @@ mod tests {
         let retention = context["retention"].to_string();
         assert!(retention.contains("30 jours"), "{retention}");
         assert!(retention.contains("60 jours"), "{retention}");
+        assert!(retention.contains("Étiquettes transporteur"), "{retention}");
+        assert!(retention.contains("90 jours"), "{retention}");
+        assert!(retention.contains("effacement"), "{retention}");
     }
 }

@@ -14,13 +14,20 @@
  *   GET  /__state    call counters and current fault-injection configuration
  *   POST /__control  update { delayMs, failStatus, forceStat, removedPointIds, closedWeekPointIds,
  *                             omitPoidsMaxi, pointStats, lookupDelays, enseigne, privateKey,
- *                             labelMode, labelDelayMs }
+ *                             labelMode, labelDelayMs, labelHold }
  *
  * API2 labels use the server-injected demo credentials (never returned or logged) and inject:
  *   labelMode    success (default) | refuse_weight | refuse_point | carrier_refused |
  *                invalid_credentials | quota | timeout | truncate | invalid_pdf | slow
  *   labelDelayMs delay in ms (used by `slow`, and any mode; `timeout` waits at least 7000 ms)
- * `/__state` includes `labelCalls` and `labelPdfCalls`; `/__reset` clears them and all modes.
+ *   labelHold    explicit barrier for API2 label creation (`POST /api/shipment`): while true every
+ *                creation call parks inside the handler (counted in `labelHeld`) until `labelHold`
+ *                is set back to false. The label PDF fetch is not held. A test can therefore pin
+ *                the single worker's in-flight call and prove an HTTP handler made no carrier call,
+ *                without relying on a delay.
+ * `/__state` includes `labelCalls`, `labelPdfCalls`, `labelHold`, `labelHeld` and `labelCallLog`
+ * (one `{ orderNo, at, held }` entry per API2 creation call, in arrival order); `/__reset` clears
+ * them and all modes.
  *
  * Lookups by id honour `Poids` like searches (a point that cannot take the parcel is not
  * returned), `omitPoidsMaxi` drops `<PoidsMaxi>` as the WSDL allows, and `pointStats`
@@ -249,6 +256,10 @@ function makeInitialState() {
     lookupCalls: 0,
     labelCalls: 0,
     labelPdfCalls: 0,
+    labelHold: false,
+    labelHeld: 0,
+    labelCallLog: [],
+    labelWaiters: [],
     calls: [],
     fixtures: defaultFixtures(),
     labelMode: 'success',
@@ -610,6 +621,17 @@ function api2LabelDelay() {
   return state.labelMode === 'timeout' ? Math.max(7000, configured) : configured;
 }
 
+/** Resolve every API2 label creation parked at the explicit `labelHold` barrier. */
+function releaseLabelWaiters(target) {
+  for (const resolve of target.labelWaiters.splice(0)) resolve();
+}
+
+/** Arm or release the explicit label creation barrier (`labelHold`). */
+function setLabelHold(hold) {
+  state.labelHold = hold;
+  if (!hold) releaseLabelWaiters(state);
+}
+
 function validateApi2Address(block, missingCode) {
   const street = extractTag(block, 'Streetname').trim();
   const country = extractTag(block, 'CountryCode').trim();
@@ -632,7 +654,23 @@ function validateApi2Address(block, missingCode) {
 
 async function handleApi2Shipment(req, res, host) {
   const xml = await readBody(req);
+  // One log entry per API2 label creation call, in arrival order. `held` marks a call parked at
+  // the explicit `labelHold` barrier, so a test can tell the worker's pinned in-flight call from
+  // any call that would arrive later (for example a synchronous carrier call from an HTTP handler).
+  const call = {
+    orderNo: extractTag(xml, 'OrderNo').trim(),
+    at: new Date().toISOString(),
+    held: false,
+  };
   state.labelCalls += 1;
+  state.labelCallLog.push(call);
+  if (state.labelHold) {
+    call.held = true;
+    const barrierState = state;
+    barrierState.labelHeld += 1;
+    await new Promise((resolve) => barrierState.labelWaiters.push(resolve));
+    barrierState.labelHeld -= 1;
+  }
   const delay = api2LabelDelay();
   if (delay > 0) await sleep(delay);
   if (state.labelMode === 'quota') {
@@ -815,6 +853,9 @@ const server = createServer(async (req, res) => {
       lookupCalls: state.lookupCalls,
       labelCalls: state.labelCalls,
       labelPdfCalls: state.labelPdfCalls,
+      labelHold: state.labelHold,
+      labelHeld: state.labelHeld,
+      labelCallLog: state.labelCallLog.map((call) => ({ ...call })),
       labelMode: state.labelMode,
       labelDelayMs: state.labelDelayMs,
       delayMs: state.delayMs,
@@ -848,9 +889,11 @@ const server = createServer(async (req, res) => {
     if (typeof body.labelDelayMs === 'number') {
       state.labelDelayMs = Math.max(0, body.labelDelayMs);
     }
+    if (typeof body.labelHold === 'boolean') setLabelHold(body.labelHold);
     return sendJson(res, 200, { ok: true });
   }
   if (req.method === 'POST' && url.pathname === '/__reset') {
+    releaseLabelWaiters(state);
     state = makeInitialState();
     return sendJson(res, 200, { ok: true });
   }

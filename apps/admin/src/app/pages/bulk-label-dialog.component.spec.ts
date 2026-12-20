@@ -50,6 +50,7 @@ describe('BulkLabelDialogComponent (P1.4h)', () => {
 
   function setup(orders: readonly BulkLabelOrderRef[] = ORDERS) {
     const close = vi.fn();
+    const dialogRef = { close, disableClose: false };
     const data: BulkLabelDialogData = { orders };
     TestBed.configureTestingModule({
       imports: [BulkLabelDialogComponent],
@@ -57,13 +58,13 @@ describe('BulkLabelDialogComponent (P1.4h)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: MAT_DIALOG_DATA, useValue: data },
-        { provide: MatDialogRef, useValue: { close } },
+        { provide: MatDialogRef, useValue: dialogRef },
       ],
     });
     http = TestBed.inject(HttpTestingController);
     const fixture = TestBed.createComponent(BulkLabelDialogComponent);
     fixture.detectChanges();
-    return { fixture, root: fixture.nativeElement as HTMLElement, close };
+    return { fixture, root: fixture.nativeElement as HTMLElement, close, dialogRef };
   }
 
   it('summarises the selection and explains that each shipment gets its own label and job', () => {
@@ -95,7 +96,7 @@ describe('BulkLabelDialogComponent (P1.4h)', () => {
   });
 
   it('creates one bulk request with the selected order ids and returns the per-shipment report', async () => {
-    const { root, fixture, close } = setup();
+    const { root, fixture, close, dialogRef } = setup();
     const submit = root.querySelector<HTMLButtonElement>('[data-testid="bulk-label-submit"]')!;
     expect(submit.textContent).toContain('Générer les étiquettes');
     submit.click();
@@ -108,6 +109,10 @@ describe('BulkLabelDialogComponent (P1.4h)', () => {
     });
     expect(submit.disabled).toBe(true);
     expect(submit.textContent).toContain('Génération en cours…');
+    // Escape/backdrop are locked while the bulk request is in flight (P14H-020).
+    expect(dialogRef.disableClose).toBe(true);
+    (fixture.componentInstance as unknown as { cancel(): void }).cancel();
+    expect(close).not.toHaveBeenCalled();
     post.flush(RESPONSE);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(close).toHaveBeenCalledWith(RESPONSE);
@@ -115,7 +120,7 @@ describe('BulkLabelDialogComponent (P1.4h)', () => {
   });
 
   it('explains a 422 refusal in French and keeps the dialog open', async () => {
-    const { root, fixture, close } = setup();
+    const { root, fixture, close, dialogRef } = setup();
     root.querySelector<HTMLButtonElement>('[data-testid="bulk-label-submit"]')!.click();
     fixture.detectChanges();
     http
@@ -130,9 +135,13 @@ describe('BulkLabelDialogComponent (P1.4h)', () => {
     expect(error).toContain('Certains champs sont incomplets ou invalides');
     expect(error).not.toContain('validation_failed');
     expect(close).not.toHaveBeenCalled();
+    // The refusal unlocks Escape/backdrop again.
+    expect(dialogRef.disableClose).toBe(false);
     expect(
       root.querySelector<HTMLButtonElement>('[data-testid="bulk-label-submit"]')?.disabled,
     ).toBe(false);
+    (fixture.componentInstance as unknown as { cancel(): void }).cancel();
+    expect(close).toHaveBeenCalledWith(undefined);
     fixture.destroy();
   });
 

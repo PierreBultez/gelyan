@@ -17,9 +17,11 @@ use gelyan_ext::{
     LabelReadinessStatus, LabelRequest,
 };
 use gelyan_shipping_support::{
-    CONNECT_TIMEOUT, MAX_CHRONOPOST_SOAP_ANSWER_BYTES, MAX_LABEL_PDF_BYTES, validate_label_pdf,
+    CONNECT_TIMEOUT, MAX_CHRONOPOST_SOAP_ANSWER_BYTES, MAX_LABEL_PDF_BYTES, parse_xml_tree_bounded,
+    validate_label_pdf,
 };
 use gelyan_types::{ConfigFieldType, CurrencyCode, GelyanError, Scope};
+use sha2::{Digest, Sha256};
 use time::macros::datetime;
 
 use super::*;
@@ -667,6 +669,47 @@ async fn readiness_uses_injected_label_credentials_only_and_maps_every_state() {
     assert_eq!(
         failing.label_readiness(ch, st).await.status,
         LabelReadinessStatus::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn labels_disabled_blocks_readiness_settings_creation_and_cancellation_without_network() {
+    let (origin, seen) = serve_routes(|_| (MockReply::empty(200), Duration::ZERO));
+    let carrier = carrier_with(
+        label_cfg(),
+        Some(&origin),
+        Some((LABEL_ACCOUNT, LABEL_PASSWORD)),
+        false,
+    )
+    .with_labels_disabled();
+    let (ch, st) = (Uuid::nil(), Uuid::nil());
+    let readiness = carrier.label_readiness(ch, st).await;
+    assert_eq!(readiness.status, LabelReadinessStatus::Unavailable);
+    assert_eq!(readiness.format, Some(LabelFormat::A4));
+    assert!(readiness.product_code_configured);
+    assert!(readiness.sender_configured);
+    assert!(!carrier.supports_label_cancellation());
+    assert_eq!(
+        carrier.label_settings(ch, st).await,
+        Err(LabelError::Misconfigured {
+            reason: LabelFailureReason::InvalidRequest
+        })
+    );
+    assert_eq!(
+        carrier.create_label(&label_request(LabelFormat::A4)).await,
+        Err(LabelError::Misconfigured {
+            reason: LabelFailureReason::InvalidRequest
+        })
+    );
+    assert_eq!(
+        carrier.cancel_label(&cancel_request("CR900000001FR")).await,
+        Err(LabelError::Misconfigured {
+            reason: LabelFailureReason::InvalidRequest
+        })
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "disabled labels must never reach the carrier"
     );
 }
 
@@ -1481,37 +1524,205 @@ fn live_config(product: &str) -> ChronopostConfig {
     }
 }
 
+/// Relay fixture matching the local mock's `000101` entry. P1.7 replaces this whole fixture (point
+/// id and frozen address together) with a contract-validated relay point before closing R5e.
+#[derive(Debug, Clone, Copy)]
+struct LiveRelay {
+    point_id: &'static str,
+    name: &'static str,
+    street_lines: &'static [&'static str],
+    postcode: &'static str,
+    city: &'static str,
+    country_code: &'static str,
+}
+
+const LIVE_RELAY: LiveRelay = LiveRelay {
+    point_id: "000101",
+    name: "EPICERIE OBERKAMPF PICKUP",
+    street_lines: &["21 RUE OBERKAMPF", "FOND DE COUR"],
+    postcode: "75011",
+    city: "PARIS",
+    country_code: "FR",
+};
+
+fn live_relay_point() -> LabelPickupPoint {
+    LabelPickupPoint {
+        point_id: LIVE_RELAY.point_id.to_owned(),
+        name: LIVE_RELAY.name.to_owned(),
+        street_lines: LIVE_RELAY
+            .street_lines
+            .iter()
+            .map(|line| (*line).to_owned())
+            .collect(),
+        postcode: LIVE_RELAY.postcode.to_owned(),
+        city: LIVE_RELAY.city.to_owned(),
+        country_code: LIVE_RELAY.country_code.to_owned(),
+    }
+}
+
+/// Frozen relay address as the real worker builds it for a pick-up order
+/// (`build_relay_shipping_address` + `party_from_preview`): the point's frozen name/address, the
+/// shopper's names, E.164 mobile and customer email.
+fn frozen_relay_recipient(point: &LabelPickupPoint) -> LabelParty {
+    LabelParty {
+        first_name: "Jean".to_owned(),
+        last_name: "Test".to_owned(),
+        company: Some(point.name.clone()),
+        street_line1: point
+            .street_lines
+            .first()
+            .cloned()
+            .unwrap_or_else(|| point.name.clone()),
+        street_line2: (point.street_lines.len() > 1).then(|| point.street_lines[1..].join(", ")),
+        postcode: point.postcode.clone(),
+        city: point.city.clone(),
+        country_code: point.country_code.clone(),
+        phone: Some("+33612345678".to_owned()),
+        email: Some("destinataire@example.invalid".to_owned()),
+    }
+}
+
+/// Production-shaped reference: SHA-256 of the whole UUID, first 11 hex digits, `LBL-` prefix (15
+/// characters), so two UUIDv7s in the same timestamp range cannot share a reference (P14H-028).
+fn live_carrier_reference(label_id: Uuid) -> String {
+    let digest = Sha256::digest(label_id.as_bytes());
+    let short: String = hex::encode(digest)
+        .chars()
+        .take(11)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    format!("LBL-{short}")
+}
+
+fn live_label_request() -> LabelRequest {
+    let mut request = label_request(LabelFormat::A4);
+    request.label_id = Uuid::now_v7();
+    request.carrier_reference = live_carrier_reference(request.label_id);
+    let point = live_relay_point();
+    request.recipient = frozen_relay_recipient(&point);
+    request.pickup_point = Some(point);
+    request
+}
+
+#[test]
+fn live_fixture_uses_the_frozen_relay_address_and_a_whole_uuid_reference() {
+    let request = live_label_request();
+    assert_eq!(request.carrier_reference.len(), 15);
+    assert!(request.carrier_reference.starts_with("LBL-"));
+    assert!(
+        request.carrier_reference[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+    );
+    let first = Uuid::from_u128(0x0190_1234_5678_7000_8000_0000_0000_0001);
+    let second = Uuid::from_u128(0x0190_1234_5678_7000_8000_0000_0000_0002);
+    assert_eq!(
+        &first.simple().to_string()[..7],
+        &second.simple().to_string()[..7],
+        "same UUIDv7 timestamp prefix"
+    );
+    assert_ne!(
+        live_carrier_reference(first),
+        live_carrier_reference(second)
+    );
+
+    let point = request.pickup_point.as_ref().expect("live point");
+    let recipient = &request.recipient;
+    assert_eq!(
+        recipient.company.as_deref(),
+        Some("EPICERIE OBERKAMPF PICKUP")
+    );
+    assert_eq!(recipient.street_line1, "21 RUE OBERKAMPF");
+    assert_eq!(recipient.street_line2.as_deref(), Some("FOND DE COUR"));
+    assert_eq!(recipient.postcode, "75011");
+    assert_eq!(recipient.city, "PARIS");
+    assert_eq!(recipient.country_code, "FR");
+    assert_eq!(recipient.phone.as_deref(), Some("+33612345678"));
+    assert_eq!(
+        recipient.email.as_deref(),
+        Some("destinataire@example.invalid")
+    );
+
+    let credentials = Credentials {
+        account: AccountNumber::parse(LABEL_ACCOUNT).expect("account"),
+        password: AccountPassword::parse(LABEL_PASSWORD).expect("password"),
+    };
+    let product = ProductCode::parse(PRODUCT).expect("product");
+    let xml = build_shipping_envelope(&ShippingRequest {
+        credentials: &credentials,
+        product_code: &product,
+        carrier_reference: &request.carrier_reference,
+        weight_grams: request.weight_grams,
+        ship_hour: 10,
+        sender: &request.sender,
+        recipient: &request.recipient,
+        pickup_point_id: &point.point_id,
+    })
+    .expect("shipping envelope");
+    let root = parse_xml_tree_bounded(xml.as_bytes(), 1024 * 1024).expect("SOAP XML");
+    let body = root.child("Body").expect("Body");
+    let operation = body
+        .children_named("shippingMultiParcelV7")
+        .next()
+        .expect("shippingMultiParcelV7");
+    assert_eq!(
+        operation
+            .child("headerValue")
+            .and_then(|header| header.value("accountNumber")),
+        Some(LABEL_ACCOUNT)
+    );
+    let reference = operation.child("refValue").expect("refValue");
+    assert_eq!(
+        reference.value("shipperRef"),
+        Some(request.carrier_reference.as_str())
+    );
+    assert_eq!(reference.value("idRelais"), Some("000101"));
+    let recipient_xml = operation.child("recipientValue").expect("recipientValue");
+    assert_eq!(
+        recipient_xml.value("recipientAdress1"),
+        Some("21 RUE OBERKAMPF")
+    );
+    assert_eq!(
+        recipient_xml.value("recipientAdress2"),
+        Some("FOND DE COUR")
+    );
+    assert_eq!(
+        recipient_xml.value("recipientName"),
+        Some("EPICERIE OBERKAMPF PICKUP")
+    );
+    assert_eq!(recipient_xml.value("recipientName2"), Some("Jean Test"));
+    assert_eq!(
+        recipient_xml.value("recipientContactName"),
+        Some("Jean Test")
+    );
+    assert_eq!(
+        recipient_xml.value("recipientMobilePhone"),
+        Some("+33612345678")
+    );
+    assert_eq!(recipient_xml.value("recipientCity"), Some("PARIS"));
+    assert_eq!(recipient_xml.value("recipientZipCode"), Some("75011"));
+    assert_eq!(recipient_xml.value("recipientCountry"), Some("FR"));
+    assert_eq!(
+        recipient_xml.value("recipientEmail"),
+        Some("destinataire@example.invalid")
+    );
+}
+
 /// Live creation of one Chronopost label (real, potentially billable).
 ///
 /// Requires `GELYAN_CHRONOPOST_ACCOUNT_NUMBER`, `GELYAN_CHRONOPOST_PASSWORD`,
 /// `GELYAN_CHRONOPOST_PRODUCT_CODE` and the explicit guard `GELYAN_CHRONOPOST_LIVE_APPROVED=1`.
-/// Optional `GELYAN_CHRONOPOST_POINT_ID` selects the relay (defaults to the synthetic fixture
-/// `7501A`); the recipient and 1.5 kg weight are synthetic. Only the skybill number and format
-/// are printed: never credentials or the request.
+/// The request uses the coherent frozen relay fixture above (point id and address together), the
+/// same recipient shape as the real worker, and a production-shaped reference derived from the
+/// whole UUID. Only the skybill number and format are printed: never credentials or the request.
 #[tokio::test]
 #[ignore = "creates a real billable Chronopost shipment; requires GELYAN_CHRONOPOST_LIVE_APPROVED=1"]
 async fn live_chronopost_create_label() {
     let (account, password, product) = live_credentials();
-    let point_id = std::env::var("GELYAN_CHRONOPOST_POINT_ID")
-        .ok()
-        .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "7501A".to_owned());
     let carrier = ChronopostCarrier::new(live_config(&product))
         .expect("carrier")
         .with_label_credentials(account, password);
-    let mut request = label_request(LabelFormat::A4);
-    request.label_id = Uuid::now_v7();
-    let label_hex = request.label_id.simple().to_string();
-    request.carrier_reference = format!("GELTEST{}", &label_hex[..7]).to_ascii_uppercase();
-    request.pickup_point = Some(LabelPickupPoint {
-        point_id,
-        name: "Point relais de test".to_owned(),
-        street_lines: Vec::new(),
-        postcode: String::new(),
-        city: String::new(),
-        country_code: "FR".to_owned(),
-    });
+    let request = live_label_request();
     match carrier.create_label(&request).await {
         Ok(result) => {
             validate_label_pdf(&result.pdf, MAX_LABEL_PDF_BYTES)

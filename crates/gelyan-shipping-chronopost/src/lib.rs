@@ -297,6 +297,9 @@ pub struct ChronopostCarrier {
     label_credentials: Option<LabelCredentials>,
     /// Demo mode without a loopback mock: synthetic label and no carrier network at all.
     demo_synthetic_labels: bool,
+    /// Label operations are disabled for this runtime (preproduction without a loopback mock):
+    /// readiness is unavailable and no shipping or cancellation call may be made.
+    labels_disabled: bool,
 }
 
 /// Server-injected Chronopost label credentials. `Debug` never reveals a value.
@@ -343,6 +346,7 @@ impl std::fmt::Debug for ChronopostCarrier {
             .field("loopback_test_origin", &self.test_origin.is_some())
             .field("label_credentials", &self.label_credentials)
             .field("demo_synthetic_labels", &self.demo_synthetic_labels)
+            .field("labels_disabled", &self.labels_disabled)
             .finish_non_exhaustive()
     }
 }
@@ -362,6 +366,7 @@ impl ChronopostCarrier {
             test_origin: None,
             label_credentials: None,
             demo_synthetic_labels: false,
+            labels_disabled: false,
         })
     }
 
@@ -413,6 +418,17 @@ impl ChronopostCarrier {
         self.demo_synthetic_labels = true;
         self.endpoint = None;
         self.test_origin = None;
+        self
+    }
+
+    /// Disable label shipping and cancellation while keeping point search unchanged.
+    ///
+    /// The server uses it in preproduction without a loopback mock (P14H-012): a real Chronopost
+    /// label could be billable, so label readiness is `Unavailable`, creation/cancellation fail
+    /// before any network call and the carrier cancellation capability is not advertised.
+    #[must_use]
+    pub fn with_labels_disabled(mut self) -> Self {
+        self.labels_disabled = true;
         self
     }
 
@@ -1290,6 +1306,9 @@ impl ShippingCarrier for ChronopostCarrier {
         let sender_state = config.label_sender_state();
         let sender_configured = matches!(sender_state, LabelSenderState::Complete(_));
         let product_code_configured = config.product_code.is_some();
+        if self.labels_disabled {
+            return unavailable(format, product_code_configured, sender_configured);
+        }
         if self.demo_synthetic_labels {
             return LabelReadiness {
                 status: LabelReadinessStatus::Demo,
@@ -1344,6 +1363,11 @@ impl ShippingCarrier for ChronopostCarrier {
         channel_id: Uuid,
         store_id: Uuid,
     ) -> Result<LabelSettings, LabelError> {
+        if self.labels_disabled {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
         let Resolved {
             config,
             unreadable_secret: _,
@@ -1377,6 +1401,11 @@ impl ShippingCarrier for ChronopostCarrier {
     }
 
     async fn create_label(&self, request: &LabelRequest) -> Result<LabelResult, LabelError> {
+        if self.labels_disabled {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
         if self.demo_synthetic_labels {
             return self.demo_label_result(request);
         }
@@ -1456,10 +1485,15 @@ impl ShippingCarrier for ChronopostCarrier {
     }
 
     fn supports_label_cancellation(&self) -> bool {
-        true
+        !self.labels_disabled
     }
 
     async fn cancel_label(&self, request: &CancelLabelRequest) -> Result<(), LabelError> {
+        if self.labels_disabled {
+            return Err(LabelError::Misconfigured {
+                reason: LabelFailureReason::InvalidRequest,
+            });
+        }
         if self.demo_synthetic_labels {
             // A synthetic demo label never exists at the carrier: cancel locally without network.
             return Ok(());

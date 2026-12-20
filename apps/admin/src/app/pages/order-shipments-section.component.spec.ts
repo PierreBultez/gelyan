@@ -75,8 +75,13 @@ const TRACK: AdminShipmentTrackDto = {
   carrier_code: 'colissimo',
   tracking_number: 'FR123456789',
   tracking_url: null,
+  source_label_id: null,
   created_at: '2026-06-01T10:00:00Z',
 };
+
+function track(overrides: Partial<AdminShipmentTrackDto> = {}): AdminShipmentTrackDto {
+  return { ...TRACK, ...overrides };
+}
 
 const PICKUP_SNAPSHOT: PickupPointSnapshotDto = {
   carrier_code: 'mondial_relay',
@@ -271,6 +276,13 @@ describe('OrderShipmentsSectionComponent', () => {
 
   function fixtureElement(fixture: { nativeElement: unknown }): HTMLElement {
     return fixture.nativeElement as HTMLElement;
+  }
+
+  /** Escape from the body reaches the CDK overlay keyboard dispatcher (same as a browser). */
+  function pressEscape(): void {
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true }),
+    );
   }
 
   it('lists shipments with French status badge and tracking number', async () => {
@@ -583,6 +595,7 @@ describe('OrderShipmentsSectionComponent', () => {
               carrier_code: 'mondial_relay',
               tracking_number: 'MR-998877',
               tracking_url: 'https://tracking.example.test/MR-998877',
+              source_label_id: 'lbl-1',
               created_at: '2026-06-01T10:05:00Z',
             },
           ],
@@ -1034,8 +1047,397 @@ describe('OrderShipmentsSectionComponent', () => {
     expect(data.carrierTitle).toBe('Chronopost');
     expect(dialogText()).toContain("service d'annulation de Chronopost");
     expect(document.querySelector('[data-testid="label-void-confirm"]')).toBeNull();
+    // A second entry point lets the operator declare a portal cancellation already observed,
+    // without calling the carrier again (P14H-021).
+    const root = fixtureElement(fixture);
+    expect(root.querySelector('[data-testid="label-void-portal-button"]')?.textContent).toContain(
+      'Confirmer une annulation sur le portail',
+    );
     dialog.close(undefined);
     await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.destroy();
+  });
+
+  it('offers the portal reconciliation entry for a created label in portal mode', async () => {
+    const created = shipmentLabel({
+      id: 'lbl-1',
+      status: 'created',
+      carrier_code: 'chronopost',
+      job_status: 'completed',
+      parcel_number: 'CHR-1',
+      label_format: 'a4',
+      file_available: true,
+      download_allowed: true,
+      void_allowed: true,
+      portal_url: 'https://portal.chronopost.example.test',
+    });
+    const fixture = await create(
+      makeOrder(),
+      shipmentsOf(
+        makeShipment({
+          carrier_code: 'chronopost',
+          labels: [created],
+          label_capability: capability({ supports_cancellation: true, can_generate: false }),
+        }),
+      ),
+    );
+    const dialog = await openDialogFrom(fixture, 'label-void-portal-button');
+    const data = (dialog.componentInstance as unknown as { data: { mode: string } }).data;
+    expect(data.mode).toBe('portal');
+    const text = dialogText();
+    expect(text).toContain("Confirmer l'annulation sur le portail ?");
+    expect(text).toContain('portail de Chronopost');
+    expect(text).toContain("Gelyan n'appelle aucun service d'annulation du transporteur");
+    expect(document.querySelector('[data-testid="label-void-confirm"]')).not.toBeNull();
+    // No carrier call is triggered by this explicit portal declaration.
+    http.expectNone((r) => r.url.includes('/void'));
+    dialog.close(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.destroy();
+  });
+
+  it('hides the delete action on label-generated tracking rows and keeps manual rows editable', async () => {
+    const manual = track({ id: 'trk-manual', tracking_number: 'MANUAL-1', tracking_url: null });
+    const labelTrack = track({
+      id: 'trk-label',
+      carrier_code: 'mondial_relay',
+      tracking_number: 'MR-4242',
+      tracking_url: 'https://tracking.example.test/MR-4242',
+      source_label_id: 'lbl-1',
+    });
+    const created = shipmentLabel({
+      id: 'lbl-1',
+      status: 'created',
+      parcel_number: 'MR-4242',
+      label_format: 'a4',
+      file_available: true,
+      download_allowed: true,
+      void_allowed: true,
+      job_status: 'completed',
+    });
+    const fixture = await create(
+      makeOrder(),
+      shipmentsOf(makeShipment({ labels: [created], tracks: [manual, labelTrack] })),
+    );
+    const root = fixtureElement(fixture);
+    const labelRow = root.querySelector<HTMLElement>('[data-testid="shipment-track"][data-track-id="trk-label"]')!;
+    expect(labelRow.querySelector('[data-testid="track-label-origin"]')?.textContent).toContain(
+      "Ajouté par l'étiquette",
+    );
+    // A label-generated row is removed only by voiding its label: no delete button.
+    expect(labelRow.querySelector('button')).toBeNull();
+
+    const manualRow = root.querySelector<HTMLElement>('[data-testid="shipment-track"][data-track-id="trk-manual"]')!;
+    expect(manualRow.querySelector('[data-testid="track-label-origin"]')).toBeNull();
+    const remove = manualRow.querySelector<HTMLButtonElement>('button')!;
+    expect(remove.textContent).toContain('Supprimer');
+    remove.click();
+    fixture.detectChanges();
+    const request = http.expectOne(
+      (r) => r.method === 'DELETE' && r.url === '/api/admin/v1/shipments/shp-1/tracks/trk-manual',
+    );
+    request.flush(null, { status: 204, statusText: 'No Content' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/orders/order-1/shipments')
+      .flush(shipmentsOf(makeShipment({ labels: [created], tracks: [labelTrack] })));
+    await settle(fixture);
+    fixture.destroy();
+  });
+
+  it('links a label to its own tracking row by provenance, never to a homonym manual row', async () => {
+    const created = shipmentLabel({
+      id: 'lbl-1',
+      status: 'created',
+      carrier_code: 'mondial_relay',
+      parcel_number: 'MR-777',
+      label_format: 'a4',
+      file_available: true,
+      download_allowed: true,
+      void_allowed: true,
+      job_status: 'completed',
+    });
+    const manual = track({
+      id: 'trk-manual',
+      carrier_code: 'mondial_relay',
+      tracking_number: 'MR-777',
+      tracking_url: 'https://manual.example.test/wrong',
+      source_label_id: null,
+    });
+    const labelTrack = track({
+      id: 'trk-label',
+      carrier_code: 'mondial_relay',
+      tracking_number: 'MR-777',
+      tracking_url: 'https://tracking.example.test/right',
+      source_label_id: 'lbl-1',
+    });
+    // Manual homonym first, then the label row.
+    const fixture = await create(
+      makeOrder(),
+      shipmentsOf(
+        makeShipment({
+          carrier_code: 'mondial_relay',
+          labels: [created],
+          tracks: [manual, labelTrack],
+        }),
+      ),
+    );
+    let link = fixtureElement(fixture).querySelector<HTMLAnchorElement>(
+      'a[data-testid="label-tracking-link"]',
+    );
+    expect(link?.getAttribute('href')).toBe('https://tracking.example.test/right');
+    fixture.destroy();
+
+    // Label row first, manual homonym second: still the label row's URL.
+    const reversed = await create(
+      makeOrder(),
+      shipmentsOf(
+        makeShipment({
+          carrier_code: 'mondial_relay',
+          labels: [created],
+          tracks: [labelTrack, manual],
+        }),
+      ),
+    );
+    link = fixtureElement(reversed).querySelector<HTMLAnchorElement>(
+      'a[data-testid="label-tracking-link"]',
+    );
+    expect(link?.getAttribute('href')).toBe('https://tracking.example.test/right');
+    reversed.destroy();
+
+    // A label row without URL is not linked to a manual homonym's URL.
+    const noLabelUrl = await create(
+      makeOrder(),
+      shipmentsOf(
+        makeShipment({
+          carrier_code: 'mondial_relay',
+          labels: [created],
+          tracks: [{ ...labelTrack, tracking_url: null }, manual],
+        }),
+      ),
+    );
+    expect(
+      fixtureElement(noLabelUrl).querySelector('a[data-testid="label-tracking-link"]'),
+    ).toBeNull();
+    noLabelUrl.destroy();
+  });
+
+  it('warns that a tracking link added to an already shipped shipment is not in the dispatch email', async () => {
+    const shipped = await create(makeOrder(), shipmentsOf(makeShipment({ status: 'shipped' })));
+    expect(
+      fixtureElement(shipped).querySelector('[data-testid="label-late-tracking-warning"]')
+        ?.textContent,
+    ).toContain("e-mail d'expédition a déjà été envoyé au client");
+    shipped.destroy();
+
+    const inTransit = await create(makeOrder(), shipmentsOf(makeShipment({ status: 'in_transit' })));
+    expect(
+      fixtureElement(inTransit).querySelector('[data-testid="label-late-tracking-warning"]'),
+    ).not.toBeNull();
+    inTransit.destroy();
+
+    const created = await create(makeOrder(), shipmentsOf(makeShipment({ status: 'created' })));
+    expect(
+      fixtureElement(created).querySelector('[data-testid="label-late-tracking-warning"]'),
+    ).toBeNull();
+    created.destroy();
+  });
+
+  it('keeps the portal link but hides retry when the label is not retryable (P14H-023)', async () => {
+    const uncertain = shipmentLabel({
+      status: 'uncertain',
+      carrier_reference: 'MR-UNCERTAIN-9',
+      portal_url: 'https://portal.example.test/suivi',
+      retry_allowed: false,
+      void_allowed: true,
+    });
+    const fixture = await create(
+      makeOrder(),
+      shipmentsOf(
+        makeShipment({
+          carrier_code: 'mondial_relay',
+          labels: [uncertain],
+          label_capability: capability({
+            can_generate: false,
+            supports_cancellation: false,
+            generate_blocked_reason:
+              'Cette expédition est annulée, livrée ou retournée : aucune étiquette ne peut être générée.',
+          }),
+        }),
+      ),
+    );
+    const root = fixtureElement(fixture);
+    expect(root.querySelector('[data-testid="label-portal-link"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="label-retry-button"]')).toBeNull();
+    expect(root.querySelector('[data-testid="label-void-button"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="label-blocked-reason"]')?.textContent).toContain(
+      'annulée, livrée ou retournée',
+    );
+    fixture.destroy();
+  });
+
+  it('renders repeated per-shipment generate actions as secondary buttons (P14H-040)', async () => {
+    const fixture = await create(
+      makeOrder(),
+      shipmentsOf(
+        makeShipment({ id: 'shp-1', shipment_number: 'SHP-1' }),
+        makeShipment({ id: 'shp-2', shipment_number: 'SHP-2' }),
+      ),
+    );
+    const root = fixtureElement(fixture);
+    const generate = Array.from(
+      root.querySelectorAll<HTMLButtonElement>('[data-testid="generate-label-button"]'),
+    );
+    expect(generate).toHaveLength(2);
+    for (const button of generate) {
+      expect(button.classList.contains('mat-mdc-outlined-button'), button.className).toBe(true);
+      expect(button.classList.contains('mat-mdc-unelevated-button')).toBe(false);
+    }
+    const primary = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).filter(
+      (button) => button.classList.contains('mat-mdc-unelevated-button'),
+    );
+    expect(primary).toHaveLength(1);
+    expect(primary[0].textContent).toContain('Nouvelle expédition');
+    fixture.destroy();
+  });
+
+  it('keeps the generate dialog open on Escape/backdrop while the request is in flight (P14H-020)', async () => {
+    const fixture = await create(
+      makeOrder(),
+      shipmentsOf(makeShipment({ suggested_label_weight_grams: 1500 })),
+    );
+    // Escape before submit closes the dialog normally.
+    await openDialogFrom(fixture, 'generate-label-button');
+    pressEscape();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(TestBed.inject(MatDialog).openDialogs.length).toBe(0);
+
+    const dialog = await openDialogFrom(fixture, 'generate-label-button');
+    document.querySelector<HTMLButtonElement>('[data-testid="label-generate-submit"]')!.click();
+    fixture.detectChanges();
+    const post = http.expectOne(
+      (r) => r.url === '/api/admin/v1/shipments/shp-1/labels' && r.method === 'POST',
+    );
+    expect(dialog.disableClose).toBe(true);
+    // Escape and a backdrop click while the request is pending change nothing and send no
+    // second request.
+    pressEscape();
+    document.querySelector<HTMLElement>('.cdk-overlay-backdrop')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(TestBed.inject(MatDialog).openDialogs.length).toBe(1);
+    http.expectNone((r) => r.url === '/api/admin/v1/shipments/shp-1/labels');
+
+    // A refusal unlocks the dialog and keeps the error visible.
+    post.flush(
+      { type: 'urn:gelyan:error:label_already_exists', title: 'Conflict' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(dialog.disableClose).toBe(false);
+    expect(document.querySelector('[data-testid="label-generate-error"]')?.textContent).toContain(
+      'déjà demandée',
+    );
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/orders/order-1/shipments')
+      .flush(shipmentsOf(makeShipment()));
+    await settle(fixture);
+    pressEscape();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(TestBed.inject(MatDialog).openDialogs.length).toBe(0);
+    fixture.destroy();
+  });
+
+  it('keeps the last reliable shipments on a transient poll error and recovers once (P14H-024)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const requested = shipmentLabel({ id: 'lbl-1', status: 'requested', job_status: 'processing' });
+    const fixture = await create(makeOrder(), shipmentsOf(makeShipment({ labels: [requested] })));
+    const root = fixtureElement(fixture);
+
+    vi.advanceTimersByTime(2000);
+    TestBed.tick();
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/orders/order-1/shipments')
+      .flush(
+        { title: 'Service unavailable' },
+        { status: 503, statusText: 'Service Unavailable' },
+      );
+    await settle(fixture);
+    // The last good list stays visible with a French notice and a manual retry.
+    expect(root.textContent).toContain('SHP-2026-000001');
+    expect(root.querySelector('[data-testid="label-job-progress"]')?.textContent).toContain(
+      'En cours de génération',
+    );
+    const notice = root.querySelector('[data-testid="shipments-refresh-error"]')?.textContent ?? '';
+    expect(notice).toContain('Le dernier état connu reste affiché');
+    expect(notice).toContain('toutes les 2 secondes');
+    expect(root.querySelector('[data-testid="shipments-retry-button"]')).not.toBeNull();
+
+    // The poll kept running through the error: the next tick recovers and announces once.
+    vi.advanceTimersByTime(2000);
+    TestBed.tick();
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/orders/order-1/shipments')
+      .flush(
+        shipmentsOf(
+          makeShipment({
+            labels: [
+              shipmentLabel({
+                id: 'lbl-1',
+                status: 'created',
+                job_status: 'completed',
+                parcel_number: 'MR-555',
+                label_format: 'a4',
+                file_available: true,
+                download_allowed: true,
+                void_allowed: true,
+              }),
+            ],
+          }),
+        ),
+      );
+    await settle(fixture);
+    expect(root.querySelector('[data-testid="shipments-refresh-error"]')).toBeNull();
+    expect(root.querySelector('[data-testid="label-parcel-number"]')?.textContent).toContain(
+      'MR-555',
+    );
+    const live = root.querySelector('[data-testid="shipment-live-region"]')?.textContent ?? '';
+    expect(live).toContain("Étiquette prête pour l'expédition SHP-2026-000001");
+    expect(live.match(/Étiquette prête/g)).toHaveLength(1);
+    // Polling stops after the confirmed end.
+    vi.advanceTimersByTime(6000);
+    TestBed.tick();
+    http.expectNone((r) => r.url === '/api/admin/v1/orders/order-1/shipments');
+    fixture.destroy();
+  });
+
+  it('explains an initial shipments load failure in French and retries on demand (P14H-024)', async () => {
+    const fixture = TestBed.createComponent(OrderShipmentsSectionComponent);
+    fixture.componentRef.setInput('orderId', 'order-1');
+    fixture.componentRef.setInput('order', makeOrder());
+    fixture.detectChanges();
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/orders/order-1/shipments')
+      .flush(
+        { title: 'Service unavailable' },
+        { status: 503, statusText: 'Service Unavailable' },
+      );
+    await settle(fixture);
+    const root = fixtureElement(fixture);
+    expect(root.querySelector('[data-testid="shipments-refresh-error"]')?.textContent).toContain(
+      'Impossible de charger les expéditions pour le moment.',
+    );
+    root.querySelector<HTMLButtonElement>('[data-testid="shipments-retry-button"]')!.click();
+    fixture.detectChanges();
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/orders/order-1/shipments')
+      .flush(shipmentsOf(makeShipment()));
+    await settle(fixture);
+    expect(root.querySelector('[data-testid="shipments-refresh-error"]')).toBeNull();
+    expect(root.textContent).toContain('SHP-2026-000001');
     fixture.destroy();
   });
 });

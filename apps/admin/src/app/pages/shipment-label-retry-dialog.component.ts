@@ -84,7 +84,6 @@ export interface ShipmentLabelRetryDialogData {
       <form [formRoot]="retryForm" id="shipmentLabelRetryForm" (ngSubmit)="submit()" class="space-y-3">
         <mat-checkbox
           [formField]="retryForm.confirm"
-          cdkFocusInitial
           data-testid="label-retry-confirm"
         >
           Je confirme vouloir relancer l'appel au transporteur, même si un colis a déjà pu être créé.
@@ -158,6 +157,9 @@ export class ShipmentLabelRetryDialogComponent {
     const reason = this.model().reason.trim();
     this.busy.set(true);
     this.error.set(null);
+    // Lock Escape/backdrop while the request is in flight; unlock on refusal (P14H-020).
+    this.dialogRef.disableClose = true;
+    let succeeded = false;
     try {
       const label = await firstValueFrom(
         this.api.retryAdminShipmentLabel(this.data.label.id, {
@@ -165,6 +167,7 @@ export class ShipmentLabelRetryDialogComponent {
           reason: reason || null,
         }),
       );
+      succeeded = true;
       this.dialogRef.close(label);
     } catch (error) {
       const message =
@@ -175,6 +178,7 @@ export class ShipmentLabelRetryDialogComponent {
       this.data.onRefresh?.();
     } finally {
       this.busy.set(false);
+      if (!succeeded) this.dialogRef.disableClose = false;
     }
   }
 
