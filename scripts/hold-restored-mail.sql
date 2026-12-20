@@ -16,8 +16,16 @@ END;
 $$;
 DELETE FROM async_jobs WHERE job_type = 'email.deliver' AND status IN ('pending', 'processing');
 -- No worker reads this queue. See docs/consumer-operations.md to release a refund.
+-- Refund and label families are released by separate, family-scoped commands (P14H-009): the
+-- refund command below also filters on the two refund job types, and a label job is released
+-- only after its carrier reference has been reconciled on the carrier portal.
 UPDATE async_jobs SET queue = 'restored', status = 'pending', locked_at = NULL
 WHERE job_type IN ('payment.execute_refund', 'stripe.execute_refund') AND status IN ('pending', 'processing');
+-- A restored label job may already have created a parcel after the backup. No worker reads the
+-- restored queue: reconcile the carrier reference on the carrier portal (or with the operator
+-- who created it) before releasing it. See docs/consumer-operations.md (restore section).
+UPDATE async_jobs SET queue = 'restored', status = 'pending', locked_at = NULL
+WHERE job_type = 'shipping.create_label' AND status IN ('pending', 'processing');
 ALTER TABLE invoice_seal_notifications DISABLE TRIGGER USER;
 UPDATE invoice_seal_notifications SET held = TRUE WHERE consumed_at IS NULL;
 ALTER TABLE invoice_seal_notifications ENABLE TRIGGER USER;
@@ -39,7 +47,10 @@ SELECT (SELECT count(*) FROM email_outbox WHERE failure_code = 'restored_from_ba
        (SELECT count(*) FROM email_outbox WHERE failure_code = 'restored_from_backup'
                AND left(template_id, 8) = 'privacy_') AS held_privacy_messages,
        (SELECT count(*) FROM invoice_seal_notifications WHERE held AND consumed_at IS NULL) AS held_invoices,
-       (SELECT count(*) FROM async_jobs WHERE queue = 'restored') AS held_refunds;
+       (SELECT count(*) FROM async_jobs WHERE queue = 'restored'
+               AND job_type IN ('payment.execute_refund', 'stripe.execute_refund')) AS held_refunds,
+       (SELECT count(*) FROM async_jobs WHERE queue = 'restored'
+               AND job_type = 'shipping.create_label') AS held_label_jobs;
 -- Privacy messages never appear in the sales queue. Give these case references to the authorised
 -- privacy handler: each message is decided in its own case.
 SELECT DISTINCT payload ->> 'privacy_request_id' AS privacy_case, template_id, created_at

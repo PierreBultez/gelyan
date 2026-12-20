@@ -1901,7 +1901,7 @@ async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
         .unwrap();
     let text = String::from_utf8(file.bytes.clone()).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
-    assert_eq!(doc["format_version"], json!("2.4"));
+    assert_eq!(doc["format_version"], json!("2.5"));
     // P14A-027: the account's own messages are listed (metadata only).
     let messages = doc["access"]["messages"].as_array().unwrap();
     let verification: Vec<_> = messages

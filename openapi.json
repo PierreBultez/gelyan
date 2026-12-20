@@ -10752,6 +10752,68 @@
         ]
       }
     },
+    "/api/admin/v1/orders/labels": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Bulk label generation from the orders list (`POST /api/admin/v1/orders/labels`).",
+        "description": "Each eligible shipment gets its own transaction, job and report line; there is no grouped\ncarrier call. A second active label reports `already_exists`; unsupported carriers report\n`not_supported`; any refusal reports `rejected` with a French reason.",
+        "operationId": "createAdminOrderLabelsBulk",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkOrderLabelsRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Per-shipment generation report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkOrderLabelsResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing label permission or CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty or too large selection",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/orders/view-counts": {
       "get": {
         "tags": [
@@ -16429,6 +16491,24 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Erasure executed, but at least one label file could not be deleted now (`erasure_label_files_pending`); replay to retry (the retention sweep also retries)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -21248,6 +21328,537 @@
         ]
       }
     },
+    "/api/admin/v1/shipment-labels/{id}/file": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Download a created label PDF (`GET /api/admin/v1/shipment-labels/{id}/file`).",
+        "description": "The response is `Cache-Control: no-store`; the SHA-256 digest is verified **before** any byte\nis sent. A mismatching digest refuses the download and logs an alert. A label not yet created\nanswers `409 label_not_ready`; a deleted file answers `409 label_file_deleted`.",
+        "operationId": "downloadAdminShipmentLabelFile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shipment label UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Label PDF",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Download filename"
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Quoted SHA-256 digest"
+              }
+            },
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing label permission",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Label not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "urn:gelyan:error:label_not_ready, label_file_deleted or label_integrity_failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Private label storage is unavailable (`label_storage_unavailable`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/shipment-labels/{id}/retry": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Explicitly retry an `uncertain` label (`POST /api/admin/v1/shipment-labels/{id}/retry`).",
+        "description": "Gelyan never retries an uncertain label on its own. This endpoint requires an explicit\nconfirmation and records the operator, timestamp and optional note on the label and in the\norder history before creating a new job. The `attempt_version` displayed by the Admin is\nchecked against the current row before any readiness work or new job: a stale dialog is refused\nwith `409 label_retry_not_allowed` and must be confirmed again (P14H-016).",
+        "operationId": "retryAdminShipmentLabel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shipment label UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryShipmentLabelRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Label re-opened for a new attempt (audited)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShipmentLabelDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing label permission or CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Label not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Label not uncertain, attempt changed since it was displayed (reload and confirm again), shipment not labelable or configuration incomplete",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Explicit confirmation missing or invalid reason",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/shipment-labels/{id}/void": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Void a created or uncertain label (`POST /api/admin/v1/shipment-labels/{id}/void`).",
+        "description": "Chronopost calls the published `TrackingServiceWS.cancelSkybill` outside any transaction.\nMondial Relay has no published cancellation service: the operator confirms the cancellation on\nthe carrier portal (`mode = \"portal\"`). A voided label releases the active-label index and\nremoves only the tracking row it created; the parcel number and digest stay on the row. The\n`attempt_version` displayed by the Admin is checked against the current row before any carrier\ncall, file deletion or tracking change: a stale dialog is refused with\n`409 label_void_not_allowed` and must be confirmed again (P14H-016).",
+        "operationId": "voidAdminShipmentLabel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shipment label UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoidShipmentLabelRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Label voided",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShipmentLabelDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing label permission or CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Label not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Label not voidable, attempt changed since it was displayed (reload and confirm again), carrier refused the cancellation or no cancellation service",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Explicit confirmation missing or invalid reason",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Cancellation or file deletion could not be confirmed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/shipments/{id}/labels": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Request a carrier label for one shipment (`POST /api/admin/v1/shipments/{id}/labels`).",
+        "description": "The endpoint creates a `requested` label and a `shipping.create_label` job in one transaction;\nno carrier call happens in the request. Every label is a separate job.",
+        "operationId": "createAdminShipmentLabel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Shipment UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateShipmentLabelRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Label requested; a job generates it outside any transaction",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminShipmentLabelDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing label permission or CSRF header",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Shipment not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Label already exists, configuration incomplete or shipment not labelable",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid weight, non-physical shipment or carrier without label support",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
     "/api/admin/v1/shipments/{id}/tracks": {
       "post": {
         "tags": [
@@ -21486,7 +22097,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Remove a tracking number from a shipment before delivery.",
+        "summary": "Remove a manually entered tracking number from a shipment before delivery.",
+        "description": "A tracking row added by a shipping label (`source_label_id`) is refused with\n`409 label_tracking_locked`: only voiding the label removes it (P14H-014).",
         "operationId": "deleteAdminShipmentTrack",
         "parameters": [
           {
@@ -21604,7 +22216,7 @@
             }
           },
           "409": {
-            "description": "Shipment no longer allows removing tracks",
+            "description": "Shipment no longer allows removing tracks, or the tracking row was added by a label (`label_tracking_locked`)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -21884,6 +22496,66 @@
             "adminSession": []
           }
         ]
+      }
+    },
+    "/api/admin/v1/shipping/label-carriers/status": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Label readiness of every label-capable carrier for the settings page.",
+        "description": "Reports presence/absence of credentials only (never their value) plus sender and contract\nreadiness. It performs no carrier call.",
+        "operationId": "getAdminLabelCarriersStatus",
+        "parameters": [
+          {
+            "name": "channel_id",
+            "in": "query",
+            "description": "Target channel UUID (defaults to the first active channel).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "store_id",
+            "in": "query",
+            "description": "Target store UUID (defaults to the first active store of the channel).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Label readiness of registered carriers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminLabelCarriersStatusResponseDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/admin/v1/shipping/pickup-carriers/status": {
@@ -29480,6 +30152,262 @@
           }
         }
       },
+      "AdminLabelCapabilityDto": {
+        "type": "object",
+        "description": "Label readiness of a shipment's carrier, scoped to that shipment's channel and store.",
+        "required": [
+          "supported",
+          "ready",
+          "status",
+          "message",
+          "credentials_present",
+          "sender_configured",
+          "product_code_configured",
+          "demo",
+          "supports_cancellation",
+          "can_generate"
+        ],
+        "properties": {
+          "can_generate": {
+            "type": "boolean",
+            "description": "The current Admin may request a label for this shipment."
+          },
+          "credentials_present": {
+            "type": "boolean"
+          },
+          "demo": {
+            "type": "boolean"
+          },
+          "format": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentLabelFormatDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generate_blocked_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the button is hidden when `can_generate` is false."
+          },
+          "message": {
+            "type": "string",
+            "description": "French explanation of `status`."
+          },
+          "product_code_configured": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Labels can be generated right now (credentials, sender and contract settings are complete,\nor demo mode produces a local synthetic label)."
+          },
+          "sender_configured": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "description": "`ready`, `demo`, `not_supported`, `missing_credentials`, `invalid_credentials`,\n`missing_sender`, `invalid_sender`, `missing_product_code`, `invalid_product_code` or\n`unavailable`."
+          },
+          "supported": {
+            "type": "boolean",
+            "description": "The carrier crate implements labels."
+          },
+          "supports_cancellation": {
+            "type": "boolean",
+            "description": "A published carrier cancellation service is available."
+          }
+        }
+      },
+      "AdminLabelCarrierStatusDto": {
+        "type": "object",
+        "description": "Label readiness of one carrier for the settings page.",
+        "required": [
+          "carrier_code",
+          "carrier_title",
+          "supported",
+          "ready",
+          "demo",
+          "status",
+          "message",
+          "credentials_present",
+          "sender_configured",
+          "product_code_configured",
+          "supports_cancellation"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": "string"
+          },
+          "carrier_title": {
+            "type": "string"
+          },
+          "config_module_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "credentials_present": {
+            "type": "boolean",
+            "description": "Presence only, never a credential value."
+          },
+          "demo": {
+            "type": "boolean"
+          },
+          "format": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentLabelFormatDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "product_code_configured": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "sender_configured": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "description": "`ready`, `demo`, `not_supported`, `missing_credentials`, …"
+          },
+          "supported": {
+            "type": "boolean"
+          },
+          "supports_cancellation": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AdminLabelCarriersStatusResponseDto": {
+        "type": "object",
+        "description": "Readiness of every registered carrier for labels.",
+        "required": [
+          "carriers"
+        ],
+        "properties": {
+          "carriers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminLabelCarrierStatusDto"
+            }
+          }
+        }
+      },
+      "AdminLabelPickupPointDto": {
+        "type": "object",
+        "description": "Frozen pick-up point shown in the label dialog.",
+        "required": [
+          "point_id",
+          "name",
+          "street_lines",
+          "postcode",
+          "city",
+          "country_code"
+        ],
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "country_code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "point_id": {
+            "type": "string"
+          },
+          "postcode": {
+            "type": "string"
+          },
+          "street_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AdminLabelRecipientDto": {
+        "type": "object",
+        "description": "Recipient of a label, masked server-side for roles without the customer-data permission.",
+        "required": [
+          "masked",
+          "name",
+          "street_lines"
+        ],
+        "properties": {
+          "city": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "masked": {
+            "type": "boolean",
+            "description": "`true` when the current Admin lacks the customer-data permission; address, phone and e-mail\nare then omitted."
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pickup_point": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminLabelPickupPointDto",
+                "description": "Public pick-up point address (not customer data) when the shipment is a relay delivery."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "postcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "street_lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AdminLegalAlertDto": {
         "type": "object",
         "description": "Seller fields still missing for one legal entity (P1.4g dashboard alert).",
@@ -33009,7 +33937,10 @@
           "created_at",
           "updated_at",
           "items",
-          "tracks"
+          "tracks",
+          "labels",
+          "label_capability",
+          "suggested_label_weight_grams"
         ],
         "properties": {
           "carrier_code": {
@@ -33033,6 +33964,28 @@
             "items": {
               "$ref": "#/components/schemas/AdminShipmentItemDto"
             }
+          },
+          "label_capability": {
+            "$ref": "#/components/schemas/AdminLabelCapabilityDto",
+            "description": "Label readiness and current-Admin permission for this shipment's carrier."
+          },
+          "label_recipient": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminLabelRecipientDto",
+                "description": "Recipient preview for the label dialog; masked server-side for roles without the\ncustomer-data permission."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminShipmentLabelDto"
+            },
+            "description": "Carrier labels of this shipment, newest first (P1.4h)."
           },
           "legal_entity_id": {
             "type": "string",
@@ -33073,6 +34026,11 @@
           },
           "status": {
             "$ref": "#/components/schemas/ShipmentStatusDto"
+          },
+          "suggested_label_weight_grams": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Parcel weight suggested from the shipment items (0 when unknown)."
           },
           "tracks": {
             "type": "array",
@@ -33119,6 +34077,225 @@
           }
         }
       },
+      "AdminShipmentLabelDto": {
+        "type": "object",
+        "description": "One label of a shipment, with the operator audit trail and live-file state.",
+        "required": [
+          "id",
+          "shipment_id",
+          "carrier_code",
+          "status",
+          "weight_grams",
+          "carrier_reference",
+          "attempts",
+          "attempt_version",
+          "requested_by_admin_id",
+          "created_at",
+          "updated_at",
+          "file_available",
+          "retry_allowed",
+          "void_allowed",
+          "download_allowed"
+        ],
+        "properties": {
+          "attempt_finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt_started_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempt_version": {
+            "type": "string",
+            "description": "Stable opaque version of the attempt shown; echo it in retry/void requests so a stale\nconfirmation can never apply to another attempt (P14H-016)."
+          },
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "carrier_code": {
+            "type": "string"
+          },
+          "carrier_reference": {
+            "type": "string",
+            "description": "Carrier-side reference derived from the label id (`OrderNo` / `shipperRef`); shown for an\nuncertain label so the operator can check it on the carrier portal."
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "download_allowed": {
+            "type": "boolean",
+            "description": "The current Admin may download the file (created + file available + label permission)."
+          },
+          "failure_category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Sanitized failure category (never carrier text)."
+          },
+          "failure_message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "French explanation of `failure_category`, ready to display."
+          },
+          "file_available": {
+            "type": "boolean",
+            "description": "`true` only while the created label's file is present and downloadable."
+          },
+          "file_deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the private file was deleted (retention, erasure or void); the parcel number and digest\nstay on the record."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "job_attempts": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "job_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Latest `shipping.create_label` job status (`pending`, `processing`, `completed`, `dead`)."
+          },
+          "label_format": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ShipmentLabelFormatDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the private label file; kept after the file is deleted so integrity and history\nremain checkable."
+          },
+          "operator_retry_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Last explicit operator retry (audit), if any."
+          },
+          "operator_retry_by_admin_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "operator_retry_by_admin_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operator_retry_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parcel_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "portal_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Carrier portal URL: opened to verify an uncertain label, and offered when a created label\nmust be cancelled on the portal (Mondial Relay has no published cancellation service)."
+          },
+          "requested_by_admin_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "requested_by_admin_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "retry_allowed": {
+            "type": "boolean",
+            "description": "The current Admin may retry this label now: uncertain label, label permission, shipment\nstill labelable and carrier label configuration ready (P14H-023). The portal link stays\navailable even when retrying is refused."
+          },
+          "shipment_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ShipmentLabelStatusDto"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "void_allowed": {
+            "type": "boolean",
+            "description": "The current Admin may void this label (created/uncertain + label permission)."
+          },
+          "void_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "void_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "voided_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "voided_by_admin_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "voided_by_admin_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "weight_grams": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AdminShipmentTrackDto": {
         "type": "object",
         "required": [
@@ -33142,6 +34319,14 @@
           "shipment_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "source_label_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Label that added this tracking row (P1.4h); `null` for a manually entered number.\nA label-generated row is removed only by voiding the label (P14H-014, P14H-022)."
           },
           "tracking_number": {
             "type": "string"
@@ -33981,6 +35166,91 @@
           },
           "reference": {
             "type": "string"
+          }
+        }
+      },
+      "BulkLabelOutcomeDto": {
+        "type": "object",
+        "description": "One line of the bulk label generation report.",
+        "required": [
+          "order_id",
+          "status"
+        ],
+        "properties": {
+          "carrier_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "shipment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "shipment_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "`requested`, `rejected`, `already_exists` or `not_supported`."
+          }
+        }
+      },
+      "BulkOrderLabelsRequestDto": {
+        "type": "object",
+        "description": "Request body of `POST /api/admin/v1/orders/labels`.",
+        "required": [
+          "order_ids"
+        ],
+        "properties": {
+          "order_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Selected orders; one label and one job are requested per eligible shipment.",
+            "maxItems": 100,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "BulkOrderLabelsResponseDto": {
+        "type": "object",
+        "description": "Bulk generation report (one entry per shipment, or one `rejected` entry per order without any\nshipment).",
+        "required": [
+          "outcomes"
+        ],
+        "properties": {
+          "outcomes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkLabelOutcomeDto"
+            }
           }
         }
       },
@@ -36554,6 +37824,21 @@
             "description": "Guest order tracking token returned by `POST /api/store/v1/checkout/place-order`."
           }
         }
+      },
+      "CreateShipmentLabelRequestDto": {
+        "type": "object",
+        "description": "Request body of `POST /api/admin/v1/shipments/{id}/labels`.",
+        "required": [
+          "weight_grams"
+        ],
+        "properties": {
+          "weight_grams": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Confirmed parcel weight in grams (1..=30 000); the Admin prefills it from the shipment items."
+          }
+        },
+        "additionalProperties": false
       },
       "CreditMemoAdjustmentInputDto": {
         "type": "object",
@@ -40413,6 +41698,32 @@
         },
         "additionalProperties": false
       },
+      "RetryShipmentLabelRequestDto": {
+        "type": "object",
+        "description": "Request body of `POST /api/admin/v1/shipment-labels/{id}/retry`.",
+        "required": [
+          "confirm"
+        ],
+        "properties": {
+          "attempt_version": {
+            "type": "string",
+            "description": "Attempt version displayed to the operator (`AdminShipmentLabelDto.attempt_version`).\nMissing, empty or stale values are refused with `409 label_retry_not_allowed`."
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Explicit confirmation that a second carrier call may create another parcel."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator note, stored with the retry audit trail.",
+            "maxLength": 500
+          }
+        },
+        "additionalProperties": false
+      },
       "SavedAddressDto": {
         "type": "object",
         "description": "Address book entry.",
@@ -40932,6 +42243,26 @@
             "description": "Exact positive decimal quantity as string (e.g. `\"2\"`)."
           }
         }
+      },
+      "ShipmentLabelFormatDto": {
+        "type": "string",
+        "description": "Label format as exposed in the Admin API (`a4`, `a5`, `10x15`).",
+        "enum": [
+          "a4",
+          "a5",
+          "10x15"
+        ]
+      },
+      "ShipmentLabelStatusDto": {
+        "type": "string",
+        "description": "Label state machine exposed to the Admin.",
+        "enum": [
+          "requested",
+          "created",
+          "failed",
+          "uncertain",
+          "voided"
+        ]
       },
       "ShipmentStatusDto": {
         "type": "string",
@@ -43995,6 +45326,44 @@
           "S",
           "Z"
         ]
+      },
+      "VoidLabelModeDto": {
+        "type": "string",
+        "description": "How a label is cancelled.",
+        "enum": [
+          "carrier",
+          "portal"
+        ]
+      },
+      "VoidShipmentLabelRequestDto": {
+        "type": "object",
+        "description": "Request body of `POST /api/admin/v1/shipment-labels/{id}/void`.",
+        "required": [
+          "mode",
+          "confirm"
+        ],
+        "properties": {
+          "attempt_version": {
+            "type": "string",
+            "description": "Attempt version displayed to the operator (`AdminShipmentLabelDto.attempt_version`).\nMissing, empty or stale values are refused with `409 label_void_not_allowed`."
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "Explicit confirmation of the cancellation."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/VoidLabelModeDto"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional operator note, stored with the void audit trail.",
+            "maxLength": 500
+          }
+        },
+        "additionalProperties": false
       },
       "WithdrawalActionDto": {
         "type": "object",

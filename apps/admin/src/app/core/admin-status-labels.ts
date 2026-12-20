@@ -13,6 +13,8 @@ import type {
   ProductCompletenessIssueDto,
   ProductTypeDto,
   SearchServiceStatusDto,
+  ShipmentLabelFormatDto,
+  ShipmentLabelStatusDto,
   ShipmentStatusDto,
   StripeServiceModeDto,
   SwatchDisplayModeDto,
@@ -1115,3 +1117,95 @@ export const CONTACT_MESSAGE_HANDLED_LABELS: Readonly<Record<'pending' | 'handle
   pending: { label: 'À traiter', family: 'todo' },
   handled: { label: 'Traitée', family: 'done' },
 };
+
+// ============================================================================
+// P1.4h — Carrier shipping labels (spec §6)
+// ============================================================================
+
+/** Label state machine badges: text + colour, never the raw API code. */
+export const SHIPMENT_LABEL_STATUS_LABELS: Readonly<Record<ShipmentLabelStatusDto, AdminStatusLabel>> = {
+  requested: { label: 'Demandée', family: 'todo' },
+  created: { label: 'Créée', family: 'done' },
+  failed: { label: 'Échec', family: 'danger' },
+  uncertain: { label: 'Incertaine', family: 'warn' },
+  voided: { label: 'Annulée', family: 'neutral' },
+};
+
+export function shipmentLabelStatusLabel(code: string): AdminStatusLabel {
+  return lookup(SHIPMENT_LABEL_STATUS_LABELS, code);
+}
+
+/** Progress of the `shipping.create_label` job while its label is still `requested`. */
+export const SHIPMENT_LABEL_JOB_STATUS_LABELS: Readonly<Record<string, string>> = {
+  pending: "En file d'attente",
+  processing: 'En cours de génération…',
+  completed: 'Génération terminée, mise à jour en cours…',
+  dead: 'Échec de la préparation',
+};
+
+export function shipmentLabelJobStatusLabel(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return Object.prototype.hasOwnProperty.call(SHIPMENT_LABEL_JOB_STATUS_LABELS, code)
+    ? SHIPMENT_LABEL_JOB_STATUS_LABELS[code]
+    : null;
+}
+
+/** Printable label formats exposed by the API (`a4`, `a5`, `10x15`). */
+export const SHIPMENT_LABEL_FORMAT_LABELS: Readonly<Record<ShipmentLabelFormatDto, string>> = {
+  a4: 'A4',
+  a5: 'A5',
+  '10x15': '10 × 15 cm',
+};
+
+export function shipmentLabelFormatLabel(code: string | null | undefined): string {
+  return code && Object.prototype.hasOwnProperty.call(SHIPMENT_LABEL_FORMAT_LABELS, code)
+    ? SHIPMENT_LABEL_FORMAT_LABELS[code as ShipmentLabelFormatDto]
+    : SHIPMENT_LABEL_FORMAT_LABELS.a4;
+}
+
+/**
+ * Carrier label readiness (`ready`, `demo`, missing credentials, incomplete sender, missing
+ * product code, unsupported, unavailable). Shared by the order labels panel and the shipping
+ * settings.
+ */
+export const LABEL_CARRIER_STATUS_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  ready: { label: 'Prêt', family: 'done' },
+  demo: { label: 'Démo', family: 'info' },
+  not_supported: { label: 'Non prise en charge', family: 'neutral' },
+  missing_credentials: { label: 'Identifiants manquants', family: 'warn' },
+  invalid_credentials: { label: 'Identifiants invalides', family: 'danger' },
+  missing_sender: { label: 'Expéditeur manquant', family: 'warn' },
+  invalid_sender: { label: 'Expéditeur invalide', family: 'danger' },
+  missing_product_code: { label: 'Code produit manquant', family: 'warn' },
+  invalid_product_code: { label: 'Code produit invalide', family: 'danger' },
+  unavailable: { label: 'Indisponible', family: 'warn' },
+};
+
+export function labelCarrierStatusLabel(code: string): AdminStatusLabel {
+  return lookup(LABEL_CARRIER_STATUS_LABELS, code);
+}
+
+/** One line of the orders-list bulk generation report (`BulkLabelOutcomeDto.status`). */
+export const BULK_LABEL_OUTCOME_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  requested: { label: 'Étiquette demandée', family: 'info' },
+  already_exists: { label: 'Étiquette déjà existante', family: 'neutral' },
+  not_supported: { label: 'Non prise en charge', family: 'neutral' },
+  rejected: { label: 'Refusée', family: 'danger' },
+};
+
+export function bulkLabelOutcomeLabel(code: string): AdminStatusLabel {
+  return lookup(BULK_LABEL_OUTCOME_LABELS, code);
+}
+
+/** How a voided label was cancelled (`void_mode`). */
+export const LABEL_VOID_MODE_LABELS: Readonly<Record<'carrier' | 'portal', string>> = {
+  carrier: 'Annulée auprès du transporteur',
+  portal: 'Annulée sur le portail du transporteur',
+};
+
+export function labelVoidModeLabel(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return Object.prototype.hasOwnProperty.call(LABEL_VOID_MODE_LABELS, code)
+    ? LABEL_VOID_MODE_LABELS[code as 'carrier' | 'portal']
+    : null;
+}

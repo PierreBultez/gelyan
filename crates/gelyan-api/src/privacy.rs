@@ -1032,6 +1032,7 @@ pub async fn post_privacy_export(
         (status = 200, description = "Erasure executed (or replayed): what was erased and what stays", body = PrivacyErasureResultDto),
         (status = 404, description = "Unknown request or no grant", body = ProblemDetails),
         (status = 409, description = "Identity review pending, copy not prepared first, hold, or stale revision", body = ProblemDetails),
+        (status = 503, description = "Erasure executed, but at least one label file could not be deleted now (`erasure_label_files_pending`); replay to retry (the retention sweep also retries)", body = ProblemDetails),
     )
 )]
 pub async fn post_privacy_erasure(
@@ -1059,6 +1060,25 @@ pub async fn post_privacy_erasure(
         .map_err(gelyan_core::accounts::AccountError::into_gelyan)?;
     let summary =
         handling::execute_erasure(&state.privacy_db, handler(&auth), id, b.revision).await?;
+    // P1.4h: label files of the erased customer's orders are personal data and must go at once.
+    // The erasure transaction has committed; deleting each file and clearing its storage key is
+    // idempotent, so replaying this endpoint retries any file that could not be deleted now.
+    let mut label_file_failures = 0_usize;
+    if let Some(storage) = state.registry.media_storage() {
+        let report = gelyan_core::erase_label_files_for_request(
+            &state.privacy_db,
+            &state.db,
+            storage.as_ref(),
+            id,
+            OffsetDateTime::now_utc(),
+        )
+        .await
+        .map_err(|err| {
+            ApiError::from(err)
+                .with_instance(format!("/api/admin/v1/privacy/requests/{id}/erasure"))
+        })?;
+        label_file_failures = report.failures;
+    }
     if gelyan_core::accounts::throttle::forget(&state.db, &subjects)
         .await
         .is_err()
@@ -1067,6 +1087,18 @@ pub async fn post_privacy_erasure(
             request_id = %id,
             "late login throttle rows of an erased account were left to housekeeping"
         );
+    }
+    if label_file_failures > 0 {
+        // The erasure itself succeeded; only label files remain. Replaying this idempotent action
+        // retries them, and the retention sweep reaches restricted erasure archives through its
+        // SECURITY DEFINER helper if the operator does not replay.
+        return Err(ApiError::from(GelyanError::ServiceUnavailableCode {
+            code: "erasure_label_files_pending".to_owned(),
+            message: format!(
+                "erasure executed, but {label_file_failures} label file(s) could not be deleted; replay this action or wait for the retention sweep"
+            ),
+        })
+        .with_instance(format!("/api/admin/v1/privacy/requests/{id}/erasure")));
     }
     Ok(Json(PrivacyErasureResultDto { summary }))
 }

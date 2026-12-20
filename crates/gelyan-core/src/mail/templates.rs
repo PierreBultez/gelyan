@@ -246,7 +246,7 @@ mod tests {
             },
             "withdrawal": { "days": 14, "url": "https://retractation.kopang.example/declarer" },
             "invoice": { "number": "FA-2026-000001", "order_number": "ORD-2026-000001", "issued_at_display": "lundi 19 octobre 2026 à 17:30 (UTC+02:00)", "grand_total_display": "76,53 €" },
-            "shipment": { "number": "EXP-2026-000001", "order_number": "ORD-2026-000001", "shipped_at_display": "mardi 20 octobre 2026 à 09:00 (UTC+02:00)", "items": [ { "name": "Pull", "qty": "1" } ], "tracks": [ { "carrier_label": "Colissimo", "tracking_number": "6A123" } ] }
+            "shipment": { "number": "EXP-2026-000001", "order_number": "ORD-2026-000001", "shipped_at_display": "mardi 20 octobre 2026 à 09:00 (UTC+02:00)", "items": [ { "name": "Pull", "qty": "1" } ], "tracks": [ { "carrier_label": "Colissimo", "tracking_number": "6A123", "tracking_url": "https://www.colissimo.fr/suivi?numero=6A123" } ] }
         })
     }
 

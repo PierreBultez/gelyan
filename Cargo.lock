@@ -1147,6 +1147,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "gelyan-core",
  "gelyan-ext",
  "gelyan-payment-bank-transfer",
@@ -1343,9 +1344,11 @@ name = "gelyan-shipping-chronopost"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "gelyan-ext",
  "gelyan-shipping-support",
  "gelyan-types",
+ "hex",
  "proptest",
  "quick-xml",
  "reqwest",
@@ -1375,6 +1378,7 @@ dependencies = [
  "rust_decimal",
  "serde",
  "serde_json",
+ "sha2",
  "time",
  "tokio",
  "uuid",
@@ -1398,9 +1402,11 @@ dependencies = [
 name = "gelyan-shipping-support"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "gelyan-ext",
  "gelyan-types",
  "jiff",
+ "lopdf",
  "proptest",
  "quick-xml",
  "reqwest",

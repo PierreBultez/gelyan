@@ -1,4 +1,4 @@
-# Privacy export format — `gelyan.privacy-export` 2.4
+# Privacy export format — `gelyan.privacy-export` 2.5
 
 Implementation reference for the P1.3c export (GDPR Art. 15 access and Art. 20 portability) defined
 in [withdrawal-privacy-and-transactional-emails.md §3](withdrawal-privacy-and-transactional-emails.md).
@@ -23,7 +23,7 @@ The builder is `gelyan_core::privacy::export::build_document`.
 | Key | Presence | Content |
 | --- | --- | --- |
 | `format` | always | `"gelyan.privacy-export"` |
-| `format_version` | always | `"2.4"`. Additive changes bump the minor version. Renames or removals bump the major version. |
+| `format_version` | always | `"2.5"`. Additive changes bump the minor version. Renames or removals bump the major version. |
 | `generated_at` | always | RFC 3339 UTC timestamp. |
 | `scope` | always | `access`, `portability` or `access_and_portability`, from the rights in the request. |
 | `controller` | always | Merchant name, legal entity contact address and store name. |
@@ -61,6 +61,10 @@ included without a handler's decision.
   the verified reply address or the address of an included account: `name`, `email`, `subject`,
   free `order_reference`, `message`, `created_at` and `handled_at`. The order reference is never
   resolved to another person's order.
+- `shipment_labels` (2.5, P1.4h): carrier labels of the included orders with `carrier`, `status`,
+  `parcel_number`, `carrier_reference`, `format`, `created_at` and `voided_at`. The parcel number
+  is listed even after a void removed its tracking row; storage keys and digests are not exported
+  here (the digest is an integrity control, not personal data).
 - `messages` (2.1; account messages since 2.2): transactional messages about the included records,
   including the account messages of an included account (verification, password reset, address
   change and the password and address-change notices, matched on their `customer_id`). Each has its kind, creation
@@ -79,7 +83,9 @@ included without a handler's decision.
 ## `portability`
 
 A subset of `access` that keeps only data provided by the person: account identity fields and
-addresses, order contact, addresses, pickup point, the typed `coupon_code` (2.3) and item `sku`/`name`/`qty_ordered`/`selected_options`.
+addresses, order contact, addresses, pickup point, the typed `coupon_code` (2.3), item
+`sku`/`name`/`qty_ordered`/`selected_options`, and the label parcel numbers (`shipment_labels`,
+2.5) that identify the deliveries of the order.
 Withdrawal statements kept as legal evidence are included in the access scope.
 
 ## Never exported

@@ -213,10 +213,30 @@
             >{{ count }}
             {{ count === 1 ? 'commande sélectionnée' : 'commandes sélectionnées' }}</span
           >
+          @if (canManageShipmentLabels()) {
+            <button
+              matButton
+              type="button"
+              [attr.aria-busy]="bulkRunning() ? 'true' : null"
+              (click)="openBulkLabels()"
+              data-testid="bulk-generate-labels-button"
+            >
+              Générer les étiquettes
+            </button>
+          }
           <button matButton type="button" [disabled]="exporting()" (click)="exportCsv(true)">
             Exporter
           </button>
           <button matButton type="button" (click)="clearSelection()">Désélectionner</button>
+        </div>
+      }
+      @if (bulkReport(); as outcomes) {
+        <div class="border-b border-line p-3">
+          <gelyan-admin-bulk-label-report
+            [outcomes]="outcomes"
+            [orderNumbers]="bulkReportOrderNumbers()"
+            (closed)="closeBulkReport()"
+          />
         </div>
       }
       @if (orders.error()) {
@@ -388,5 +408,14 @@
     @if (lastRefresh()) {
       Dernière mise à jour · {{ lastRefresh() }}
     }
+  </p>
+  <p
+    class="sr-only"
+    role="status"
+    aria-live="polite"
+    aria-atomic="true"
+    data-testid="bulk-label-live"
+  >
+    {{ bulkAnnouncement() }}
   </p>
 </div>

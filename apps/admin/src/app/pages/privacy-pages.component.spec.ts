@@ -69,7 +69,7 @@ describe('Privacy Admin pages (P1.3c)', () => {
     const fixture = TestBed.createComponent(PrivacyRequestDetailPageComponent);
     fixture.componentRef.setInput('id', 'req-1');
     fixture.detectChanges();
-    http.expectOne(r => r.url === `${LIST}/req-1`).flush({
+    const detail = {
       summary: { ...SUMMARY, erasure_executed: true, identity_status: 'matched' }, revision: 4,
       given_name: 'Léa', family_name: 'Martin', reply_email: 'foyer@example.invalid',
       records: [{ record_type: 'order', record_id: 'o1', basis: 'email_and_name', decision: 'included', label: 'ORD-2026-000001', archived: true }],
@@ -82,10 +82,12 @@ describe('Privacy Admin pages (P1.3c)', () => {
       notices: [], audit: [{ action: 'erasure_executed', recorded_at: '2026-12-10T11:00:00Z', actor_name: 'Camille' }],
       erasure_summary: { erased: { accounts: 1, addresses: 1, carts: 2, sessions_revoked: 1 }, restricted_orders: 1 },
       retention: { orders: [{ order_number: 'ORD-2026-000001', retained_until: '2037-01-01T00:00:00Z', ground: 'accounting_and_contract_evidence' }] },
-    });
+    };
+    http.expectOne(r => r.url === `${LIST}/req-1`).flush(detail);
     await tick();
     fixture.detectChanges();
-    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    const el = fixture.nativeElement as HTMLElement;
+    const text = el.textContent ?? '';
     expect(text).toContain('Commande ORD-2026-000001 · Preuve comptable et contractuelle · jusqu’au');
     expect(text).toContain('Paniers supprimés : 2');
     expect(text).toContain('Commandes placées en archive restreinte : 1');
@@ -97,6 +99,20 @@ describe('Privacy Admin pages (P1.3c)', () => {
     expect(text).toContain('étiquette de suivi t2');
     expect(text).not.toContain('Exécuter l’effacement');
     expect(text).not.toMatch(/\b(accounting_and_contract_evidence|email_and_name|erasure_executed)\b/);
+
+    // A storage outage during erasure leaves the request executed; the Admin offers an idempotent
+    // replay of the file cleanup instead of hiding every erasure action.
+    const retry = el.querySelector('[data-testid=privacy-erasure-retry]') as HTMLButtonElement | null;
+    expect(retry?.textContent).toContain('Relancer la suppression des fichiers');
+    retry!.click();
+    const replay = http.expectOne(r => r.url === `${LIST}/req-1/erasure`);
+    expect(replay.request.method).toBe('POST');
+    expect(replay.request.body).toEqual({ revision: 4 });
+    replay.flush({});
+    await tick();
+    http.expectOne(r => r.url === `${LIST}/req-1`).flush(detail);
+    await tick();
+    fixture.detectChanges();
   });
 
   it('labels every privacy status and audit action', () => {

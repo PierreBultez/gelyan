@@ -60,7 +60,10 @@
           <gelyan-settings-service-status service="stripe" />
         }
         @if (category() === 'shipping') {
-          <gelyan-settings-pickup-status [moduleId]="module.section.module_id" />
+          <div class="grid gap-4 lg:grid-cols-2">
+            <gelyan-settings-pickup-status [moduleId]="module.section.module_id" />
+            <gelyan-settings-label-status [moduleId]="module.section.module_id" />
+          </div>
         }
         <div class="grid gap-x-6 gap-y-4 md:grid-cols-2">
           @for (index of module.standard; track initial()[index].schema.path) {

@@ -89,6 +89,12 @@ jobs:
         run: |
           (cd crates/gelyan-core && sqlx migrate run && cargo sqlx prepare --check -- --all-targets)
 
+      - name: Cache verified Factur-X validators
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: target/facturx-validation/tools
+          key: facturx-tools-${{ runner.os }}-${{ hashFiles('scripts/check-facturx.sh') }}
+
       - name: Validate Factur-X 1.07.3 fixtures (veraPDF, XSD and EN 16931 Schematron)
         env:
           PYTHON: /usr/bin/python3

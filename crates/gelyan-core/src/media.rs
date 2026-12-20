@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use gelyan_ext::{MediaImageVariant, MediaStorage};
@@ -17,6 +18,7 @@ use uuid::Uuid;
 
 use crate::pricing::{JOB_TYPE_SEARCH_UPSERT_PRODUCT, enqueue_search_product_job_tx};
 use crate::products::{ProductMediaView, list_product_media_rows};
+use crate::shipment_labels::LABEL_STORAGE_PREFIX;
 use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
 
 /// Maximum accepted raw upload size (10 MiB).
@@ -38,6 +40,11 @@ pub const DEFAULT_AVIF_SPEED: u8 = 8;
 
 /// Allowed `product_media.role` values (matching DB `CHECK` constraint).
 pub const ALLOWED_MEDIA_ROLES: &[&str] = &["main", "gallery", "thumbnail"];
+/// Age after which an abandoned `.tmp-*` sibling under the private label prefix is stale and may
+/// be removed by the worker maintenance sweep ([`MediaStorage::cleanup_abandoned_label_temps`]).
+pub const LOCAL_LABEL_TEMP_STALE_AFTER_SECS: u64 = 300;
+/// Bounded budget of one abandoned-temp sweep under the private label prefix.
+const LOCAL_LABEL_TEMP_SWEEP_MAX_ENTRIES: usize = 10_000;
 
 /// Native local-filesystem [`MediaStorage`] implementation (zero Docker, zero S3 required in P0).
 #[derive(Debug, Clone)]
@@ -64,6 +71,163 @@ impl LocalMediaStorage {
         validate_storage_key(storage_key)?;
         Ok(self.root_dir.join(storage_key))
     }
+
+    /// Bounded maintenance sweep of abandoned `.tmp-*` siblings under the private label prefix
+    /// (`shipping-labels/`). Only temporary files older than `older_than` are removed, so a
+    /// concurrent write in progress is never disturbed. Returns the number of removed files.
+    pub async fn sweep_abandoned_label_temps(
+        &self,
+        older_than: std::time::Duration,
+    ) -> Result<usize, GelyanError> {
+        let root = self.root_dir.join(LABEL_STORAGE_PREFIX);
+        let mut pending = vec![root];
+        let mut visited = 0_usize;
+        let mut removed = 0_usize;
+        while let Some(dir) = pending.pop() {
+            let mut entries = match tokio::fs::read_dir(&dir).await {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(GelyanError::Internal {
+                        message: format!("failed to scan private label storage: {err}"),
+                    });
+                }
+            };
+            while let Some(entry) =
+                entries
+                    .next_entry()
+                    .await
+                    .map_err(|err| GelyanError::Internal {
+                        message: format!("failed to scan private label storage: {err}"),
+                    })?
+            {
+                visited += 1;
+                if visited > LOCAL_LABEL_TEMP_SWEEP_MAX_ENTRIES {
+                    return Ok(removed);
+                }
+                let file_name = entry.file_name();
+                let Some(name) = file_name.to_str() else {
+                    continue;
+                };
+                let file_type = entry
+                    .file_type()
+                    .await
+                    .map_err(|err| GelyanError::Internal {
+                        message: format!("failed to inspect private label storage entry: {err}"),
+                    })?;
+                if file_type.is_dir() {
+                    pending.push(entry.path());
+                    continue;
+                }
+                if !name.starts_with(".tmp-") {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata().await else {
+                    continue;
+                };
+                let Ok(modified) = metadata.modified() else {
+                    continue;
+                };
+                let Ok(age) = SystemTime::now().duration_since(modified) else {
+                    continue;
+                };
+                if age < older_than {
+                    continue;
+                }
+                match tokio::fs::remove_file(entry.path()).await {
+                    Ok(()) => removed += 1,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(GelyanError::Internal {
+                            message: format!(
+                                "failed to remove abandoned private label temp file: {err}"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(removed)
+    }
+}
+
+fn is_private_label_key(storage_key: &str) -> bool {
+    storage_key.starts_with(&format!("{LABEL_STORAGE_PREFIX}/"))
+}
+
+fn temp_file_name(target: &Path) -> Option<String> {
+    let file_name = target.file_name()?.to_str()?;
+    Some(format!(".tmp-{}-{}", Uuid::now_v7(), file_name))
+}
+
+/// Whether `temp_name` is exactly `.tmp-<uuid>-<target_name>`. The strict length and UUID prefix
+/// check keeps a temp file of another key whose name merely ends with `target_name` out.
+fn is_temp_sibling_for(temp_name: &str, target_name: &str) -> bool {
+    let Some(rest) = temp_name.strip_prefix(".tmp-") else {
+        return false;
+    };
+    let expected_len = 36 + 1 + target_name.len();
+    if rest.len() != expected_len {
+        return false;
+    }
+    let (uuid_part, suffix) = rest.split_at(36);
+    suffix.strip_prefix('-') == Some(target_name) && Uuid::parse_str(uuid_part).is_ok()
+}
+
+async fn remove_file_if_present(path: &Path) {
+    match tokio::fs::remove_file(path).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = %err, "temporary media file could not be removed");
+        }
+    }
+}
+
+/// Remove every `.tmp-<uuid>-<name>` sibling of one exact target key. Only used for private label
+/// keys: those keys are attempt-scoped, so no newer attempt can share the key.
+async fn remove_temp_siblings(target: &Path) -> Result<usize, GelyanError> {
+    let Some(parent) = target.parent() else {
+        return Ok(0);
+    };
+    let Some(target_name) = target.file_name().and_then(|name| name.to_str()) else {
+        return Ok(0);
+    };
+    let mut entries = match tokio::fs::read_dir(parent).await {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => {
+            return Err(GelyanError::Internal {
+                message: format!("failed to scan media directory: {err}"),
+            });
+        }
+    };
+    let mut removed = 0_usize;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|err| GelyanError::Internal {
+            message: format!("failed to scan media directory: {err}"),
+        })?
+    {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !is_temp_sibling_for(name, target_name) {
+            continue;
+        }
+        match tokio::fs::remove_file(entry.path()).await {
+            Ok(()) => removed += 1,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(GelyanError::Internal {
+                    message: format!("failed to remove abandoned media temp file: {err}"),
+                });
+            }
+        }
+    }
+    Ok(removed)
 }
 
 /// Strictly validate a relative media storage key against path traversal or unsafe characters.
@@ -117,25 +281,23 @@ impl MediaStorage for LocalMediaStorage {
                 })?;
         }
         // Atomic write via sibling temp file + rename.
-        let tmp_name = format!(
-            ".tmp-{}-{}",
-            Uuid::now_v7(),
-            target
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("media")
-        );
+        let tmp_name =
+            temp_file_name(&target).unwrap_or_else(|| format!(".tmp-{}", Uuid::now_v7()));
         let tmp_path = target.with_file_name(tmp_name);
-        tokio::fs::write(&tmp_path, &bytes)
-            .await
-            .map_err(|err| GelyanError::Internal {
+        if let Err(err) = tokio::fs::write(&tmp_path, &bytes).await {
+            // Never leave a partial private PDF behind when the write fails (P14H-008).
+            remove_file_if_present(&tmp_path).await;
+            return Err(GelyanError::Internal {
                 message: format!("failed to write temporary media file: {err}"),
-            })?;
-        tokio::fs::rename(&tmp_path, &target)
-            .await
-            .map_err(|err| GelyanError::Internal {
+            });
+        }
+        if let Err(err) = tokio::fs::rename(&tmp_path, &target).await {
+            // A failed rename leaves the complete temp sibling behind: remove it immediately.
+            remove_file_if_present(&tmp_path).await;
+            return Err(GelyanError::Internal {
                 message: format!("failed to persist media file: {err}"),
-            })?;
+            });
+        }
         Ok(())
     }
 
@@ -161,6 +323,13 @@ impl MediaStorage for LocalMediaStorage {
         }
     }
 
+    async fn cleanup_abandoned_label_temps(
+        &self,
+        older_than: std::time::Duration,
+    ) -> Result<usize, GelyanError> {
+        self.sweep_abandoned_label_temps(older_than).await
+    }
+
     async fn open(
         &self,
         storage_key: &str,
@@ -177,13 +346,32 @@ impl MediaStorage for LocalMediaStorage {
 
     async fn delete(&self, storage_key: &str) -> Result<(), GelyanError> {
         let target = self.resolve_safe_path(storage_key)?;
-        match tokio::fs::remove_file(&target).await {
+        let remove_result = match tokio::fs::remove_file(&target).await {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(GelyanError::Internal {
                 message: format!("failed to delete media file: {err}"),
             }),
+        };
+        // Private label keys are attempt-scoped: every temp sibling of this exact key must go so
+        // an abandoned `.tmp-*` copy never outlives the deleted PDF (P14H-008). Temps of any
+        // other key (including other active writes) are never touched.
+        if is_private_label_key(storage_key) {
+            match remove_temp_siblings(&target).await {
+                Ok(_) => {}
+                Err(err) => {
+                    if remove_result.is_ok() {
+                        return Err(err);
+                    }
+                    tracing::warn!(
+                        storage_key = %storage_key,
+                        error = %err,
+                        "abandoned label temp files could not be cleaned after a failed delete"
+                    );
+                }
+            }
         }
+        remove_result
     }
 }
 
@@ -1593,5 +1781,149 @@ mod tests {
         assert!(validate_storage_key("/abs/path.webp").is_err());
         assert!(validate_storage_key("products/../../secret").is_err());
         assert!(validate_storage_key("").is_err());
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("gelyan-media-{tag}-{}", Uuid::now_v7()))
+    }
+
+    fn set_modified(path: &Path, modified: SystemTime) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open temp for mtime");
+        file.set_times(std::fs::FileTimes::new().set_modified(modified))
+            .expect("set temp mtime");
+    }
+
+    #[tokio::test]
+    async fn local_storage_removes_temp_sibling_when_rename_fails() {
+        let root = temp_root("rename-fail");
+        let storage = LocalMediaStorage::new(&root);
+        let key = "shipping-labels/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003-a1.pdf";
+        let target = root.join(key);
+        // A directory at the target path makes the atomic rename fail after the temp write.
+        tokio::fs::create_dir_all(&target).await.unwrap();
+        let err = storage
+            .put(key, b"%PDF-1.4\n".to_vec(), "application/pdf")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GelyanError::Internal { .. }), "{err:?}");
+        let mut entries = tokio::fs::read_dir(target.parent().unwrap()).await.unwrap();
+        while let Some(entry) = entries.next_entry().await.unwrap() {
+            let name = entry.file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(".tmp-"),
+                "a failed rename left a temporary PDF behind: {name:?}"
+            );
+        }
+
+        // Once the obstacle is gone, a normal write succeeds and leaves no temp sibling either.
+        tokio::fs::remove_dir_all(&target).await.unwrap();
+        storage
+            .put(key, b"%PDF-1.4\npayload".to_vec(), "application/pdf")
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::fs::read(&target).await.unwrap(),
+            b"%PDF-1.4\npayload"
+        );
+        let mut entries = tokio::fs::read_dir(target.parent().unwrap()).await.unwrap();
+        while let Some(entry) = entries.next_entry().await.unwrap() {
+            assert!(
+                !entry.file_name().to_string_lossy().starts_with(".tmp-"),
+                "a successful put left a temporary sibling"
+            );
+        }
+        let _ = tokio::fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn local_storage_cleans_abandoned_label_temps_without_touching_active_writes() {
+        let root = temp_root("temp-cleanup");
+        let storage = LocalMediaStorage::new(&root);
+        let target_key = "shipping-labels/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003-a1.pdf";
+        let other_key = "shipping-labels/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000004-a1.pdf";
+        let product_key = "products/00000000-0000-0000-0000-000000000001/primary.webp";
+        let target = root.join(target_key);
+        let other = root.join(other_key);
+        let product = root.join(product_key);
+        for path in [&target, &other, &product] {
+            tokio::fs::create_dir_all(path.parent().unwrap())
+                .await
+                .unwrap();
+            tokio::fs::write(path, b"object").await.unwrap();
+        }
+
+        // An abandoned temp of the exact key: removed immediately when that key is deleted.
+        let target_temp = target.with_file_name(temp_file_name(&target).unwrap());
+        tokio::fs::write(&target_temp, b"abandoned").await.unwrap();
+        // A stale temp of another label key and a fresh temp of another active write.
+        let stale_other_temp = other.with_file_name(temp_file_name(&other).unwrap());
+        tokio::fs::write(&stale_other_temp, b"stale").await.unwrap();
+        let fresh_other_temp = other.with_file_name(temp_file_name(&other).unwrap());
+        tokio::fs::write(&fresh_other_temp, b"active")
+            .await
+            .unwrap();
+        let product_temp = product.with_file_name(temp_file_name(&product).unwrap());
+        tokio::fs::write(&product_temp, b"product temp")
+            .await
+            .unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(600);
+        set_modified(&stale_other_temp, old);
+        set_modified(&product_temp, old);
+
+        storage.delete(target_key).await.unwrap();
+        assert!(!target.exists());
+        assert!(
+            !target_temp.exists(),
+            "the deleted key's temp sibling goes with it"
+        );
+
+        // A crash after the temp write but before the rename leaves only the temp sibling; the
+        // recovery/retention delete of that key must still remove it.
+        let crash_key = "shipping-labels/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000005-a1.pdf";
+        let crash_target = root.join(crash_key);
+        let crash_temp = crash_target.with_file_name(temp_file_name(&crash_target).unwrap());
+        tokio::fs::write(&crash_temp, b"half-written")
+            .await
+            .unwrap();
+        assert!(!crash_target.exists());
+        storage.delete(crash_key).await.unwrap();
+        assert!(
+            !crash_temp.exists(),
+            "the recovery delete removes a temp sibling even when the target was never renamed"
+        );
+
+        assert!(
+            stale_other_temp.exists(),
+            "another key's temp is not touched by a key-scoped delete"
+        );
+        assert!(fresh_other_temp.exists());
+        assert!(product_temp.exists());
+
+        // The bounded prefix sweep removes only stale `.tmp-*` files under shipping-labels/.
+        let removed = storage
+            .cleanup_abandoned_label_temps(std::time::Duration::from_secs(
+                LOCAL_LABEL_TEMP_STALE_AFTER_SECS,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(removed, 1);
+        assert!(!stale_other_temp.exists());
+        assert!(
+            fresh_other_temp.exists(),
+            "a fresh temp may belong to an active write and must be protected"
+        );
+        assert!(
+            product_temp.exists(),
+            "the sweep is limited to the private label prefix"
+        );
+
+        // Deleting a non-label key never removes its temp siblings either.
+        storage.delete(product_key).await.unwrap();
+        assert!(!product.exists());
+        assert!(product_temp.exists());
+        let _ = tokio::fs::remove_dir_all(&root).await;
     }
 }

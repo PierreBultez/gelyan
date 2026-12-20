@@ -3,11 +3,73 @@ import type { AdminOrderDetailDto, AdminOrderStatusHistoryDto } from '@gelyan/sd
 import { formatAdminDateTime } from '../core/admin-dates';
 import {
   fulfillmentStatusLabel,
+  labelVoidModeLabel,
   orderStatusLabel,
   paymentStatusLabel,
+  shippingCarrierLabel,
 } from '../core/admin-status-labels';
 
 const COUNTRIES = new Intl.DisplayNames('fr-FR', { type: 'region', fallback: 'none' });
+const WEIGHT_FORMAT = new Intl.NumberFormat('fr-FR');
+
+/** Automatic order-history notes written by the label services (`shipment_labels.rs`). */
+const LABEL_REQUESTED_COMMENT =
+  /^Shipment label (?<reference>\S+) requested for shipment (?<shipment>\S+) \((?<carrier>[^,]+), (?<weight>\d+) g\)$/;
+const LABEL_RETRY_COMMENT =
+  /^Shipment label (?<reference>\S+) retry confirmed by operator for shipment (?<shipment>\S+) \(previous attempts: (?<attempts>\d+)\)(?:; note: (?<reason>[\s\S]*))?$/;
+const LABEL_VOID_COMMENT =
+  /^Shipment label (?<reference>\S+) voided for shipment (?<shipment>\S+) \((?<mode>[^)]+)\)(?:; note: (?<reason>[\s\S]*))?$/;
+const LABEL_COMMENT_PREFIX = 'Shipment label ';
+
+interface LabelHistoryEvent {
+  readonly label: string;
+  readonly note: string;
+}
+
+/**
+ * Translate an automatic label history note into a French timeline event (P14H-029). The raw
+ * English sentence and its storage codes (`mondial_relay`, `portal`, …) never reach the screen;
+ * the optional free-text operator reason is kept as the timeline note.
+ */
+function labelHistoryEvent(comment: string): LabelHistoryEvent | null {
+  if (!comment.startsWith(LABEL_COMMENT_PREFIX)) return null;
+  const requested = LABEL_REQUESTED_COMMENT.exec(comment);
+  if (requested?.groups) {
+    const { reference, shipment, carrier, weight } = requested.groups;
+    return {
+      label: `Étiquette demandée · ${shippingCarrierLabel(carrier ?? '')} · référence ${reference} · expédition ${shipment} · poids ${WEIGHT_FORMAT.format(Number(weight))} g`,
+      note: '',
+    };
+  }
+  const retry = LABEL_RETRY_COMMENT.exec(comment);
+  if (retry?.groups) {
+    const { reference, shipment, attempts, reason } = retry.groups;
+    const count = Number(attempts);
+    return {
+      label: `Étiquette relancée après vérification · référence ${reference} · expédition ${shipment} · ${count} ${count === 1 ? 'tentative précédente' : 'tentatives précédentes'}`,
+      note: reason?.trim() ?? '',
+    };
+  }
+  const voided = LABEL_VOID_COMMENT.exec(comment);
+  if (voided?.groups) {
+    const { reference, shipment, mode, reason } = voided.groups;
+    const modeLabel = labelVoidModeLabel(mode);
+    const eventLabel = modeLabel
+      ? `Étiquette ${modeLabel.charAt(0).toLowerCase()}${modeLabel.slice(1)}`
+      : 'Étiquette annulée';
+    return {
+      label: `${eventLabel} · référence ${reference} · expédition ${shipment}`,
+      note: reason?.trim() ?? '',
+    };
+  }
+  // Unknown future label note: never show the raw English sentence or carrier codes, but keep a
+  // free operator note if the note suffix is present.
+  const noteIndex = comment.indexOf('; note: ');
+  return {
+    label: 'Étiquette mise à jour',
+    note: noteIndex >= 0 ? comment.slice(noteIndex + '; note: '.length).trim() : '',
+  };
+}
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -145,6 +207,11 @@ export function orderTimeline(order: AdminOrderDetailDto) {
           ].filter(Boolean)
         : ['Commande passée'];
       const comment = entry.comment?.trim() ?? '';
+      const labelEvent = labelHistoryEvent(comment);
+      if (labelEvent) {
+        parts.push(labelEvent.label);
+        return { ...entry, label: parts.join(' · '), note: labelEvent.note };
+      }
       if (
         comment.startsWith('Late bank transfer recorded') ||
         comment === 'Virement reçu après annulation'

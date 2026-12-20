@@ -433,8 +433,9 @@
             <li><input type="checkbox" data-id="p1-4e" checked /><span><strong>P1.4e</strong> · Règles panier et codes promo (remises EN 16931 ; réductions annoncées en P1.4i)</span></li>
             <li><input type="checkbox" data-id="p1-4f" checked /><span><strong>P1.4f</strong> · Recherche complète et filtres Meilisearch</span></li>
             <li><input type="checkbox" data-id="p1-4g" checked /><span><strong>P1.4g</strong> · Pages légales CMS, sitemap, robots.txt et formulaire de contact</span></li>
-            <li><input type="checkbox" data-id="p1-4h" /><span><strong>P1.4h</strong> · Étiquettes transporteur générées depuis l’Admin</span></li>
+            <li><input type="checkbox" data-id="p1-4h" /><span><strong>P1.4h</strong> · Étiquettes transporteur générées depuis l’Admin <em>(R5e reporté en P1.7)</em></span></li>
             <li><input type="checkbox" data-id="p1-4i" /><span><strong>P1.4i</strong> · Réductions panier annoncées (prix de référence sur 30 jours)</span></li>
+            <li><input type="checkbox" data-id="p1-7-r5e" /><span><strong>P1.7</strong> · Recette réelle des transporteurs (R5e) : étiquette Mondial Relay API2 sandbox + Chronopost réelle et annulation documentée, avant activation des étiquettes en production</span></li>
           </ul>
         </div>
       </div>
@@ -454,6 +455,7 @@
           <div class="single-task"><input type="checkbox" data-id="p1-6" /><span>Admin 2FA TOTP, audit log, anti-bot, runbook <code>pg_dump</code>/<code>pg_restore</code> (Europe/Paris DST) + PITR, audit final WCAG 2.1 AA / RGAA.</span></div>
         </div>
       </div>
+
     </div>
 
     <div class="grid-3">
@@ -565,6 +567,7 @@
               <li>Règles panier &amp; codes promo : 4 actions, lots de codes jusqu'à 100 000, limites d'usage atomiques<span class="scope">P1.4e</span></li>
               <li>Expiration automatique des impayés, restitution des usages promo exactement une fois</li>
               <li class="partial">Recette Chronopost avec un vrai compte<span class="scope">avant la mise en production</span></li>
+              <li class="partial">Recette réelle des étiquettes transporteur (R5e)<span class="scope">reportée en P1.7, avant activation production</span></li>
             </ul>
           </div>
         </div>
@@ -615,10 +618,10 @@
 
         <div class="card feat-card not-yet">
           <div>
-            <div class="card-top"><span class="pill warn">PAS ENCORE</span><span class="phase-tag">P1.4h → P1.6</span></div>
+            <div class="card-top"><span class="pill warn">PAS ENCORE</span><span class="phase-tag">P1.4h → P1.7</span></div>
             <h3>Reste avant la v1.0</h3>
             <ul class="feat">
-              <li>Étiquettes transporteur depuis l'Admin (P1.4h)</li>
+              <li>Étiquettes transporteur depuis l'Admin (P1.4h) — recette réelle R5e et activation production en P1.7</li>
               <li>Réductions panier annoncées au public avec prix de référence sur 30 jours (P1.4i)</li>
               <li>Boutique démo Kopang finalisée (P1.5)</li>
               <li>2FA Admin, journal d'audit, runbook sauvegarde / PITR, audit RGAA final (P1.6)</li>
