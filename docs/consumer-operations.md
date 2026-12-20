@@ -234,13 +234,15 @@ A database contains queued messages, refunds, encrypted credentials and the call
    psql "$MIGRATOR_DATABASE_URL" -v job=<id> <<< "UPDATE async_jobs SET queue = 'default', run_at = now() WHERE id = :'job' AND queue = 'restored' AND job_type IN ('payment.execute_refund', 'stripe.execute_refund') RETURNING id, job_type"
    ```
 
-   **Held carrier-label jobs.** The restore script moves every pending or processing `shipping.create_label` job to `restored` and counts them. A parcel may already have been created after the backup; releasing blindly could create a second parcel. Keep real label credentials **unset** while you reconcile, and never release a label job with the refund command above:
+   **Held carrier-label jobs.** Stop the server started in step 3 and any separate workers before releasing any label job. The server runs the worker by default. Keep traffic closed. If R5e has not been completed in P1.7, keep label credentials unset and leave every label job in `restored`.
+
+   The restore script moves every pending or processing `shipping.create_label` job to `restored` and counts them. A parcel may already have been created after the backup; releasing blindly could create a second parcel. Keep real label credentials **unset** while you reconcile, and never release a label job with the refund command above:
 
    ```bash
    psql "$MIGRATOR_DATABASE_URL" -c "SELECT j.id, j.payload->>'label_id' AS label_id, l.carrier_code, l.carrier_reference, l.status, l.parcel_number FROM async_jobs j LEFT JOIN shipment_labels l ON l.id = (j.payload->>'label_id')::uuid WHERE j.queue = 'restored' AND j.job_type = 'shipping.create_label'"
    ```
 
-   Search each `carrier_reference` on the carrier portal. If a parcel exists, **do not release it**: keep real label credentials disabled until the carrier cancellation or a traced manual correction is completed. If no parcel exists, it is safe to release that one job — but first re-enable the real label credentials (they are required for the worker to create the label; a released job would otherwise fail as misconfigured), then run the distinct label release command, while Gelyan processes are still stopped:
+   Search each `carrier_reference` on the carrier portal. If a parcel exists, **do not release it**: keep real label credentials disabled until the carrier cancellation or a traced manual correction is completed. Only after P1.7 approval and reconciliation of all affected references, release jobs for which no parcel exists. Restore the label credentials in the startup configuration first. With all Gelyan processes still stopped, run the following command separately for each approved job.
 
    ```bash
    psql "$MIGRATOR_DATABASE_URL" -v job=<id> <<< "UPDATE async_jobs SET queue = 'default', run_at = now() WHERE id = :'job' AND queue = 'restored' AND job_type = 'shipping.create_label' RETURNING id, job_type"
@@ -577,3 +579,12 @@ Two stores cannot have codes that differ only by case or by characters other tha
 ### 5. Search engines and privacy
 
 Filtered, sorted or `par-page` category addresses carry `noindex, follow` with a canonical link to the plain category; `?page=2` alone stays indexable. Search result pages are always `noindex, follow`. Search terms are never written to logs, metrics or a redirect `Location` header.
+
+## Announced cart reductions (P1.4i, planned)
+
+The [current P1.4e restrictions](#2-announced-public-reductions-are-not-available-yet) remain in force. The [proposed workflow](specs/cart-announced-reductions.md) will add these steps.
+
+1. In **Marketing › Règles panier**, review suspended legacy offers. Use public for shared codes and broad mailings. Reserve personal for individually assigned, single-use generated vouchers and confirm how they are distributed.
+2. Select the affected products, groups and destinations. Simulate a real basket and check each prior price. At €100 with an €80 low, a public 20% code gives €64. The €36 cart allowance includes the difference from today's price.
+3. Check publication by product and destination before advertising. Allow 30 local days of evidence after installation or a gap. Wait for readiness and exclude any pending scope. Keep the prior price with any product-specific claim.
+4. Verify the reference in cart and checkout. If a price looks wrong, pause the campaign, check the launch, market and coverage status and ask operations to reconcile the affected history. Never recreate the rule to bypass a warning.

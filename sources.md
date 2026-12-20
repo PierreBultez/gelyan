@@ -87,3 +87,13 @@ Public provider references reviewed on 10 December 2026 for the optional P1.3e c
 - [Signed webhooks](https://kulamail.com/docs/api/webhooks) and [test spaces and simulated recipients](https://kulamail.com/docs/api/test-spaces).
 - [SMTP relay](https://kulamail.com/docs/api/smtp), [domain verification and suppressions](https://kulamail.com/docs/api/domains-and-suppressions) and [merchant spaces](https://kulamail.com/docs/api/spaces).
 - [Data processing agreement](https://kulamail.com/legal/dpa) and [subprocessors](https://kulamail.com/legal/subprocessors).
+
+## P1.4i evidence register
+
+Public authorities used for [announced cart reductions](docs/specs/cart-announced-reductions.md). The engineering decisions and test vectors are Gelyan's.
+
+- **FR** — [Code de la consommation, L112-1-1 I–II](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000044549592). Disclosure, trader's lowest general price over the preceding 30 days, successive reductions over a defined period, rapid deterioration and comparisons with other traders.
+- **EU** — [Directive 98/6/EC, Articles 2(a) and 6a(1)–(5)](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX%3A01998L0006-20220528). Tax-inclusive selling price, minimum lookback and national options for perishables, new arrivals and progressive markdowns.
+- **Notice** — [Commission Notice 2021/C 526/02](https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:52021XC1229(06)). Non-binding guidance on earlier promotions, sales channels and general announcements (§§2.1–2.2), widely available codes versus individual benefits (§2.3), conditional offers and unfair practices (§3), new goods and uninterrupted progressive campaigns (§§4.2–4.3).
+- **DGCCRF** — [Annonces de réduction de prix](https://www.economie.gouv.fr/dgccrf/les-fiches-pratiques/annonces-de-reduction-de-prix-ce-que-vous-devez-savoir). French enforcement guidance on the minimum and presentation as amounts, percentages or crossed-out prices.
+- **Court** — [CJEU, 26 September 2024, C-330/23, Aldi Süd, operative part](https://eur-lex.europa.eu/eli/C/2024/6621/oj/eng). The announced percentage or claim highlighting a price advantage must itself be based on the prior price. The judgment does not prescribe a coupon history algorithm.
