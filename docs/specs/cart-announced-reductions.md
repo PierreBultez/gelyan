@@ -52,7 +52,7 @@ Gelyan policy groups freely interchangeable guest and open-account offers into o
 
 ## 4. Transactional evidence and migration
 
-**13. Forward migration.** Next on master at 606bc55 is 20260101000037_p1_4i_announced_cart_reductions.sql. Use 38 if P1.4h takes 37 first, otherwise the next free number at rebase. Never edit 33. Add the following relations. Use UUID identities, bigint revisions, timestamptz instants and NUMERIC(19,4) money aligned to currency precision. All keys and required evidence are non-null.
+**13. Forward migration.** P1.4h uses migration 37. Plan `20260101000038_p1_4i_announced_cart_reductions.sql` and check the next free number against master at implementation time. Never edit 33. Add the following relations. Use UUID identities, bigint revisions, timestamptz instants and NUMERIC(19,4) money aligned to currency precision. All keys and required evidence are non-null.
 
 | Relation | Keys, content and SQL guarantees |
 | --- | --- |

@@ -35,6 +35,7 @@ import type {
   AdminDashboardDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
+  AdminLabelCarriersStatusResponseDto,
   AdminLegalEntityTaxRegimeDto,
   AdminLoginRequestDto,
   AdminMailCloseRequest,
@@ -71,6 +72,7 @@ import type {
   AdminSearchSynonymDto,
   AdminSearchSynonymRequestDto,
   AdminShipmentDetailDto,
+  AdminShipmentLabelDto,
   AdminShipmentTrackDto,
   AdminSimulationResultDto,
   AdminStoreSearchVocabularyDto,
@@ -86,6 +88,8 @@ import type {
   ArchiveRecordDto,
   AttachProductVariantsRequestDto,
   AttachableVariantCandidatesResponseDto,
+  BulkOrderLabelsRequestDto,
+  BulkOrderLabelsResponseDto,
   CancelAdminOrderItemsRequestDto,
   CancelOrderRequestDto,
   CartResponseDto,
@@ -121,6 +125,7 @@ import type {
   CreateAdminTaxRuleRequestDto,
   CreateCmsPageRequestDto,
   CreatePaymentAttemptRequestDto,
+  CreateShipmentLabelRequestDto,
   CustomerOrderDetailDto,
   CustomerOrdersPageDto,
   CustomerProfileDto,
@@ -135,6 +140,7 @@ import type {
   GetAdminCategoryTreeParams,
   GetAdminConfigValuesParams,
   GetAdminCustomerParams,
+  GetAdminLabelCarriersStatusParams,
   GetAdminLegalInfoParams,
   GetAdminOrderViewCountsParams,
   GetAdminPickupCarriersStatusParams,
@@ -233,6 +239,7 @@ import type {
   ResolveStorefrontPathParams,
   RetentionPolicyDto,
   RetentionPolicyUpdateDto,
+  RetryShipmentLabelRequestDto,
   SavedAddressDto,
   SavedAddressInputDto,
   ScheduleTaxRateChangeRequestDto,
@@ -276,6 +283,7 @@ import type {
   UploadSwatchImageFormDto,
   UpsertAdminSalesRuleRequestDto,
   VerifyCustomerEmailParams,
+  VoidShipmentLabelRequestDto,
   WithdrawalCompleteRequest,
   WithdrawalDecisionRequest,
   WithdrawalDeclarationDto,
@@ -6547,6 +6555,69 @@ export const exportAdminOrdersCsv = async (params?: ExportAdminOrdersCsvParams, 
 
 
 
+export type createAdminOrderLabelsBulkResponse200 = {
+  data: BulkOrderLabelsResponseDto
+  status: 200
+}
+
+export type createAdminOrderLabelsBulkResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createAdminOrderLabelsBulkResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminOrderLabelsBulkResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminOrderLabelsBulkResponseSuccess = (createAdminOrderLabelsBulkResponse200) & {
+  headers: Headers;
+};
+export type createAdminOrderLabelsBulkResponseError = (createAdminOrderLabelsBulkResponse401 | createAdminOrderLabelsBulkResponse403 | createAdminOrderLabelsBulkResponse422) & {
+  headers: Headers;
+};
+
+export type createAdminOrderLabelsBulkResponse = (createAdminOrderLabelsBulkResponseSuccess | createAdminOrderLabelsBulkResponseError)
+
+export const getCreateAdminOrderLabelsBulkUrl = () => {
+
+
+
+
+  return `/api/admin/v1/orders/labels`
+}
+
+/**
+ * Each eligible shipment gets its own transaction, job and report line; there is no grouped
+ * carrier call. A second active label reports `already_exists`; unsupported carriers report
+ * `not_supported`; any refusal reports `rejected` with a French reason.
+ * @summary Bulk label generation from the orders list (`POST /api/admin/v1/orders/labels`).
+ */
+export const createAdminOrderLabelsBulk = async (bulkOrderLabelsRequestDto: BulkOrderLabelsRequestDto, options?: RequestInit): Promise<createAdminOrderLabelsBulkResponse> => {
+
+  const res = await fetch(getCreateAdminOrderLabelsBulkUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(bulkOrderLabelsRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminOrderLabelsBulkResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminOrderLabelsBulkResponse
+}
+
+
+
 export type getAdminOrderViewCountsResponse200 = {
   data: AdminOrderViewCountsDto
   status: 200
@@ -9331,10 +9402,15 @@ export type executePrivacyErasureResponse429 = {
   status: 429
 }
 
+export type executePrivacyErasureResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
 export type executePrivacyErasureResponseSuccess = (executePrivacyErasureResponse200) & {
   headers: Headers;
 };
-export type executePrivacyErasureResponseError = (executePrivacyErasureResponse400 | executePrivacyErasureResponse403 | executePrivacyErasureResponse404 | executePrivacyErasureResponse409 | executePrivacyErasureResponse413 | executePrivacyErasureResponse415 | executePrivacyErasureResponse429) & {
+export type executePrivacyErasureResponseError = (executePrivacyErasureResponse400 | executePrivacyErasureResponse403 | executePrivacyErasureResponse404 | executePrivacyErasureResponse409 | executePrivacyErasureResponse413 | executePrivacyErasureResponse415 | executePrivacyErasureResponse429 | executePrivacyErasureResponse503) & {
   headers: Headers;
 };
 
@@ -11886,6 +11962,330 @@ export const listAdminScopes = async ( options?: RequestInit): Promise<listAdmin
 
 
 
+export type downloadAdminShipmentLabelFileResponse200 = {
+  data: Blob
+  status: 200
+}
+
+export type downloadAdminShipmentLabelFileResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type downloadAdminShipmentLabelFileResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type downloadAdminShipmentLabelFileResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type downloadAdminShipmentLabelFileResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type downloadAdminShipmentLabelFileResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type downloadAdminShipmentLabelFileResponseSuccess = (downloadAdminShipmentLabelFileResponse200) & {
+  headers: Headers;
+};
+export type downloadAdminShipmentLabelFileResponseError = (downloadAdminShipmentLabelFileResponse401 | downloadAdminShipmentLabelFileResponse403 | downloadAdminShipmentLabelFileResponse404 | downloadAdminShipmentLabelFileResponse409 | downloadAdminShipmentLabelFileResponse503) & {
+  headers: Headers;
+};
+
+export type downloadAdminShipmentLabelFileResponse = (downloadAdminShipmentLabelFileResponseSuccess | downloadAdminShipmentLabelFileResponseError)
+
+export const getDownloadAdminShipmentLabelFileUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/shipment-labels/${id}/file`
+}
+
+/**
+ * The response is `Cache-Control: no-store`; the SHA-256 digest is verified **before** any byte
+ * is sent. A mismatching digest refuses the download and logs an alert. A label not yet created
+ * answers `409 label_not_ready`; a deleted file answers `409 label_file_deleted`.
+ * @summary Download a created label PDF (`GET /api/admin/v1/shipment-labels/{id}/file`).
+ */
+export const downloadAdminShipmentLabelFile = async (id: string, options?: RequestInit): Promise<downloadAdminShipmentLabelFileResponse> => {
+
+  const res = await fetch(getDownloadAdminShipmentLabelFileUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.blob();
+  const data: downloadAdminShipmentLabelFileResponse['data'] = body as downloadAdminShipmentLabelFileResponse['data']
+  return { data, status: res.status, headers: res.headers } as downloadAdminShipmentLabelFileResponse
+}
+
+
+
+export type retryAdminShipmentLabelResponse200 = {
+  data: AdminShipmentLabelDto
+  status: 200
+}
+
+export type retryAdminShipmentLabelResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type retryAdminShipmentLabelResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type retryAdminShipmentLabelResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type retryAdminShipmentLabelResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type retryAdminShipmentLabelResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type retryAdminShipmentLabelResponseSuccess = (retryAdminShipmentLabelResponse200) & {
+  headers: Headers;
+};
+export type retryAdminShipmentLabelResponseError = (retryAdminShipmentLabelResponse401 | retryAdminShipmentLabelResponse403 | retryAdminShipmentLabelResponse404 | retryAdminShipmentLabelResponse409 | retryAdminShipmentLabelResponse422) & {
+  headers: Headers;
+};
+
+export type retryAdminShipmentLabelResponse = (retryAdminShipmentLabelResponseSuccess | retryAdminShipmentLabelResponseError)
+
+export const getRetryAdminShipmentLabelUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/shipment-labels/${id}/retry`
+}
+
+/**
+ * Gelyan never retries an uncertain label on its own. This endpoint requires an explicit
+ * confirmation and records the operator, timestamp and optional note on the label and in the
+ * order history before creating a new job. The `attempt_version` displayed by the Admin is
+ * checked against the current row before any readiness work or new job: a stale dialog is refused
+ * with `409 label_retry_not_allowed` and must be confirmed again (P14H-016).
+ * @summary Explicitly retry an `uncertain` label (`POST /api/admin/v1/shipment-labels/{id}/retry`).
+ */
+export const retryAdminShipmentLabel = async (id: string,
+    retryShipmentLabelRequestDto: RetryShipmentLabelRequestDto, options?: RequestInit): Promise<retryAdminShipmentLabelResponse> => {
+
+  const res = await fetch(getRetryAdminShipmentLabelUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(retryShipmentLabelRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: retryAdminShipmentLabelResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as retryAdminShipmentLabelResponse
+}
+
+
+
+export type voidAdminShipmentLabelResponse200 = {
+  data: AdminShipmentLabelDto
+  status: 200
+}
+
+export type voidAdminShipmentLabelResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type voidAdminShipmentLabelResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type voidAdminShipmentLabelResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type voidAdminShipmentLabelResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type voidAdminShipmentLabelResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type voidAdminShipmentLabelResponse503 = {
+  data: ProblemDetails
+  status: 503
+}
+
+export type voidAdminShipmentLabelResponseSuccess = (voidAdminShipmentLabelResponse200) & {
+  headers: Headers;
+};
+export type voidAdminShipmentLabelResponseError = (voidAdminShipmentLabelResponse401 | voidAdminShipmentLabelResponse403 | voidAdminShipmentLabelResponse404 | voidAdminShipmentLabelResponse409 | voidAdminShipmentLabelResponse422 | voidAdminShipmentLabelResponse503) & {
+  headers: Headers;
+};
+
+export type voidAdminShipmentLabelResponse = (voidAdminShipmentLabelResponseSuccess | voidAdminShipmentLabelResponseError)
+
+export const getVoidAdminShipmentLabelUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/shipment-labels/${id}/void`
+}
+
+/**
+ * Chronopost calls the published `TrackingServiceWS.cancelSkybill` outside any transaction.
+ * Mondial Relay has no published cancellation service: the operator confirms the cancellation on
+ * the carrier portal (`mode = "portal"`). A voided label releases the active-label index and
+ * removes only the tracking row it created; the parcel number and digest stay on the row. The
+ * `attempt_version` displayed by the Admin is checked against the current row before any carrier
+ * call, file deletion or tracking change: a stale dialog is refused with
+ * `409 label_void_not_allowed` and must be confirmed again (P14H-016).
+ * @summary Void a created or uncertain label (`POST /api/admin/v1/shipment-labels/{id}/void`).
+ */
+export const voidAdminShipmentLabel = async (id: string,
+    voidShipmentLabelRequestDto: VoidShipmentLabelRequestDto, options?: RequestInit): Promise<voidAdminShipmentLabelResponse> => {
+
+  const res = await fetch(getVoidAdminShipmentLabelUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(voidShipmentLabelRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: voidAdminShipmentLabelResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as voidAdminShipmentLabelResponse
+}
+
+
+
+export type createAdminShipmentLabelResponse201 = {
+  data: AdminShipmentLabelDto
+  status: 201
+}
+
+export type createAdminShipmentLabelResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type createAdminShipmentLabelResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type createAdminShipmentLabelResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type createAdminShipmentLabelResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type createAdminShipmentLabelResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type createAdminShipmentLabelResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type createAdminShipmentLabelResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type createAdminShipmentLabelResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type createAdminShipmentLabelResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type createAdminShipmentLabelResponseSuccess = (createAdminShipmentLabelResponse201) & {
+  headers: Headers;
+};
+export type createAdminShipmentLabelResponseError = (createAdminShipmentLabelResponse400 | createAdminShipmentLabelResponse401 | createAdminShipmentLabelResponse403 | createAdminShipmentLabelResponse404 | createAdminShipmentLabelResponse409 | createAdminShipmentLabelResponse413 | createAdminShipmentLabelResponse415 | createAdminShipmentLabelResponse422 | createAdminShipmentLabelResponse429) & {
+  headers: Headers;
+};
+
+export type createAdminShipmentLabelResponse = (createAdminShipmentLabelResponseSuccess | createAdminShipmentLabelResponseError)
+
+export const getCreateAdminShipmentLabelUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/shipments/${id}/labels`
+}
+
+/**
+ * The endpoint creates a `requested` label and a `shipping.create_label` job in one transaction;
+ * no carrier call happens in the request. Every label is a separate job.
+ * @summary Request a carrier label for one shipment (`POST /api/admin/v1/shipments/{id}/labels`).
+ */
+export const createAdminShipmentLabel = async (id: string,
+    createShipmentLabelRequestDto: CreateShipmentLabelRequestDto, options?: RequestInit): Promise<createAdminShipmentLabelResponse> => {
+
+  const res = await fetch(getCreateAdminShipmentLabelUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(createShipmentLabelRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: createAdminShipmentLabelResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as createAdminShipmentLabelResponse
+}
+
+
+
 export type addAdminShipmentTrackResponse201 = {
   data: AdminShipmentTrackDto
   status: 201
@@ -12031,7 +12431,9 @@ export const getDeleteAdminShipmentTrackUrl = (id: string,
 }
 
 /**
- * @summary Remove a tracking number from a shipment before delivery.
+ * A tracking row added by a shipping label (`source_label_id`) is refused with
+ * `409 label_tracking_locked`: only voiding the label removes it (P14H-014).
+ * @summary Remove a manually entered tracking number from a shipment before delivery.
  */
 export const deleteAdminShipmentTrack = async (id: string,
     trackId: string, options?: RequestInit): Promise<deleteAdminShipmentTrackResponse> => {
@@ -12141,6 +12543,65 @@ export const transitionAdminShipment = async (id: string,
 
   const data: transitionAdminShipmentResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as transitionAdminShipmentResponse
+}
+
+
+
+export type getAdminLabelCarriersStatusResponse200 = {
+  data: AdminLabelCarriersStatusResponseDto
+  status: 200
+}
+
+export type getAdminLabelCarriersStatusResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminLabelCarriersStatusResponseSuccess = (getAdminLabelCarriersStatusResponse200) & {
+  headers: Headers;
+};
+export type getAdminLabelCarriersStatusResponseError = (getAdminLabelCarriersStatusResponse401) & {
+  headers: Headers;
+};
+
+export type getAdminLabelCarriersStatusResponse = (getAdminLabelCarriersStatusResponseSuccess | getAdminLabelCarriersStatusResponseError)
+
+export const getGetAdminLabelCarriersStatusUrl = (params?: GetAdminLabelCarriersStatusParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/shipping/label-carriers/status?${stringifiedParams}` : `/api/admin/v1/shipping/label-carriers/status`
+}
+
+/**
+ * Reports presence/absence of credentials only (never their value) plus sender and contract
+ * readiness. It performs no carrier call.
+ * @summary Label readiness of every label-capable carrier for the settings page.
+ */
+export const getAdminLabelCarriersStatus = async (params?: GetAdminLabelCarriersStatusParams, options?: RequestInit): Promise<getAdminLabelCarriersStatusResponse> => {
+
+  const res = await fetch(getGetAdminLabelCarriersStatusUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminLabelCarriersStatusResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminLabelCarriersStatusResponse
 }
 
 

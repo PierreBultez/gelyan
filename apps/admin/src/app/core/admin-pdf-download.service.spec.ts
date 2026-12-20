@@ -4,7 +4,7 @@ import { GelyanAPIService } from '@gelyan/sdk-angular';
 import { of, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AdminPdfDownloadService } from './admin-pdf-download.service';
+import { AdminPdfDownloadService, shipmentLabelFileName } from './admin-pdf-download.service';
 
 function pdfNotReady(): HttpErrorResponse {
   return new HttpErrorResponse({
@@ -15,7 +15,11 @@ function pdfNotReady(): HttpErrorResponse {
 
 describe('AdminPdfDownloadService', () => {
   let service: AdminPdfDownloadService;
-  let api: { downloadAdminInvoicePdf: ReturnType<typeof vi.fn>; downloadAdminCreditMemoPdf: ReturnType<typeof vi.fn> };
+  let api: {
+    downloadAdminInvoicePdf: ReturnType<typeof vi.fn>;
+    downloadAdminCreditMemoPdf: ReturnType<typeof vi.fn>;
+    downloadAdminShipmentLabelFile: ReturnType<typeof vi.fn>;
+  };
   let createdUrls: string[];
   let revokedUrls: string[];
   let clicks: number;
@@ -46,6 +50,7 @@ describe('AdminPdfDownloadService', () => {
     api = {
       downloadAdminInvoicePdf: vi.fn(),
       downloadAdminCreditMemoPdf: vi.fn(),
+      downloadAdminShipmentLabelFile: vi.fn(),
     };
     TestBed.configureTestingModule({
       providers: [{ provide: GelyanAPIService, useValue: api }],
@@ -99,5 +104,74 @@ describe('AdminPdfDownloadService', () => {
       service.downloadCreditMemoPdf({ id: 'cm-2', credit_memo_number: 'CM-2026-000002' }, onNotReady),
     ).rejects.toBe(failure);
     expect(onNotReady).not.toHaveBeenCalled();
+  });
+
+  it('builds a safe label filename from the parcel number, falling back to the label id', () => {
+    expect(shipmentLabelFileName({ id: 'lbl-1', parcel_number: 'MR-998877' })).toBe(
+      'etiquette-MR-998877.pdf',
+    );
+    expect(shipmentLabelFileName({ id: 'lbl-1', parcel_number: null })).toBe('etiquette-lbl-1.pdf');
+    expect(shipmentLabelFileName({ id: 'lbl-1', parcel_number: 'XY/123 456' })).toBe(
+      'etiquette-XY_123_456.pdf',
+    );
+  });
+
+  it('downloads a created shipping label PDF under its parcel number', async () => {
+    api.downloadAdminShipmentLabelFile.mockReturnValue(of(new Blob(['%PDF-1.7'])));
+    const outcome = await service.downloadShipmentLabel({
+      id: 'lbl-1',
+      parcel_number: 'MR-998877',
+    });
+    expect(outcome).toEqual({ ok: true, code: null, message: null });
+    expect(api.downloadAdminShipmentLabelFile).toHaveBeenCalledWith('lbl-1');
+    expect(anchor.download).toBe('etiquette-MR-998877.pdf');
+    expect(clicks).toBe(1);
+    await vi.runOnlyPendingTimersAsync();
+    expect(revokedUrls).toEqual(['blob:mock']);
+  });
+
+  it.each([
+    ['label_not_ready', 'pas encore prête'],
+    ['label_file_deleted', 'supprimé'],
+    ['label_integrity_failed', 'altéré'],
+  ])(
+    'parses a 409 %s whose problem body arrived as a Blob and returns a French message',
+    async (code, expected) => {
+      const error = new HttpErrorResponse({
+        status: 409,
+        error: new Blob([JSON.stringify({ type: `urn:gelyan:error:${code}` })], {
+          type: 'application/problem+json',
+        }),
+      });
+      api.downloadAdminShipmentLabelFile.mockReturnValue(throwError(() => error));
+      const outcome = await service.downloadShipmentLabel({
+        id: 'lbl-2',
+        parcel_number: null,
+      });
+      expect(outcome.ok).toBe(false);
+      expect(outcome.code).toBe(code);
+      expect(outcome.message).toContain(expected);
+      expect(outcome.message).not.toContain(code);
+      expect(clicks).toBe(0);
+    },
+  );
+
+  it('resolves an unexpected label download failure with a French fallback instead of throwing', async () => {
+    api.downloadAdminShipmentLabelFile.mockReturnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 500,
+            error: new Blob([JSON.stringify({ type: 'urn:gelyan:error:boom' })], {
+              type: 'application/problem+json',
+            }),
+          }),
+      ),
+    );
+    const outcome = await service.downloadShipmentLabel({ id: 'lbl-3', parcel_number: 'X' });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.code).toBe('boom');
+    expect(outcome.message).toContain('Impossible de télécharger l’étiquette');
+    expect(clicks).toBe(0);
   });
 });

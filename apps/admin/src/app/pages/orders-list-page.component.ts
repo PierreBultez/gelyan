@@ -18,10 +18,12 @@ import { MatCheckboxModule } from '@angular/material/checkbox';
 import { MatChipsModule } from '@angular/material/chips';
 import { MAT_DATE_LOCALE, provideNativeDateAdapter } from '@angular/material/core';
 import { MatDatepickerIntl, MatDatepickerModule } from '@angular/material/datepicker';
+import { MatDialog } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatMenuModule } from '@angular/material/menu';
 import { MatPaginatorIntl, MatPaginatorModule, type PageEvent } from '@angular/material/paginator';
+import { MatSnackBar } from '@angular/material/snack-bar';
 import { MatSortModule, type Sort } from '@angular/material/sort';
 import { MatTableModule } from '@angular/material/table';
 import { MatTabsModule } from '@angular/material/tabs';
@@ -34,11 +36,14 @@ import {
 import {
   type AdminOrderSummaryDto,
   type AdminOrderViewDto,
+  type BulkLabelOutcomeDto,
+  type BulkOrderLabelsResponseDto,
   getAdminOrderViewCountsResource,
   listAdminOrdersResource,
 } from '@gelyan/sdk-angular';
 import { debounceTime, firstValueFrom } from 'rxjs';
 
+import { AdminAuthService } from '../core/admin-auth.service';
 import {
   formatAdminDate,
   formatAdminRefreshTime,
@@ -60,6 +65,15 @@ import { AdminAlertComponent } from '../ui/admin-alert.component';
 import { AdminIconComponent } from '../ui/admin-icon.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 import { ORDER_VIEWS, orderListQuery, orderView, readOrderFilters } from './admin-orders-query';
+import {
+  BulkLabelDialogComponent,
+  type BulkLabelDialogData,
+  type BulkLabelOrderRef,
+} from './bulk-label-dialog.component';
+import {
+  BulkLabelReportComponent,
+  bulkLabelOutcomesSummary,
+} from './bulk-label-report.component';
 
 const FILTERS_CLEARED = {
   q: null,
@@ -136,6 +150,7 @@ function pickerDate(day: string): Date {
     AdminAlertComponent,
     AdminIconComponent,
     AdminStatusBadgeComponent,
+    BulkLabelReportComponent,
     PaymentAlertsPanelComponent,
   ],
   providers: [
@@ -182,6 +197,9 @@ export class OrdersListPageComponent {
   private readonly http = inject(HttpClient);
   private readonly document = inject(DOCUMENT);
   private readonly destroy = inject(DestroyRef);
+  private readonly dialog = inject(MatDialog);
+  private readonly snackbar = inject(MatSnackBar);
+  protected readonly canManageShipmentLabels = inject(AdminAuthService).canManageShipmentLabels;
   private readonly query = toSignal(this.route.queryParamMap, {
     initialValue: this.route.snapshot.queryParamMap,
   });
@@ -277,6 +295,18 @@ export class OrdersListPageComponent {
   protected readonly exporting = signal(false);
   protected readonly exportError = signal(false);
   protected readonly lastRefresh = signal('');
+  // Bulk label generation (P1.4h): per-shipment report and the polite live-region announcement.
+  protected readonly bulkRunning = signal(false);
+  protected readonly bulkReport = signal<readonly BulkLabelOutcomeDto[] | null>(null);
+  protected readonly bulkAnnouncement = signal('');
+  private readonly bulkSelection = signal<readonly BulkLabelOrderRef[]>([]);
+  protected readonly bulkReportOrderNumbers = computed<ReadonlyMap<string, string>>(() => {
+    const numbers = new Map<string, string>();
+    for (const order of this.bulkSelection()) numbers.set(order.id, order.order_number);
+    // Current rows win: an order number is always resolved from the list currently displayed.
+    for (const row of this.rows()) numbers.set(row.id, row.order_number);
+    return numbers;
+  });
   protected readonly limit = computed(() => this.params()?.limit ?? 25);
   protected readonly offset = computed(() => this.params()?.offset ?? 0);
   protected readonly sort = computed(() => this.params()?.sort ?? 'newest');
@@ -373,6 +403,47 @@ export class OrdersListPageComponent {
 
   protected clearSelection(): void {
     this.selection.clear();
+  }
+
+  /**
+   * « Générer les étiquettes » bulk action: one label and one job are requested per eligible
+   * shipment. The confirmation dialog returns the per-shipment report, shown inline and announced
+   * in the live region.
+   */
+  protected openBulkLabels(): void {
+    if (!this.canManageShipmentLabels() || this.bulkRunning()) return;
+    const ids = new Set(this.selectedIds());
+    const orders: BulkLabelOrderRef[] = this.rows()
+      .filter((row) => ids.has(row.id))
+      .map((row) => ({ id: row.id, order_number: row.order_number }));
+    if (!orders.length) return;
+    this.bulkSelection.set(orders);
+    this.bulkRunning.set(true);
+    const ref = this.dialog.open<
+      BulkLabelDialogComponent,
+      BulkLabelDialogData,
+      BulkOrderLabelsResponseDto | undefined
+    >(BulkLabelDialogComponent, {
+      data: { orders },
+      width: '560px',
+      maxWidth: 'calc(100vw - 32px)',
+      // The confirmation dialog has no form field: focus its first tabbable control (Annuler)
+      // so keyboard users are inside the dialog, with focus restored to the bulk button on close.
+      autoFocus: 'first-tabbable',
+      restoreFocus: true,
+    });
+    ref.afterClosed().subscribe((response) => {
+      this.bulkRunning.set(false);
+      if (!response) return;
+      this.bulkReport.set(response.outcomes);
+      const summary = bulkLabelOutcomesSummary(response.outcomes);
+      this.bulkAnnouncement.set(summary);
+      this.snackbar.open(summary, 'Fermer', { duration: 5000 });
+    });
+  }
+
+  protected closeBulkReport(): void {
+    this.bulkReport.set(null);
   }
 
   protected extensionCell(column: AdminTableColumnExtension, order: AdminOrderSummaryDto): string {

@@ -1501,3 +1501,106 @@ async fn counter_d1_a_restored_shop_repeats_no_invoice_and_no_refund(pool: PgPoo
     shop.run(email).await.unwrap();
     assert_eq!(shop.stub.sends().len(), sends + 1);
 }
+
+/// P14H-009: after a restore, the refund and label queues are released by separate family-scoped
+/// commands; a cross-family id modifies zero rows, and the correct command affects exactly one.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn p14h_009_restore_release_commands_are_family_scoped(pool: PgPool) {
+    let mut refund_ids = Vec::new();
+    for kind in ["payment.execute_refund", "stripe.execute_refund"] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO async_jobs (job_type, payload) VALUES ($1, '{}') RETURNING id",
+        )
+        .bind(kind)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        refund_ids.push(id);
+    }
+    let label_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO async_jobs (job_type, payload)
+         VALUES ('shipping.create_label', '{}') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    hold_restored_mail(&pool).await;
+    let held: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE job_type IN ('payment.execute_refund', 'stripe.execute_refund')),
+                count(*) FILTER (WHERE job_type = 'shipping.create_label')
+           FROM async_jobs WHERE queue = 'restored'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(held, (2, 1), "both families are held in the restored queue");
+
+    // The refund command must ignore the label job, and the label command must ignore refunds.
+    let refund_release = "UPDATE async_jobs SET queue = 'default', run_at = now()
+                           WHERE id = $1 AND queue = 'restored'
+                             AND job_type IN ('payment.execute_refund', 'stripe.execute_refund')
+                           RETURNING id";
+    let label_release = "UPDATE async_jobs SET queue = 'default', run_at = now()
+                          WHERE id = $1 AND queue = 'restored'
+                            AND job_type = 'shipping.create_label'
+                          RETURNING id";
+    for refund_id in &refund_ids {
+        let cross: Option<Uuid> = sqlx::query_scalar(label_release)
+            .bind(refund_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(cross.is_none(), "label command must not release a refund");
+    }
+    let cross: Option<Uuid> = sqlx::query_scalar(refund_release)
+        .bind(label_id)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+    assert!(
+        cross.is_none(),
+        "refund command must not release a label job"
+    );
+    let still_held: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE job_type IN ('payment.execute_refund', 'stripe.execute_refund')),
+                count(*) FILTER (WHERE job_type = 'shipping.create_label')
+           FROM async_jobs WHERE queue = 'restored'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(still_held, (2, 1), "cross-family commands changed nothing");
+
+    // Correct commands release exactly their own family.
+    for refund_id in &refund_ids {
+        let released: Option<Uuid> = sqlx::query_scalar(refund_release)
+            .bind(refund_id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert_eq!(released, Some(*refund_id));
+    }
+    let released_label: Option<Uuid> = sqlx::query_scalar(label_release)
+        .bind(label_id)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+    assert_eq!(released_label, Some(label_id));
+    let queues: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE queue = 'default'),
+                count(*) FILTER (WHERE queue = 'restored')
+           FROM async_jobs WHERE id = ANY($1)",
+    )
+    .bind(
+        refund_ids
+            .iter()
+            .copied()
+            .chain(std::iter::once(label_id))
+            .collect::<Vec<_>>(),
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(queues, (3, 0));
+}

@@ -1,12 +1,15 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { MAT_DIALOG_DEFAULT_OPTIONS, MatDialog, MatDialogConfig } from '@angular/material/dialog';
 import { Component } from '@angular/core';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { provideTableExtraColumns } from '@gelyan/admin-sdk';
 import { vi } from 'vitest';
 
+import { AdminAuthService } from '../core/admin-auth.service';
 import { PaymentAlertsPanelComponent } from '../core/payment-alerts-panel.component';
 import { OrdersListPageComponent } from './orders-list-page.component';
 
@@ -44,17 +47,27 @@ describe('OrdersListPageComponent', () => {
   let http: HttpTestingController;
   let router: Router;
   let harness: RouterTestingHarness;
+  const canManageLabels = signal(true);
   const countsRequest = () =>
     http.expectOne((req) => req.url === '/api/admin/v1/orders/view-counts');
   const listRequest = () => http.expectOne((req) => req.url === '/api/admin/v1/orders');
   const host = () => harness.routeNativeElement!;
 
   beforeEach(async () => {
+    canManageLabels.set(true);
     await TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'orders', component: OrdersListPageComponent }]),
         provideHttpClient(),
         provideHttpClientTesting(),
+        {
+          provide: AdminAuthService,
+          useValue: { canManageShipmentLabels: canManageLabels.asReadonly() },
+        },
+        {
+          provide: MAT_DIALOG_DEFAULT_OPTIONS,
+          useValue: { ...new MatDialogConfig(), enterAnimationDuration: 0, exitAnimationDuration: 0 },
+        },
         provideTableExtraColumns({
           table: 'orders',
           columnId: 'erp',
@@ -178,7 +191,9 @@ describe('OrdersListPageComponent', () => {
     harness.detectChanges();
     const bulk = host().querySelector<HTMLElement>('[aria-label="Actions groupées"]')!;
     expect(bulk.textContent).toContain('2 commandes sélectionnées');
-    bulk.querySelector('button')!.click();
+    Array.from(bulk.querySelectorAll<HTMLButtonElement>('button'))
+      .find((button) => button.textContent?.trim() === 'Exporter')!
+      .click();
     const selected = http.expectOne((req) => req.url === '/api/admin/v1/orders/export.csv');
     expect(selected.request.params.get('ids')).toBe('order-1,order-2');
     expect(selected.request.params.get('payment_status')).toBe('pending');
@@ -296,5 +311,151 @@ describe('OrdersListPageComponent', () => {
     request.flush(EMPTY);
     await settle();
     expect(host().querySelector('[aria-selected="true"]')?.textContent).toContain('À traiter');
+  });
+
+  it('offers the bulk label action only when the admin may manage shipment labels', async () => {
+    await navigate('/orders?view=all');
+    countsRequest().flush(COUNTS);
+    listRequest().flush({ total: 2, items: [WIRE_ORDER, SECOND_ORDER] });
+    await settle();
+    host().querySelector<HTMLInputElement>('th input[type="checkbox"]')!.click();
+    harness.detectChanges();
+    const bulkBar = () => host().querySelector<HTMLElement>('[aria-label="Actions groupées"]')!;
+    expect(bulkBar().querySelector('[data-testid="bulk-generate-labels-button"]')?.textContent).toContain(
+      'Générer les étiquettes',
+    );
+    expect(bulkBar().textContent).toContain('Générer les étiquettes');
+
+    canManageLabels.set(false);
+    harness.detectChanges();
+    expect(bulkBar().querySelector('[data-testid="bulk-generate-labels-button"]')).toBeNull();
+    expect(bulkBar().textContent).not.toContain('Générer les étiquettes');
+  });
+
+  it('bulk-generates labels for the selected orders, reports each shipment and announces completion', async () => {
+    await navigate('/orders?view=all');
+    countsRequest().flush(COUNTS);
+    listRequest().flush({ total: 2, items: [WIRE_ORDER, SECOND_ORDER] });
+    await settle();
+    host().querySelector<HTMLInputElement>('th input[type="checkbox"]')!.click();
+    harness.detectChanges();
+    host()
+      .querySelector<HTMLButtonElement>('[data-testid="bulk-generate-labels-button"]')!
+      .click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog?.textContent).toContain(
+      'Vous allez demander les étiquettes de 2 commandes sélectionnées',
+    );
+    expect(dialog?.textContent).toContain('ORD-2026-000001');
+    expect(dialog?.textContent).toContain('ORD-2026-000002');
+    expect(dialog?.textContent).toContain('aucun appel groupé');
+
+    document.querySelector<HTMLButtonElement>('[data-testid="bulk-label-submit"]')!.click();
+    harness.detectChanges();
+    const post = http.expectOne(
+      (request) => request.url === '/api/admin/v1/orders/labels' && request.method === 'POST',
+    );
+    expect(post.request.body).toEqual({ order_ids: ['order-1', 'order-2'] });
+    post.flush({
+      outcomes: [
+        {
+          order_id: 'order-1',
+          shipment_id: 'shp-1',
+          shipment_number: 'SHP-2026-000001',
+          carrier_code: 'mondial_relay',
+          status: 'requested',
+          label_id: 'lbl-1',
+          message: null,
+        },
+        {
+          order_id: 'order-2',
+          shipment_id: null,
+          shipment_number: null,
+          carrier_code: null,
+          status: 'rejected',
+          label_id: null,
+          message: 'aucune expédition à étiqueter pour cette commande',
+        },
+      ],
+    });
+    await vi.waitFor(() => {
+      expect(host().querySelector('[data-testid="bulk-label-report"]')).not.toBeNull();
+    });
+    await settle();
+    const report = host().querySelector<HTMLElement>('[data-testid="bulk-label-report"]')!;
+    expect(report).not.toBeNull();
+    expect(report.textContent).toContain('SHP-2026-000001');
+    expect(report.textContent).toContain('ORD-2026-000001');
+    expect(report.textContent).toContain('Étiquette demandée');
+    // An order without any shipment has no shipment number: its order number is shown.
+    expect(report.textContent).toContain('ORD-2026-000002');
+    expect(report.textContent).toContain('Refusée');
+    expect(report.textContent).toContain('aucune expédition à étiqueter pour cette commande');
+    expect(report.textContent).not.toContain('order-1');
+    expect(host().querySelector('[data-testid="bulk-label-live"]')?.textContent).toContain(
+      'Génération terminée : 1 étiquette demandée · 1 demande refusée.',
+    );
+    // The selection and the list are kept; the report is dismissible.
+    expect(
+      host().querySelector('[aria-label="Actions groupées"]')?.textContent,
+    ).toContain('2 commandes sélectionnées');
+    host().querySelector<HTMLButtonElement>('[data-testid="bulk-label-report-close"]')!.click();
+    harness.detectChanges();
+    expect(host().querySelector('[data-testid="bulk-label-report"]')).toBeNull();
+  });
+
+  it('keeps the bulk dialog open on Escape/backdrop while the request is in flight (P14H-020)', async () => {
+    await navigate('/orders?view=all');
+    countsRequest().flush(COUNTS);
+    listRequest().flush({ total: 2, items: [WIRE_ORDER, SECOND_ORDER] });
+    await settle();
+    host().querySelector<HTMLInputElement>('th input[type="checkbox"]')!.click();
+    harness.detectChanges();
+    host()
+      .querySelector<HTMLButtonElement>('[data-testid="bulk-generate-labels-button"]')!
+      .click();
+    await settle();
+    const dialogRef = TestBed.inject(MatDialog).openDialogs.at(-1)!;
+    document.querySelector<HTMLButtonElement>('[data-testid="bulk-label-submit"]')!.click();
+    harness.detectChanges();
+    const post = http.expectOne(
+      (request) => request.url === '/api/admin/v1/orders/labels' && request.method === 'POST',
+    );
+    expect(dialogRef.disableClose).toBe(true);
+    // Escape and a backdrop click while pending must not discard the report.
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        keyCode: 27,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    document.querySelector<HTMLElement>('.cdk-overlay-backdrop')?.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(TestBed.inject(MatDialog).openDialogs.length).toBe(1);
+    expect(host().querySelector('[data-testid="bulk-label-report"]')).toBeNull();
+
+    post.flush({
+      outcomes: [
+        {
+          order_id: 'order-1',
+          shipment_id: 'shp-1',
+          shipment_number: 'SHP-2026-000001',
+          carrier_code: 'mondial_relay',
+          status: 'requested',
+          label_id: 'lbl-1',
+          message: null,
+        },
+      ],
+    });
+    await vi.waitFor(() => {
+      expect(host().querySelector('[data-testid="bulk-label-report"]')).not.toBeNull();
+    });
+    await settle();
+    expect(host().querySelector('[data-testid="bulk-label-live"]')?.textContent).toContain(
+      '1 étiquette demandée',
+    );
   });
 });

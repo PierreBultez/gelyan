@@ -6,13 +6,17 @@ use quick_xml::events::{BytesRef, BytesStart, Event};
 const MAX_NODES: usize = 50_000;
 const MAX_DEPTH: usize = 32;
 
-/// One element: local name, namespace, own text, children. Attributes are dropped except
-/// `xsi:nil` and namespace declarations, which resolve [`XmlNode::namespace`].
+/// One element: local name, namespace, attributes, own text and children. Namespace declarations
+/// resolve [`XmlNode::namespace`]; `xsi:nil` also sets [`XmlNode::is_nil`]. Every other attribute
+/// is kept in [`XmlNode::attributes`] so carrier responses such as Mondial Relay API2, which put
+/// `ShipmentNumber`, `Status` codes and levels in attributes, can be read safely.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct XmlNode {
     pub name: String,
     /// Namespace URI of the element, `None` when it is unqualified.
     pub namespace: Option<String>,
+    /// Non-namespace attributes in document order, keyed by their raw name (prefix included).
+    pub attributes: Vec<(String, String)>,
     pub text: String,
     pub is_nil: bool,
     pub children: Vec<XmlNode>,
@@ -37,6 +41,28 @@ impl XmlNode {
             .filter(|c| !c.is_nil)
             .map(|c| c.text.trim())
             .filter(|t| !t.is_empty())
+    }
+
+    /// First attribute whose raw key or local name equals `name` (exact, case-sensitive).
+    #[must_use]
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attributes.iter().find_map(|(key, value)| {
+            let local = key
+                .rsplit_once(':')
+                .map_or(key.as_str(), |(_, local)| local);
+            (key == name || local == name).then_some(value.as_str())
+        })
+    }
+
+    /// First attribute whose local name equals `name`, ignoring ASCII case (carrier spelling).
+    #[must_use]
+    pub fn attr_ci(&self, name: &str) -> Option<&str> {
+        self.attributes.iter().find_map(|(key, value)| {
+            let local = key
+                .rsplit_once(':')
+                .map_or(key.as_str(), |(_, local)| local);
+            local.eq_ignore_ascii_case(name).then_some(value.as_str())
+        })
     }
 }
 
@@ -74,7 +100,16 @@ pub fn resolve_safe_xml_entity(raw_ref: &BytesRef<'_>) -> Option<String> {
 /// end). A shortened list is therefore never mistaken for a complete one.
 #[must_use]
 pub fn parse_xml_tree(body: &[u8]) -> Option<XmlNode> {
-    if body.len() > crate::MAX_RESPONSE_BYTES || contains_dtd(body) {
+    parse_xml_tree_bounded(body, crate::MAX_RESPONSE_BYTES)
+}
+
+/// Parse a complete document with the caller's own byte bound.
+///
+/// [`parse_xml_tree`] keeps the historical 512 KiB bound used by point searches; label answers use
+/// their published bounds (1 MiB for Mondial Relay API2 XML, 8 MiB for Chronopost SOAP).
+#[must_use]
+pub fn parse_xml_tree_bounded(body: &[u8], max_bytes: usize) -> Option<XmlNode> {
+    if body.len() > max_bytes || contains_dtd(body) {
         return None;
     }
     let text = std::str::from_utf8(body).ok()?;
@@ -93,17 +128,21 @@ pub fn parse_xml_tree(body: &[u8]) -> Option<XmlNode> {
                 if root.is_some() || nodes > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return None;
                 }
-                let (node, frame) = open_node(&e, &scopes);
+                let (node, frame) = open_node(&e, &scopes)?;
                 stack.push(node);
                 scopes.push(frame);
             }
             Event::Empty(e) => {
                 nodes += 1;
-                if nodes > MAX_NODES {
+                if nodes > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return None;
                 }
-                let (node, _) = open_node(&e, &scopes);
-                stack.last_mut()?.children.push(node);
+                let (node, _) = open_node(&e, &scopes)?;
+                match stack.last_mut() {
+                    Some(parent) => parent.children.push(node),
+                    None if root.is_none() => root = Some(node),
+                    None => return None,
+                }
             }
             Event::End(_) => {
                 let done = stack.pop()?;
@@ -135,26 +174,35 @@ pub fn parse_xml_tree(body: &[u8]) -> Option<XmlNode> {
 }
 
 /// Open one element. Returns it with its namespace resolved, and its own declarations.
+///
+/// Malformed attributes, duplicate attributes (including business attributes) and attribute
+/// normalization errors refuse the whole document: the caller then treats the answer as uncertain
+/// instead of reading a first value from an incoherent element (P14H-038).
 fn open_node(
     start: &BytesStart<'_>,
     scopes: &[Vec<(String, String)>],
-) -> (XmlNode, Vec<(String, String)>) {
+) -> Option<(XmlNode, Vec<(String, String)>)> {
     let qname = start.name();
     let raw: &str = qname.as_ref();
     let mut is_nil = false;
     let mut frame: Vec<(String, String)> = Vec::new();
-    for attr in start.attributes().flatten() {
+    let mut attributes: Vec<(String, String)> = Vec::new();
+    for attr in start.attributes() {
+        let attr = attr.ok()?;
         let key: &str = attr.key.as_ref();
         let value = attr
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            .map(|v| v.into_owned())
-            .unwrap_or_default();
+            .ok()?
+            .into_owned();
         if key == "xmlns" {
             frame.push((String::new(), value));
         } else if let Some(prefix) = key.strip_prefix("xmlns:") {
             frame.push((prefix.to_owned(), value));
-        } else if key.ends_with(":nil") && matches!(value.as_str(), "true" | "1") {
-            is_nil = true;
+        } else {
+            if key.ends_with(":nil") && matches!(value.as_str(), "true" | "1") {
+                is_nil = true;
+            }
+            attributes.push((key.to_owned(), value));
         }
     }
     let (prefix, name) = raw.rsplit_once(':').unwrap_or(("", raw));
@@ -168,10 +216,11 @@ fn open_node(
     let node = XmlNode {
         name: name.to_owned(),
         namespace,
+        attributes,
         is_nil,
         ..XmlNode::default()
     };
-    (node, frame)
+    Some((node, frame))
 }
 
 #[cfg(test)]
@@ -191,6 +240,50 @@ mod tests {
         assert_eq!(root.value("b"), Some("x & é<z>"));
         assert_eq!(root.value("c"), None);
         assert_eq!(root.value("d"), None);
+    }
+
+    #[test]
+    fn keeps_attributes_for_carrier_business_fields() {
+        let root = parse_xml_tree(
+            br#"<r xmlns="urn:x" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Shipment ShipmentNumber="96408887" xsi:nil="false"/><Status Code="10034" Level="Error" Message="x &amp; y"/><s:Status xmlns:s="urn:s" code="10073" level="Error"/></r>"#,
+        )
+        .unwrap();
+        assert_eq!(root.namespace.as_deref(), Some("urn:x"));
+        let shipment = root.child("Shipment").unwrap();
+        assert_eq!(shipment.attr("ShipmentNumber"), Some("96408887"));
+        assert_eq!(shipment.attr("shipmentnumber"), None);
+        assert_eq!(shipment.attr_ci("shipmentnumber"), Some("96408887"));
+        assert!(!shipment.is_nil);
+        let status = root.child("Status").unwrap();
+        assert_eq!(status.attr("Message"), Some("x & y"));
+        assert_eq!(status.attr_ci("code"), Some("10034"));
+        let prefixed = root.children_named("Status").nth(1).unwrap();
+        assert_eq!(prefixed.namespace.as_deref(), Some("urn:s"));
+        assert_eq!(prefixed.attr("code"), Some("10073"));
+        assert_eq!(prefixed.attr("Code"), None);
+        assert!(parse_xml_tree_bounded(b"<a/>", 3).is_none());
+        assert!(parse_xml_tree_bounded(b"<a/>", 4).is_some());
+    }
+
+    #[test]
+    fn malformed_or_duplicate_attributes_refuse_the_document() {
+        for bad in [
+            br#"<r ShipmentNumber="101" ShipmentNumber="102"/>"#.as_slice(),
+            br#"<r Code="10034" Code="10034"/>"#.as_slice(),
+            br#"<r ShipmentNumber=101/>"#.as_slice(),
+            br#"<r ShipmentNumber="&unknown;"/>"#.as_slice(),
+            br#"<r xmlns:x="urn:x" xmlns:x="urn:y"/>"#.as_slice(),
+        ] {
+            assert!(
+                parse_xml_tree(bad).is_none(),
+                "must refuse {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        // Predefined and numeric references still normalize normally.
+        let root = parse_xml_tree(br#"<r ShipmentNumber="A&amp;B" Code="&#49;"/>"#).unwrap();
+        assert_eq!(root.attr("ShipmentNumber"), Some("A&B"));
+        assert_eq!(root.attr("Code"), Some("1"));
     }
 
     #[test]

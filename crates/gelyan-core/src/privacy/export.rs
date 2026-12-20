@@ -29,7 +29,7 @@ use crate::mail::EmailTemplateId;
 /// First path segment of every privacy object (never served by the public media route).
 pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
 /// Version of the documented export format (`docs/specs/privacy-export-format.md`).
-pub const FORMAT_VERSION: &str = "2.4";
+pub const FORMAT_VERSION: &str = "2.5";
 
 fn not_ready(message: &str) -> GelyanError {
     GelyanError::Conflict {
@@ -127,6 +127,11 @@ pub fn portable_subset(data: &Value) -> Value {
             out["items"] = map_array(&o["items"], |i| pick(i, &["sku", "name", "qty_ordered", "selected_options"]));
             out
         }),
+        // P1.4h: parcel numbers are personal data linked to the order (including voided labels
+        // whose tracking row was removed). Only the carrier, number, status and date are portable.
+        "shipment_labels": map_array(&data["shipment_labels"], |l| {
+            pick(l, &["carrier", "parcel_number", "status", "created_at"])
+        }),
     })
 }
 
@@ -171,6 +176,7 @@ fn article_15_context_with_retention(
             "Compte, adresses et paniers : jusqu'à votre demande d'effacement ou la clôture du compte.",
             "Commandes, factures et avoirs : dix ans à compter de la fin de l'exercice comptable (Code de commerce L123-22), prolongés si la livraison est postérieure, en archive restreinte une fois l'usage courant terminé, puis anonymisés.",
             "Dossiers de rétractation et de demandes RGPD : durée de preuve fixée par le marchand, indiquée dans la réponse à votre demande.",
+            "Étiquettes transporteur : le PDF est supprimé 90 jours après la livraison, le retour ou l'annulation de l'expédition, ou immédiatement en cas d'effacement ; le transporteur, le numéro de colis, le statut et la date restent attachés à la commande jusqu'à son anonymisation.",
             contact_retention_line
         ],
         "rights": [
@@ -304,6 +310,12 @@ pub async fn prepare_export(
             .fetch_one(&mut *tx)
             .await
             .map_err(db_error)?;
+    data["shipment_labels"] = sqlx::query_scalar("SELECT privacy_subject_shipment_labels($1, $2)")
+        .bind(id)
+        .bind(handler.admin_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
     let (received_at, now, name, contact, legal_name, transfers, store_id, channel_id): (
         OffsetDateTime,
         OffsetDateTime,
@@ -652,5 +664,8 @@ mod tests {
         let retention = context["retention"].to_string();
         assert!(retention.contains("30 jours"), "{retention}");
         assert!(retention.contains("60 jours"), "{retention}");
+        assert!(retention.contains("Étiquettes transporteur"), "{retention}");
+        assert!(retention.contains("90 jours"), "{retention}");
+        assert!(retention.contains("effacement"), "{retention}");
     }
 }

@@ -26,4 +26,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+hex.workspace = true
 proptest.workspace = true

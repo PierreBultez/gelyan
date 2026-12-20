@@ -33,6 +33,7 @@ url.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+base64.workspace = true
 gelyan-payment-bank-transfer.workspace = true
 gelyan-search-meilisearch.workspace = true
 gelyan-shipping-chronopost.workspace = true

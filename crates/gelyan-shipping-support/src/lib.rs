@@ -10,6 +10,8 @@
 //! Request fields, error codes and normalisation rules stay in each carrier crate.
 
 pub mod http;
+pub mod labels;
+pub mod pdf_url;
 pub mod xml;
 
 use std::str::FromStr;
@@ -21,10 +23,21 @@ use rust_decimal::Decimal;
 use time::{Date, Month, OffsetDateTime};
 
 pub use http::{
-    CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT, SoapReply, build_http_client,
-    build_loopback_http_client, classify_http_status, parse_loopback_endpoint, post_soap,
+    BoundedHttpFailure, CONNECT_TIMEOUT, HttpReply, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT, SoapReply,
+    XmlPostRequest, build_http_client, build_loopback_http_client, classify_http_status,
+    get_bounded_bytes, origin_of, parse_loopback_endpoint, post_soap, post_xml_bounded,
 };
-pub use xml::{XmlNode, contains_dtd, parse_xml_tree, resolve_safe_xml_entity};
+pub use labels::{
+    Base64DecodeError, DEFAULT_LABEL_SENDER_COUNTRY, MAX_CHRONOPOST_SOAP_ANSWER_BYTES,
+    MAX_LABEL_PDF_BYTES, MAX_MONDIAL_RELAY_API2_XML_BYTES, MAX_PARCEL_NUMBER_LEN,
+    MIN_LABEL_PDF_BYTES, PdfValidationError, decode_base64_ignoring_whitespace, demo_label_pdf,
+    is_safe_carrier_reference, is_safe_parcel_number, is_valid_country_code, is_valid_email,
+    is_valid_phone, is_xml_safe_text, validate_label_pdf,
+};
+pub use pdf_url::{MONDIAL_RELAY_PDF_HOSTS, PdfUrlRejection, resolve_mondial_relay_pdf_url};
+pub use xml::{
+    XmlNode, contains_dtd, parse_xml_tree, parse_xml_tree_bounded, resolve_safe_xml_entity,
+};
 
 /// Injectable clock for deterministic closure and shipping-date tests.
 pub type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
@@ -65,6 +78,16 @@ pub fn paris_date_of(ts: OffsetDateTime) -> Date {
     .unwrap_or_else(|_| ts.date())
 }
 
+/// Hour of the day (`0..=23`) in `Europe/Paris` for an instant, computed DST-safely through `jiff`.
+#[must_use]
+pub fn paris_hour(ts: OffsetDateTime) -> u8 {
+    let tz = jiff::tz::TimeZone::get("Europe/Paris").unwrap_or(jiff::tz::TimeZone::UTC);
+    let jts = jiff::Timestamp::from_nanosecond(ts.unix_timestamp_nanos())
+        .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+    let zoned = tz.to_datetime(jts);
+    u8::try_from(zoned.hour()).unwrap_or(0)
+}
+
 /// Deterministic order shown to shoppers: nearest first, unknown distances last, then by id.
 pub fn sort_by_distance(points: &mut [PickupPoint]) {
     points.sort_by(|a, b| {
@@ -95,6 +118,9 @@ mod tests {
             paris_date_of(datetime!(2026-12-31 23:30 UTC)),
             date!(2027 - 01 - 01)
         );
+        assert_eq!(paris_hour(datetime!(2026-12-14 09:00 UTC)), 10);
+        assert_eq!(paris_hour(datetime!(2026-07-14 09:00 UTC)), 11);
+        assert_eq!(paris_hour(datetime!(2026-12-14 23:30 UTC)), 0);
     }
 
     #[test]

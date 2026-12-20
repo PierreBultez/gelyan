@@ -69,7 +69,8 @@ pub struct CustomerShipment {
 pub struct CustomerTrack {
     pub carrier_code: String,
     pub tracking_number: String,
-    /// Carrier page, only when it is an `https` URL.
+    /// Carrier page, only when the tracking row was created by a carrier label and its URL is
+    /// `https`: a manually typed URL is never turned into a link.
     pub tracking_url: Option<String>,
 }
 
@@ -316,8 +317,9 @@ pub(crate) async fn load_order_detail(
     .await?;
     let mut shipments = Vec::with_capacity(shipment_rows.len());
     for (sid, shipment_number, status, carrier_code, shipped_at, delivered_at) in shipment_rows {
-        let tracks: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT carrier_code, tracking_number, tracking_url FROM shipment_tracks
+        let tracks: Vec<(String, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT carrier_code, tracking_number, tracking_url, source_label_id
+               FROM shipment_tracks
               WHERE shipment_id = $1 ORDER BY created_at, id",
         )
         .bind(sid)
@@ -331,11 +333,17 @@ pub(crate) async fn load_order_detail(
             delivered_at,
             tracks: tracks
                 .into_iter()
-                .map(|(carrier_code, tracking_number, url)| CustomerTrack {
-                    carrier_code,
-                    tracking_number,
-                    tracking_url: https_only(url),
-                })
+                .map(
+                    |(carrier_code, tracking_number, url, source_label_id)| CustomerTrack {
+                        carrier_code,
+                        tracking_number,
+                        tracking_url: if source_label_id.is_some() {
+                            https_only(url)
+                        } else {
+                            None
+                        },
+                    },
+                )
                 .collect(),
         });
     }

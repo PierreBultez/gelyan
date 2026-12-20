@@ -613,6 +613,379 @@ pub enum PickupConnectionOutcome {
     NetworkDisabled,
 }
 
+/// Output format of a carrier shipping label (`docs/specs/pickup-point-carriers.md §3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum LabelFormat {
+    #[default]
+    #[serde(rename = "a4")]
+    A4,
+    #[serde(rename = "a5")]
+    A5,
+    #[serde(rename = "10x15")]
+    TenByFifteen,
+}
+
+impl LabelFormat {
+    /// Stable lower-case code stored with the label and exposed in the Admin API.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::A4 => "a4",
+            Self::A5 => "a5",
+            Self::TenByFifteen => "10x15",
+        }
+    }
+
+    /// Parse a stored/configured format code (`a4`, `a5`, `10x15`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "a4" => Some(Self::A4),
+            "a5" => Some(Self::A5),
+            "10x15" | "10×15" => Some(Self::TenByFifteen),
+            _ => None,
+        }
+    }
+
+    /// MIME type of every label produced by the carrier crates.
+    #[must_use]
+    pub const fn mime_type(self) -> &'static str {
+        "application/pdf"
+    }
+}
+
+impl std::fmt::Display for LabelFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Printer-friendly party of a shipping label request: the merchant (sender) or the shopper
+/// (recipient). Only what the carrier needs to deliver the parcel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelParty {
+    pub first_name: String,
+    pub last_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub company: Option<String>,
+    pub street_line1: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub street_line2: Option<String>,
+    pub postcode: String,
+    pub city: String,
+    /// ISO 3166-1 alpha-2 country code.
+    pub country_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+impl LabelParty {
+    /// Whether the party has the mandatory postal fields a carrier needs. Phone and e-mail stay
+    /// optional: carriers use them for notifications only.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        !self.street_line1.trim().is_empty()
+            && !self.postcode.trim().is_empty()
+            && !self.city.trim().is_empty()
+            && self.country_code.trim().len() == 2
+            && (!self.first_name.trim().is_empty() || !self.last_name.trim().is_empty())
+    }
+
+    /// Full name as one string, used by carriers that take a single contact name.
+    #[must_use]
+    pub fn full_name(&self) -> String {
+        let name = format!("{} {}", self.first_name.trim(), self.last_name.trim());
+        name.trim().to_owned()
+    }
+}
+
+/// Frozen pick-up point of a relay shipment, copied from `shipments.pickup_point_snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelPickupPoint {
+    pub point_id: String,
+    pub name: String,
+    pub street_lines: Vec<String>,
+    pub postcode: String,
+    pub city: String,
+    pub country_code: String,
+}
+
+/// Input of [`ShippingCarrier::create_label`] (`docs/specs/pickup-point-carriers.md §6`).
+///
+/// The request carries no credentials and no channel configuration: each crate resolves the
+/// merchant's contract settings and deployment credentials itself, so a caller can never point
+/// a carrier at another origin or leak secrets into a job payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelRequest {
+    /// Gelyan label row id, used to build the public label URL and to correlate results.
+    pub label_id: Uuid,
+    /// Reference transmitted to the carrier as the label id, so a carrier-side duplicate can be
+    /// recognised (`OrderNo` / `shipperRef`).
+    pub carrier_reference: String,
+    /// Scope used to resolve the merchant's contract settings (product code, sender, format).
+    pub channel_id: Uuid,
+    pub store_id: Uuid,
+    pub carrier_code: String,
+    /// Shipment method code: `relay` (24R), `relay_xl` (24L) or `pickup`.
+    pub method_code: String,
+    /// Bounded, positive parcel weight in grams.
+    pub weight_grams: i64,
+    pub format: LabelFormat,
+    pub sender: LabelParty,
+    pub recipient: LabelParty,
+    /// Frozen pick-up point for relay shipments; `None` for home-delivery carriers.
+    pub pickup_point: Option<LabelPickupPoint>,
+}
+
+/// Output of a successful [`ShippingCarrier::create_label`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelResult {
+    /// Carrier parcel / tracking number (becomes the shipment's tracking number).
+    pub parcel_number: String,
+    /// PDF bytes returned by the carrier (already bounded and checked by the crate).
+    pub pdf: Vec<u8>,
+    pub format: LabelFormat,
+    /// Reference transmitted to the carrier for this label.
+    pub carrier_reference: String,
+}
+
+/// Input of [`ShippingCarrier::cancel_label`] (Chapter P1.4h): cancels a created label at the
+/// carrier. Carriers without a published cancellation service never implement it and the Admin
+/// offers the portal-confirmation path instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelLabelRequest {
+    pub label_id: Uuid,
+    pub channel_id: Uuid,
+    pub store_id: Uuid,
+    pub carrier_reference: String,
+    /// Carrier parcel / tracking number to cancel (`skybillNumber`).
+    pub parcel_number: String,
+}
+
+/// Sanitized, carrier-neutral reason of a label failure (`docs/specs/pickup-point-carriers.md §6`).
+/// Carrier text and codes never cross this boundary; the Admin maps this stable code to a French
+/// message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelFailureReason {
+    NotSupported,
+    CancelNotSupported,
+    WeightAboveLimit,
+    PickupPointClosed,
+    PickupPointUnknown,
+    InvalidRecipient,
+    InvalidSender,
+    InvalidRequest,
+    ShipmentNotLabelable,
+    CredentialsRefused,
+    ProductRefused,
+    ContractRefused,
+    QuotaExceeded,
+    CarrierRefused,
+    CarrierUnavailable,
+    InvalidResponse,
+    InvalidPdf,
+    StorageError,
+    Interrupted,
+    Unknown,
+}
+
+impl LabelFailureReason {
+    /// Stable snake_case code stored in `shipment_labels.failure_category`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotSupported => "not_supported",
+            Self::CancelNotSupported => "cancel_not_supported",
+            Self::WeightAboveLimit => "weight_above_limit",
+            Self::PickupPointClosed => "pickup_point_closed",
+            Self::PickupPointUnknown => "pickup_point_unknown",
+            Self::InvalidRecipient => "invalid_recipient",
+            Self::InvalidSender => "invalid_sender",
+            Self::InvalidRequest => "invalid_request",
+            Self::ShipmentNotLabelable => "shipment_not_labelable",
+            Self::CredentialsRefused => "credentials_refused",
+            Self::ProductRefused => "product_refused",
+            Self::ContractRefused => "contract_refused",
+            Self::QuotaExceeded => "quota_exceeded",
+            Self::CarrierRefused => "carrier_refused",
+            Self::CarrierUnavailable => "carrier_unavailable",
+            Self::InvalidResponse => "invalid_response",
+            Self::InvalidPdf => "invalid_pdf",
+            Self::StorageError => "storage_error",
+            Self::Interrupted => "interrupted",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parse a stored `failure_category` back into its typed reason.
+    #[must_use]
+    pub fn from_code(raw: &str) -> Option<Self> {
+        Some(match raw.trim() {
+            "not_supported" => Self::NotSupported,
+            "cancel_not_supported" => Self::CancelNotSupported,
+            "weight_above_limit" => Self::WeightAboveLimit,
+            "pickup_point_closed" => Self::PickupPointClosed,
+            "pickup_point_unknown" => Self::PickupPointUnknown,
+            "invalid_recipient" => Self::InvalidRecipient,
+            "invalid_sender" => Self::InvalidSender,
+            "invalid_request" => Self::InvalidRequest,
+            "shipment_not_labelable" => Self::ShipmentNotLabelable,
+            "credentials_refused" => Self::CredentialsRefused,
+            "product_refused" => Self::ProductRefused,
+            "contract_refused" => Self::ContractRefused,
+            "quota_exceeded" => Self::QuotaExceeded,
+            "carrier_refused" => Self::CarrierRefused,
+            "carrier_unavailable" => Self::CarrierUnavailable,
+            "invalid_response" => Self::InvalidResponse,
+            "invalid_pdf" => Self::InvalidPdf,
+            "storage_error" => Self::StorageError,
+            "interrupted" => Self::Interrupted,
+            "unknown" => Self::Unknown,
+            _ => return None,
+        })
+    }
+}
+
+/// Typed label error (`docs/specs/pickup-point-carriers.md §6`). It separates the only retryable
+/// case (the request never reached the carrier) from every case where the carrier may have
+/// received it and could have created a billable parcel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "category", rename_all = "snake_case")]
+pub enum LabelError {
+    /// The carrier explicitly refused the request: no parcel was created. Terminal (`failed`).
+    Rejected { reason: LabelFailureReason },
+    /// Credentials, contract or contract product are missing or refused. Terminal (`failed`).
+    Misconfigured { reason: LabelFailureReason },
+    /// The failing operation happened before any byte of the request could reach the carrier
+    /// (connection refused, DNS, TLS, connect timeout). The only case safe to retry automatically.
+    UnavailableBeforeSend,
+    /// The request may have reached the carrier: timeout after sending, truncated answer, 5xx,
+    /// invalid PDF or response. The label becomes `uncertain` and is never retried automatically.
+    Uncertain { reason: LabelFailureReason },
+}
+
+impl LabelError {
+    /// Stable category code for logs and diagnostics (never contains carrier text).
+    #[must_use]
+    pub const fn category_code(self) -> &'static str {
+        match self {
+            Self::Rejected { .. } => "rejected",
+            Self::Misconfigured { .. } => "misconfigured",
+            Self::UnavailableBeforeSend => "unavailable_before_send",
+            Self::Uncertain { .. } => "uncertain",
+        }
+    }
+
+    /// Sanitized failure category stored on the label row for terminal/uncertain outcomes.
+    #[must_use]
+    pub const fn failure_reason(self) -> Option<LabelFailureReason> {
+        match self {
+            Self::Rejected { reason }
+            | Self::Misconfigured { reason }
+            | Self::Uncertain { reason } => Some(reason),
+            Self::UnavailableBeforeSend => None,
+        }
+    }
+
+    /// Whether the label must be marked `failed` (definite refusal / bad configuration).
+    #[must_use]
+    pub const fn is_definite_failure(self) -> bool {
+        matches!(self, Self::Rejected { .. } | Self::Misconfigured { .. })
+    }
+
+    /// Whether the label must be marked `uncertain` with no automatic retry.
+    #[must_use]
+    pub const fn is_uncertain(self) -> bool {
+        matches!(self, Self::Uncertain { .. })
+    }
+}
+
+impl std::fmt::Display for LabelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected { reason } => {
+                write!(f, "carrier rejected the label ({})", reason.as_str())
+            }
+            Self::Misconfigured { reason } => {
+                write!(f, "label configuration is invalid ({})", reason.as_str())
+            }
+            Self::UnavailableBeforeSend => {
+                f.write_str("carrier unavailable before the label request was sent")
+            }
+            Self::Uncertain { reason } => {
+                write!(f, "label outcome is uncertain ({})", reason.as_str())
+            }
+        }
+    }
+}
+
+impl std::error::Error for LabelError {}
+
+/// Scope-aware label readiness reported to the Admin (no network call, no secret value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelReadinessStatus {
+    NotSupported,
+    /// Credentials, sender and contract settings are complete: labels can be generated.
+    Ready,
+    /// Demo mode without a loopback carrier mock: a local synthetic label is produced.
+    Demo,
+    MissingCredentials,
+    InvalidCredentials,
+    MissingSender,
+    InvalidSender,
+    MissingProductCode,
+    InvalidProductCode,
+    Unavailable,
+}
+
+/// Label readiness for one carrier in one scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelReadiness {
+    pub status: LabelReadinessStatus,
+    /// `format` is resolved only when the carrier configuration is readable.
+    pub format: Option<LabelFormat>,
+    /// Configured contract product code, when the carrier needs one (no secret).
+    pub product_code_configured: bool,
+    /// Credentials are present in the server environment (never their value).
+    pub credentials_present: bool,
+    /// Sender address is complete in the Admin settings.
+    pub sender_configured: bool,
+}
+
+impl LabelReadiness {
+    /// Readiness of a carrier that does not implement labels at all.
+    #[must_use]
+    pub const fn not_supported() -> Self {
+        Self {
+            status: LabelReadinessStatus::NotSupported,
+            format: None,
+            product_code_configured: false,
+            credentials_present: false,
+            sender_configured: false,
+        }
+    }
+
+    /// Whether the Admin may generate labels in this scope.
+    #[must_use]
+    pub const fn is_ready(&self) -> bool {
+        matches!(
+            self.status,
+            LabelReadinessStatus::Ready | LabelReadinessStatus::Demo
+        )
+    }
+}
+
+/// Scope-resolved label settings the core passes into [`LabelRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelSettings {
+    pub format: LabelFormat,
+    pub sender: LabelParty,
+}
+
 /// Cart context passed to [`ShippingCarrier::quote_rates`] to compute shipping options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShippingRateRequest {
@@ -666,9 +1039,6 @@ pub struct DeliveryMethodSummary {
 }
 
 /// Shipping carrier extension trait (implemented by `gelyan-shipping-*` crates).
-///
-/// Label generation methods (`supports_labels`, `create_label`) are intentionally reserved for
-/// Sprint P1.4h (`docs/specs/pickup-point-carriers.md §6`).
 #[async_trait]
 pub trait ShippingCarrier: Send + Sync {
     /// Stable carrier code stored in `carts` / `orders`.
@@ -867,6 +1237,67 @@ pub trait ShippingCarrier: Send + Sync {
             fields: BTreeMap::new(),
         })
     }
+
+    /// Whether this carrier can create shipping labels (`docs/specs/pickup-point-carriers.md §6`).
+    fn supports_labels(&self) -> bool {
+        false
+    }
+
+    /// Scope-aware label readiness: credentials, sender, contract product and format. Performs no
+    /// network call and never exposes a credential value.
+    async fn label_readiness(&self, _channel_id: Uuid, _store_id: Uuid) -> LabelReadiness {
+        LabelReadiness::not_supported()
+    }
+
+    /// Resolve the label format and sender address for the scope. Called before building a
+    /// [`LabelRequest`]; fails with [`LabelError::Misconfigured`] when a setting is missing.
+    async fn label_settings(
+        &self,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Result<LabelSettings, LabelError> {
+        Err(LabelError::Misconfigured {
+            reason: LabelFailureReason::NotSupported,
+        })
+    }
+
+    /// Create one carrier shipping label. Must be called strictly outside any SQL transaction.
+    ///
+    /// The implementation reads its own deployment credentials and scope contract settings, uses
+    /// a fixed carrier origin (never a merchant-supplied one), bounds time and response size and
+    /// returns a complete PDF plus the carrier parcel number. Carrier text never crosses this
+    /// boundary: failures are typed in [`LabelError`].
+    async fn create_label(&self, _request: &LabelRequest) -> Result<LabelResult, LabelError> {
+        Err(LabelError::Rejected {
+            reason: LabelFailureReason::NotSupported,
+        })
+    }
+
+    /// Whether a published carrier cancellation service is available. When `false`, the Admin
+    /// only offers the operator-confirmed portal path.
+    fn supports_label_cancellation(&self) -> bool {
+        false
+    }
+
+    /// Cancel a created label at the carrier. Must be called strictly outside any SQL transaction
+    /// and follows the same bounded, sanitized rules as [`Self::create_label`].
+    async fn cancel_label(&self, _request: &CancelLabelRequest) -> Result<(), LabelError> {
+        Err(LabelError::Rejected {
+            reason: LabelFailureReason::CancelNotSupported,
+        })
+    }
+
+    /// Public carrier tracking link built from the crate's fixed URL template for a parcel number.
+    /// `None` when the parcel number is not a safe carrier identifier or the carrier has no
+    /// published tracking page.
+    fn label_tracking_url(&self, _parcel_number: &str) -> Option<String> {
+        None
+    }
+
+    /// Public carrier portal used by the Admin to check an uncertain label's carrier reference.
+    fn label_portal_url(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// One responsive encoding of a product image (`m21`): a lossy WebP or AVIF blob at a given
@@ -1012,6 +1443,18 @@ pub trait MediaStorage: Send + Sync {
         Ok(self.get(storage_key).await?.map(|bytes| {
             Box::new(std::io::Cursor::new(bytes)) as Box<dyn tokio::io::AsyncRead + Send + Unpin>
         }))
+    }
+
+    /// Remove abandoned temporary objects older than `older_than` under the private label prefix
+    /// (`shipping-labels/`). Local storage overrides this with a bounded sweep; backends without
+    /// local temp siblings keep the no-op. An implementation must never touch a write in progress
+    /// (age threshold) and must bound its work.
+    async fn cleanup_abandoned_label_temps(
+        &self,
+        older_than: std::time::Duration,
+    ) -> Result<usize, GelyanError> {
+        let _ = older_than;
+        Ok(0)
     }
 }
 

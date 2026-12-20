@@ -40,7 +40,7 @@ use gelyan_payment_stripe::{
 };
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
 use gelyan_shipping_chronopost::ChronopostCarrier;
-use gelyan_shipping_mondial_relay::MondialRelayCarrier;
+use gelyan_shipping_mondial_relay::{Api2Environment, MondialRelayCarrier};
 use gelyan_shipping_standard::StandardShippingCarrier;
 use gelyan_types::{GelyanError, Scope};
 use tokio::net::TcpListener;
@@ -87,6 +87,104 @@ fn carrier_test_origin(
         ));
     }
     Ok(origin)
+}
+
+/// Read a non-empty server environment value, trimmed. Secrets are never logged or echoed.
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Runtime class for carrier label operations (P14H-012, P14H-013).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LabelRuntimeMode {
+    Demo,
+    Preproduction,
+    Production,
+}
+
+impl LabelRuntimeMode {
+    fn from_flags(demo_mode: bool, preproduction: bool) -> Self {
+        if demo_mode {
+            Self::Demo
+        } else if preproduction {
+            Self::Preproduction
+        } else {
+            Self::Production
+        }
+    }
+}
+
+/// How carrier label operations behave in this runtime.
+///
+/// `Mock` uses the loopback carrier mocks (demo/preproduction with a test origin), `Synthetic`
+/// produces local « DÉMO » PDFs without any network (demo without mock), `Live` uses the real
+/// carrier origin, and `Disabled` refuses label operations without touching the network
+/// (preproduction without mock, or Mondial Relay sandbox in production).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CarrierLabelMode {
+    Live,
+    Mock,
+    Synthetic,
+    Disabled,
+}
+
+fn mondial_relay_label_mode(
+    runtime: LabelRuntimeMode,
+    has_mock: bool,
+    environment: Api2Environment,
+) -> CarrierLabelMode {
+    match (runtime, has_mock, environment) {
+        (_, true, _) => CarrierLabelMode::Mock,
+        (LabelRuntimeMode::Demo, false, _) => CarrierLabelMode::Synthetic,
+        (LabelRuntimeMode::Preproduction, false, _) => CarrierLabelMode::Disabled,
+        (LabelRuntimeMode::Production, false, Api2Environment::Production) => {
+            CarrierLabelMode::Live
+        }
+        (LabelRuntimeMode::Production, false, Api2Environment::Sandbox) => {
+            CarrierLabelMode::Disabled
+        }
+    }
+}
+
+fn chronopost_label_mode(runtime: LabelRuntimeMode, has_mock: bool) -> CarrierLabelMode {
+    match (runtime, has_mock) {
+        (_, true) => CarrierLabelMode::Mock,
+        (LabelRuntimeMode::Demo, false) => CarrierLabelMode::Synthetic,
+        (LabelRuntimeMode::Preproduction, false) => CarrierLabelMode::Disabled,
+        (LabelRuntimeMode::Production, false) => CarrierLabelMode::Live,
+    }
+}
+
+/// Keep significant surrounding bytes of a secret (API2 CustomerId padding, password spaces).
+/// Presence is still decided on a non-blank trimmed view (P14H-019).
+fn preserved_nonblank(raw: Option<String>) -> Option<String> {
+    raw.filter(|value| !value.trim().is_empty())
+}
+
+/// Server-held Mondial Relay API2 label credentials. Values are never logged or echoed.
+struct MondialRelayApi2Env {
+    login: Option<String>,
+    password: Option<String>,
+    customer_id: Option<String>,
+}
+
+impl MondialRelayApi2Env {
+    fn any(&self) -> bool {
+        self.login.is_some() || self.password.is_some() || self.customer_id.is_some()
+    }
+}
+
+fn load_mondial_relay_api2_env(get_env: impl Fn(&str) -> Option<String>) -> MondialRelayApi2Env {
+    MondialRelayApi2Env {
+        login: get_env("GELYAN_MONDIAL_RELAY_API2_LOGIN")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty()),
+        password: preserved_nonblank(get_env("GELYAN_MONDIAL_RELAY_API2_PASSWORD")),
+        customer_id: preserved_nonblank(get_env("GELYAN_MONDIAL_RELAY_API2_CUSTOMER_ID")),
+    }
 }
 
 #[tokio::main]
@@ -805,26 +903,108 @@ async fn serve() -> Result<(), GelyanError> {
     }
 
     let shipping_standard_base = StandardShippingCarrier::with_defaults();
-    let mut mondial_relay_base = MondialRelayCarrier::with_defaults()?;
-    if let Some(test_origin) = carrier_test_origin(
+    let label_runtime = LabelRuntimeMode::from_flags(demo_mode, preproduction);
+
+    // P1.4h carrier labels: credentials come only from the server environment. The Admin reports
+    // whether they are present, never their value; nothing is read from merchant configuration or
+    // written to logs. The API2 environment is server-selected (sandbox by default, production
+    // only when explicitly requested); a merchant can never point a label at another origin.
+    // Preproduction without a loopback mock and production with the sandbox default disable label
+    // operations instead of reaching a real carrier (P14H-012, P14H-013).
+    let mr_api2_env = load_mondial_relay_api2_env(|name| std::env::var(name).ok());
+    let mr_api2_environment = match env_nonempty("GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT").as_deref()
+    {
+        None | Some("sandbox") => Api2Environment::Sandbox,
+        Some("production") => Api2Environment::Production,
+        Some(_) => {
+            return Err(configuration_error(
+                "invalid_mondial_relay_api2_environment",
+                "GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT must be 'sandbox' or 'production'",
+            ));
+        }
+    };
+    let mr_test_origin = carrier_test_origin(
         "GELYAN_MONDIAL_RELAY_TEST_ORIGIN",
         "invalid_mondial_relay_test_origin",
         demo_mode || preproduction,
-    )? {
-        mondial_relay_base = mondial_relay_base.with_loopback_test_origin(&test_origin)?;
-        tracing::info!("Mondial Relay test loopback origin override enabled");
+    )?;
+    let mr_label_mode =
+        mondial_relay_label_mode(label_runtime, mr_test_origin.is_some(), mr_api2_environment);
+    let mut mondial_relay_base =
+        MondialRelayCarrier::with_defaults()?.with_api2_environment(mr_api2_environment);
+    if matches!(
+        mr_label_mode,
+        CarrierLabelMode::Live | CarrierLabelMode::Mock
+    ) && mr_api2_env.any()
+    {
+        mondial_relay_base = mondial_relay_base.with_api2_credentials(
+            mr_api2_env.login.unwrap_or_default(),
+            mr_api2_env.password.unwrap_or_default(),
+            mr_api2_env.customer_id.unwrap_or_default(),
+        );
     }
-    let mut chronopost_base = ChronopostCarrier::with_defaults()?;
-    if let Some(test_origin) = carrier_test_origin(
+    if let Some(test_origin) = &mr_test_origin {
+        mondial_relay_base = mondial_relay_base.with_loopback_test_origin(test_origin)?;
+        tracing::info!("Mondial Relay test loopback origin override enabled");
+    } else {
+        match mr_label_mode {
+            CarrierLabelMode::Synthetic => {
+                // Demo shop without a local carrier mock: synthetic « DÉMO » labels, zero external calls.
+                mondial_relay_base = mondial_relay_base.with_demo_synthetic_labels();
+            }
+            CarrierLabelMode::Disabled => {
+                mondial_relay_base = mondial_relay_base.with_labels_disabled();
+                if label_runtime == LabelRuntimeMode::Preproduction {
+                    tracing::warn!(
+                        "preproduction without a carrier mock: Mondial Relay label operations are disabled; set GELYAN_MONDIAL_RELAY_TEST_ORIGIN to exercise them locally"
+                    );
+                } else {
+                    tracing::warn!(
+                        "Mondial Relay API2 is still on the sandbox origin in production: Mondial Relay label operations are disabled; set GELYAN_MONDIAL_RELAY_API2_ENVIRONMENT=production and production credentials to enable them"
+                    );
+                }
+            }
+            CarrierLabelMode::Live | CarrierLabelMode::Mock => {}
+        }
+    }
+
+    let chronopost_test_origin = carrier_test_origin(
         gelyan_shipping_chronopost::TEST_ORIGIN_ENV,
         "invalid_chronopost_test_origin",
         demo_mode || preproduction,
-    )? {
-        chronopost_base = chronopost_base.with_loopback_test_origin(&test_origin)?;
+    )?;
+    let chronopost_label_mode =
+        chronopost_label_mode(label_runtime, chronopost_test_origin.is_some());
+    let mut chronopost_base = ChronopostCarrier::with_defaults()?;
+    if matches!(
+        chronopost_label_mode,
+        CarrierLabelMode::Live | CarrierLabelMode::Mock
+    ) && let Some(account) = env_nonempty("GELYAN_CHRONOPOST_ACCOUNT_NUMBER")
+    {
+        let password = env_nonempty("GELYAN_CHRONOPOST_PASSWORD").unwrap_or_default();
+        chronopost_base = chronopost_base.with_label_credentials(account, password);
+    }
+    if let Some(test_origin) = &chronopost_test_origin {
+        chronopost_base = chronopost_base.with_loopback_test_origin(test_origin)?;
         tracing::info!("Chronopost test loopback origin override enabled");
-    } else if demo_mode {
-        // The public sources give no usable test account: a demo shop never calls the production service.
-        chronopost_base = chronopost_base.with_network_disabled();
+    } else {
+        match chronopost_label_mode {
+            CarrierLabelMode::Synthetic => {
+                // The public sources give no usable test account: a demo shop never calls the
+                // production service for search, and produces synthetic « DÉMO » labels without
+                // any network call.
+                chronopost_base = chronopost_base
+                    .with_network_disabled()
+                    .with_demo_synthetic_labels();
+            }
+            CarrierLabelMode::Disabled => {
+                chronopost_base = chronopost_base.with_labels_disabled();
+                tracing::warn!(
+                    "preproduction without a carrier mock: Chronopost label operations are disabled; set GELYAN_CHRONOPOST_TEST_ORIGIN to exercise them locally"
+                );
+            }
+            CarrierLabelMode::Live | CarrierLabelMode::Mock => {}
+        }
     }
 
     let startup_registry = first_party_builder(
@@ -1738,5 +1918,94 @@ mod tests {
                 section.section_id
             );
         }
+    }
+
+    /// P14H-012/P14H-013: inspect the startup policy without any network or database.
+    /// Demo without mock is synthetic; preproduction without mock disables label operations; a
+    /// live production server needs an explicit production API2 environment, never the sandbox
+    /// default.
+    #[test]
+    fn label_environment_matrix_never_runs_real_operations_by_default() {
+        use CarrierLabelMode::{Disabled, Live, Mock, Synthetic};
+        use LabelRuntimeMode::{Demo, Preproduction, Production};
+
+        for environment in [Api2Environment::Sandbox, Api2Environment::Production] {
+            assert_eq!(mondial_relay_label_mode(Demo, true, environment), Mock);
+            assert_eq!(
+                mondial_relay_label_mode(Preproduction, true, environment),
+                Mock
+            );
+            assert_eq!(
+                mondial_relay_label_mode(Demo, false, environment),
+                Synthetic
+            );
+            assert_eq!(
+                mondial_relay_label_mode(Preproduction, false, environment),
+                Disabled
+            );
+        }
+        assert_eq!(
+            mondial_relay_label_mode(Production, false, Api2Environment::Production),
+            Live
+        );
+        assert_eq!(
+            mondial_relay_label_mode(Production, false, Api2Environment::Sandbox),
+            Disabled
+        );
+
+        assert_eq!(chronopost_label_mode(Demo, true), Mock);
+        assert_eq!(chronopost_label_mode(Preproduction, true), Mock);
+        assert_eq!(chronopost_label_mode(Demo, false), Synthetic);
+        assert_eq!(chronopost_label_mode(Preproduction, false), Disabled);
+        assert_eq!(chronopost_label_mode(Production, false), Live);
+        // A production test origin is refused earlier by `carrier_test_origin`; the policy still
+        // never classifies it as Live.
+        assert_eq!(chronopost_label_mode(Production, true), Mock);
+
+        assert_eq!(LabelRuntimeMode::from_flags(true, true), Demo);
+        assert_eq!(LabelRuntimeMode::from_flags(false, true), Preproduction);
+        assert_eq!(LabelRuntimeMode::from_flags(false, false), Production);
+    }
+
+    /// P14H-019: the server keeps the significant bytes of the API2 CustomerId and password. A
+    /// padded eight-character id (`BDTEST  `) is valid, and leading/trailing password spaces are
+    /// significant; only a whitespace-only value counts as absent.
+    #[test]
+    fn api2_label_environment_preserves_significant_padding() {
+        let get = |name: &str| match name {
+            "GELYAN_MONDIAL_RELAY_API2_LOGIN" => Some("  test-api2@gelyan.local  ".to_owned()),
+            "GELYAN_MONDIAL_RELAY_API2_PASSWORD" => Some("  test-api2-password  ".to_owned()),
+            "GELYAN_MONDIAL_RELAY_API2_CUSTOMER_ID" => Some("BDTEST  ".to_owned()),
+            _ => None,
+        };
+        let loaded = load_mondial_relay_api2_env(get);
+        assert_eq!(loaded.login.as_deref(), Some("test-api2@gelyan.local"));
+        assert_eq!(
+            loaded.password.as_deref(),
+            Some("  test-api2-password  "),
+            "password bytes must survive loading"
+        );
+        assert_eq!(
+            loaded.customer_id.as_deref(),
+            Some("BDTEST  "),
+            "CustomerId padding must survive loading"
+        );
+        assert!(loaded.any());
+        assert!(
+            gelyan_shipping_mondial_relay::is_valid_api2_customer_id(
+                loaded.customer_id.as_deref().unwrap_or_default()
+            ),
+            "the padded id accepted by the carrier validator must not be trimmed away"
+        );
+
+        let blank = load_mondial_relay_api2_env(|_| Some("   ".to_owned()));
+        assert!(blank.login.is_none());
+        assert!(blank.password.is_none());
+        assert!(blank.customer_id.is_none());
+        assert!(!blank.any());
+        assert_eq!(
+            preserved_nonblank(Some("  x  ".to_owned())).as_deref(),
+            Some("  x  ")
+        );
     }
 }

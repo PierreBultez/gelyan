@@ -45,6 +45,7 @@ pub mod search;
 pub mod search_vocabulary;
 pub mod seed;
 pub mod seller;
+pub mod shipment_labels;
 pub mod shipments;
 pub mod sitemap;
 pub mod swatches;
@@ -72,10 +73,11 @@ pub use auth::{
     CATALOG_IMPORT_ROLES, CATALOG_SCHEMA_WRITE_ROLES, CONFIG_WRITE_ROLES, CreateAdminInput,
     DEFAULT_ADMIN_SESSION_TTL_HOURS, LOCKOUT_DURATION_MINUTES, MAIL_QUEUE_ROLES,
     MARKETING_RULES_ROLES, MAX_FAILED_LOGIN_ATTEMPTS, MIN_ADMIN_PASSWORD_LEN, PAYMENT_WRITE_ROLES,
-    authenticate_admin, can_import_catalog, can_manage_mail_queue, can_manage_marketing_rules,
-    can_write_catalog_schema, can_write_config, can_write_payments, create_admin_user,
-    hash_password, normalize_lockout_ip_cidr, revoke_admin_session, verify_admin_session,
-    verify_password, verify_password_off_runtime,
+    SHIPMENT_LABEL_ROLES, authenticate_admin, can_import_catalog, can_manage_mail_queue,
+    can_manage_marketing_rules, can_manage_shipment_labels, can_write_catalog_schema,
+    can_write_config, can_write_payments, create_admin_user, hash_password,
+    normalize_lockout_ip_cidr, revoke_admin_session, verify_admin_session, verify_password,
+    verify_password_off_runtime,
 };
 pub use cart::{
     CartItemView, CartPickupSearchContext, CartView, CartWithToken, MAX_CART_ITEM_QTY,
@@ -253,6 +255,19 @@ pub use search::{
     sync_product_in_search, sync_search_settings_all_stores,
 };
 pub use seed::{SeedSummary, seed_baseline};
+pub use shipment_labels::{
+    BulkLabelOutcome, JOB_TYPE_SHIPPING_CREATE_LABEL, LABEL_ATTEMPT_TIMEOUT_SECS,
+    LABEL_RETENTION_DAYS, LABEL_STORAGE_PREFIX, LabelCarriers, LabelEraseReport, LabelFile,
+    LabelPurgeReport, LabelRecipientPreview, LabelRecoveryReport, LabelStatus, LabelVoidMode,
+    MAX_LABEL_WEIGHT_GRAMS, ShipmentLabelContext, ShipmentLabelJobHandler, ShipmentLabelRecord,
+    carrier_reference_for_label, download_shipment_label, erase_label_files_for_request,
+    get_shipment_label, label_readiness_for_shipment, label_recipient_preview, label_storage_key,
+    list_order_shipment_labels, list_shipment_labels, load_shipment_label_context,
+    purge_due_label_files, recover_label_attempts, request_labels_for_orders,
+    request_shipment_label, retry_shipment_label, retry_shipment_label_versioned,
+    shipment_status_labelable, suggested_label_weight_grams, suggested_label_weights_for_order,
+    void_shipment_label, void_shipment_label_versioned,
+};
 pub use shipments::{
     CreateShipmentInput, ShipmentDetail, ShipmentItemDetail, ShipmentItemInput, ShipmentStatus,
     ShipmentTrackDetail, ShipmentTrackInput, TransitionShipmentInput, add_shipment_track,

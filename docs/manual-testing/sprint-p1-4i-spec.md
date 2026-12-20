@@ -10,7 +10,7 @@ Run at repository root on the specification branch with Git and ripgrep. This re
    git diff --exit-code origin/master...HEAD -- . ':(exclude)docs/**' ':(exclude)sources.md'
    ```
 
-   Expect seven Markdown files and no output from the last two checks. No application, migration, generated client or poster change.
+   Expect eight Markdown files and the roadmap poster. The last two checks produce no output. The [P1.4g cache retest](sprint-p1-4g.md#retest-after-fix--terms-cache-on-a-busy-ci-runner) reflects the test merged in #71. No application, migration or generated client changes.
 
 2. **Check the evidence and decisions.**
 
@@ -34,7 +34,7 @@ Run at repository root on the specification branch with Git and ripgrep. This re
 
    ```bash
    rg -n 'cart-announced-reductions.md|sprint/p1.4i-announced-cart-reductions' docs/specs/cart-price-rules-and-coupons.md docs/04-data-model.md docs/05-roadmap-and-sprints.md docs/consumer-operations.md
-   rg 'data-id="p1-4i"' docs/roadmap-poster.html
+   rg 'data-id="p1-(4[hi]|7-r5e)"' docs/roadmap-poster.html
    ```
 
-   Follow both P1.4e links, the planned model, the roadmap acceptance link and the future operator journey. Expect the implementation branch and an unchecked poster item. P1.4e still refuses announced cart reductions.
+   Follow both P1.4e links, the planned model, the roadmap acceptance link and the future operator journey. Expect the planned implementation branch and migration 38 after P1.4h. Only P1.4h is checked among the three poster items. P1.4i and P1.7 R5e remain open. P1.4e still refuses announced cart reductions.
