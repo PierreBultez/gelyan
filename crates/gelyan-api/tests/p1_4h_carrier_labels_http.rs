@@ -1936,6 +1936,7 @@ async fn download_requires_creation_and_detects_tampering_and_deletion(owner: Pg
     let before_void = get_shipment_label(&shop.pool, label_id).await.unwrap();
     let created_digest = before_void.label_sha256.clone().unwrap();
     let created_parcel = before_void.parcel_number.clone().unwrap();
+    let attempt_version = before_void.attempt_version();
     let unconfirmed = shop
         .send(
             Method::POST,
@@ -1955,6 +1956,7 @@ async fn download_requires_creation_and_detects_tampering_and_deletion(owner: Pg
             &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
             Some(&shop.admin),
             Some(json!({
+                "attempt_version": attempt_version,
                 "mode": "portal",
                 "confirm": true,
                 "reason": "Annulée sur le portail Mondial Relay"
@@ -2128,6 +2130,10 @@ async fn chronopost_void_calls_the_carrier_service_and_keeps_the_label_on_refusa
     let requested = shop.request_label(shipment_id, 1_000, true).await;
     let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
     shop.process_label_job(label_id).await.unwrap();
+    let attempt_version = get_shipment_label(&shop.pool, label_id)
+        .await
+        .unwrap()
+        .attempt_version();
 
     // Carrier refuses: label stays created, file and track remain.
     shop.chr.set_cancel_mode(ChrCancelMode::Refused);
@@ -2136,7 +2142,7 @@ async fn chronopost_void_calls_the_carrier_service_and_keeps_the_label_on_refusa
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "carrier", "confirm": true })),
+            Some(json!({ "attempt_version": attempt_version, "mode": "carrier", "confirm": true })),
         )
         .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
@@ -2154,7 +2160,7 @@ async fn chronopost_void_calls_the_carrier_service_and_keeps_the_label_on_refusa
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "carrier", "confirm": true })),
+            Some(json!({ "attempt_version": attempt_version, "mode": "carrier", "confirm": true })),
         )
         .await;
     // The client times out at 6 s; the label stays created (this request takes about 6 s).
@@ -2176,7 +2182,7 @@ async fn chronopost_void_calls_the_carrier_service_and_keeps_the_label_on_refusa
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "carrier", "confirm": true })),
+            Some(json!({ "attempt_version": attempt_version, "mode": "carrier", "confirm": true })),
         )
         .await;
     assert_eq!(voided.status, StatusCode::OK, "{:?}", voided.body);
@@ -2376,6 +2382,10 @@ async fn label_generated_tracking_is_deletion_locked_and_manual_rows_stay_editab
     assert!(track_with_id(&view, label_track_id).is_some());
 
     // Voiding the label removes only its own tracking row; a manual row left on the shipment stays.
+    let attempt_version = get_shipment_label(&shop.pool, label_id)
+        .await
+        .unwrap()
+        .attempt_version();
     let retained = add_manual_track(&shop, shipment_id, "MANUAL-KEPT", None).await;
     let retained_id = track_id_of(&retained);
     let voided = shop
@@ -2383,7 +2393,7 @@ async fn label_generated_tracking_is_deletion_locked_and_manual_rows_stay_editab
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "portal", "confirm": true })),
+            Some(json!({ "mode": "portal", "confirm": true, "attempt_version": attempt_version })),
         )
         .await;
     assert_eq!(voided.status, StatusCode::OK, "{:?}", voided.body);
@@ -2544,13 +2554,17 @@ async fn uncertain_label_retry_projection_follows_shipment_and_carrier_state(own
             label["portal_url"],
             json!("https://connect.mondialrelay.com")
         );
+        let attempt_version = label["attempt_version"]
+            .as_str()
+            .expect("label attempt version")
+            .to_owned();
 
         let retried = shop
             .send(
                 Method::POST,
                 &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
                 Some(&shop.admin),
-                Some(json!({ "confirm": true })),
+                Some(json!({ "confirm": true, "attempt_version": attempt_version })),
             )
             .await;
         assert_eq!(
@@ -2607,6 +2621,10 @@ async fn uncertain_label_retry_projection_follows_shipment_and_carrier_state(own
         json!(false),
         "an unready carrier hides the retry action"
     );
+    let attempt_version = label["attempt_version"]
+        .as_str()
+        .expect("label attempt version")
+        .to_owned();
     assert_eq!(
         label["portal_url"],
         json!("https://connect.mondialrelay.com"),
@@ -2618,7 +2636,7 @@ async fn uncertain_label_retry_projection_follows_shipment_and_carrier_state(own
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
             Some(&shop.admin),
-            Some(json!({ "confirm": true })),
+            Some(json!({ "confirm": true, "attempt_version": attempt_version })),
         )
         .await;
     assert_eq!(retried.status, StatusCode::CONFLICT, "{:?}", retried.body);
@@ -2674,6 +2692,10 @@ async fn uncertain_label_requires_confirmed_operator_retry_and_is_audited(owner:
             .unwrap()
             .starts_with("LBL-")
     );
+    let attempt_version = label["attempt_version"]
+        .as_str()
+        .expect("label attempt version")
+        .to_owned();
     // No automatic retry: the job is done and the carrier call count stays at one.
     let pending_jobs: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM async_jobs
@@ -2709,6 +2731,7 @@ async fn uncertain_label_requires_confirmed_operator_retry_and_is_audited(owner:
             &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
             Some(&shop.admin),
             Some(json!({
+                "attempt_version": attempt_version.as_str(),
                 "confirm": true,
                 "reason": "Vérifié sur le portail : aucune expédition créée"
             })),
@@ -2725,6 +2748,11 @@ async fn uncertain_label_requires_confirmed_operator_retry_and_is_audited(owner:
         json!("Test super_admin")
     );
     assert_eq!(retried.body["attempts"], json!(1));
+    assert_ne!(
+        retried.body["attempt_version"],
+        json!(attempt_version),
+        "the retry opens a new attempt with a new version"
+    );
     let audit: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM order_status_history
           WHERE order_id = $1 AND comment LIKE 'Shipment label % retry confirmed by operator%'",
@@ -2743,6 +2771,421 @@ async fn uncertain_label_requires_confirmed_operator_retry_and_is_audited(owner:
     assert_eq!(label["status"], json!("created"));
     assert_eq!(label["attempts"], json!(2));
     assert_eq!(label["parcel_number"], json!("MR00000002"));
+}
+
+// ============================================================================
+// P14H-016 — confirmations are bound to the displayed attempt version
+// ============================================================================
+
+async fn label_job_count(shop: &Shop, label_id: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM async_jobs
+          WHERE job_type = 'shipping.create_label' AND payload ->> 'label_id' = $1",
+    )
+    .bind(label_id.to_string())
+    .fetch_one(&shop.pool)
+    .await
+    .unwrap()
+}
+
+async fn order_history_count(shop: &Shop, order_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM order_status_history WHERE order_id = $1")
+        .bind(order_id)
+        .fetch_one(&shop.pool)
+        .await
+        .unwrap()
+}
+
+/// A confirmation dialog opened for attempt A (uncertain) must never void or retry attempt B
+/// created after another Admin session retried the label under the same label id (P14H-016).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn stale_attempt_confirmation_cannot_void_or_retry_a_newer_created_attempt(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    let (order_id, shipment_id) = shop.paid_order("chronopost", "pickup", None).await;
+    let session_b = shop.login("root@gelyan.local").await;
+
+    // Attempt A ends uncertain: the operator's dialogs carry A's displayed attempt version.
+    shop.chr.set_mode(ChrMode::InvalidPdf);
+    let requested = shop.request_label(shipment_id, 1_000, true).await;
+    assert_eq!(
+        requested.status,
+        StatusCode::CREATED,
+        "{:?}",
+        requested.body
+    );
+    let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(label_id).await.unwrap();
+    assert_eq!(shop.chr.label_calls(), 1);
+    let view_a = shop.order_shipments(order_id, true).await;
+    let label_a = label_from_shipments(&view_a);
+    assert_eq!(label_a["status"], json!("uncertain"));
+    let version_a = label_a["attempt_version"]
+        .as_str()
+        .expect("label attempt version")
+        .to_owned();
+    assert!(!version_a.is_empty());
+
+    // Another session retries with the version it sees; the worker creates B under generation 2
+    // with a live PDF and its tracking row.
+    shop.chr.set_mode(ChrMode::Success);
+    let retried = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
+            Some(&session_b),
+            Some(json!({ "confirm": true, "attempt_version": version_a })),
+        )
+        .await;
+    assert_eq!(retried.status, StatusCode::OK, "{:?}", retried.body);
+    assert_eq!(retried.body["status"], json!("requested"));
+    shop.process_label_job(label_id).await.unwrap();
+    assert_eq!(shop.chr.label_calls(), 2);
+
+    let view_b = shop.order_shipments(order_id, true).await;
+    let label_b = label_from_shipments(&view_b);
+    assert_eq!(label_b["status"], json!("created"));
+    assert_eq!(label_b["attempts"], json!(2));
+    let version_b = label_b["attempt_version"]
+        .as_str()
+        .expect("label attempt version")
+        .to_owned();
+    assert_ne!(version_b, version_a, "a new attempt exposes a new version");
+    let created_b = get_shipment_label(&shop.pool, label_id).await.unwrap();
+    assert_eq!(created_b.generation, 2);
+    assert_eq!(created_b.attempts, 2);
+    let key_b = created_b.label_storage_key.clone().expect("B PDF key");
+    let parcel_b = created_b.parcel_number.clone().expect("B parcel number");
+    let sha_b = created_b.label_sha256.clone().expect("B digest");
+    assert!(shop.storage.contains(&key_b), "attempt B has a live PDF");
+    assert_eq!(tracks_of(&view_b).len(), 1);
+    assert_eq!(tracks_of(&view_b)[0]["tracking_number"], json!(parcel_b));
+
+    let history_before = order_history_count(&shop, order_id).await;
+    let jobs_before = label_job_count(&shop, label_id).await;
+    let cancel_calls_before = shop.chr.cancel_calls();
+
+    // Stale retry of A: refused with 409 and no carrier call, job or audit note.
+    let stale_retry = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
+            Some(&shop.admin),
+            Some(json!({ "confirm": true, "attempt_version": version_a })),
+        )
+        .await;
+    assert_eq!(
+        stale_retry.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        stale_retry.body
+    );
+    assert_eq!(
+        stale_retry.body["type"],
+        json!("urn:gelyan:error:label_retry_not_allowed")
+    );
+    let stale_retry_detail = stale_retry.body["detail"].as_str().unwrap_or_default();
+    assert!(
+        stale_retry_detail.contains("reload") && stale_retry_detail.contains("confirm"),
+        "{stale_retry_detail}"
+    );
+    assert_eq!(
+        shop.chr.label_calls(),
+        2,
+        "the stale retry never calls the carrier"
+    );
+    assert_eq!(label_job_count(&shop, label_id).await, jobs_before);
+    assert_eq!(order_history_count(&shop, order_id).await, history_before);
+
+    // Stale portal confirmation of A: refused before any file or tracking removal.
+    let stale_portal = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
+            Some(&shop.admin),
+            Some(json!({
+                "mode": "portal",
+                "confirm": true,
+                "reason": "Annulation déclarée pour la tentative A",
+                "attempt_version": version_a
+            })),
+        )
+        .await;
+    assert_eq!(
+        stale_portal.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        stale_portal.body
+    );
+    assert_eq!(
+        stale_portal.body["type"],
+        json!("urn:gelyan:error:label_void_not_allowed")
+    );
+    assert!(
+        shop.storage.contains(&key_b),
+        "the stale portal void must keep B's PDF"
+    );
+
+    // Stale carrier confirmation of A: refused before cancelSkybill and before any deletion.
+    let stale_carrier = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
+            Some(&shop.admin),
+            Some(json!({
+                "mode": "carrier",
+                "confirm": true,
+                "attempt_version": version_a
+            })),
+        )
+        .await;
+    assert_eq!(
+        stale_carrier.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        stale_carrier.body
+    );
+    assert_eq!(
+        stale_carrier.body["type"],
+        json!("urn:gelyan:error:label_void_not_allowed")
+    );
+    assert_eq!(
+        shop.chr.cancel_calls(),
+        cancel_calls_before,
+        "the stale carrier void never calls cancelSkybill"
+    );
+
+    // Missing or empty versions are conflicts (409), never an accepted 200 or a malformed-body 422.
+    let missing_void = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
+            Some(&shop.admin),
+            Some(json!({ "mode": "portal", "confirm": true })),
+        )
+        .await;
+    assert_eq!(
+        missing_void.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        missing_void.body
+    );
+    assert_eq!(
+        missing_void.body["type"],
+        json!("urn:gelyan:error:label_void_not_allowed")
+    );
+    let empty_retry = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
+            Some(&shop.admin),
+            Some(json!({ "confirm": true, "attempt_version": "" })),
+        )
+        .await;
+    assert_eq!(
+        empty_retry.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        empty_retry.body
+    );
+    assert_eq!(
+        empty_retry.body["type"],
+        json!("urn:gelyan:error:label_retry_not_allowed")
+    );
+
+    // B is untouched: same attempt, same PDF, same tracking row, same audit and job history.
+    let unchanged = get_shipment_label(&shop.pool, label_id).await.unwrap();
+    assert_eq!(unchanged.status, gelyan_core::LabelStatus::Created);
+    assert_eq!(unchanged.generation, 2);
+    assert_eq!(unchanged.attempts, 2);
+    assert_eq!(unchanged.attempt_version(), version_b);
+    assert_eq!(unchanged.parcel_number.as_deref(), Some(parcel_b.as_str()));
+    assert_eq!(unchanged.label_sha256.as_deref(), Some(sha_b.as_str()));
+    assert_eq!(unchanged.label_storage_key.as_deref(), Some(key_b.as_str()));
+    assert!(unchanged.voided_at.is_none());
+    assert!(shop.storage.contains(&key_b));
+    let view_after = shop.order_shipments(order_id, true).await;
+    assert_eq!(tracks_of(&view_after).len(), 1);
+    assert_eq!(
+        tracks_of(&view_after)[0]["tracking_number"],
+        json!(parcel_b)
+    );
+    assert_eq!(order_history_count(&shop, order_id).await, history_before);
+    assert_eq!(label_job_count(&shop, label_id).await, jobs_before);
+    assert_eq!(shop.chr.label_calls(), 2);
+    assert_eq!(shop.chr.cancel_calls(), cancel_calls_before);
+
+    // The current version displayed for B still works: B can be voided.
+    let voided = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
+            Some(&session_b),
+            Some(json!({
+                "mode": "portal",
+                "confirm": true,
+                "attempt_version": version_b
+            })),
+        )
+        .await;
+    assert_eq!(voided.status, StatusCode::OK, "{:?}", voided.body);
+    assert_eq!(voided.body["status"], json!("voided"));
+    assert!(!shop.storage.contains(&key_b));
+    let view_voided = shop.order_shipments(order_id, true).await;
+    assert_eq!(tracks_of(&view_voided).len(), 0);
+}
+
+/// When the retried attempt B is itself uncertain under generation 2, a stale dialog from
+/// attempt A cannot void or re-open B; only B's current version can open the next attempt.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn stale_attempt_confirmation_cannot_void_or_retry_a_newer_uncertain_attempt(owner: PgPool) {
+    let shop = Shop::open(&owner).await;
+    let (order_id, shipment_id) = shop.paid_order("mondial_relay", "relay", None).await;
+    let session_b = shop.login("root@gelyan.local").await;
+
+    shop.mr.set_mode(MrMode::InvalidPdf);
+    let requested = shop.request_label(shipment_id, 1_000, true).await;
+    assert_eq!(
+        requested.status,
+        StatusCode::CREATED,
+        "{:?}",
+        requested.body
+    );
+    let label_id: Uuid = serde_json::from_value(requested.body["id"].clone()).unwrap();
+    shop.process_label_job(label_id).await.unwrap();
+    let view_a = shop.order_shipments(order_id, true).await;
+    let label_a = label_from_shipments(&view_a);
+    assert_eq!(label_a["status"], json!("uncertain"));
+    let version_a = label_a["attempt_version"]
+        .as_str()
+        .expect("label attempt version")
+        .to_owned();
+
+    // Session B retries A; the second carrier call ends uncertain too (generation 2, attempt B).
+    let retried = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
+            Some(&session_b),
+            Some(json!({ "confirm": true, "attempt_version": version_a })),
+        )
+        .await;
+    assert_eq!(retried.status, StatusCode::OK, "{:?}", retried.body);
+    shop.process_label_job(label_id).await.unwrap();
+    assert_eq!(shop.mr.label_calls(), 2);
+
+    let view_b = shop.order_shipments(order_id, true).await;
+    let label_b = label_from_shipments(&view_b);
+    assert_eq!(label_b["status"], json!("uncertain"));
+    assert_eq!(label_b["attempts"], json!(2));
+    let version_b = label_b["attempt_version"]
+        .as_str()
+        .expect("label attempt version")
+        .to_owned();
+    assert_ne!(version_b, version_a);
+
+    let history_before = order_history_count(&shop, order_id).await;
+    let jobs_before = label_job_count(&shop, label_id).await;
+    let calls_before = shop.mr.label_calls();
+    let stored_before = shop.storage.files.lock().unwrap().len();
+
+    // Stale portal confirmation of A cannot void B.
+    let stale_void = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/void"),
+            Some(&shop.admin),
+            Some(json!({
+                "mode": "portal",
+                "confirm": true,
+                "attempt_version": version_a
+            })),
+        )
+        .await;
+    assert_eq!(
+        stale_void.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        stale_void.body
+    );
+    assert_eq!(
+        stale_void.body["type"],
+        json!("urn:gelyan:error:label_void_not_allowed")
+    );
+
+    // Stale retry of A cannot open a third generation or call the carrier.
+    let stale_retry = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
+            Some(&shop.admin),
+            Some(json!({ "confirm": true, "attempt_version": version_a })),
+        )
+        .await;
+    assert_eq!(
+        stale_retry.status,
+        StatusCode::CONFLICT,
+        "{:?}",
+        stale_retry.body
+    );
+    assert_eq!(
+        stale_retry.body["type"],
+        json!("urn:gelyan:error:label_retry_not_allowed")
+    );
+
+    let still_b = get_shipment_label(&shop.pool, label_id).await.unwrap();
+    assert_eq!(still_b.status, gelyan_core::LabelStatus::Uncertain);
+    assert_eq!(still_b.generation, 2);
+    assert_eq!(still_b.attempts, 2);
+    assert_eq!(still_b.attempt_version(), version_b);
+    assert!(still_b.operator_retry_at.is_some());
+    assert_eq!(
+        shop.mr.label_calls(),
+        calls_before,
+        "no stale request called the carrier"
+    );
+    assert_eq!(order_history_count(&shop, order_id).await, history_before);
+    assert_eq!(label_job_count(&shop, label_id).await, jobs_before);
+    assert_eq!(shop.storage.files.lock().unwrap().len(), stored_before);
+    let retry_history: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM order_status_history
+          WHERE order_id = $1 AND comment LIKE 'Shipment label % retry confirmed by operator%'",
+    )
+    .bind(order_id)
+    .fetch_one(&shop.pool)
+    .await
+    .unwrap();
+    assert_eq!(retry_history, 1, "only B's retry is audited");
+    let void_history: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM order_status_history
+          WHERE order_id = $1 AND comment LIKE 'Shipment label % voided%'",
+    )
+    .bind(order_id)
+    .fetch_one(&shop.pool)
+    .await
+    .unwrap();
+    assert_eq!(void_history, 0);
+
+    // B's current version opens generation 3 and reaches created on the next healthy call.
+    shop.mr.set_mode(MrMode::Success);
+    let retried_b = shop
+        .send(
+            Method::POST,
+            &format!("/api/admin/v1/shipment-labels/{label_id}/retry"),
+            Some(&shop.admin),
+            Some(json!({ "confirm": true, "attempt_version": version_b })),
+        )
+        .await;
+    assert_eq!(retried_b.status, StatusCode::OK, "{:?}", retried_b.body);
+    assert_eq!(retried_b.body["status"], json!("requested"));
+    let opened = get_shipment_label(&shop.pool, label_id).await.unwrap();
+    assert_eq!(opened.status, gelyan_core::LabelStatus::Requested);
+    assert_eq!(opened.generation, 3);
+    assert_ne!(opened.attempt_version(), version_b);
+    shop.process_label_job(label_id).await.unwrap();
+    let created = get_shipment_label(&shop.pool, label_id).await.unwrap();
+    assert_eq!(created.status, gelyan_core::LabelStatus::Created);
+    assert_eq!(created.generation, 3);
+    assert_eq!(created.attempts, 3);
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
@@ -2996,6 +3439,10 @@ async fn label_logs_never_contain_personal_data_or_credentials(owner: PgPool) {
         label_in_view(&view, mr_ok_label)["status"],
         json!("created")
     );
+    let mr_ok_version = label_in_view(&view, mr_ok_label)["attempt_version"]
+        .as_str()
+        .expect("label attempt version")
+        .to_owned();
     let sent = shop.mr.last_shipment_body();
     assert_request_carries_recipient(&sent, &mr_ok_recipient);
     assert!(sent.contains(MR_LOGIN) && sent.contains(MR_PASSWORD) && sent.contains(MR_CUSTOMER));
@@ -3006,7 +3453,7 @@ async fn label_logs_never_contain_personal_data_or_credentials(owner: PgPool) {
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{mr_ok_label}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "carrier", "confirm": true })),
+            Some(json!({ "mode": "carrier", "confirm": true, "attempt_version": mr_ok_version })),
         )
         .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
@@ -3022,7 +3469,12 @@ async fn label_logs_never_contain_personal_data_or_credentials(owner: PgPool) {
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{mr_ok_label}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "portal", "confirm": true, "reason": mr_void_reason })),
+            Some(json!({
+                "mode": "portal",
+                "confirm": true,
+                "reason": mr_void_reason,
+                "attempt_version": mr_ok_version
+            })),
         )
         .await;
     assert_eq!(voided.status, StatusCode::OK, "{:?}", voided.body);
@@ -3085,6 +3537,10 @@ async fn label_logs_never_contain_personal_data_or_credentials(owner: PgPool) {
     let label = label_in_view(&view, chr_ok_label);
     assert_eq!(label["status"], json!("created"));
     let parcel = label["parcel_number"].as_str().unwrap().to_owned();
+    let chr_ok_version = label["attempt_version"]
+        .as_str()
+        .expect("label attempt version")
+        .to_owned();
     let sent = shop.chr.last_shipping_body();
     assert_request_carries_recipient(&sent, &chr_ok_recipient);
     assert!(sent.contains(CHR_ACCOUNT) && sent.contains(CHR_PASSWORD));
@@ -3095,7 +3551,7 @@ async fn label_logs_never_contain_personal_data_or_credentials(owner: PgPool) {
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{chr_ok_label}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "carrier", "confirm": true })),
+            Some(json!({ "mode": "carrier", "confirm": true, "attempt_version": chr_ok_version })),
         )
         .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{:?}", refused.body);
@@ -3122,7 +3578,7 @@ async fn label_logs_never_contain_personal_data_or_credentials(owner: PgPool) {
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{chr_ok_label}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "carrier", "confirm": true })),
+            Some(json!({ "mode": "carrier", "confirm": true, "attempt_version": chr_ok_version })),
         )
         .await;
     assert_eq!(
@@ -3144,7 +3600,12 @@ async fn label_logs_never_contain_personal_data_or_credentials(owner: PgPool) {
             Method::POST,
             &format!("/api/admin/v1/shipment-labels/{chr_ok_label}/void"),
             Some(&shop.admin),
-            Some(json!({ "mode": "carrier", "confirm": true, "reason": chr_void_reason })),
+            Some(json!({
+                "mode": "carrier",
+                "confirm": true,
+                "reason": chr_void_reason,
+                "attempt_version": chr_ok_version
+            })),
         )
         .await;
     assert_eq!(voided.status, StatusCode::OK, "{:?}", voided.body);

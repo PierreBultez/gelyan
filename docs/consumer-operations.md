@@ -225,22 +225,28 @@ A database contains queued messages, refunds, encrypted credentials and the call
 5. Compare payments and refunds made since the backup with the payment provider before reopening. Held refunds wait in a queue that no worker reads:
 
    ```bash
-   psql "$MIGRATOR_DATABASE_URL" -c "SELECT id, payload->>'payment_refund_id' AS refund FROM async_jobs WHERE queue = 'restored'"
+   psql "$MIGRATOR_DATABASE_URL" -c "SELECT id, job_type, payload->>'payment_refund_id' AS refund FROM async_jobs WHERE queue = 'restored' AND job_type IN ('payment.execute_refund', 'stripe.execute_refund')"
    ```
 
    If Stripe already shows the refund (its metadata carries `payment_refund_id`), resend its `refund.created` or `refund.updated` event from Stripe and check that the Admin shows it as settled. Never release it before. If Stripe has no such refund, release that one job by its id:
 
    ```bash
-   psql "$MIGRATOR_DATABASE_URL" -v job=<id> <<< "UPDATE async_jobs SET queue = 'default', run_at = now() WHERE id = :'job' AND queue = 'restored'"
+   psql "$MIGRATOR_DATABASE_URL" -v job=<id> <<< "UPDATE async_jobs SET queue = 'default', run_at = now() WHERE id = :'job' AND queue = 'restored' AND job_type IN ('payment.execute_refund', 'stripe.execute_refund') RETURNING id, job_type"
    ```
 
-   **Held carrier-label jobs.** The restore script moves every pending or processing `shipping.create_label` job to `restored` and counts them. A parcel may already have been created after the backup; releasing blindly could create a second parcel. Keep the label credentials unset and reconcile before any release:
+   **Held carrier-label jobs.** The restore script moves every pending or processing `shipping.create_label` job to `restored` and counts them. A parcel may already have been created after the backup; releasing blindly could create a second parcel. Keep real label credentials **unset** while you reconcile, and never release a label job with the refund command above:
 
    ```bash
    psql "$MIGRATOR_DATABASE_URL" -c "SELECT j.id, j.payload->>'label_id' AS label_id, l.carrier_code, l.carrier_reference, l.status, l.parcel_number FROM async_jobs j LEFT JOIN shipment_labels l ON l.id = (j.payload->>'label_id')::uuid WHERE j.queue = 'restored' AND j.job_type = 'shipping.create_label'"
    ```
 
-   Search each `carrier_reference` on the carrier portal. If no parcel exists, release that job with the same `UPDATE ... queue = 'default'` statement; if a parcel exists, **do not release it** and keep real label credentials disabled until the carrier cancellation or a traced manual correction is completed. A label job restored with an open attempt is never called again automatically; the maintenance sweep marks it uncertain.
+   Search each `carrier_reference` on the carrier portal. If a parcel exists, **do not release it**: keep real label credentials disabled until the carrier cancellation or a traced manual correction is completed. If no parcel exists, it is safe to release that one job — but first re-enable the real label credentials (they are required for the worker to create the label; a released job would otherwise fail as misconfigured), then run the distinct label release command, while Gelyan processes are still stopped:
+
+   ```bash
+   psql "$MIGRATOR_DATABASE_URL" -v job=<id> <<< "UPDATE async_jobs SET queue = 'default', run_at = now() WHERE id = :'job' AND queue = 'restored' AND job_type = 'shipping.create_label' RETURNING id, job_type"
+   ```
+
+   Only start (or restart) the worker after all released label jobs have their credentials in place and all unreconciled label jobs remain in `restored`. The refund command and the label command are deliberately separate: each one returns zero rows when given the other family's id. A label job restored with an open attempt is never called again automatically; the maintenance sweep marks it uncertain.
 
 6. Send a test and check the signed callback, then reopen.
 
@@ -406,6 +412,8 @@ A timeout after the request was sent, a truncated answer, a server error, an inv
 2. If no parcel exists at the carrier and you accept the duplicate risk, click **Relancer quand même**, read the confirmation and optionally enter a reason. The retry is recorded with your administrator account and timestamp on the label and in the order history; it creates a new job and a new attempt with the same label and carrier reference.
 3. If the label was in fact created at the carrier, do not retry: cancel the letter of transport (below) and create a new label only after the previous one is voided.
 
+Each retry or cancellation dialog is bound to the attempt shown when it was opened. If another session retries or voids the label meanwhile, submitting the old dialog answers `409` (`label_retry_not_allowed` or `label_void_not_allowed`) without any carrier call, file deletion, tracking change or new job: reload the page and confirm the action again on the new attempt.
+
 ### 6. Cancel a letter of transport
 
 Click **Annuler l’étiquette** on a **Créée** or **Incertaine** label and confirm explicitly.
@@ -420,7 +428,7 @@ A cancelled label releases the active-label slot, so a new label can be requeste
 
 - The label PDF is personal data. It is stored privately under `shipping-labels/{legal_entity_id}/{shipment_id}/{label_id}-a{attempt}.pdf` and never served by the public `/media` route; the attempt suffix keeps a stale worker from touching a newer retry's file.
 - Housekeeping deletes the file **90 days after the shipment is delivered, returned or cancelled**, then clears the storage key and stamps `file_deleted_at`. The row keeps the parcel number and the SHA-256 digest until final anonymisation. Voiding and erasure delete the file at once. While the order is restricted or anonymised, no Admin role may download the PDF, even if a failed storage deletion left its key for the sweep; the label download answers `409 label_file_deleted`.
-- Failed deletions are retried by the sweep with exponential backoff (5 minutes up to 6 hours), in bounded pages; a permanently failing key is deferred so it cannot starve the others. The sweep also removes abandoned local temp files of a label key and reaches erased customers' restricted archive through a dedicated `SECURITY DEFINER` helper. A file already recorded in `label_orphan_files` for an order erased later is cleared by a later sweep, not by the erasure call itself.
+- Failed deletions are retried by the sweep with exponential backoff (5 minutes up to 6 hours), in bounded pages; a permanently failing key is deferred so it cannot starve the others. The sweep also removes abandoned local temp files of a label key and reaches erased customers' restricted archive through a dedicated `SECURITY DEFINER` helper. Each worker maintenance pass additionally scans `shipping-labels/` for abandoned `.tmp-*` siblings older than five minutes (bounded scan; a fresh temp that may belong to an active write is kept), so even a late temp write whose key was already closed and whose orphan row was consumed is removed. A file already recorded in `label_orphan_files` for an order erased later is cleared by a later sweep, not by the erasure call itself.
 - P1.3c erasure deletes the label files of the erased customer's orders immediately after the erasure transaction commits. The RGPD export (`gelyan.privacy-export` 2.5) lists the parcel numbers and label statuses, including a voided label whose tracking row was removed; it applies the same recipient filter as the shipments export (a label for a different recipient is omitted). At final anonymisation, the label's parcel number and free-text retry/void reasons are wiped; the digest, format, carrier reference and non-nominative audit stay.
 - If a label file cannot be deleted when the erasure commits, the erasure itself has succeeded and the Admin answers `503 erasure_label_files_pending` with a message saying so: the detail page then offers **Relancer la suppression des fichiers** (idempotent replay), or the housekeeping sweep retries.
 - Two concurrent carrier-mode void confirmations can both reach the cancellation service; the database keeps one winner and the Admin disables the button while the action runs. This is an accepted low-risk residual.

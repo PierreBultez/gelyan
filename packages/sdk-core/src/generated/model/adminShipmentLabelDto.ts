@@ -16,6 +16,11 @@ export interface AdminShipmentLabelDto {
   attempt_finished_at?: string | null;
   /** @nullable */
   attempt_started_at?: string | null;
+  /**
+     * Stable opaque version of the attempt shown; echo it in retry/void requests so a stale
+     * confirmation can never apply to another attempt (P14H-016).
+     */
+  attempt_version: string;
   attempts: number;
   carrier_code: string;
   /**

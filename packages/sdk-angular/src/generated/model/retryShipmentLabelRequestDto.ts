@@ -10,6 +10,11 @@
  * Request body of `POST /api/admin/v1/shipment-labels/{id}/retry`.
  */
 export interface RetryShipmentLabelRequestDto {
+  /**
+     * Attempt version displayed to the operator (`AdminShipmentLabelDto.attempt_version`).
+     * Missing, empty or stale values are refused with `409 label_retry_not_allowed`.
+     */
+  attempt_version?: string;
   /** Explicit confirmation that a second carrier call may create another parcel. */
   confirm: boolean;
   /**

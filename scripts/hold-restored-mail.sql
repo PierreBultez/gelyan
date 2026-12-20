@@ -16,6 +16,9 @@ END;
 $$;
 DELETE FROM async_jobs WHERE job_type = 'email.deliver' AND status IN ('pending', 'processing');
 -- No worker reads this queue. See docs/consumer-operations.md to release a refund.
+-- Refund and label families are released by separate, family-scoped commands (P14H-009): the
+-- refund command below also filters on the two refund job types, and a label job is released
+-- only after its carrier reference has been reconciled on the carrier portal.
 UPDATE async_jobs SET queue = 'restored', status = 'pending', locked_at = NULL
 WHERE job_type IN ('payment.execute_refund', 'stripe.execute_refund') AND status IN ('pending', 'processing');
 -- A restored label job may already have created a parcel after the backup. No worker reads the

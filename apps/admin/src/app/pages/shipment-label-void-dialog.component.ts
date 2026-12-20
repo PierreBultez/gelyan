@@ -28,6 +28,12 @@ import { LABEL_REASON_MAX_LENGTH } from './shipment-label-retry-dialog.component
 
 export interface ShipmentLabelVoidDialogData {
   readonly label: AdminShipmentLabelDto;
+  /**
+   * Attempt version displayed when the dialog opened. Both the carrier call and the explicit
+   * portal reconciliation echo it so a confirmation given for attempt A can never void attempt B
+   * (P14H-016).
+   */
+  readonly attemptVersion: string;
   readonly shipmentNumber: string;
   readonly carrierTitle: string;
   /**
@@ -251,6 +257,7 @@ export class ShipmentLabelVoidDialogComponent {
     try {
       const label = await firstValueFrom(
         this.api.voidAdminShipmentLabel(this.data.label.id, {
+          attempt_version: this.data.attemptVersion,
           mode,
           confirm: true,
           reason: reason || null,

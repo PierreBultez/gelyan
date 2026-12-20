@@ -25,6 +25,7 @@ function label(overrides: Partial<AdminShipmentLabelDto> = {}): AdminShipmentLab
     attempts: 1,
     attempt_started_at: '2026-06-01T10:00:00Z',
     attempt_finished_at: '2026-06-01T10:01:00Z',
+    attempt_version: '1:1:1780308000000000000',
     requested_by_admin_id: 'admin-1',
     requested_by_admin_name: 'Ada Lovelace',
     operator_retry_at: null,
@@ -68,8 +69,10 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
     const close = vi.fn();
     const refresh = vi.fn();
     const dialogRef = { close, disableClose: false };
+    const labelDto = label(overrides.label);
     const data: ShipmentLabelVoidDialogData = {
-      label: label(overrides.label),
+      label: labelDto,
+      attemptVersion: labelDto.attempt_version,
       shipmentNumber: 'SHP-2026-000001',
       carrierTitle: overrides.carrierTitle ?? 'Chronopost',
       mode: overrides.mode ?? 'carrier',
@@ -115,7 +118,12 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
     const post = http.expectOne(
       (r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void' && r.method === 'POST',
     );
-    expect(post.request.body).toEqual({ mode: 'carrier', confirm: true, reason: null });
+    expect(post.request.body).toEqual({
+      attempt_version: '1:1:1780308000000000000',
+      mode: 'carrier',
+      confirm: true,
+      reason: null,
+    });
     expect(submit.disabled).toBe(true);
     expect(submit.textContent).toContain('Annulation en cours…');
     post.flush(label({ status: 'voided', void_mode: 'carrier' }));
@@ -161,6 +169,7 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
     fixture.detectChanges();
     const post = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
     expect(post.request.body).toEqual({
+      attempt_version: '1:1:1780308000000000000',
       mode: 'portal',
       confirm: true,
       reason: 'Colis annulé sur le portail',
@@ -245,7 +254,12 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
     submit.click();
     fixture.detectChanges();
     const first = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
-    expect(first.request.body).toEqual({ mode: 'carrier', confirm: true, reason: null });
+    expect(first.request.body).toEqual({
+      attempt_version: '1:1:1780308000000000000',
+      mode: 'carrier',
+      confirm: true,
+      reason: null,
+    });
     first.flush(
       { type: 'urn:gelyan:error:label_cancel_uncertain', title: 'Unavailable' },
       { status: 503, statusText: 'Service Unavailable' },
@@ -274,8 +288,14 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
     submit.click();
     fixture.detectChanges();
     const second = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
-    // Reconciliation is a local declaration: portal mode, no carrier cancellation call.
-    expect(second.request.body).toEqual({ mode: 'portal', confirm: true, reason: null });
+    // Reconciliation is a local declaration on the same displayed attempt: portal mode, no
+    // carrier cancellation call, same attempt version.
+    expect(second.request.body).toEqual({
+      attempt_version: '1:1:1780308000000000000',
+      mode: 'portal',
+      confirm: true,
+      reason: null,
+    });
     second.flush(label({ status: 'voided', void_mode: 'portal' }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(close).toHaveBeenCalledWith(label({ status: 'voided', void_mode: 'portal' }));
@@ -310,17 +330,30 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
   });
 
   it('does not switch to portal reconciliation for a non-ambiguous refusal', async () => {
-    const { root, fixture, close } = setup({ mode: 'carrier' });
+    const { root, fixture, close, refresh } = setup({
+      mode: 'carrier',
+      label: { attempt_version: '1:1:111' },
+    });
     root.querySelector<HTMLButtonElement>('[data-testid="label-void-submit"]')!.click();
     fixture.detectChanges();
-    http
-      .expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void')
-      .flush(
-        { type: 'urn:gelyan:error:label_void_not_allowed', title: 'Conflict' },
-        { status: 409, statusText: 'Conflict' },
-      );
+    const post = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
+    // The dialog echoes the attempt version displayed when it opened, even if it is now stale.
+    expect(post.request.body).toEqual({
+      attempt_version: '1:1:111',
+      mode: 'carrier',
+      confirm: true,
+      reason: null,
+    });
+    post.flush(
+      { type: 'urn:gelyan:error:label_void_not_allowed', title: 'Conflict' },
+      { status: 409, statusText: 'Conflict' },
+    );
     await new Promise((resolve) => setTimeout(resolve, 0));
     fixture.detectChanges();
+    const error = root.querySelector('[data-testid="label-void-error"]')?.textContent ?? '';
+    expect(error).toContain('Cette étiquette ne peut plus être annulée');
+    expect(error).toContain('Rechargez la page et confirmez à nouveau l’annulation.');
+    expect(refresh).toHaveBeenCalledOnce();
     expect(root.querySelector('[data-testid="label-void-reconcile"]')).toBeNull();
     expect(root.querySelector('[data-testid="label-void-confirm"]')).toBeNull();
     expect(root.querySelector('h2')?.textContent).toBe("Annuler l'étiquette ?");
@@ -413,7 +446,12 @@ describe('ShipmentLabelVoidDialogComponent (P1.4h)', () => {
     submit.click();
     fixture.detectChanges();
     const post = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
-    expect(post.request.body).toEqual({ mode: 'portal', confirm: true, reason: null });
+    expect(post.request.body).toEqual({
+      attempt_version: '1:1:1780308000000000000',
+      mode: 'portal',
+      confirm: true,
+      reason: null,
+    });
     post.flush(label({ status: 'voided', void_mode: 'portal' }));
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(close).toHaveBeenCalled();

@@ -24,6 +24,11 @@ export const LABEL_REASON_MAX_LENGTH = 500;
 
 export interface ShipmentLabelRetryDialogData {
   readonly label: AdminShipmentLabelDto;
+  /**
+   * Attempt version displayed when the dialog opened. It is echoed on submit so a confirmation
+   * given for attempt A can never retry attempt B (P14H-016).
+   */
+  readonly attemptVersion: string;
   readonly shipmentNumber: string;
   readonly carrierTitle: string;
   /** Called when the server refused the retry because the label state changed. */
@@ -163,6 +168,7 @@ export class ShipmentLabelRetryDialogComponent {
     try {
       const label = await firstValueFrom(
         this.api.retryAdminShipmentLabel(this.data.label.id, {
+          attempt_version: this.data.attemptVersion,
           confirm: true,
           reason: reason || null,
         }),

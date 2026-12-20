@@ -11,6 +11,11 @@ import type { VoidLabelModeDto } from './voidLabelModeDto';
  * Request body of `POST /api/admin/v1/shipment-labels/{id}/void`.
  */
 export interface VoidShipmentLabelRequestDto {
+  /**
+     * Attempt version displayed to the operator (`AdminShipmentLabelDto.attempt_version`).
+     * Missing, empty or stale values are refused with `409 label_void_not_allowed`.
+     */
+  attempt_version?: string;
   /** Explicit confirmation of the cancellation. */
   confirm: boolean;
   mode: VoidLabelModeDto;

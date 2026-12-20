@@ -196,7 +196,28 @@ pub struct ShipmentLabelRecord {
     pub job_attempts: Option<i32>,
 }
 
+/// Stable opaque version token of one label attempt (P14H-016).
+///
+/// Built from the attempt generation, attempt count and start instant so the Admin can echo the
+/// exact attempt it displayed. The token is `generation:attempts:unix_nanos`; `0` stands for an
+/// attempt that has not started yet.
+#[must_use]
+pub fn label_attempt_version(
+    generation: i32,
+    attempts: i32,
+    attempt_started_at: Option<OffsetDateTime>,
+) -> String {
+    let started_nanos = attempt_started_at.map_or(0, |started| started.unix_timestamp_nanos());
+    format!("{generation}:{attempts}:{started_nanos}")
+}
+
 impl ShipmentLabelRecord {
+    /// Opaque version token of the attempt currently shown to the operator (P14H-016).
+    #[must_use]
+    pub fn attempt_version(&self) -> String {
+        label_attempt_version(self.generation, self.attempts, self.attempt_started_at)
+    }
+
     /// Whether the label file is currently downloadable.
     #[must_use]
     pub fn has_live_file(&self) -> bool {
@@ -424,6 +445,21 @@ async fn discard_unreferenced_label_file(
             );
         }
     }
+}
+
+/// Whether any label row still references `storage_key` (P14H-007).
+///
+/// After a lost `LostRace` close the winning transaction has committed, so a fresh statement sees
+/// a row that references our attempt key. Any live reference, and any database doubt, keeps the
+/// file. An orphan row alone is not a live reference: it is a cleanup request for exactly this
+/// attempt-scoped key (for example the attempt's earlier crash recovery), so removing it with the
+/// unreferenced object is correct.
+async fn label_file_is_referenced(pool: &PgPool, storage_key: &str) -> Result<bool, GelyanError> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM shipment_labels WHERE label_storage_key = $1)")
+        .bind(storage_key)
+        .fetch_one(pool)
+        .await
+        .map_err(db_err)
 }
 
 /// Deferral for a failed label-file deletion: exponential backoff from the base delay, capped.
@@ -1253,6 +1289,33 @@ pub async fn retry_shipment_label(
     actor_name: Option<&str>,
     reason: Option<&str>,
 ) -> Result<ShipmentLabelRecord, GelyanError> {
+    retry_shipment_label_versioned(
+        pool,
+        carriers,
+        label_id,
+        operator_admin_id,
+        actor_name,
+        reason,
+        None,
+    )
+    .await
+}
+
+/// [`retry_shipment_label`] gated on the attempt version displayed to the operator (P14H-016).
+///
+/// When `expected_attempt_version` is `Some`, the row read must still describe that exact attempt
+/// before any readiness work or carrier call; otherwise the request is refused with
+/// `label_retry_not_allowed`. The final transition repeats the generation/attempt predicate, so a
+/// race between the read and the write loses safely.
+pub async fn retry_shipment_label_versioned(
+    pool: &PgPool,
+    carriers: &LabelCarriers,
+    label_id: Uuid,
+    operator_admin_id: Uuid,
+    actor_name: Option<&str>,
+    reason: Option<&str>,
+    expected_attempt_version: Option<&str>,
+) -> Result<ShipmentLabelRecord, GelyanError> {
     let reason = clean_optional(reason, 500)?;
     let row = sqlx::query(
         "SELECT l.status, l.carrier_code, l.shipment_id, s.status AS shipment_status,
@@ -1271,6 +1334,21 @@ pub async fn retry_shipment_label(
         resource: format!("shipment label {label_id}"),
     })?;
     let status: String = row.try_get("status").map_err(db_err)?;
+    let generation: i32 = row.try_get("generation").map_err(db_err)?;
+    let attempts: i32 = row.try_get("attempts").map_err(db_err)?;
+    let attempt_started_at: Option<OffsetDateTime> =
+        row.try_get("attempt_started_at").map_err(db_err)?;
+    // Bind the confirmation to the attempt the operator saw, before any readiness work or carrier
+    // call: a confirmation given for one attempt must never retry a newer one (P14H-016).
+    if let Some(expected) = expected_attempt_version {
+        let current = label_attempt_version(generation, attempts, attempt_started_at);
+        if current != expected {
+            return Err(GelyanError::Conflict {
+                code: "label_retry_not_allowed".to_owned(),
+                message: "the label attempt changed since it was displayed; reload the label and confirm the retry again".to_owned(),
+            });
+        }
+    }
     if status != "uncertain" {
         return Err(GelyanError::Conflict {
             code: "label_retry_not_allowed".to_owned(),
@@ -1290,10 +1368,6 @@ pub async fn retry_shipment_label(
     let shipment_id: Uuid = row.try_get("shipment_id").map_err(db_err)?;
     let shipment_number: String = row.try_get("shipment_number").map_err(db_err)?;
     let order_id: Uuid = row.try_get("order_id").map_err(db_err)?;
-    let generation: i32 = row.try_get("generation").map_err(db_err)?;
-    let attempts: i32 = row.try_get("attempts").map_err(db_err)?;
-    let attempt_started_at: Option<OffsetDateTime> =
-        row.try_get("attempt_started_at").map_err(db_err)?;
     let carrier = carriers
         .get(&carrier_code)
         .ok_or_else(|| GelyanError::Validation {
@@ -1334,6 +1408,8 @@ pub async fn retry_shipment_label(
             message: "the shipment is no longer eligible for a label".to_owned(),
         });
     }
+    // The predicate pins the exact attempt read above (and therefore the displayed
+    // `attempt_version`): a confirmation given for one attempt never transitions a newer one.
     let updated = sqlx::query(
         "UPDATE shipment_labels
             SET status = 'requested',
@@ -1377,7 +1453,7 @@ pub async fn retry_shipment_label(
     let Some(updated) = updated else {
         return Err(GelyanError::Conflict {
             code: "label_retry_not_allowed".to_owned(),
-            message: "the label is no longer uncertain or its attempt changed".to_owned(),
+            message: "the label is no longer uncertain or its attempt changed; reload the label and confirm the retry again".to_owned(),
         });
     };
     let carrier_reference: String = updated.try_get("carrier_reference").map_err(db_err)?;
@@ -1428,6 +1504,43 @@ pub async fn void_shipment_label(
     actor_name: Option<&str>,
     reason: Option<&str>,
 ) -> Result<ShipmentLabelRecord, GelyanError> {
+    void_shipment_label_versioned(
+        pool,
+        carriers,
+        storage,
+        label_id,
+        mode,
+        confirmed,
+        operator_admin_id,
+        actor_name,
+        reason,
+        None,
+    )
+    .await
+}
+
+/// [`void_shipment_label`] gated on the attempt version displayed to the operator (P14H-016).
+///
+/// When `expected_attempt_version` is `Some`, the row read must still describe that exact attempt
+/// before any carrier cancellation call, file deletion, tracking change or audit note; otherwise
+/// the request is refused with `label_void_not_allowed`. The final transition repeats the
+/// generation/attempt predicate, so a race between the read and the write loses safely.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "voiding a label carries the pool, carriers, storage and every audit field explicitly plus the displayed attempt version; the service API stays flat for the HTTP handler and tests"
+)]
+pub async fn void_shipment_label_versioned(
+    pool: &PgPool,
+    carriers: &LabelCarriers,
+    storage: &dyn MediaStorage,
+    label_id: Uuid,
+    mode: LabelVoidMode,
+    confirmed: bool,
+    operator_admin_id: Uuid,
+    actor_name: Option<&str>,
+    reason: Option<&str>,
+    expected_attempt_version: Option<&str>,
+) -> Result<ShipmentLabelRecord, GelyanError> {
     if !confirmed {
         return Err(GelyanError::Validation {
             code: "confirmation_required".to_owned(),
@@ -1468,6 +1581,18 @@ pub async fn void_shipment_label(
     let legal_entity_id: Uuid = row.try_get("legal_entity_id").map_err(db_err)?;
     let channel_id: Uuid = row.try_get("channel_id").map_err(db_err)?;
     let store_id: Uuid = row.try_get("store_id").map_err(db_err)?;
+    // Bind the confirmation to the attempt the operator saw, before any carrier call, file
+    // deletion, tracking change or audit note: a stale dialog must never void a newer attempt
+    // (P14H-016).
+    if let Some(expected) = expected_attempt_version {
+        let current = label_attempt_version(generation, attempts, attempt_started_at);
+        if current != expected {
+            return Err(GelyanError::Conflict {
+                code: "label_void_not_allowed".to_owned(),
+                message: "the label attempt changed since it was displayed; reload the label and confirm the cancellation again".to_owned(),
+            });
+        }
+    }
     let attempt_key = label_storage_key(legal_entity_id, shipment_id, label_id, attempts);
     match status.as_str() {
         "created" => {}
@@ -1609,7 +1734,7 @@ pub async fn void_shipment_label(
         Ok(VoidTransitionOutcome::LabelChanged) => {
             return Err(GelyanError::Conflict {
                 code: "label_void_not_allowed".to_owned(),
-                message: "the label changed while it was being voided".to_owned(),
+                message: "the label attempt changed while it was being voided; reload the label and confirm the cancellation again".to_owned(),
             });
         }
         Err(err) => {
@@ -1658,10 +1783,11 @@ struct VoidTransition<'a> {
 }
 
 /// Apply the void transition, the tracking-row removal, the audit note and the orphan-key record
-/// in one transaction. The final predicate compares the attempt generation and markers read
-/// before the carrier/storage work, so a portal confirmation can never be attributed to a newer
-/// attempt that started meanwhile (P14H-016). When the transaction rolls back, no orphan row and
-/// no audit note survive (P14H-006).
+/// in one transaction. The final predicate compares the generation, attempt count and attempt
+/// start read before the carrier/storage work — the same values the displayed `attempt_version`
+/// is built from — so a portal confirmation can never be attributed to a newer attempt that
+/// started meanwhile (P14H-016). When the transaction rolls back, no orphan row and no audit note
+/// survive (P14H-006).
 async fn apply_void_transition(
     pool: &PgPool,
     transition: &VoidTransition<'_>,
@@ -2005,6 +2131,7 @@ pub struct LabelHandlerTestHooks {
     save_fault: AtomicU8,
     reconcile_unavailable: AtomicBool,
     recovery_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    reconcile_close_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 impl LabelHandlerTestHooks {
@@ -2043,6 +2170,19 @@ impl LabelHandlerTestHooks {
         }
     }
 
+    /// Pause save reconciliation after its initial read and before its conditional close
+    /// (P14H-007 regression test: a concurrent created row wins the close).
+    #[doc(hidden)]
+    pub fn pause_reconcile_before_close(
+        &self,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    ) {
+        if let Ok(mut gate) = self.reconcile_close_gate.lock() {
+            *gate = Some((entered, release));
+        }
+    }
+
     fn take_save_fault(&self) -> u8 {
         self.save_fault.swap(0, Ordering::SeqCst)
     }
@@ -2054,6 +2194,18 @@ impl LabelHandlerTestHooks {
     async fn wait_recovery_gate(&self) {
         let gate = self
             .recovery_gate
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some((entered, release)) = gate {
+            entered.notify_one();
+            release.notified().await;
+        }
+    }
+
+    async fn wait_reconcile_close_gate(&self) {
+        let gate = self
+            .reconcile_close_gate
             .lock()
             .ok()
             .and_then(|mut guard| guard.take());
@@ -2424,6 +2576,7 @@ impl ShipmentLabelJobHandler {
             return Ok(());
         }
         if status == "requested" && ours && row_key.is_none() {
+            self.hooks.wait_reconcile_close_gate().await;
             return match self
                 .close_uncreated_attempt_with_orphan(
                     label_id,
@@ -2436,24 +2589,67 @@ impl ShipmentLabelJobHandler {
             {
                 CloseAttemptOutcome::Closed => Ok(()),
                 CloseAttemptOutcome::LostRace => {
-                    // Another actor changed the attempt between our probe and our transition;
-                    // our attempt-scoped key is unreferenced, so remove only that object.
-                    tracing::warn!(
-                        label_id = %label_id,
-                        shipment_id = %shipment_id,
-                        attempt = attempt_number,
-                        "attempt changed during save reconciliation; removing only our attempt-scoped file"
-                    );
-                    discard_unreferenced_label_file(
-                        &self.pool,
-                        self.storage.as_ref(),
-                        label_id,
-                        storage_key,
-                    )
-                    .await;
-                    Ok(())
+                    // Another actor won the transition (typically a still-in-flight commit that
+                    // applied our created row). Re-read the reference after the lost close before
+                    // deleting: deleting on the blind LostRace branch would remove the winning
+                    // PDF (P14H-007).
+                    match label_file_is_referenced(&self.pool, storage_key).await {
+                        Ok(true) => {
+                            tracing::warn!(
+                                label_id = %label_id,
+                                shipment_id = %shipment_id,
+                                attempt = attempt_number,
+                                "attempt changed during save reconciliation but the PDF is referenced; keeping it"
+                            );
+                            Ok(())
+                        }
+                        Ok(false) => {
+                            tracing::warn!(
+                                label_id = %label_id,
+                                shipment_id = %shipment_id,
+                                attempt = attempt_number,
+                                "attempt changed during save reconciliation; removing only our unreferenced attempt-scoped file"
+                            );
+                            discard_unreferenced_label_file(
+                                &self.pool,
+                                self.storage.as_ref(),
+                                label_id,
+                                storage_key,
+                            )
+                            .await;
+                            Ok(())
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                label_id = %label_id,
+                                error = %err,
+                                "could not verify whether a label PDF is referenced during reconciliation; leaving it for recovery"
+                            );
+                            Err(err)
+                        }
+                    }
                 }
             };
+        }
+        match label_file_is_referenced(&self.pool, storage_key).await {
+            Ok(true) => {
+                tracing::warn!(
+                    label_id = %label_id,
+                    shipment_id = %shipment_id,
+                    attempt = attempt_number,
+                    "label attempt is superseded but its PDF is still referenced; keeping it"
+                );
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::error!(
+                    label_id = %label_id,
+                    error = %err,
+                    "could not verify whether a label PDF is referenced during reconciliation; leaving it for recovery"
+                );
+                return Err(err);
+            }
         }
         tracing::warn!(
             label_id = %label_id,

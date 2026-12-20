@@ -264,8 +264,9 @@ pub use shipment_labels::{
     get_shipment_label, label_readiness_for_shipment, label_recipient_preview, label_storage_key,
     list_order_shipment_labels, list_shipment_labels, load_shipment_label_context,
     purge_due_label_files, recover_label_attempts, request_labels_for_orders,
-    request_shipment_label, retry_shipment_label, shipment_status_labelable,
-    suggested_label_weight_grams, suggested_label_weights_for_order, void_shipment_label,
+    request_shipment_label, retry_shipment_label, retry_shipment_label_versioned,
+    shipment_status_labelable, suggested_label_weight_grams, suggested_label_weights_for_order,
+    void_shipment_label, void_shipment_label_versioned,
 };
 pub use shipments::{
     CreateShipmentInput, ShipmentDetail, ShipmentItemDetail, ShipmentItemInput, ShipmentStatus,

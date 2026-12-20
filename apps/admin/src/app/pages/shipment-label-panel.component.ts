@@ -441,6 +441,7 @@ export class ShipmentLabelPanelComponent {
     >(ShipmentLabelRetryDialogComponent, {
       data: {
         label,
+        attemptVersion: label.attempt_version,
         shipmentNumber: shipment.shipment_number,
         carrierTitle: this.carrierTitle(label),
         onRefresh: () => this.changed.emit(),
@@ -473,6 +474,7 @@ export class ShipmentLabelPanelComponent {
     >(ShipmentLabelVoidDialogComponent, {
       data: {
         label,
+        attemptVersion: label.attempt_version,
         shipmentNumber: shipment.shipment_number,
         carrierTitle: this.carrierTitle(label),
         mode,

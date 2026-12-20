@@ -609,3 +609,31 @@ orphan sweep delay.
 
 The review also confirmed that a `LIVE_APPROVED` flag applies only to the ignored Chronopost
 tests, never to the merchant server; production label credentials stay unset until P1.7 closes R5e.
+
+## Retest after counter-review (4 residuals)
+
+The counter-review of `c4cdc22` found **37 of 41** fixes satisfactory and **4 partial**:
+**P14H-007** (blocking: the losing reconciliation could still delete a winning created PDF) and
+**P14H-016** (blocking: a dialog opened for attempt A could still confirm void/retry of a newer
+attempt B), plus **P14H-008** (abandoned-temp sweep only called by its test) and **P14H-009**
+(restore release command mixed refunds and labels) before production activation. R5e remains
+deferred to P1.7. All four are fixed:
+
+| Finding | Fix | Regression evidence |
+| --- | --- | --- |
+| P14H-007 | On `LostRace`, save reconciliation re-reads `shipment_labels.label_storage_key` after the winning transaction has committed. A live reference (or any database doubt) keeps the PDF; only an unreferenced attempt key is removed. An orphan row alone is a cleanup request, not a live reference. | New test `lost_close_reconciliation_keeps_the_winning_created_pdf` holds the winning `created` transaction uncommitted while the reconciliation probes `requested`, commits it before the close returns zero rows, then asserts the PDF survives, no orphan is left, the sweep keeps it and download works. |
+| P14H-016 | `AdminShipmentLabelDto.attempt_version` (`generation:attempts:started-at nanos`) is echoed by retry/void request bodies. The server checks it immediately after reading the row, before any carrier call, file deletion, tracking change, readiness work or new job, and the final SQL transition repeats the generation/attempt/start predicate. A stale/missing token answers `409 label_retry_not_allowed` or `label_void_not_allowed`; the Admin tells the operator to reload and confirm again. OpenAPI and both SDKs regenerated. | Two two-session HTTP tests (`stale_attempt_confirmation_cannot_void_or_retry_a_newer_created_attempt`, `..._newer_uncertain_attempt`) assert 409 with no carrier call, no PDF/track change, no new job/audit entry; the current version then succeeds. Admin Vitest checks the dialogs send the displayed version and keep the row on 409. |
+| P14H-008 | `MediaStorage::cleanup_abandoned_label_temps` (default no-op) is implemented by local storage; the worker maintenance pass now sweeps `.tmp-*` siblings under `shipping-labels/` older than five minutes (bounded scan), covering a late temp write whose key was already closed and whose orphan row was consumed. | New test `worker_maintenance_sweeps_only_abandoned_label_temps` drives the real `AsyncWorker::run_maintenance_tick`: the stale temp disappears, a fresh temp and a final PDF stay. |
+| P14H-009 | The restore procedure's refund queries/release now filter on `payment.execute_refund`/`stripe.execute_refund`; labels have a distinct family-scoped `UPDATE ... RETURNING`, and the runbook states the exact order: keep real label credentials unset while reconciling, re-enable them before releasing a reconciled label job, and start the worker only afterwards. | New test `p14h_009_restore_release_commands_are_family_scoped` runs the real script data changes with one job of each family: each wrong-family command changes zero rows; the correct commands release exactly their own one row. |
+
+Targeted results on the fix tree (disposable databases; no real carrier call):
+
+- `cargo test -p gelyan-core --test p1_4h_carrier_labels` → **39 passed**; media unit tests → **11 passed**; restore test above → **passed**.
+- `cargo test -p gelyan-api --test p1_4h_carrier_labels_http` → **22 passed**; `cargo test -p gelyan-api --lib` → **24 passed**.
+- `npm run test:admin` → **58 files / 456 tests**; `npm run build:admin`; `npm run sdk:generate` and `npm run sdk:build` success.
+- Playwright spec 26 on the integrated tree → **9/9 passed** (including the retry/void flows and portal reconciliation now carrying `attempt_version`).
+- Counter-review CI failure: the Rust/Factur-X job was blocked by repeated HTTP 429 while downloading the Factur-X validators (before any code validation). `.github/workflows/ci.yml` now caches the verified `target/facturx-validation/tools` and `scripts/check-facturx.sh` retries longer with network-error support; CI result on the fix commit: PENDING.
+
+Full gate on the fix commit: PENDING
+
+Accepted low residuals remain R-012 (two concurrent carrier-mode calls; one DB winner, dialogs locked) and the deferred sweep of an orphan recorded before a later erasure. R5e stays deferred to P1.7 and production label credentials stay unset; `p1-4h` stays unchecked until review closes and the PR is merged.

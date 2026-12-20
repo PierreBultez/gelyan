@@ -25,6 +25,7 @@ const UNCERTAIN_LABEL: AdminShipmentLabelDto = {
   attempts: 1,
   attempt_started_at: '2026-06-01T10:00:00Z',
   attempt_finished_at: '2026-06-01T10:05:00Z',
+  attempt_version: '1:1:1780308000000000000',
   requested_by_admin_id: 'admin-1',
   requested_by_admin_name: 'Ada Lovelace',
   operator_retry_at: null,
@@ -60,8 +61,10 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
     const close = vi.fn();
     const refresh = vi.fn();
     const dialogRef = { close, disableClose: false };
+    const label = { ...UNCERTAIN_LABEL, ...overrides };
     const data: ShipmentLabelRetryDialogData = {
-      label: { ...UNCERTAIN_LABEL, ...overrides },
+      label,
+      attemptVersion: label.attempt_version,
       shipmentNumber: 'SHP-2026-000001',
       carrierTitle: 'Mondial Relay',
       onRefresh: refresh,
@@ -122,7 +125,11 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
     const post = http.expectOne(
       (r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/retry' && r.method === 'POST',
     );
-    expect(post.request.body).toEqual({ confirm: true, reason: null });
+    expect(post.request.body).toEqual({
+      attempt_version: '1:1:1780308000000000000',
+      confirm: true,
+      reason: null,
+    });
     expect(submit.disabled).toBe(true);
     expect(submit.textContent).toContain('Relance en cours…');
     post.flush({ ...UNCERTAIN_LABEL, status: 'requested' });
@@ -144,6 +151,7 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
     fixture.detectChanges();
     const post = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/retry');
     expect(post.request.body).toEqual({
+      attempt_version: '1:1:1780308000000000000',
       confirm: true,
       reason: 'Vérifié sur le portail : aucun colis',
     });
@@ -166,12 +174,20 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
     fixture.destroy();
   });
 
-  it('maps a 409 label_retry_not_allowed to French and refreshes the shipment state', async () => {
-    const { root, fixture, close, refresh, dialogRef } = setup();
+  it('sends the displayed attempt version and maps a stale 409 to French without closing', async () => {
+    const { root, fixture, close, refresh, dialogRef } = setup({
+      attempt_version: '1:1:111',
+    });
     toggleConfirm(root, fixture);
     root.querySelector<HTMLButtonElement>('[data-testid="label-retry-submit"]')!.click();
     fixture.detectChanges();
     const post = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/retry');
+    // The dialog echoes the attempt version displayed when it opened, even if it is now stale.
+    expect(post.request.body).toEqual({
+      attempt_version: '1:1:111',
+      confirm: true,
+      reason: null,
+    });
     // Escape/backdrop stay locked while the retry request is in flight (P14H-020).
     expect(dialogRef.disableClose).toBe(true);
     (fixture.componentInstance as unknown as { cancel(): void }).cancel();
@@ -184,6 +200,7 @@ describe('ShipmentLabelRetryDialogComponent (P1.4h)', () => {
     fixture.detectChanges();
     const error = root.querySelector('[data-testid="label-retry-error"]')?.textContent ?? '';
     expect(error).toContain('ne peut plus être relancée');
+    expect(error).toContain('Rechargez la page et confirmez à nouveau la relance.');
     expect(error).not.toContain('label_retry_not_allowed');
     expect(refresh).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();

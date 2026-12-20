@@ -141,9 +141,9 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
   label_cancel_uncertain:
     "L’annulation n’a pas pu être confirmée auprès du transporteur. Vérifiez sur le portail du transporteur si la lettre de transport est annulée, puis confirmez la réconciliation.",
   label_void_not_allowed:
-    "Cette étiquette ne peut plus être annulée (état modifié entre-temps). La page a été actualisée.",
+    "Cette étiquette ne peut plus être annulée : une autre tentative a été affichée ou son état a changé entre-temps. Rechargez la page et confirmez à nouveau l’annulation.",
   label_retry_not_allowed:
-    "Cette étiquette ne peut plus être relancée (elle n’est plus incertaine ou a changé d’état). La page a été actualisée.",
+    "Cette étiquette ne peut plus être relancée : une autre tentative a été affichée ou elle n’est plus incertaine. Rechargez la page et confirmez à nouveau la relance.",
   confirmation_required: 'Confirmez explicitement l’action avant de continuer.',
   label_file_delete_failed:
     "Le fichier de l’étiquette n’a pas pu être supprimé : aucune modification n’a été enregistrée. Réessayez dans un instant.",

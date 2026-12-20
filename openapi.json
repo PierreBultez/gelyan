@@ -21433,7 +21433,7 @@
           "admin"
         ],
         "summary": "Explicitly retry an `uncertain` label (`POST /api/admin/v1/shipment-labels/{id}/retry`).",
-        "description": "Gelyan never retries an uncertain label on its own. This endpoint requires an explicit\nconfirmation and records the operator, timestamp and optional note on the label and in the\norder history before creating a new job.",
+        "description": "Gelyan never retries an uncertain label on its own. This endpoint requires an explicit\nconfirmation and records the operator, timestamp and optional note on the label and in the\norder history before creating a new job. The `attempt_version` displayed by the Admin is\nchecked against the current row before any readiness work or new job: a stale dialog is refused\nwith `409 label_retry_not_allowed` and must be confirmed again (P14H-016).",
         "operationId": "retryAdminShipmentLabel",
         "parameters": [
           {
@@ -21499,7 +21499,7 @@
             }
           },
           "409": {
-            "description": "Label not uncertain, shipment not labelable or configuration incomplete",
+            "description": "Label not uncertain, attempt changed since it was displayed (reload and confirm again), shipment not labelable or configuration incomplete",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21527,7 +21527,7 @@
           "admin"
         ],
         "summary": "Void a created or uncertain label (`POST /api/admin/v1/shipment-labels/{id}/void`).",
-        "description": "Chronopost calls the published `TrackingServiceWS.cancelSkybill` outside any transaction.\nMondial Relay has no published cancellation service: the operator confirms the cancellation on\nthe carrier portal (`mode = \"portal\"`). A voided label releases the active-label index and\nremoves only the tracking row it created; the parcel number and digest stay on the row.",
+        "description": "Chronopost calls the published `TrackingServiceWS.cancelSkybill` outside any transaction.\nMondial Relay has no published cancellation service: the operator confirms the cancellation on\nthe carrier portal (`mode = \"portal\"`). A voided label releases the active-label index and\nremoves only the tracking row it created; the parcel number and digest stay on the row. The\n`attempt_version` displayed by the Admin is checked against the current row before any carrier\ncall, file deletion or tracking change: a stale dialog is refused with\n`409 label_void_not_allowed` and must be confirmed again (P14H-016).",
         "operationId": "voidAdminShipmentLabel",
         "parameters": [
           {
@@ -21593,7 +21593,7 @@
             }
           },
           "409": {
-            "description": "Label not voidable, carrier refused the cancellation or no cancellation service",
+            "description": "Label not voidable, attempt changed since it was displayed (reload and confirm again), carrier refused the cancellation or no cancellation service",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -34088,6 +34088,7 @@
           "weight_grams",
           "carrier_reference",
           "attempts",
+          "attempt_version",
           "requested_by_admin_id",
           "created_at",
           "updated_at",
@@ -34108,6 +34109,10 @@
               "string",
               "null"
             ]
+          },
+          "attempt_version": {
+            "type": "string",
+            "description": "Stable opaque version of the attempt shown; echo it in retry/void requests so a stale\nconfirmation can never apply to another attempt (P14H-016)."
           },
           "attempts": {
             "type": "integer",
@@ -41700,6 +41705,10 @@
           "confirm"
         ],
         "properties": {
+          "attempt_version": {
+            "type": "string",
+            "description": "Attempt version displayed to the operator (`AdminShipmentLabelDto.attempt_version`).\nMissing, empty or stale values are refused with `409 label_retry_not_allowed`."
+          },
           "confirm": {
             "type": "boolean",
             "description": "Explicit confirmation that a second carrier call may create another parcel."
@@ -45334,6 +45343,10 @@
           "confirm"
         ],
         "properties": {
+          "attempt_version": {
+            "type": "string",
+            "description": "Attempt version displayed to the operator (`AdminShipmentLabelDto.attempt_version`).\nMissing, empty or stale values are refused with `409 label_void_not_allowed`."
+          },
           "confirm": {
             "type": "boolean",
             "description": "Explicit confirmation of the cancellation."

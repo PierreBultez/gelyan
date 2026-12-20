@@ -1101,6 +1101,159 @@ impl AsyncWorker {
         }
     }
 
+    /// Run one maintenance pass: expiry sweep, label crash recovery, privacy export expiry,
+    /// housekeeping, label retention and the bounded abandoned-label-temp sweep. The loop calls
+    /// this on every tick; tests call it directly to exercise the real pass (P14H-008).
+    pub async fn run_maintenance_tick(&self, ticks: u64) {
+        let expiry_pool = self.privacy_pool.as_ref().unwrap_or(&self.pool);
+        match sweep_expired_unpaid_orders(expiry_pool, self.config.expiry_batch_size).await {
+            Ok(report) if report.failed > 0 => {
+                tracing::warn!(
+                    ?report,
+                    "unpaid-order expiration sweep completed with failures"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::error!(error = %err, "periodic unpaid-order expiration sweep failed");
+            }
+        }
+
+        // P1.4h: a label attempt still open after a crash (or a pending request whose job is
+        // gone) is recovered on every maintenance tick; no carrier call is ever retried here.
+        if let Err(err) = crate::shipment_labels::recover_label_attempts(
+            &self.pool,
+            time::OffsetDateTime::now_utc(),
+        )
+        .await
+        {
+            tracing::error!(error = %err, "shipment label crash recovery failed");
+        }
+
+        // Expired privacy exports leave storage on the next tick.
+        if let Some(pool) = &self.privacy_pool {
+            let mut report = crate::privacy::disposal::DisposalReport::default();
+            if let Err(err) = crate::privacy::disposal::expire_exports(
+                pool,
+                self.media_storage.as_deref(),
+                self.config.privacy_disposal.batch_size,
+                &mut report,
+            )
+            .await
+            {
+                tracing::error!(error = %err, "privacy export expiry failed");
+            } else if report.export_delete_failures > 0 {
+                tracing::warn!(
+                    ?report,
+                    "some privacy exports could not be deleted; retry scheduled"
+                );
+            }
+        }
+
+        // Deliveries without a callback are checked with the optional full-access key.
+        if self
+            .handlers
+            .contains_key(crate::mail::kulamail::JOB_TYPE_KULAMAIL_SWEEP)
+            && let Err(err) = crate::mail::kulamail::reconcile::schedule_sweep(
+                self.privacy_pool.as_ref().unwrap_or(&self.pool),
+            )
+            .await
+        {
+            tracing::error!(error = %err, "KulaMail status check could not be scheduled");
+        }
+
+        // Housekeeping roughly once an hour (and on the very first tick).
+        let ticks_per_hour = (3_600 / self.config.expiry_sweep_interval.as_secs().max(1)).max(1);
+        if ticks.is_multiple_of(ticks_per_hour) {
+            if let Err(err) = crate::mail::health::alert_receipts(&self.pool).await {
+                tracing::error!(error = %err, "withdrawal receipt check failed");
+            }
+            if let Some(pool) = &self.privacy_pool {
+                match crate::privacy::disposal::run_disposal(
+                    pool,
+                    self.media_storage.as_deref(),
+                    self.config.privacy_disposal,
+                )
+                .await
+                {
+                    Ok(report) if report.failures > 0 || report.export_delete_failures > 0 => {
+                        tracing::warn!(?report, "privacy disposal run completed with failures")
+                    }
+                    Ok(report) => tracing::info!(?report, "privacy disposal run done"),
+                    Err(err) => tracing::error!(error = %err, "privacy disposal run failed"),
+                }
+            }
+            match purge_housekeeping(&self.pool, self.config.housekeeping_retention).await {
+                Ok(report) => {
+                    tracing::info!(?report, "async_jobs / sessions / carts housekeeping done")
+                }
+                Err(err) => tracing::error!(error = %err, "housekeeping failed"),
+            }
+            if let Some(storage) = &self.media_storage {
+                match crate::shipment_labels::purge_due_label_files(
+                    &self.pool,
+                    storage.as_ref(),
+                    time::OffsetDateTime::now_utc(),
+                )
+                .await
+                {
+                    Ok(report) if report.failures > 0 => {
+                        tracing::warn!(
+                            ?report,
+                            "shipment label file retention completed with failures"
+                        )
+                    }
+                    Ok(report) => tracing::info!(?report, "shipment label file retention done"),
+                    Err(err) => {
+                        tracing::error!(error = %err, "shipment label file retention failed")
+                    }
+                }
+            }
+            if self.config.sitemap_builds
+                && let Err(err) = crate::sitemap::schedule_daily_sitemaps(
+                    &self.pool,
+                    time::OffsetDateTime::now_utc(),
+                )
+                .await
+            {
+                tracing::warn!(error = %err, "daily sitemap scheduling failed");
+            }
+            if let Some(storage) = &self.media_storage {
+                match crate::accounting::facturx::sweep_orphaned_facturx_blobs(
+                    &self.pool,
+                    storage.as_ref(),
+                )
+                .await
+                {
+                    Ok(removed) if removed > 0 => {
+                        tracing::info!(removed, "swept orphaned Factur-X blobs")
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::error!(error = %err, "orphaned Factur-X blob sweep failed")
+                    }
+                }
+            }
+        }
+        // P14H-008: the bounded local sweep removes abandoned `.tmp-*` siblings under the
+        // private label prefix (older than the safety age), including a late temp write whose
+        // attempt key is already closed and whose orphan row was consumed.
+        if let Some(storage) = &self.media_storage {
+            match storage
+                .cleanup_abandoned_label_temps(StdDuration::from_secs(
+                    crate::media::LOCAL_LABEL_TEMP_STALE_AFTER_SECS,
+                ))
+                .await
+            {
+                Ok(removed) if removed > 0 => {
+                    tracing::info!(removed, "swept abandoned label temp files")
+                }
+                Ok(_) => {}
+                Err(err) => tracing::error!(error = %err, "abandoned label temp sweep failed"),
+            }
+        }
+    }
+
     async fn run_maintenance_loop(&self, mut shutdown_rx: watch::Receiver<bool>) {
         let mut ticker = tokio::time::interval(self.config.expiry_sweep_interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1112,137 +1265,7 @@ impl AsyncWorker {
                 _ = ticker.tick() => {}
             }
 
-            let expiry_pool = self.privacy_pool.as_ref().unwrap_or(&self.pool);
-            match sweep_expired_unpaid_orders(expiry_pool, self.config.expiry_batch_size).await {
-                Ok(report) if report.failed > 0 => {
-                    tracing::warn!(
-                        ?report,
-                        "unpaid-order expiration sweep completed with failures"
-                    );
-                }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::error!(error = %err, "periodic unpaid-order expiration sweep failed");
-                }
-            }
-
-            // P1.4h: a label attempt still open after a crash (or a pending request whose job is
-            // gone) is recovered on every maintenance tick; no carrier call is ever retried here.
-            if let Err(err) = crate::shipment_labels::recover_label_attempts(
-                &self.pool,
-                time::OffsetDateTime::now_utc(),
-            )
-            .await
-            {
-                tracing::error!(error = %err, "shipment label crash recovery failed");
-            }
-
-            // Expired privacy exports leave storage on the next tick.
-            if let Some(pool) = &self.privacy_pool {
-                let mut report = crate::privacy::disposal::DisposalReport::default();
-                if let Err(err) = crate::privacy::disposal::expire_exports(
-                    pool,
-                    self.media_storage.as_deref(),
-                    self.config.privacy_disposal.batch_size,
-                    &mut report,
-                )
-                .await
-                {
-                    tracing::error!(error = %err, "privacy export expiry failed");
-                } else if report.export_delete_failures > 0 {
-                    tracing::warn!(
-                        ?report,
-                        "some privacy exports could not be deleted; retry scheduled"
-                    );
-                }
-            }
-
-            // Deliveries without a callback are checked with the optional full-access key.
-            if self
-                .handlers
-                .contains_key(crate::mail::kulamail::JOB_TYPE_KULAMAIL_SWEEP)
-                && let Err(err) = crate::mail::kulamail::reconcile::schedule_sweep(
-                    self.privacy_pool.as_ref().unwrap_or(&self.pool),
-                )
-                .await
-            {
-                tracing::error!(error = %err, "KulaMail status check could not be scheduled");
-            }
-
-            // Housekeeping roughly once an hour (and on the very first tick).
-            let ticks_per_hour =
-                (3_600 / self.config.expiry_sweep_interval.as_secs().max(1)).max(1);
-            if ticks.is_multiple_of(ticks_per_hour) {
-                if let Err(err) = crate::mail::health::alert_receipts(&self.pool).await {
-                    tracing::error!(error = %err, "withdrawal receipt check failed");
-                }
-                if let Some(pool) = &self.privacy_pool {
-                    match crate::privacy::disposal::run_disposal(
-                        pool,
-                        self.media_storage.as_deref(),
-                        self.config.privacy_disposal,
-                    )
-                    .await
-                    {
-                        Ok(report) if report.failures > 0 || report.export_delete_failures > 0 => {
-                            tracing::warn!(?report, "privacy disposal run completed with failures")
-                        }
-                        Ok(report) => tracing::info!(?report, "privacy disposal run done"),
-                        Err(err) => tracing::error!(error = %err, "privacy disposal run failed"),
-                    }
-                }
-                match purge_housekeeping(&self.pool, self.config.housekeeping_retention).await {
-                    Ok(report) => {
-                        tracing::info!(?report, "async_jobs / sessions / carts housekeeping done")
-                    }
-                    Err(err) => tracing::error!(error = %err, "housekeeping failed"),
-                }
-                if let Some(storage) = &self.media_storage {
-                    match crate::shipment_labels::purge_due_label_files(
-                        &self.pool,
-                        storage.as_ref(),
-                        time::OffsetDateTime::now_utc(),
-                    )
-                    .await
-                    {
-                        Ok(report) if report.failures > 0 => {
-                            tracing::warn!(
-                                ?report,
-                                "shipment label file retention completed with failures"
-                            )
-                        }
-                        Ok(report) => tracing::info!(?report, "shipment label file retention done"),
-                        Err(err) => {
-                            tracing::error!(error = %err, "shipment label file retention failed")
-                        }
-                    }
-                }
-                if self.config.sitemap_builds
-                    && let Err(err) = crate::sitemap::schedule_daily_sitemaps(
-                        &self.pool,
-                        time::OffsetDateTime::now_utc(),
-                    )
-                    .await
-                {
-                    tracing::warn!(error = %err, "daily sitemap scheduling failed");
-                }
-                if let Some(storage) = &self.media_storage {
-                    match crate::accounting::facturx::sweep_orphaned_facturx_blobs(
-                        &self.pool,
-                        storage.as_ref(),
-                    )
-                    .await
-                    {
-                        Ok(removed) if removed > 0 => {
-                            tracing::info!(removed, "swept orphaned Factur-X blobs")
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            tracing::error!(error = %err, "orphaned Factur-X blob sweep failed")
-                        }
-                    }
-                }
-            }
+            self.run_maintenance_tick(ticks).await;
             ticks = ticks.wrapping_add(1);
         }
     }

@@ -13,6 +13,7 @@ use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use gelyan_core::accounts::AccountTokenKey;
+use gelyan_core::media::LOCAL_LABEL_TEMP_STALE_AFTER_SECS;
 use gelyan_core::orders::{CheckoutAccount, PlaceOrderPickupOptions};
 use gelyan_core::pickup::PickupRecipientInput;
 use gelyan_core::privacy::disposal::{JournalEntry, replay_journal};
@@ -21,15 +22,16 @@ use gelyan_core::shipment_labels::{
     LABEL_CLEANUP_RETRY_MAX_SECS, LabelHandlerTestHooks, MAX_LABEL_PDF_BYTES,
 };
 use gelyan_core::{
-    AsyncJobHandler, ClaimedAsyncJob, ConfirmBankTransferInput, CreateAdminInput,
+    AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ConfirmBankTransferInput, CreateAdminInput,
     CreateShipmentInput, JOB_TYPE_SHIPPING_CREATE_LABEL, LABEL_ATTEMPT_TIMEOUT_SECS,
-    LABEL_RETENTION_DAYS, LabelCarriers, LabelVoidMode, PlaceOrderInput, ShipmentItemInput,
-    ShipmentLabelJobHandler, add_cart_item_with_services, carrier_reference_for_label,
-    confirm_bank_transfer, create_admin_user, create_shipment, download_shipment_label,
-    erase_label_files_for_request, get_shipment_label, install_demo_data, list_shipment_labels,
-    place_order_for_storefront_with_pickup, purge_due_label_files, recover_label_attempts,
-    request_labels_for_orders, request_shipment_label, retry_shipment_label,
-    select_cart_shipping_method_with_pickup, suggested_label_weight_grams, void_shipment_label,
+    LABEL_RETENTION_DAYS, LabelCarriers, LabelVoidMode, LocalMediaStorage, PlaceOrderInput,
+    ShipmentItemInput, ShipmentLabelJobHandler, WorkerConfig, add_cart_item_with_services,
+    carrier_reference_for_label, confirm_bank_transfer, create_admin_user, create_shipment,
+    download_shipment_label, erase_label_files_for_request, get_shipment_label, install_demo_data,
+    list_shipment_labels, place_order_for_storefront_with_pickup, purge_due_label_files,
+    recover_label_attempts, request_labels_for_orders, request_shipment_label,
+    retry_shipment_label, select_cart_shipping_method_with_pickup, suggested_label_weight_grams,
+    void_shipment_label,
 };
 use gelyan_ext::{
     LabelError, LabelFailureReason, LabelFormat, LabelParty, LabelReadiness, LabelReadinessStatus,
@@ -3790,6 +3792,88 @@ async fn save_created_commit_ambiguity_reconciles_instead_of_deleting(migrator: 
     );
 }
 
+/// P14H-007 regression: the reconciliation probe sees `requested` while the winning `created`
+/// transaction is still uncommitted; its close then loses (0 rows) once that transaction commits.
+/// The losing reconciliation must re-read the reference and keep the winning PDF.
+#[sqlx::test(migrations = "./migrations")]
+async fn lost_close_reconciliation_keeps_the_winning_created_pdf(migrator: PgPool) {
+    let shop = Shop::open(&migrator, "mondial_relay", "relay").await;
+    let storage = Arc::new(MemoryStorage::default());
+    let (_order_id, shipment_id) = shop.paid_order_with_shipment().await;
+    let label = shop.request_label(shipment_id, 1_000).await;
+    let job = shop.claim_label_job().await;
+    let key = attempt_storage_key(&shop, shipment_id, label.id, 1).await;
+    let pdf = valid_pdf("mondial_relay");
+    let sha = hex::encode(Sha256::digest(&pdf));
+
+    let hooks = LabelHandlerTestHooks::default();
+    hooks.fail_next_save_with_rollback();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    hooks.pause_reconcile_before_close(entered.clone(), release.clone());
+
+    let reconcile = run_handler_with_hooks(&shop, &storage, &job, hooks);
+    let winner = async {
+        entered.notified().await;
+        let mut tx = shop.app.begin().await.unwrap();
+        let row = sqlx::query(
+            "SELECT generation, attempts, attempt_started_at
+               FROM shipment_labels WHERE id = $1",
+        )
+        .bind(label.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let generation: i32 = row.get("generation");
+        let attempts: i32 = row.get("attempts");
+        let started_at: OffsetDateTime = row.get("attempt_started_at");
+        // The winning worker's created row is visible only when it commits; keep the row lock
+        // until after the losing reconciliation has attempted its conditional close.
+        sqlx::query(
+            "UPDATE shipment_labels
+                SET status = 'created', parcel_number = 'MR-RACE-0001',
+                    label_storage_key = $2, label_sha256 = $3, label_format = 'a4',
+                    attempt_finished_at = now(), updated_at = now()
+              WHERE id = $1 AND status = 'requested' AND generation = $4
+                AND attempts = $5 AND attempt_started_at = $6
+              RETURNING id",
+        )
+        .bind(label.id)
+        .bind(&key)
+        .bind(&sha)
+        .bind(generation)
+        .bind(attempts)
+        .bind(started_at)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        release.notify_one();
+        tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+        tx.commit().await.unwrap();
+    };
+    let (result, ()) = tokio::join!(reconcile, winner);
+    result.unwrap();
+
+    let created = get_shipment_label(&shop.app, label.id).await.unwrap();
+    assert_eq!(created.status, gelyan_core::LabelStatus::Created);
+    assert_eq!(created.parcel_number.as_deref(), Some("MR-RACE-0001"));
+    assert_eq!(created.label_storage_key.as_deref(), Some(key.as_str()));
+    assert!(
+        storage.contains(&key),
+        "losing reconciliation must not delete the winning created PDF"
+    );
+    assert_eq!(orphan_row_count(&shop, Some(&key)).await, 0);
+    let swept = purge_due_label_files(&shop.app, storage.as_ref(), T0)
+        .await
+        .unwrap();
+    assert_eq!(swept.deleted, 0);
+    assert!(storage.contains(&key), "sweep must leave a referenced PDF");
+    let file = download_shipment_label(&shop.app, storage.as_ref(), label.id)
+        .await
+        .unwrap();
+    assert_eq!(file.bytes, pdf);
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn download_bounds_the_pdf_read_before_verifying_the_digest(migrator: PgPool) {
     let shop = Shop::open(&migrator, "mondial_relay", "relay").await;
@@ -4535,4 +4619,65 @@ async fn offline_journal_replay_purges_restored_label_files_and_orphans(migrator
         .await
         .unwrap();
     assert!(!storage.contains(&key));
+}
+
+/// P14H-008 regression: the real worker maintenance pass removes stale `.tmp-*` siblings under
+/// `shipping-labels/` (including one whose key is no longer referenced) while keeping a fresh
+/// temp that may belong to an active write and a final PDF.
+#[sqlx::test(migrations = "./migrations")]
+async fn worker_maintenance_sweeps_only_abandoned_label_temps(migrator: PgPool) {
+    let dir = std::env::temp_dir().join(format!("gelyan-label-temp-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(dir.clone()));
+    let registry = gelyan_ext::GelyanBuilder::new()
+        .with_media_storage(storage)
+        .build()
+        .expect("registry");
+    let worker = AsyncWorker::new(
+        migrator.clone(),
+        WorkerConfig {
+            run_maintenance: true,
+            sitemap_builds: false,
+            ..WorkerConfig::default()
+        },
+        &registry,
+    );
+    let label_dir = dir.join("shipping-labels").join("le").join("shipment");
+    tokio::fs::create_dir_all(&label_dir).await.unwrap();
+    let old_temp = label_dir.join(".tmp-old");
+    let fresh_temp = label_dir.join(".tmp-fresh");
+    let final_pdf = label_dir.join("final.pdf");
+    tokio::fs::write(&old_temp, b"old").await.unwrap();
+    tokio::fs::write(&fresh_temp, b"fresh").await.unwrap();
+    tokio::fs::write(&final_pdf, b"final").await.unwrap();
+    let old_time = std::time::SystemTime::now()
+        - std::time::Duration::from_secs(LOCAL_LABEL_TEMP_STALE_AFTER_SECS + 600);
+    std::fs::File::options()
+        .write(true)
+        .open(&old_temp)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&final_pdf)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+
+    // Trigger the real maintenance pass; it must run the bounded temp sweep itself.
+    worker.run_maintenance_tick(0).await;
+
+    assert!(
+        !old_temp.exists(),
+        "the maintenance pass removes a stale abandoned temp file"
+    );
+    assert!(
+        fresh_temp.exists(),
+        "a fresh temp may belong to an active write and must be kept"
+    );
+    assert!(
+        final_pdf.exists(),
+        "the temp sweep never touches a final label PDF"
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }

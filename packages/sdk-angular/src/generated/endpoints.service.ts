@@ -6662,7 +6662,9 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
 /**
  * Gelyan never retries an uncertain label on its own. This endpoint requires an explicit
  * confirmation and records the operator, timestamp and optional note on the label and in the
- * order history before creating a new job.
+ * order history before creating a new job. The `attempt_version` displayed by the Admin is
+ * checked against the current row before any readiness work or new job: a stale dialog is refused
+ * with `409 label_retry_not_allowed` and must be confirmed again (P14H-016).
  * @summary Explicitly retry an `uncertain` label (`POST /api/admin/v1/shipment-labels/{id}/retry`).
  */
  retryAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,
@@ -6707,7 +6709,10 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
  * Chronopost calls the published `TrackingServiceWS.cancelSkybill` outside any transaction.
  * Mondial Relay has no published cancellation service: the operator confirms the cancellation on
  * the carrier portal (`mode = "portal"`). A voided label releases the active-label index and
- * removes only the tracking row it created; the parcel number and digest stay on the row.
+ * removes only the tracking row it created; the parcel number and digest stay on the row. The
+ * `attempt_version` displayed by the Admin is checked against the current row before any carrier
+ * call, file deletion or tracking change: a stale dialog is refused with
+ * `409 label_void_not_allowed` and must be confirmed again (P14H-016).
  * @summary Void a created or uncertain label (`POST /api/admin/v1/shipment-labels/{id}/void`).
  */
  voidAdminShipmentLabel<TData = AdminShipmentLabelDto>(id: string,

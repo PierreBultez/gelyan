@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::{
     LabelCarriers, LabelVoidMode, download_shipment_label, request_labels_for_orders,
-    request_shipment_label, retry_shipment_label, void_shipment_label,
+    request_shipment_label, retry_shipment_label_versioned, void_shipment_label_versioned,
 };
 use gelyan_ext::{LabelReadiness, MediaStorage};
 use gelyan_types::{GelyanError, ProblemDetails};
@@ -138,7 +138,9 @@ pub async fn post_shipment_label(
 ///
 /// Gelyan never retries an uncertain label on its own. This endpoint requires an explicit
 /// confirmation and records the operator, timestamp and optional note on the label and in the
-/// order history before creating a new job.
+/// order history before creating a new job. The `attempt_version` displayed by the Admin is
+/// checked against the current row before any readiness work or new job: a stale dialog is refused
+/// with `409 label_retry_not_allowed` and must be confirmed again (P14H-016).
 #[utoipa::path(
     post,
     path = "/api/admin/v1/shipment-labels/{id}/retry",
@@ -151,7 +153,7 @@ pub async fn post_shipment_label(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing label permission or CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Label not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Label not uncertain, shipment not labelable or configuration incomplete", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Label not uncertain, attempt changed since it was displayed (reload and confirm again), shipment not labelable or configuration incomplete", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Explicit confirmation missing or invalid reason", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -171,13 +173,14 @@ pub async fn post_shipment_label_retry(
         })
         .with_instance(&instance));
     }
-    let record = retry_shipment_label(
+    let record = retry_shipment_label_versioned(
         &state.db,
         &carriers(&state),
         label_id,
         auth.session.admin.id,
         Some(&actor_name(&auth)),
         body.reason.as_deref(),
+        Some(&body.attempt_version),
     )
     .await
     .map_err(|err| ApiError::from(err).with_instance(&instance))?;
@@ -189,7 +192,10 @@ pub async fn post_shipment_label_retry(
 /// Chronopost calls the published `TrackingServiceWS.cancelSkybill` outside any transaction.
 /// Mondial Relay has no published cancellation service: the operator confirms the cancellation on
 /// the carrier portal (`mode = "portal"`). A voided label releases the active-label index and
-/// removes only the tracking row it created; the parcel number and digest stay on the row.
+/// removes only the tracking row it created; the parcel number and digest stay on the row. The
+/// `attempt_version` displayed by the Admin is checked against the current row before any carrier
+/// call, file deletion or tracking change: a stale dialog is refused with
+/// `409 label_void_not_allowed` and must be confirmed again (P14H-016).
 #[utoipa::path(
     post,
     path = "/api/admin/v1/shipment-labels/{id}/void",
@@ -202,7 +208,7 @@ pub async fn post_shipment_label_retry(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing label permission or CSRF header", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Label not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Label not voidable, carrier refused the cancellation or no cancellation service", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Label not voidable, attempt changed since it was displayed (reload and confirm again), carrier refused the cancellation or no cancellation service", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Explicit confirmation missing or invalid reason", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 503, description = "Cancellation or file deletion could not be confirmed", body = ProblemDetails, content_type = "application/problem+json"),
     )
@@ -217,7 +223,7 @@ pub async fn post_shipment_label_void(
     require_label_role(&auth, &instance)?;
     let storage = media_storage(&state, &instance)?;
     let mode: LabelVoidMode = body.mode.into();
-    let record = void_shipment_label(
+    let record = void_shipment_label_versioned(
         &state.db,
         &carriers(&state),
         storage.as_ref(),
@@ -227,6 +233,7 @@ pub async fn post_shipment_label_void(
         auth.session.admin.id,
         Some(&actor_name(&auth)),
         body.reason.as_deref(),
+        Some(&body.attempt_version),
     )
     .await
     .map_err(|err| ApiError::from(err).with_instance(&instance))?;

@@ -1444,6 +1444,18 @@ pub trait MediaStorage: Send + Sync {
             Box::new(std::io::Cursor::new(bytes)) as Box<dyn tokio::io::AsyncRead + Send + Unpin>
         }))
     }
+
+    /// Remove abandoned temporary objects older than `older_than` under the private label prefix
+    /// (`shipping-labels/`). Local storage overrides this with a bounded sweep; backends without
+    /// local temp siblings keep the no-op. An implementation must never touch a write in progress
+    /// (age threshold) and must bound its work.
+    async fn cleanup_abandoned_label_temps(
+        &self,
+        older_than: std::time::Duration,
+    ) -> Result<usize, GelyanError> {
+        let _ = older_than;
+        Ok(0)
+    }
 }
 
 /// A validated MIME type for an [`EmailAttachment`] (`type/subtype`, no parameters).

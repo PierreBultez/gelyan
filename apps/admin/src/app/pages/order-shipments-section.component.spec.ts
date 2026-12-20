@@ -135,6 +135,7 @@ function shipmentLabel(overrides: Partial<AdminShipmentLabelDto> = {}): AdminShi
     attempts: 0,
     attempt_started_at: null,
     attempt_finished_at: null,
+    attempt_version: '0:0:0',
     requested_by_admin_id: 'admin-1',
     requested_by_admin_name: 'Ada Lovelace',
     operator_retry_at: null,
@@ -508,6 +509,9 @@ describe('OrderShipmentsSectionComponent', () => {
       portal_url: 'https://portal.mondialrelay.example/suivi',
       retry_allowed: true,
       void_allowed: true,
+      attempts: 1,
+      attempt_started_at: '2026-06-01T10:00:00Z',
+      attempt_version: '1:1:1780308000000000000',
     });
     const fixture = await create(
       makeOrder(),
@@ -546,6 +550,9 @@ describe('OrderShipmentsSectionComponent', () => {
     // The retry dialog opens on the label and explains the risk of a second parcel.
     const retryDialog = await openDialogFrom(fixture, 'label-retry-button');
     expect(retryDialog).toBeDefined();
+    const retryData = (retryDialog.componentInstance as unknown as { data: { attemptVersion: string } })
+      .data;
+    expect(retryData.attemptVersion).toBe('1:1:1780308000000000000');
     const retryText = dialogText();
     expect(retryText).toContain("Gelyan ne relance jamais une étiquette incertaine automatiquement");
     expect(retryText).toContain('peut créer un second colis');
@@ -555,9 +562,112 @@ describe('OrderShipmentsSectionComponent', () => {
 
     // Voiding an uncertain label always goes through the carrier portal mode.
     const voidDialog = await openDialogFrom(fixture, 'label-void-button');
-    const voidData = (voidDialog.componentInstance as unknown as { data: { mode: string } }).data;
+    const voidData = (
+      voidDialog.componentInstance as unknown as { data: { mode: string; attemptVersion: string } }
+    ).data;
     expect(voidData.mode).toBe('portal');
+    expect(voidData.attemptVersion).toBe('1:1:1780308000000000000');
     expect(dialogText()).toContain('portail');
+    voidDialog.close(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.destroy();
+  });
+
+  it('sends the displayed attempt version and keeps the label when a stale confirmation is refused (P14H-016)', async () => {
+    const version = '1:1:1780308000000000000';
+    const uncertain = shipmentLabel({
+      status: 'uncertain',
+      job_status: 'completed',
+      carrier_reference: 'MR-UNCERTAIN-42',
+      portal_url: 'https://portal.mondialrelay.example/suivi',
+      retry_allowed: true,
+      void_allowed: true,
+      attempts: 1,
+      attempt_started_at: '2026-06-01T10:00:00Z',
+      attempt_version: version,
+    });
+    const shipments = shipmentsOf(
+      makeShipment({
+        carrier_code: 'mondial_relay',
+        label_capability: capability({
+          supports_cancellation: false,
+          can_generate: false,
+          generate_blocked_reason:
+            'Une étiquette est déjà demandée, créée ou incertaine pour cette expédition.',
+        }),
+        labels: [uncertain],
+      }),
+    );
+    const fixture = await create(makeOrder(), shipments);
+    const root = fixtureElement(fixture);
+    expect(root.querySelectorAll('[data-testid="shipment-label"]')).toHaveLength(1);
+
+    // Retry dialog: echoes the displayed version; a stale 409 keeps the dialog and the label row.
+    const retryDialog = await openDialogFrom(fixture, 'label-retry-button');
+    document.querySelector<HTMLInputElement>('[data-testid="label-retry-confirm"] input')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    TestBed.tick();
+    const retrySubmit = document.querySelector<HTMLButtonElement>(
+      '[data-testid="label-retry-submit"]',
+    )!;
+    expect(retrySubmit.disabled).toBe(false);
+    retrySubmit.click();
+    fixture.detectChanges();
+    const retryPost = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/retry');
+    expect(retryPost.request.body).toEqual({
+      attempt_version: version,
+      confirm: true,
+      reason: null,
+    });
+    retryPost.flush(
+      { type: 'urn:gelyan:error:label_retry_not_allowed', title: 'Conflict' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(document.querySelector('[data-testid="label-retry-error"]')?.textContent).toContain(
+      'Rechargez la page et confirmez à nouveau la relance.',
+    );
+    http.expectOne((r) => r.url === '/api/admin/v1/orders/order-1/shipments').flush(shipments);
+    await settle(fixture);
+    expect(root.querySelectorAll('[data-testid="shipment-label"]')).toHaveLength(1);
+    expect(root.querySelector('[data-testid="label-status-badge"]')?.textContent).toContain(
+      'Incertaine',
+    );
+    retryDialog.close(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    // Void dialog: same displayed version; a stale 409 keeps the dialog and the label row.
+    const voidDialog = await openDialogFrom(fixture, 'label-void-button');
+    document.querySelector<HTMLInputElement>('[data-testid="label-void-confirm"] input')!.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    TestBed.tick();
+    const voidSubmit = document.querySelector<HTMLButtonElement>(
+      '[data-testid="label-void-submit"]',
+    )!;
+    expect(voidSubmit.disabled).toBe(false);
+    voidSubmit.click();
+    fixture.detectChanges();
+    const voidPost = http.expectOne((r) => r.url === '/api/admin/v1/shipment-labels/lbl-1/void');
+    expect(voidPost.request.body).toEqual({
+      attempt_version: version,
+      mode: 'portal',
+      confirm: true,
+      reason: null,
+    });
+    voidPost.flush(
+      { type: 'urn:gelyan:error:label_void_not_allowed', title: 'Conflict' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(document.querySelector('[data-testid="label-void-error"]')?.textContent).toContain(
+      'Rechargez la page et confirmez à nouveau l’annulation.',
+    );
+    http.expectOne((r) => r.url === '/api/admin/v1/orders/order-1/shipments').flush(shipments);
+    await settle(fixture);
+    expect(root.querySelectorAll('[data-testid="shipment-label"]')).toHaveLength(1);
     voidDialog.close(undefined);
     await new Promise((resolve) => setTimeout(resolve, 0));
     fixture.destroy();

@@ -99,6 +99,9 @@ pub struct AdminShipmentLabelDto {
     pub attempts: i32,
     pub attempt_started_at: Option<String>,
     pub attempt_finished_at: Option<String>,
+    /// Stable opaque version of the attempt shown; echo it in retry/void requests so a stale
+    /// confirmation can never apply to another attempt (P14H-016).
+    pub attempt_version: String,
     pub requested_by_admin_id: Uuid,
     pub requested_by_admin_name: Option<String>,
     /// Last explicit operator retry (audit), if any.
@@ -241,6 +244,7 @@ impl AdminShipmentLabelDto {
             attempts: record.attempts,
             attempt_started_at: record.attempt_started_at.map(format_rfc3339),
             attempt_finished_at: record.attempt_finished_at.map(format_rfc3339),
+            attempt_version: record.attempt_version(),
             requested_by_admin_id: record.requested_by_admin_id,
             requested_by_admin_name: record.requested_by_admin_name.clone(),
             operator_retry_at: record.operator_retry_at.map(format_rfc3339),
@@ -553,6 +557,10 @@ pub struct RetryShipmentLabelRequestDto {
     /// Optional operator note, stored with the retry audit trail.
     #[schema(max_length = 500)]
     pub reason: Option<String>,
+    /// Attempt version displayed to the operator (`AdminShipmentLabelDto.attempt_version`).
+    /// Missing, empty or stale values are refused with `409 label_retry_not_allowed`.
+    #[serde(default)]
+    pub attempt_version: String,
 }
 
 /// Request body of `POST /api/admin/v1/shipment-labels/{id}/void`.
@@ -565,6 +573,10 @@ pub struct VoidShipmentLabelRequestDto {
     /// Optional operator note, stored with the void audit trail.
     #[schema(max_length = 500)]
     pub reason: Option<String>,
+    /// Attempt version displayed to the operator (`AdminShipmentLabelDto.attempt_version`).
+    /// Missing, empty or stale values are refused with `409 label_void_not_allowed`.
+    #[serde(default)]
+    pub attempt_version: String,
 }
 
 /// One line of the bulk label generation report.
@@ -751,6 +763,71 @@ mod tests {
         assert_eq!(restricted.void_allowed, projected.void_allowed);
         assert_eq!(restricted.download_allowed, projected.download_allowed);
         assert_eq!(restricted.portal_url, projected.portal_url);
+    }
+
+    #[test]
+    fn attempt_version_is_stable_and_bound_to_the_displayed_attempt() {
+        let mut uncertain = record(LabelStatus::Uncertain);
+        uncertain.attempt_started_at = Some(time::macros::datetime!(2026-06-01 10:00:00 UTC));
+        let projected = AdminShipmentLabelDto::from_record(&uncertain, true, None);
+        assert_eq!(projected.attempt_version, uncertain.attempt_version());
+        assert!(
+            projected.attempt_version.starts_with("0:1:"),
+            "{}",
+            projected.attempt_version
+        );
+        assert_ne!(
+            projected.attempt_version, "0:1:0",
+            "a started attempt carries its start time"
+        );
+
+        // Any change of generation, attempt count or start instant yields a different token.
+        let mut next_generation = uncertain.clone();
+        next_generation.generation += 1;
+        assert_ne!(next_generation.attempt_version(), projected.attempt_version);
+        let mut next_attempt = uncertain.clone();
+        next_attempt.attempts += 1;
+        assert_ne!(next_attempt.attempt_version(), projected.attempt_version);
+        let mut next_start = uncertain.clone();
+        next_start.attempt_started_at = uncertain
+            .attempt_started_at
+            .and_then(|started| started.checked_add(time::Duration::microseconds(1)));
+        assert_ne!(next_start.attempt_version(), projected.attempt_version);
+        // Re-reading the same row produces the same token.
+        assert_eq!(uncertain.attempt_version(), projected.attempt_version);
+
+        // An attempt that has not started yet uses 0 as its start marker.
+        let requested = record(LabelStatus::Requested);
+        assert_eq!(requested.attempt_version(), "0:1:0");
+    }
+
+    #[test]
+    fn retry_and_void_requests_deserialize_without_or_with_an_attempt_version() {
+        let retry: RetryShipmentLabelRequestDto =
+            serde_json::from_value(serde_json::json!({ "confirm": true }))
+                .expect("missing attempt_version still deserializes");
+        assert_eq!(retry.attempt_version, "");
+        let retry: RetryShipmentLabelRequestDto = serde_json::from_value(serde_json::json!({
+            "confirm": true,
+            "attempt_version": "2:2:1780308000000000000"
+        }))
+        .expect("attempt_version is accepted");
+        assert_eq!(retry.attempt_version, "2:2:1780308000000000000");
+
+        let void: VoidShipmentLabelRequestDto = serde_json::from_value(serde_json::json!({
+            "mode": "portal",
+            "confirm": true
+        }))
+        .expect("missing attempt_version still deserializes");
+        assert_eq!(void.attempt_version, "");
+        assert_eq!(void.mode, VoidLabelModeDto::Portal);
+        let void: VoidShipmentLabelRequestDto = serde_json::from_value(serde_json::json!({
+            "mode": "carrier",
+            "confirm": true,
+            "attempt_version": "1:2:42"
+        }))
+        .expect("attempt_version is accepted");
+        assert_eq!(void.attempt_version, "1:2:42");
     }
 
     #[test]

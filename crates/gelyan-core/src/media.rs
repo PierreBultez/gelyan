@@ -41,7 +41,7 @@ pub const DEFAULT_AVIF_SPEED: u8 = 8;
 /// Allowed `product_media.role` values (matching DB `CHECK` constraint).
 pub const ALLOWED_MEDIA_ROLES: &[&str] = &["main", "gallery", "thumbnail"];
 /// Age after which an abandoned `.tmp-*` sibling under the private label prefix is stale and may
-/// be removed by [`LocalMediaStorage::cleanup_abandoned_label_temps`].
+/// be removed by the worker maintenance sweep ([`MediaStorage::cleanup_abandoned_label_temps`]).
 pub const LOCAL_LABEL_TEMP_STALE_AFTER_SECS: u64 = 300;
 /// Bounded budget of one abandoned-temp sweep under the private label prefix.
 const LOCAL_LABEL_TEMP_SWEEP_MAX_ENTRIES: usize = 10_000;
@@ -75,7 +75,7 @@ impl LocalMediaStorage {
     /// Bounded maintenance sweep of abandoned `.tmp-*` siblings under the private label prefix
     /// (`shipping-labels/`). Only temporary files older than `older_than` are removed, so a
     /// concurrent write in progress is never disturbed. Returns the number of removed files.
-    pub async fn cleanup_abandoned_label_temps(
+    pub async fn sweep_abandoned_label_temps(
         &self,
         older_than: std::time::Duration,
     ) -> Result<usize, GelyanError> {
@@ -321,6 +321,13 @@ impl MediaStorage for LocalMediaStorage {
                 message: format!("failed to read media metadata: {err}"),
             }),
         }
+    }
+
+    async fn cleanup_abandoned_label_temps(
+        &self,
+        older_than: std::time::Duration,
+    ) -> Result<usize, GelyanError> {
+        self.sweep_abandoned_label_temps(older_than).await
     }
 
     async fn open(
