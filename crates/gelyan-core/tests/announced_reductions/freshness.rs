@@ -342,3 +342,52 @@ async fn a26_a_sliced_pass_resumes_after_its_last_batch(owner: PgPool) {
     );
     assert_eq!(shop.project().await.products, 0, "nothing left");
 }
+
+/// P14I-023: one product sold to 59 groups in two markets has 118 keys. It is published in
+/// batches of at most 100 keys, both when it is first recorded and after a price change, and
+/// every key ends up current and consistent.
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_a_product_with_many_keys_is_published_in_bounded_batches(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.sql(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO customer_groups (code, name, tax_class_id, price_access)
+         SELECT 'ferme-' || n, 'Groupe fermé ' || n,
+                (SELECT tax_class_id FROM customer_groups ORDER BY code LIMIT 1), 'closed'
+         FROM generate_series(1, 55) AS n;
+         COMMIT;",
+    )
+    .await;
+    let keys = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM cart_offer_progress p
+             JOIN cart_offer_channels ch ON ch.channel_id = p.channel_id
+             WHERE p.product_id = $1 AND p.applied_revision = ch.head_revision
+               AND NOT p.blocked",
+        )
+        .bind(product)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("keys")
+    };
+    shop.at_day(32).await;
+    let first = shop.project().await;
+    assert!(first.complete && first.stale_keys == 0, "{first:?}");
+    let recorded = keys().await;
+    assert!(recorded > 100, "{recorded} keys");
+    assert!(first.largest_batch_keys <= 100, "{first:?}");
+    assert!(first.batches >= 2, "{first:?}");
+
+    let sale = shop.percent(10, None, "20").await;
+    shop.at_day(33).await;
+    shop.price(product, "90").await;
+    let changed = shop.project().await;
+    assert!(changed.complete && changed.stale_keys == 0, "{changed:?}");
+    assert_eq!(keys().await, recorded, "every key is current");
+    assert!(changed.largest_batch_keys <= 100, "{changed:?}");
+    assert!(changed.batches >= 2, "{changed:?}");
+    assert_eq!(shop.pays(product, None).await, dec("72"));
+    assert_eq!(shop.references(sale, product).await, [dec("100")]);
+}

@@ -257,6 +257,53 @@ impl Output {
         self.lacking
     }
 
+    /// Split into outputs of at most `max_keys` keys, each holding whole market families: a key's
+    /// launches read the intervals of every group of its market and of the markets in its history
+    /// (decision 26, step 2 of the evaluation), so those keys are published together. A family
+    /// larger than `max_keys` is published alone (review P14I-023). `family` gives the family of
+    /// a market.
+    pub fn split(self, max_keys: usize, family: impl Fn(Uuid) -> Uuid) -> Vec<Self> {
+        if self.keys.len() <= max_keys {
+            return vec![self];
+        }
+        let mut sizes: BTreeMap<Uuid, usize> = BTreeMap::new();
+        for key in &self.keys {
+            *sizes.entry(family(key.key.market_id)).or_default() += 1;
+        }
+        let mut part_of: BTreeMap<Uuid, usize> = BTreeMap::new();
+        let mut filled: Vec<usize> = Vec::new();
+        for (root, size) in sizes {
+            match filled.last_mut() {
+                Some(last) if *last + size <= max_keys => *last += size,
+                _ => filled.push(size),
+            }
+            part_of.insert(root, filled.len() - 1);
+        }
+        let mut parts: Vec<Self> = filled.iter().map(|_| Self::default()).collect();
+        let index = |market: Uuid| part_of.get(&family(market)).copied().unwrap_or(0);
+        for key in self.keys {
+            parts[index(key.key.market_id)].keys.push(key);
+        }
+        for close in self.closes {
+            parts[index(close.key.market_id)].closes.push(close);
+        }
+        for interval in self.intervals {
+            parts[index(interval.key.market_id)]
+                .intervals
+                .push(interval);
+        }
+        for launch in self.launches {
+            parts[index(launch.key.market_id)].launches.push(launch);
+        }
+        for link in self.links {
+            parts[index(link.key.market_id)].links.push(link);
+        }
+        for part in &mut parts {
+            part.lacking = self.lacking;
+        }
+        parts
+    }
+
     pub fn append(&mut self, mut other: Self) {
         self.lacking |= other.lacking;
         self.keys.append(&mut other.keys);
@@ -2028,5 +2075,58 @@ mod tests {
             retry,
             window_clears(at(datetime!(2026-06-21 00:00 UTC)), PARIS).expect("clears")
         );
+    }
+
+    fn key_in(market: Uuid) -> KeyOutput {
+        KeyOutput {
+            key: KeyRef {
+                market_id: market,
+                product_id: Uuid::nil(),
+                customer_group_id: Uuid::now_v7(),
+            },
+            expected_revision: None,
+            expected_through: None,
+            applied_revision: 1,
+            evaluated_through: Stamp(0),
+            next_boundary: None,
+            witness_ids: BTreeSet::new(),
+            state: KeyState::default(),
+            digest: String::new(),
+        }
+    }
+
+    /// P14I-023: parts of at most `max_keys` keys, never splitting a market family; a family
+    /// larger than the bound is alone in its part.
+    #[test]
+    fn a26_split_keeps_market_families_whole() {
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        // `b` is in the history of `a`: one family of 3 keys; `c` alone with 2 keys.
+        let family = |market: Uuid| if market == b { a } else { market };
+        let mut output = Output::default();
+        for market in [a, b, a, c, c] {
+            output.keys.push(key_in(market));
+        }
+        let parts = output.split(3, family);
+        assert_eq!(parts.len(), 2);
+        let markets = |part: &Output| -> BTreeSet<Uuid> {
+            part.keys.iter().map(|k| k.key.market_id).collect()
+        };
+        assert_eq!(markets(&parts[0]), BTreeSet::from([a, b]));
+        assert_eq!(parts[0].key_count(), 3);
+        assert_eq!(markets(&parts[1]), BTreeSet::from([c]));
+
+        let mut big = Output::default();
+        for market in [a, a, b, c] {
+            big.keys.push(key_in(market));
+        }
+        let parts = big.split(2, family);
+        assert_eq!(
+            parts.iter().map(Output::key_count).collect::<Vec<_>>(),
+            [3, 1]
+        );
+
+        let mut small = Output::default();
+        small.keys.push(key_in(a));
+        assert_eq!(small.split(2, family).len(), 1);
     }
 }

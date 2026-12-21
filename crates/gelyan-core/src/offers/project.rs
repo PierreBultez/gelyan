@@ -47,6 +47,36 @@ fn next_key_budget(budget: usize, hold: Duration, keys_per_product: usize) -> us
     }
 }
 
+/// Family of each market: the markets linked through their history or their predecessors, by
+/// the smallest id among them.
+fn market_families(markets: &BTreeMap<Uuid, Market>) -> BTreeMap<Uuid, Uuid> {
+    let mut root: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+    fn find(root: &mut BTreeMap<Uuid, Uuid>, market: Uuid) -> Uuid {
+        let mut current = market;
+        while let Some(&parent) = root.get(&current) {
+            if parent == current {
+                break;
+            }
+            current = parent;
+        }
+        root.insert(market, current);
+        current
+    }
+    for market in markets.values() {
+        root.entry(market.id).or_insert(market.id);
+        for other in market.history.iter().chain(&market.predecessors) {
+            root.entry(*other).or_insert(*other);
+            let (a, b) = (find(&mut root, market.id), find(&mut root, *other));
+            let (low, high) = if a < b { (a, b) } else { (b, a) };
+            root.insert(high, low);
+        }
+    }
+    let ids: Vec<Uuid> = root.keys().copied().collect();
+    ids.into_iter()
+        .map(|market| (market, find(&mut root, market)))
+        .collect()
+}
+
 /// Keys of one product: one per market and group it may be sold to.
 async fn keys_per_product(
     conn: &mut PgConnection,
@@ -169,6 +199,9 @@ pub struct ProjectionReport {
     /// Publications that held the guard longer than [`GUARD_HOLD_BUDGET`]: within budget at p95
     /// while at most 5 % of `batches`.
     pub holds_over_budget: usize,
+    /// Most keys one guarded publication held: at most [`MAX_KEYS_PER_BATCH`] unless one market
+    /// family alone has more (review P14I-023).
+    pub largest_batch_keys: usize,
     /// The pass stopped at its deadline with products left; the next one resumes there.
     pub yielded: bool,
     /// The channel was entirely up to date at the end.
@@ -481,17 +514,23 @@ impl OfferEngine {
         Ok(output)
     }
 
-    /// Evaluate and publish the given products; `None` when nothing was left to publish.
+    /// Evaluate and publish the given products, in publications of at most
+    /// [`MAX_KEYS_PER_BATCH`] keys (review P14I-023); empty when nothing was left to publish.
     async fn project_products(
         &self,
         conn: &mut PgConnection,
         channel_id: Uuid,
         products: &[Uuid],
-    ) -> Result<Option<PublishOutcome>, GelyanError> {
-        match self.prepare_products(conn, channel_id, products).await? {
-            Some(prepared) => prepared.publish_timed(conn).await.map(Some),
-            None => Ok(None),
+    ) -> Result<Vec<PublishOutcome>, GelyanError> {
+        let parts = self
+            .prepare_parts(conn, channel_id, products, MAX_KEYS_PER_BATCH)
+            .await?;
+        let mut outcomes = Vec::with_capacity(parts.len());
+        for part in parts {
+            outcomes.push(part.publish_timed(conn).await?);
+            tokio::task::yield_now().await;
         }
+        Ok(outcomes)
     }
 
     /// First half of a pass: read one snapshot and evaluate it, without any lock held. Anything
@@ -503,14 +542,30 @@ impl OfferEngine {
         channel_id: Uuid,
         products: &[Uuid],
     ) -> Result<Option<PreparedOutput>, GelyanError> {
+        Ok(self
+            .prepare_parts(conn, channel_id, products, usize::MAX)
+            .await?
+            .pop())
+    }
+
+    /// [`Self::prepare_products`], split into outputs of at most `max_keys` keys that each hold
+    /// whole market families (see [`Output::split`]). Each one is published by its own guarded
+    /// transaction; the keys of one family are never published apart.
+    pub async fn prepare_parts(
+        &self,
+        conn: &mut PgConnection,
+        channel_id: Uuid,
+        products: &[Uuid],
+        max_keys: usize,
+    ) -> Result<Vec<PreparedOutput>, GelyanError> {
         let Some(pin) = Pin::take(conn, channel_id).await? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         // A free line looks for a paid companion among the first candidates in key order, then
         // among twice as many while none was found and more exist: the first that proves the
         // basket at an instant is the same whatever the number read (review P14I-012).
         let mut limit = MAX_COMPANIONS;
-        let output = loop {
+        let (output, families) = loop {
             // One snapshot for the checkpoints, the facts and the recorded prices.
             let mut tx = conn
                 .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -521,24 +576,33 @@ impl OfferEngine {
                 .await?;
             tx.commit().await.map_err(db_err)?;
             if batch.markets.is_empty() {
-                return Ok(None);
+                return Ok(Vec::new());
             }
+            let families = market_families(&batch.markets);
             let exhausted = i64::try_from(batch.companions.len()).unwrap_or(i64::MAX) < limit;
             let output = self.evaluate_batch(channel_id, pin, batch, products)?;
             if exhausted || !output.lacks_companion() {
-                break output;
+                break (output, families);
             }
             limit = limit.saturating_mul(2);
         };
-        let wanted = output.key_count();
-        if wanted == 0 {
-            return Ok(None);
+        if output.key_count() == 0 {
+            return Ok(Vec::new());
         }
-        Ok(Some(PreparedOutput {
-            channel_id,
-            wanted,
-            output: serde_json::to_value(&output).map_err(|err| internal(err.to_string()))?,
-        }))
+        output
+            .split(max_keys, |market| {
+                families.get(&market).copied().unwrap_or(market)
+            })
+            .into_iter()
+            .filter(|part| part.key_count() > 0)
+            .map(|part| {
+                Ok(PreparedOutput {
+                    channel_id,
+                    wanted: part.key_count(),
+                    output: serde_json::to_value(&part).map_err(|err| internal(err.to_string()))?,
+                })
+            })
+            .collect()
     }
 
     /// Bring a few products up to date before reading their reference prices.
@@ -682,17 +746,20 @@ impl OfferEngine {
             let (chunk, next) = rest.split_at(products_per_batch(budget, keys).min(rest.len()));
             rest = next;
             let started = Instant::now();
-            let outcome = self.project_products(&mut conn, channel_id, chunk).await?;
+            let outcomes = self.project_products(&mut conn, channel_id, chunk).await?;
             report.slowest_batch = report.slowest_batch.max(started.elapsed());
-            if let Some(outcome) = outcome {
+            for outcome in &outcomes {
                 report.longest_guard_hold = report.longest_guard_hold.max(outcome.guard_hold);
                 report.holds_over_budget += usize::from(outcome.guard_hold > GUARD_HOLD_BUDGET);
                 report.guard_wait += outcome.guard_wait;
                 report.published_keys += outcome.published;
                 report.stale_keys += outcome.skipped;
+                report.largest_batch_keys = report
+                    .largest_batch_keys
+                    .max(outcome.published + outcome.skipped);
                 budget = next_key_budget(budget, outcome.guard_hold, keys);
             }
-            report.batches += 1;
+            report.batches += outcomes.len().max(1);
             if !rest.is_empty() && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 report.yielded = true;
                 report.complete = false;
@@ -735,6 +802,7 @@ impl OfferEngine {
             sum.guard_wait += report.guard_wait;
             sum.longest_guard_hold = sum.longest_guard_hold.max(report.longest_guard_hold);
             sum.holds_over_budget += report.holds_over_budget;
+            sum.largest_batch_keys = sum.largest_batch_keys.max(report.largest_batch_keys);
             sum.complete &= report.complete;
         }
         Ok(total)
