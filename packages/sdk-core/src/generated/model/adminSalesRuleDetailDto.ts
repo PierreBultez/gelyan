@@ -7,7 +7,9 @@
  */
 import type { AdminAnnouncedQualificationDto } from './adminAnnouncedQualificationDto';
 import type { AdminFreeShippingMethodDto } from './adminFreeShippingMethodDto';
+import type { AdminProgressiveStepDto } from './adminProgressiveStepDto';
 import type { AdminRuleConditionsDto } from './adminRuleConditionsDto';
+import type { AdminRulePublicationDto } from './adminRulePublicationDto';
 import type { AdminSalesRuleDetailDtoLabelI18n } from './adminSalesRuleDetailDtoLabelI18n';
 import type { CurrencyCode } from './currencyCode';
 
@@ -23,6 +25,8 @@ export interface AdminSalesRuleDetailDto {
   channel_name: string;
   channel_tax_included: boolean;
   channel_timezone: string;
+  /** `"announced"`, `"conditional"`, `"personal"`, `"basket"`, or `"shipping"`. */
+  classification: string;
   conditions: AdminRuleConditionsDto;
   coupon_mode: string;
   created_at: string;
@@ -33,12 +37,29 @@ export interface AdminSalesRuleDetailDto {
   free_shipping_methods: AdminFreeShippingMethodDto[];
   has_orders: boolean;
   id: string;
+  individual_distribution_confirmed: boolean;
   is_active: boolean;
   label_i18n: AdminSalesRuleDetailDtoLabelI18n;
   /** @nullable */
   max_discounted_units?: number | null;
   name: string;
+  /**
+     * `"birthday"`, `"after_purchase"`, or `"individual_goodwill"`.
+     * @nullable
+     */
+  personal_reason?: string | null;
   priority: number;
+  progressive_steps: AdminProgressiveStepDto[];
+  publication: AdminRulePublicationDto;
+  /** Whether the rule was active before its suspension for review. */
+  review_previous_active: boolean;
+  /**
+     * Why the rule was suspended for review: `"personal_shared_code"`,
+     * `"personal_unconfirmed"`, `"ambiguous_threshold"`, or `"universal_free"`. Cleared by the
+     * next save.
+     * @nullable
+     */
+  review_reason?: string | null;
   /** @nullable */
   single_coupon_code?: string | null;
   /** @nullable */

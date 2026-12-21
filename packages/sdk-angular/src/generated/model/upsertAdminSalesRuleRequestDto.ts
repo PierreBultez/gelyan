@@ -7,6 +7,7 @@
  */
 import type { AdminFreeShippingMethodDto } from './adminFreeShippingMethodDto';
 import type { AdminRuleConditionsDto } from './adminRuleConditionsDto';
+import type { UpsertAdminProgressiveStepDto } from './upsertAdminProgressiveStepDto';
 import type { UpsertAdminSalesRuleRequestDtoLabelI18n } from './upsertAdminSalesRuleRequestDtoLabelI18n';
 
 export interface UpsertAdminSalesRuleRequestDto {
@@ -15,7 +16,7 @@ export interface UpsertAdminSalesRuleRequestDto {
   /** @nullable */
   action_value?: string | null;
   /**
-     * Optional `"public"` or `"personal"` (defaults to `public` for automatic/single_code, `personal` for generated).
+     * `"public"` (default) or `"personal"`. Only generated single-use codes can be personal.
      * @nullable
      */
   announcement?: string | null;
@@ -31,12 +32,25 @@ export interface UpsertAdminSalesRuleRequestDto {
      */
   expected_updated_at?: string | null;
   free_shipping_methods?: AdminFreeShippingMethodDto[];
+  /** The merchant gives each code to one chosen customer. Required for a personal offer. */
+  individual_distribution_confirmed?: boolean;
   is_active: boolean;
   label_i18n: UpsertAdminSalesRuleRequestDtoLabelI18n;
   /** @nullable */
   max_discounted_units?: number | null;
   name: string;
+  /**
+     * Required for a personal offer: `"birthday"`, `"after_purchase"`, or
+     * `"individual_goodwill"`.
+     * @nullable
+     */
+  personal_reason?: string | null;
   priority: number;
+  /**
+     * Adjacent steps filling the whole period, with a benefit that only grows. Empty for a
+     * constant reduction.
+     */
+  progressive_steps?: UpsertAdminProgressiveStepDto[];
   /** @nullable */
   single_coupon_code?: string | null;
   /** @nullable */

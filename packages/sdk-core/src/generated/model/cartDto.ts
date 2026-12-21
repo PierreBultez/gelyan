@@ -37,6 +37,11 @@ export interface CartDto {
   items: CartItemDto[];
   pickup_point_snapshot?: PickupPointSnapshotDto | null;
   /**
+     * Opaque fingerprint of the quoted prices. Send it back as `pricing_revision` with
+     * `place-order`: required when the cart holds an announced reduction.
+     */
+  pricing_revision: string;
+  /**
      * `true` when a shipping method must be selected (`PATCH /cart/shipping`) before `place-order`
      * (else `422 shipping_method_required`): at least one available line is a physical good AND
      * at least one shipping carrier is enabled — the exact `place-order` rule.

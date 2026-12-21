@@ -80,6 +80,7 @@ import type {
   AdminProductPromotionDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminRuleReferenceListResponseDto,
   AdminSalesRuleCouponListResponseDto,
   AdminSalesRuleDetailDto,
   AdminSalesRuleListResponseDto,
@@ -198,6 +199,7 @@ import type {
   ListAdminProductsParams,
   ListAdminSalesRuleCouponBatchesParams,
   ListAdminSalesRuleCouponsParams,
+  ListAdminSalesRuleReferencesParams,
   ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
@@ -3713,6 +3715,47 @@ in the body so that a customer address never appears in a URL.
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
+    );
+  }
+
+/**
+ * @summary List the 30-day reference prices of an announced reduction, by product, group and destination.
+Still answers after the rule was deleted.
+ */
+ listAdminSalesRuleReferences<TData = AdminRuleReferenceListResponseDto>(id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminSalesRuleReferences<TData = AdminRuleReferenceListResponseDto>(id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminSalesRuleReferences<TData = AdminRuleReferenceListResponseDto>(id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminSalesRuleReferences<TData = AdminRuleReferenceListResponseDto>(
+    id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/references`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/references`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/references`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
     );
   }
 
@@ -9935,6 +9978,7 @@ export type GetAdminSalesRuleCouponBatchClientResult = NonNullable<AdminCouponBa
 export type ExportAdminSalesRuleCouponBatchCsvClientResult = NonNullable<Blob>
 export type GenerateAdminSalesRuleCouponsClientResult = NonNullable<AdminCouponBatchDto>
 export type DeactivateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
+export type ListAdminSalesRuleReferencesClientResult = NonNullable<AdminRuleReferenceListResponseDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvClientResult = NonNullable<Blob>
 export type CreateAdminOrderLabelsBulkClientResult = NonNullable<BulkOrderLabelsResponseDto>

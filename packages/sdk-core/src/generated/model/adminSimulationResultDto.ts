@@ -5,6 +5,7 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminSimulatedOfferDto } from './adminSimulatedOfferDto';
 import type { AdminSimulationLineDto } from './adminSimulationLineDto';
 import type { AppliedRuleDto } from './appliedRuleDto';
 import type { CartCouponStatusDto } from './cartCouponStatusDto';
@@ -24,6 +25,7 @@ export interface AdminSimulationResultDto {
   grand_total: Money;
   grand_total_display: string;
   lines: AdminSimulationLineDto[];
+  offer?: AdminSimulatedOfferDto | null;
   shipping_excl_tax: Money;
   shipping_excl_tax_display: string;
   shipping_incl_tax: Money;

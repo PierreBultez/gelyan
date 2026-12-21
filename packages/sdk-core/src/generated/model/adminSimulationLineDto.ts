@@ -5,9 +5,12 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { CartReductionDto } from './cartReductionDto';
 import type { Money } from './money';
 
 export interface AdminSimulationLineDto {
+  /** Announced reductions applied to this line, in the order they applied. */
+  cart_reductions: CartReductionDto[];
   product_id: string;
   product_name: string;
   qty: string;

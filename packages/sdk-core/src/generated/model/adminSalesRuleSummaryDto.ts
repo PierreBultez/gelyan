@@ -5,6 +5,7 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { AdminRulePublicationDto } from './adminRulePublicationDto';
 import type { CurrencyCode } from './currencyCode';
 
 export interface AdminSalesRuleSummaryDto {
@@ -17,6 +18,8 @@ export interface AdminSalesRuleSummaryDto {
   channel_code: string;
   channel_id: string;
   channel_name: string;
+  /** `"announced"`, `"conditional"`, `"personal"`, `"basket"`, or `"shipping"`. */
+  classification: string;
   /** `"automatic"`, `"single_code"`, or `"generated"`. */
   coupon_mode: string;
   created_at: string;
@@ -24,10 +27,17 @@ export interface AdminSalesRuleSummaryDto {
   has_orders: boolean;
   id: string;
   is_active: boolean;
-  is_announced_reduction: boolean;
   label: string;
   name: string;
   priority: number;
+  publication: AdminRulePublicationDto;
+  /**
+     * Why the rule was suspended for review: `"personal_shared_code"`,
+     * `"personal_unconfirmed"`, `"ambiguous_threshold"`, or `"universal_free"`. Cleared by the
+     * next save.
+     * @nullable
+     */
+  review_reason?: string | null;
   /** @nullable */
   single_coupon_code?: string | null;
   /** Server-computed status: `"active"`, `"scheduled"`, `"expired"`, or `"inactive"`. */

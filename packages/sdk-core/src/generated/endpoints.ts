@@ -62,6 +62,7 @@ import type {
   AdminProductPromotionDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminRuleReferenceListResponseDto,
   AdminSalesRuleCouponListResponseDto,
   AdminSalesRuleDetailDto,
   AdminSalesRuleListResponseDto,
@@ -180,6 +181,7 @@ import type {
   ListAdminProductsParams,
   ListAdminSalesRuleCouponBatchesParams,
   ListAdminSalesRuleCouponsParams,
+  ListAdminSalesRuleReferencesParams,
   ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
@@ -6394,6 +6396,91 @@ export const deactivateAdminSalesRule = async (id: string, options?: RequestInit
 
   const data: deactivateAdminSalesRuleResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as deactivateAdminSalesRuleResponse
+}
+
+
+
+export type listAdminSalesRuleReferencesResponse200 = {
+  data: AdminRuleReferenceListResponseDto
+  status: 200
+}
+
+export type listAdminSalesRuleReferencesResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type listAdminSalesRuleReferencesResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type listAdminSalesRuleReferencesResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type listAdminSalesRuleReferencesResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type listAdminSalesRuleReferencesResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type listAdminSalesRuleReferencesResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type listAdminSalesRuleReferencesResponseSuccess = (listAdminSalesRuleReferencesResponse200) & {
+  headers: Headers;
+};
+export type listAdminSalesRuleReferencesResponseError = (listAdminSalesRuleReferencesResponse400 | listAdminSalesRuleReferencesResponse401 | listAdminSalesRuleReferencesResponse403 | listAdminSalesRuleReferencesResponse404 | listAdminSalesRuleReferencesResponse422 | listAdminSalesRuleReferencesResponse429) & {
+  headers: Headers;
+};
+
+export type listAdminSalesRuleReferencesResponse = (listAdminSalesRuleReferencesResponseSuccess | listAdminSalesRuleReferencesResponseError)
+
+export const getListAdminSalesRuleReferencesUrl = (id: string,
+    params?: ListAdminSalesRuleReferencesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/v1/marketing/sales-rules/${id}/references?${stringifiedParams}` : `/api/admin/v1/marketing/sales-rules/${id}/references`
+}
+
+/**
+ * @summary List the 30-day reference prices of an announced reduction, by product, group and destination.
+Still answers after the rule was deleted.
+ */
+export const listAdminSalesRuleReferences = async (id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: RequestInit): Promise<listAdminSalesRuleReferencesResponse> => {
+
+  const res = await fetch(getListAdminSalesRuleReferencesUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: listAdminSalesRuleReferencesResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as listAdminSalesRuleReferencesResponse
 }
 
 

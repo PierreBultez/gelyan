@@ -42,6 +42,7 @@ import type {
   AdminProductListResponseDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminRuleReferenceListResponseDto,
   AdminSalesRuleCouponListResponseDto,
   AdminSalesRuleDetailDto,
   AdminSalesRuleListResponseDto,
@@ -99,6 +100,7 @@ import type {
   ListAdminProductsParams,
   ListAdminSalesRuleCouponBatchesParams,
   ListAdminSalesRuleCouponsParams,
+  ListAdminSalesRuleReferencesParams,
   ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
@@ -859,6 +861,29 @@ export function exportAdminSalesRuleCouponBatchCsvResource(id: Signal<string | u
     batchId: Signal<string | undefined>,
   options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
   return httpResource.blob<Blob>(() => (id() === undefined || batchId() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/marketing/sales-rules/${id()}/coupons/batches/${batchId()}/export.csv`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function listAdminSalesRuleReferencesResource(id: Signal<string | undefined>,
+    params: Signal<ListAdminSalesRuleReferencesParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<AdminRuleReferenceListResponseDto, unknown> & { defaultValue: NoInfer<AdminRuleReferenceListResponseDto> }): HttpResourceRef<AdminRuleReferenceListResponseDto>;
+export function listAdminSalesRuleReferencesResource(id: Signal<string | undefined>,
+    params?: Signal<ListAdminSalesRuleReferencesParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminRuleReferenceListResponseDto, unknown>): HttpResourceRef<AdminRuleReferenceListResponseDto | undefined>;
+export function listAdminSalesRuleReferencesResource(id: Signal<string | undefined>,
+    params?: Signal<ListAdminSalesRuleReferencesParams | undefined>,
+  options?: OrvalHttpResourceOptions<AdminRuleReferenceListResponseDto, unknown>): HttpResourceRef<AdminRuleReferenceListResponseDto | undefined> {
+  return httpResource<AdminRuleReferenceListResponseDto>(() => {
+    if (id() === undefined) return undefined;
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/admin/v1/marketing/sales-rules/${id()}/references`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
 }
 
 /**
@@ -1709,6 +1734,7 @@ export type ListAdminSalesRuleCouponsResourceResult = NonNullable<AdminSalesRule
 export type ListAdminSalesRuleCouponBatchesResourceResult = NonNullable<AdminCouponBatchListResponseDto>
 export type GetAdminSalesRuleCouponBatchResourceResult = NonNullable<AdminCouponBatchDto>
 export type ExportAdminSalesRuleCouponBatchCsvResourceResult = NonNullable<Blob>
+export type ListAdminSalesRuleReferencesResourceResult = NonNullable<AdminRuleReferenceListResponseDto>
 export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>
 export type GetAdminOrderViewCountsResourceResult = NonNullable<AdminOrderViewCountsDto>
