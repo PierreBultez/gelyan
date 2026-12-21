@@ -98,7 +98,11 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
 1. **The race itself, made deterministic (terminal).**
 
    ```bash
-   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres cargo test -p gelyan-core --test announced_reductions -- destination_change_keeps_a_method_chosen_meanwhile
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_retest;"
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions -- destination_change_keeps_a_method_chosen_meanwhile
    ```
 
    ✅ `test result: ok. 1 passed`. The test holds a method choice on the cart row, changes the destination meanwhile, then checks that the method is still selected, both in the response and in the database.
@@ -117,4 +121,10 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
 
    ✅ Ends with every check passed, including the Playwright spec `13-admin-p1-2-invoicing-shipments` that failed in CI.
 
-4. **Clean up (terminal).** As in step 10 of the walkthrough.
+4. **Clean up (terminal).** As in step 10 of the walkthrough, then drop the test database of step 1.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i_retest WITH (FORCE);"
+   ```
+
+   ✅ Prints `DROP DATABASE`.
