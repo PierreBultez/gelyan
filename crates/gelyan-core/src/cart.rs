@@ -2615,6 +2615,7 @@ async fn finalize_cart_for_storefront(
                 cart.channel_id,
                 cart.currency_code.as_str(),
                 &on_sale,
+                eval_ts,
             )
             .await?
         };

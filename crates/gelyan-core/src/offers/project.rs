@@ -169,6 +169,8 @@ pub struct ProjectionReport {
     /// Publications that held the guard longer than [`GUARD_HOLD_BUDGET`]: within budget at p95
     /// while at most 5 % of `batches`.
     pub holds_over_budget: usize,
+    /// The pass stopped at its deadline with products left; the next one resumes there.
+    pub yielded: bool,
     /// The channel was entirely up to date at the end.
     pub complete: bool,
 }
@@ -608,6 +610,18 @@ impl OfferEngine {
         pool: &PgPool,
         channel_id: Uuid,
     ) -> Result<ProjectionReport, GelyanError> {
+        self.project_channel_until(pool, channel_id, None).await
+    }
+
+    /// [`Self::project_channel`] that stops after the first publication ending past `deadline`
+    /// (review P14I-032): the report says `yielded`, and the next call resumes after the last
+    /// published batch, since a product already published at the head is not evaluated again.
+    pub async fn project_channel_until(
+        &self,
+        pool: &PgPool,
+        channel_id: Uuid,
+        deadline: Option<Instant>,
+    ) -> Result<ProjectionReport, GelyanError> {
         let mut report = ProjectionReport::default();
         let mut conn = pool.acquire().await.map_err(db_err)?;
         self.sync_markets(&mut conn, channel_id).await?;
@@ -616,6 +630,8 @@ impl OfferEngine {
             return Ok(report);
         };
         report.guard_wait = waiting.elapsed();
+        // A product already published at the head (an earlier slice of this run) is left out,
+        // unless one of its instants fell due since.
         let products: Vec<Uuid> = sqlx::query_scalar(
             "WITH changed AS (
                  SELECT DISTINCT product_id FROM cart_offer_change_scopes
@@ -623,19 +639,24 @@ impl OfferEngine {
              everything AS (
                  SELECT EXISTS (SELECT 1 FROM changed WHERE product_id = $4)
                      OR EXISTS (SELECT 1 FROM cart_offer_markets WHERE channel_id = $1
-                                AND (partition_version > $2 OR closed_revision > $2)) AS yes)
-             SELECT product_id FROM changed WHERE product_id <> $4
+                                AND (partition_version > $2 OR closed_revision > $2)) AS yes),
+             wanted AS (
+                 SELECT product_id FROM changed WHERE product_id <> $4
+                 UNION
+                 SELECT product_id FROM cart_offer_progress
+                 WHERE channel_id = $1 AND witness_ids <> '{}' AND EXISTS (SELECT 1 FROM changed)
+                   AND ($5 = ANY (witness_ids)
+                        OR witness_ids && ARRAY(SELECT product_id FROM changed))
+                 UNION
+                 SELECT entity_key::uuid FROM cart_offer_facts
+                 WHERE channel_id = $1 AND kind = 'product' AND (SELECT yes FROM everything))
+             SELECT w.product_id FROM wanted w
+             WHERE NOT EXISTS (SELECT 1 FROM cart_offer_progress p
+                               WHERE p.channel_id = $1 AND p.product_id = w.product_id
+                                 AND p.applied_revision >= $3)
              UNION
              SELECT product_id FROM cart_offer_progress
              WHERE channel_id = $1 AND next_boundary <= cart_offer_clock() AND NOT blocked
-             UNION
-             SELECT product_id FROM cart_offer_progress
-             WHERE channel_id = $1 AND witness_ids <> '{}' AND EXISTS (SELECT 1 FROM changed)
-               AND ($5 = ANY (witness_ids)
-                    OR witness_ids && ARRAY(SELECT product_id FROM changed))
-             UNION
-             SELECT entity_key::uuid FROM cart_offer_facts
-             WHERE channel_id = $1 AND kind = 'product' AND (SELECT yes FROM everything)
              ORDER BY 1",
         )
         .bind(channel_id)
@@ -666,6 +687,11 @@ impl OfferEngine {
                 budget = next_key_budget(budget, outcome.guard_hold, keys);
             }
             report.batches += 1;
+            if !rest.is_empty() && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                report.yielded = true;
+                report.complete = false;
+                return Ok(report);
+            }
             tokio::task::yield_now().await;
         }
         if report.stale_keys == 0 && pin.head > pin.swept {

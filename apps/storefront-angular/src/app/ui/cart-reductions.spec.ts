@@ -20,10 +20,11 @@ const NOEL20: CartReductionDto = {
 
 @Component({
   imports: [CartReductionsComponent],
-  template: `<kp-cart-reductions [reductions]="reductions()" />`,
+  template: `<kp-cart-reductions [reductions]="reductions()" [lineQuantity]="quantity()" />`,
 })
 class Host {
   reductions = signal<CartReductionDto[]>([]);
+  quantity = signal<string | null>(null);
 }
 
 describe('P1.4i announced cart reductions (storefront)', () => {
@@ -41,6 +42,20 @@ describe('P1.4i announced cart reductions (storefront)', () => {
     expect(reference?.textContent?.trim()).toBe(`80,00${N}€`);
     expect(list?.textContent).toContain(`−36,00${N}€`);
     expect(list?.textContent).toContain(`64,00${N}€`);
+  });
+
+  it('P14I-017: says how many units of the line the reduction reaches', () => {
+    const fixture = TestBed.createComponent(Host);
+    fixture.componentInstance.reductions.set([NOEL20]);
+    fixture.componentInstance.quantity.set('2');
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const quantity = el.querySelector('[data-testid="cart-reduction-quantity"]');
+    expect(quantity?.previousElementSibling?.textContent?.trim()).toBe('Articles remisés');
+    expect(quantity?.textContent?.trim()).toBe('1 sur 2');
+    fixture.componentInstance.reductions.set([{ ...NOEL20, discounted_quantity: '2' }]);
+    fixture.detectChanges();
+    expect(quantity?.textContent?.trim()).toBe('2 sur 2');
   });
 
   it('renders nothing for legacy or unaffected lines', () => {

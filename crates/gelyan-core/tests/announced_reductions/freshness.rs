@@ -180,3 +180,46 @@ async fn a26_a_blocked_key_hides_the_catalogue_comparison(owner: PgPool) {
         Some(dec("80"))
     );
 }
+
+/// P14I-032: a pass bounded in time stops after a published batch and the next one resumes
+/// after it, never evaluating a product twice, until the channel is up to date.
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_a_sliced_pass_resumes_after_its_last_batch(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    for i in 0..30 {
+        shop.product(&format!("TRANCHE-{i:02}"), "100").await;
+    }
+    shop.at_day(32).await;
+    shop.project().await;
+    shop.percent(10, None, "20").await;
+
+    let mut left = Vec::new();
+    let mut published = 0;
+    loop {
+        // A deadline already past: one batch, then the turn goes to the next channel.
+        let report = shop
+            .engine
+            .project_channel_until(&shop.app, shop.channel, Some(std::time::Instant::now()))
+            .await
+            .expect("slice");
+        left.push(report.products);
+        published += report.published_keys;
+        if !report.yielded {
+            assert!(report.complete, "{report:?}");
+            break;
+        }
+        assert_eq!(report.batches, 1, "{report:?}");
+        assert!(left.len() < 40, "the slices never finish: {left:?}");
+    }
+    assert!(left.len() > 1, "the pass was sliced: {left:?}");
+    assert!(
+        left.windows(2).all(|pair| pair[1] < pair[0]),
+        "each slice resumes after the last: {left:?}"
+    );
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM cart_offer_progress")
+        .fetch_one(&shop.owner)
+        .await
+        .expect("keys");
+    assert_eq!(published, usize::try_from(total).expect("count"), "each key once");
+    assert_eq!(shop.project().await.products, 0, "nothing left");
+}

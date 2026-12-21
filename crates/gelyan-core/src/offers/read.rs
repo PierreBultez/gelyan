@@ -856,11 +856,18 @@ struct CartPriceRow {
 
 /// Prices given by announced reductions to the open audience of the default country of the
 /// channel. Empty while the channel never announced any.
+///
+/// Only the cart prices that can reach the comparison at `at` are read (review P14I-022): those
+/// still valid 31 days (30 calendar days in any time zone) before the start of the run of
+/// back-to-back catalogue promotions covering `at`. That run starts no later than the chain the
+/// evaluation walks, a chain of any length included; a product with no promotion at `at` shows no
+/// comparison and needs none.
 pub(crate) async fn catalogue_cart_prices(
     conn: &mut PgConnection,
     channel_id: Uuid,
     currency_code: &str,
     products: &[Uuid],
+    at: OffsetDateTime,
 ) -> Result<BTreeMap<Uuid, CartPrices>, GelyanError> {
     let mut prices: BTreeMap<Uuid, CartPrices> = BTreeMap::new();
     if products.is_empty() {
@@ -888,18 +895,31 @@ pub(crate) async fn catalogue_cart_prices(
         prices.entry(product).or_default().unverified = true;
     }
     let rows: Vec<CartPriceRow> = sqlx::query_as(
-        "SELECT DISTINCT i.product_id, lower(i.validity) AS starts_at, upper(i.validity) AS ends_at,
+        "WITH runs AS (
+             SELECT product_id, range_agg(valid_period) AS periods FROM product_promotions
+             WHERE product_id = ANY ($2) AND channel_id = $1 AND currency_code = $3
+               AND customer_group_id IS NULL
+             GROUP BY product_id),
+         since AS (
+             SELECT runs.product_id,
+                    COALESCE(lower(run) - interval '31 days', '-infinity') AS since
+             FROM runs CROSS JOIN LATERAL unnest(runs.periods) AS run
+             WHERE run @> $4::timestamptz)
+         SELECT DISTINCT i.product_id, lower(i.validity) AS starts_at, upper(i.validity) AS ends_at,
                 i.unit_amount AS amount
          FROM cart_offer_markets m
          JOIN channels ch ON ch.id = m.channel_id AND ch.default_country = ANY (m.destinations)
          JOIN cart_offer_intervals i ON i.market_id = ANY (m.history_market_ids)
               AND i.product_id = ANY ($2) AND i.path_kind <> 'catalogue'
+         JOIN since s ON s.product_id = i.product_id
          WHERE m.channel_id = $1 AND m.currency_code = $3 AND m.audience = 'open'
-           AND m.closed_revision IS NULL",
+           AND m.closed_revision IS NULL
+           AND (upper(i.validity) IS NULL OR upper(i.validity) > s.since)",
     )
     .bind(channel_id)
     .bind(products)
     .bind(currency_code)
+    .bind(at)
     .fetch_all(conn)
     .await
     .map_err(db_err)?;

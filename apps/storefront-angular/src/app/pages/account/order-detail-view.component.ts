@@ -48,7 +48,7 @@ import { CartReductionsComponent } from '../../ui/cart-reductions.component';
                   </span>
                 }
                 <span class="kp-sm">Quantité : {{ qty(line.qty) }}</span>
-                <kp-cart-reductions [reductions]="line.cart_reductions" />
+                <kp-cart-reductions [reductions]="line.cart_reductions" [lineQuantity]="qty(line.qty)" />
               </span>
               <span>{{ line.row_total_incl_tax_display }}</span>
             </li>

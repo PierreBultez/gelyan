@@ -49,7 +49,7 @@ async fn bulk_products(shop: &Shop, count: u32) {
         "BEGIN;
          SELECT cart_offer_take_guard(NULL);
          CREATE TEMP TABLE bench_products ON COMMIT DROP AS
-             SELECT uuidv7() AS id, 'B-' || lpad(g::text, 4, '0') AS sku
+             SELECT uuidv7() AS id, 'B-' || lpad(g::text, greatest(4, length(g::text)), '0') AS sku
              FROM generate_series(1, {count}) AS g;
          INSERT INTO products (id, sku, product_type, attribute_set_id, status, tax_class_id,
                                weight_grams, attributes)

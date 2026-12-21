@@ -397,3 +397,58 @@ async fn a5_catalogue_comparison_reads_are_batched(owner: PgPool) {
         "comparison reads do not grow with the lines"
     );
 }
+
+/// P14I-022: the comparison reads only the cart prices that can reach its window. A catalogue
+/// run of more than 365 days still sees a cart price from the 30 days before it started; a run
+/// that started later does not, whatever the years of cart prices before.
+#[sqlx::test(migrations = "./migrations")]
+async fn a5_catalogue_window_bounds_the_cart_prices(owner: PgPool) {
+    let (shop, product) = shop_at_day_32(owner).await;
+    let other = shop.product("AUTRE", "100").await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    shop.at_day(39).await;
+    shop.deactivate(rule).await;
+    shop.project().await;
+    // A long run of the first product starts 6 days after the cart price ended; the other
+    // product's run starts 61 days after it.
+    shop.sale(product, "90", 45, 500).await;
+    shop.sale(other, "90", 100, 500).await;
+    shop.at_day(450).await;
+    shop.project().await;
+
+    let now: OffsetDateTime = sqlx::query_scalar("SELECT cart_offer_clock()")
+        .fetch_one(&shop.owner)
+        .await
+        .expect("clock");
+    let reference = |product| {
+        let shop = &shop;
+        async move {
+            compute_omnibus_reference_for_locale(
+                &shop.app,
+                product,
+                shop.channel,
+                "EUR".parse::<CurrencyCode>().expect("currency"),
+                now,
+                "fr-FR",
+            )
+            .await
+            .expect("reference")
+            .expect("priced")
+        }
+    };
+    let long = reference(product).await;
+    assert!(long.is_on_sale);
+    assert_eq!(
+        long.reference_price.map(|m| m.amount),
+        Some(dec("80")),
+        "405 days into the run, the cart price before it still counts"
+    );
+    let later = reference(other).await;
+    assert_eq!(
+        later.reference_price.map(|m| m.amount),
+        Some(dec("100")),
+        "a cart price ended 61 days before the run is outside its window"
+    );
+    assert!(later.show_discount_badge);
+}

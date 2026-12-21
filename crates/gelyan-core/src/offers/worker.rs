@@ -21,6 +21,8 @@ const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const LAG_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 /// Backlog after which announced prices are paused and somebody must look.
 const LAG_ALERT_SECONDS: i64 = 60;
+/// Longest share of a pass one channel gets before the next channel's turn (review P14I-032).
+const CHANNEL_SLICE: Duration = Duration::from_secs(2);
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_secs(30);
 
@@ -58,9 +60,26 @@ impl ProjectionWorker {
         if let Err(err) = self.engine.record_runtime_defaults(&self.pool).await {
             tracing::error!(error = %err, "price history: startup defaults not recorded");
         }
+        // The lag is watched on its own clock, whatever a pass is doing (review P14I-032).
+        let monitor = {
+            let pool = self.pool.clone();
+            let mut stop = shutdown.clone();
+            tokio::spawn(async move {
+                let mut every = tokio::time::interval(LAG_CHECK_INTERVAL);
+                loop {
+                    let stopping = tokio::select! {
+                        _ = stop.wait_for(|stop| *stop) => true,
+                        _ = every.tick() => false,
+                    };
+                    if stopping {
+                        break;
+                    }
+                    report_lag(&pool).await;
+                }
+            })
+        };
         let mut listener = None;
         let mut retries: BTreeMap<Uuid, Retry> = BTreeMap::new();
-        let mut next_lag_check = Instant::now();
         while !*shutdown.borrow() {
             if listener.is_none() {
                 listener = match self.listen().await {
@@ -71,14 +90,19 @@ impl ProjectionWorker {
                     }
                 };
             }
-            if let Err(err) = self.pass(&mut retries).await {
-                tracing::error!(error = %err, "price history pass failed");
-            }
-            if next_lag_check <= Instant::now() {
-                self.report_lag().await;
-                next_lag_check = Instant::now() + LAG_CHECK_INTERVAL;
-            }
-            let pause = self.pause(&retries).await;
+            let more = match self.pass(&mut retries, &shutdown).await {
+                Ok(more) => more,
+                Err(err) => {
+                    tracing::error!(error = %err, "price history pass failed");
+                    false
+                }
+            };
+            // A channel stopped at its slice goes on at once, after the others had their turn.
+            let pause = if more {
+                Duration::ZERO
+            } else {
+                self.pause(&retries).await
+            };
             tokio::select! {
                 _ = shutdown.wait_for(|stop| *stop) => break,
                 () = tokio::time::sleep(pause) => {}
@@ -90,6 +114,9 @@ impl ProjectionWorker {
                 }
             }
         }
+        if let Err(err) = monitor.await {
+            tracing::warn!(error = %err, "price history lag monitor ended abnormally");
+        }
         tracing::info!("price history projector stopped");
     }
 
@@ -99,11 +126,21 @@ impl ProjectionWorker {
         Ok(listener)
     }
 
-    /// One look at every channel with work. A failing channel never holds back the others.
-    async fn pass(&self, retries: &mut BTreeMap<Uuid, Retry>) -> Result<(), GelyanError> {
+    /// One look at every channel with work, each for at most [`CHANNEL_SLICE`]. A failing or long
+    /// channel never holds back the others, and a shutdown is seen between two channels. Returns
+    /// whether a channel stopped at its slice with work left.
+    async fn pass(
+        &self,
+        retries: &mut BTreeMap<Uuid, Retry>,
+        shutdown: &watch::Receiver<bool>,
+    ) -> Result<bool, GelyanError> {
         let pending = pending_channels(&self.pool).await?;
         retries.retain(|channel, _| pending.contains(channel));
+        let mut more = false;
         for channel_id in pending {
+            if *shutdown.borrow() {
+                break;
+            }
             if retries
                 .get(&channel_id)
                 .is_some_and(|retry| retry.not_before > Instant::now())
@@ -111,7 +148,11 @@ impl ProjectionWorker {
                 continue;
             }
             let started = Instant::now();
-            match self.engine.project_channel(&self.pool, channel_id).await {
+            match self
+                .engine
+                .project_channel_until(&self.pool, channel_id, Some(started + CHANNEL_SLICE))
+                .await
+            {
                 Ok(report) => {
                     let duration = started.elapsed();
                     tracing::info!(
@@ -126,9 +167,12 @@ impl ProjectionWorker {
                         slowest_batch_ms = millis(report.slowest_batch),
                         guard_wait_ms = millis(report.guard_wait),
                         longest_guard_hold_ms = millis(report.longest_guard_hold),
+                        yielded = report.yielded,
                         "price history projected"
                     );
-                    if report.complete {
+                    if report.yielded {
+                        more = true;
+                    } else if report.complete {
                         retries.remove(&channel_id);
                     } else {
                         schedule_retry(retries, channel_id);
@@ -141,7 +185,7 @@ impl ProjectionWorker {
             }
             tokio::task::yield_now().await;
         }
-        Ok(())
+        Ok(more)
     }
 
     async fn pause(&self, retries: &BTreeMap<Uuid, Retry>) -> Duration {
@@ -164,34 +208,35 @@ impl ProjectionWorker {
             .min()
             .unwrap_or(POLL_INTERVAL)
     }
+}
 
-    async fn report_lag(&self) {
-        let lags = match projection_lag(&self.pool).await {
-            Ok(lags) => lags,
-            Err(err) => {
-                tracing::error!(error = %err, "price history lag unavailable");
-                return;
-            }
-        };
-        for lag in lags {
-            if lag.needs_attention() {
-                tracing::error!(
-                    channel_id = %lag.channel_id,
-                    health = %lag.health,
-                    pending_revisions = lag.pending_revisions,
-                    oldest_pending_seconds = lag.oldest_pending_seconds,
-                    overdue_boundaries = lag.overdue_boundaries,
-                    blocked_keys = lag.blocked_keys,
-                    "price history late or broken: announced reductions are paused"
-                );
-            } else if lag.pending_revisions > 0 {
-                tracing::info!(
-                    channel_id = %lag.channel_id,
-                    pending_revisions = lag.pending_revisions,
-                    oldest_pending_seconds = lag.oldest_pending_seconds,
-                    "price history lag"
-                );
-            }
+/// Log the lag of every channel: an error once somebody must look.
+async fn report_lag(pool: &PgPool) {
+    let lags = match projection_lag(pool).await {
+        Ok(lags) => lags,
+        Err(err) => {
+            tracing::error!(error = %err, "price history lag unavailable");
+            return;
+        }
+    };
+    for lag in lags {
+        if lag.needs_attention() {
+            tracing::error!(
+                channel_id = %lag.channel_id,
+                health = %lag.health,
+                pending_revisions = lag.pending_revisions,
+                oldest_pending_seconds = lag.oldest_pending_seconds,
+                overdue_boundaries = lag.overdue_boundaries,
+                blocked_keys = lag.blocked_keys,
+                "price history late or broken: announced reductions are paused"
+            );
+        } else if lag.pending_revisions > 0 {
+            tracing::info!(
+                channel_id = %lag.channel_id,
+                pending_revisions = lag.pending_revisions,
+                oldest_pending_seconds = lag.oldest_pending_seconds,
+                "price history lag"
+            );
         }
     }
 }

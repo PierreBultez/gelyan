@@ -839,7 +839,7 @@
       @if (ruleDetail(); as detail) {
         @if (detail.classification === 'announced') {
           <mat-tab label="Prix de référence">
-            <gelyan-sales-rule-references [ruleId]="detail.id" />
+            <gelyan-sales-rule-references [ruleId]="detail.id" [revision]="publicationRevision()" />
           </mat-tab>
         }
       }

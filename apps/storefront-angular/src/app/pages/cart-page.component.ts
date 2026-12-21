@@ -155,7 +155,7 @@ export function customOptionsLabel(options: unknown): string | null {
                       @if (hasRowDiscount(item.row_discount_amount.amount)) {
                         <p class="kp-xs text-sale" data-testid="line-discount">dont remise −{{ item.row_discount_amount_display }}</p>
                       }
-                      <kp-cart-reductions [reductions]="item.cart_reductions" />
+                      <kp-cart-reductions [reductions]="item.cart_reductions" [lineQuantity]="item.qty" />
                     }
                     <button
                       type="button"

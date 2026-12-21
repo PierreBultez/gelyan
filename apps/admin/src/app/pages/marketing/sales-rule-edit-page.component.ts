@@ -825,6 +825,19 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   protected readonly ruleDetail = computed<AdminSalesRuleDetailDto | null>(() =>
     this.ruleResource.hasValue() ? this.ruleResource.value() : null,
   );
+  /** Moves on with the publication: the references tab reads its page again (P14I-016). */
+  protected readonly publicationRevision = computed(() => {
+    const publication = this.ruleDetail()?.publication;
+    return publication
+      ? [
+          publication.status,
+          publication.ready_count,
+          publication.affected_count,
+          publication.next_check_at ?? '',
+          publication.reasons.join(','),
+        ].join('|')
+      : '';
+  });
   protected readonly isDirty = computed(
     () => JSON.stringify(this.model()) !== this.savedSnapshot(),
   );

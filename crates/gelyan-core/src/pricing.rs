@@ -1061,16 +1061,17 @@ pub(crate) async fn compute_admin_omnibus_batch(
         }
     }
 
-    let mut scopes: BTreeMap<(Uuid, String), Vec<Uuid>> = BTreeMap::new();
+    // One read per channel, currency and evaluation instant (the transaction's, for every row).
+    let mut scopes: BTreeMap<(Uuid, String, OffsetDateTime), Vec<Uuid>> = BTreeMap::new();
     for (product_id, t) in &timelines {
         scopes
-            .entry((t.channel_id, t.currency.as_str().to_owned()))
+            .entry((t.channel_id, t.currency.as_str().to_owned(), t.at))
             .or_default()
             .push(*product_id);
     }
     let mut carts = BTreeMap::new();
-    for ((channel_id, currency), products) in scopes {
-        carts.append(&mut catalogue_cart_prices(tx, channel_id, &currency, &products).await?);
+    for ((channel_id, currency, at), products) in scopes {
+        carts.append(&mut catalogue_cart_prices(tx, channel_id, &currency, &products, at).await?);
     }
 
     let mut references = BTreeMap::new();
@@ -1195,7 +1196,7 @@ pub(crate) async fn compute_storefront_omnibus_batch(
         .map(|(product_id, _)| *product_id)
         .collect();
     let mut carts =
-        catalogue_cart_prices(conn, store.channel_id, currency.as_str(), &on_sale).await?;
+        catalogue_cart_prices(conn, store.channel_id, currency.as_str(), &on_sale, eval_ts).await?;
 
     let mut references = BTreeMap::new();
     for (product_id, timeline) in timelines {
@@ -1396,10 +1397,16 @@ pub(crate) async fn compute_omnibus_reference_with_carts(
         prefetched.get(&product_id).cloned().unwrap_or_default()
     } else {
         let mut conn = pool.acquire().await.map_err(db_err)?;
-        catalogue_cart_prices(&mut conn, channel_id, currency_code.as_str(), &[product_id])
-            .await?
-            .remove(&product_id)
-            .unwrap_or_default()
+        catalogue_cart_prices(
+            &mut conn,
+            channel_id,
+            currency_code.as_str(),
+            &[product_id],
+            eval_ts,
+        )
+        .await?
+        .remove(&product_id)
+        .unwrap_or_default()
     };
 
     evaluate_omnibus_timeline_with_carts(

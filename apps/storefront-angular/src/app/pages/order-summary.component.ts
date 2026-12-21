@@ -21,7 +21,7 @@ import { CartReductionsComponent } from '../ui/cart-reductions.component';
           <span>{{ line.totalDisplay }}</span>
         </li>
         @if (line.cartReductions?.length) {
-          <li><kp-cart-reductions [reductions]="line.cartReductions ?? []" /></li>
+          <li><kp-cart-reductions [reductions]="line.cartReductions ?? []" [lineQuantity]="line.qty" /></li>
         }
       }
       @if (order().shippingDisplay) {

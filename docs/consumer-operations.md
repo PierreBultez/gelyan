@@ -600,7 +600,7 @@ Gelyan keeps, for each product, customer group and destination, the prices consu
 - Codes on French carts are shown as *en attente du pays de livraison* until the checkout knows the postcode, because overseas departments have other prices. The reduction appears in the checkout recap.
 - If the shopper's quote changed between the cart and payment (price, campaign or code edit), the order is refused once (`cart_changed`): the checkout reloads the cart and shows the new total before the shopper confirms again. Nothing is reserved or counted for the refused attempt.
 - A product whose history is late does not show a reference it cannot prove: the code stays pending on that line and the catalogue hides its crossed-out price until the history catches up (normally within seconds).
-- Ending, deleting or exhausting a campaign never changes orders already placed: the Admin order keeps the reference and the reduced line, and so do the invoice and the customer's order page.
+- Ending, deleting or exhausting a campaign never changes orders already placed: the Admin order and the customer's order page keep the frozen reference and the reduced line. The invoice carries the reduction itself (its label and amount, one allowance per line), not the reference price: to show a customer the reference a reduction was computed from, use the order detail.
 
 ### 4. If something looks wrong
 

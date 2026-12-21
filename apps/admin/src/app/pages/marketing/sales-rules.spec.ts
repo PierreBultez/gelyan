@@ -37,6 +37,7 @@ import {
   minSubtotalError,
   parseStrictInt,
 } from './sales-rule-edit-page.component';
+import { SalesRuleReferencesComponent } from './sales-rule-references.component';
 import { SalesRulesListPageComponent } from './sales-rules-list-page.component';
 
 const CHANNEL_ID = '01950000-0000-7000-8000-000000000001';
@@ -850,5 +851,68 @@ describe('Announced scope confirmation before saving (P14I-008, P14I-015)', () =
     http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain('portée');
+  });
+});
+
+describe('References tab follows the publication (P14I-016)', () => {
+  afterEach(() => TestBed.inject(HttpTestingController).verify());
+
+  it('reads the visible page again when the publication moves on, keeping the search', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    const http = TestBed.inject(HttpTestingController);
+    const row = (status: string, reference: string | null) => ({
+      product_id: 'p-1',
+      product_name: 'Hoodie',
+      sku: 'KPG-HOODIE-001',
+      customer_group_id: GROUP_GUEST_ID,
+      customer_group_name: 'Invités',
+      destinations: ['FR'],
+      status,
+      reference_unit_price_display: reference,
+      offered_unit_price_display: reference ? '71,92 €' : null,
+    });
+    const list = (status: string, reference: string | null) => ({
+      items: [row(status, reference)],
+      total: 1,
+      page: 1,
+      per_page: 25,
+    });
+    const url = '/api/admin/v1/marketing/sales-rules/rule-1/references';
+    const fixture = TestBed.createComponent(SalesRuleReferencesComponent);
+    fixture.componentRef.setInput('ruleId', 'rule-1');
+    fixture.componentRef.setInput('revision', 'warming|0|37');
+    fixture.detectChanges();
+    http.expectOne((req) => req.url === url).flush(list('warming', null));
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const search = el.querySelector<HTMLInputElement>('[data-testid="rule-references-search"]')!;
+    search.value = 'hoodie';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    const searched = http.expectOne((req) => req.url === url);
+    expect(searched.request.params.get('q')).toBe('hoodie');
+    searched.flush(list('warming', null));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="rule-reference-row"]')?.textContent).not.toContain('89,90');
+
+    // Same rule, same search: only the publication moved on.
+    fixture.componentRef.setInput('revision', 'ready|37|37');
+    fixture.detectChanges();
+    const reread = http.expectOne((req) => req.url === url);
+    expect(reread.request.params.get('q')).toBe('hoodie');
+    expect(reread.request.params.get('page')).toBe('1');
+    reread.flush(list('ready', '89,90 €'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="rule-reference-row"]')?.textContent).toContain('89,90 €');
+    expect(search.value).toBe('hoodie');
+
+    // An unchanged revision reads nothing.
+    fixture.componentRef.setInput('revision', 'ready|37|37');
+    fixture.detectChanges();
+    http.expectNone((req) => req.url === url);
   });
 });

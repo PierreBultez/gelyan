@@ -1,4 +1,4 @@
-import { Component, computed, input, signal } from '@angular/core';
+import { Component, computed, effect, input, signal, untracked } from '@angular/core';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatPaginatorModule, type PageEvent } from '@angular/material/paginator';
@@ -122,6 +122,11 @@ import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component
 })
 export class SalesRuleReferencesComponent {
   readonly ruleId = input.required<string>();
+  /**
+   * Changes whenever the rule's publication moves on (status, counts): the visible page is read
+   * again, keeping the search and the pagination (review P14I-016).
+   */
+  readonly revision = input('');
 
   protected readonly query = signal('');
   protected readonly page = signal(1);
@@ -141,6 +146,15 @@ export class SalesRuleReferencesComponent {
   protected readonly total = computed(() =>
     this.references.hasValue() ? (this.references.value()?.total ?? 0) : 0,
   );
+
+  constructor() {
+    let seen: string | undefined;
+    effect(() => {
+      const revision = this.revision();
+      if (seen !== undefined && revision !== seen) untracked(() => this.references.reload());
+      seen = revision;
+    });
+  }
 
   protected readonly statusBadge = publicationStatusLabel;
   protected readonly blockLabel = offerBlockLabel;
