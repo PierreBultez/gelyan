@@ -706,6 +706,13 @@ impl PaymentProvider for BankTransferProvider {
         Ok(cfg.enabled)
     }
 
+    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+        Some((
+            BANK_TRANSFER_CODE,
+            format!("enabled={}", self.config.enabled),
+        ))
+    }
+
     fn is_enabled_in_record(
         &self,
         settings: &RecordedSettings,

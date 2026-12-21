@@ -882,6 +882,17 @@ impl PaymentProvider for StripePaymentProvider {
         Ok(cfg.enabled)
     }
 
+    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+        Some((
+            MODULE_ID,
+            format!(
+                "enabled={} secret_key={}",
+                self.config.enabled,
+                !self.config.secret_key.trim().is_empty()
+            ),
+        ))
+    }
+
     fn is_enabled_in_record(
         &self,
         settings: &gelyan_ext::RecordedSettings,

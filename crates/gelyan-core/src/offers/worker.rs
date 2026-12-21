@@ -54,6 +54,10 @@ impl ProjectionWorker {
     /// Run until `shutdown` becomes `true`. The batch in progress is finished first.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         tracing::info!("price history projector started");
+        // Recorded before the first pass: every later evaluation uses these defaults.
+        if let Err(err) = self.engine.record_runtime_defaults(&self.pool).await {
+            tracing::error!(error = %err, "price history: startup defaults not recorded");
+        }
         let mut listener = None;
         let mut retries: BTreeMap<Uuid, Retry> = BTreeMap::new();
         let mut next_lag_check = Instant::now();

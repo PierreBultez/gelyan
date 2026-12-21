@@ -175,10 +175,14 @@ impl Shop {
     /// Move the clock of the price history to the given number of hours after the opening.
     /// Only the owner of the schema can replace the function, on a disposable database.
     pub async fn at_hour(&self, hours: i64) {
+        self.at_minute(hours * 60).await;
+    }
+
+    pub async fn at_minute(&self, minutes: i64) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ
              LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp
-             AS $$ SELECT clock_timestamp() + interval '{hours} hours' $$"
+             AS $$ SELECT clock_timestamp() + interval '{minutes} minutes' $$"
         )))
         .execute(&self.owner)
         .await

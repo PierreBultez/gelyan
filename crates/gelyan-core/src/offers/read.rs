@@ -231,6 +231,8 @@ impl CartReferences {
 struct CartKey {
     product_id: Uuid,
     rules: Option<Value>,
+    /// The immutable launches the state names, by id: the only source of a served reference.
+    launches: Option<Value>,
     next_boundary: Option<OffsetDateTime>,
     stale: bool,
     /// The history has been late for more than [`MAX_LAG_SECONDS`].
@@ -238,9 +240,17 @@ struct CartKey {
 }
 
 enum KeyRead {
-    Current(BTreeMap<Uuid, Campaign>),
+    Current(BTreeMap<Uuid, Campaign>, BTreeMap<Uuid, LaunchProof>),
     Late,
     Paused,
+}
+
+/// A row of `cart_offer_launches`, as the cart reads it.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+struct LaunchProof {
+    reference: Decimal,
+    /// Microseconds.
+    at: i64,
 }
 
 /// Read the frozen references for a shopper. The caller holds the channel guard, shared or
@@ -260,22 +270,27 @@ pub(crate) async fn cart_references(
         return Ok(references);
     }
     let token = destination.map(|(country, postcode)| destination_token(country, postcode));
-    let channel: Option<(bool, bool, bool)> = sqlx::query_as(
+    let channel: Option<(bool, bool, bool, i64)> = sqlx::query_as(
         "SELECT ch.health = 'blocked', ch.partition_revision < ch.partition_dirty_revision,
                 EXISTS (SELECT 1 FROM cart_offer_changes c
                         WHERE c.channel_id = $1 AND c.revision = ch.partition_dirty_revision
-                          AND c.effective_at < cart_offer_clock() - make_interval(secs => $2))
-         FROM cart_offer_channels ch WHERE ch.channel_id = $1",
+                          AND c.effective_at < cart_offer_clock() - make_interval(secs => $2)),
+                cart_offer_us(cart_offer_coverage_at(ch.trusted_since, le.timezone))
+         FROM cart_offer_channels ch
+         JOIN channels c ON c.id = ch.channel_id
+         JOIN legal_entities le ON le.id = c.legal_entity_id
+         WHERE ch.channel_id = $1",
     )
     .bind(channel_id)
     .bind(MAX_LAG_SECONDS)
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_err)?;
+    let covered = channel.map_or(i64::MAX, |(_, _, _, covered)| covered);
     let everywhere = match channel {
-        None | Some((true, _, _)) | Some((_, true, true)) => Some(LineReference::Blocked),
-        Some((_, true, false)) => Some(LineReference::Pending),
-        Some((false, false, _)) => None,
+        None | Some((true, _, _, _)) | Some((_, true, true, _)) => Some(LineReference::Blocked),
+        Some((_, true, false, _)) => Some(LineReference::Pending),
+        Some((false, false, _, _)) => None,
     };
     if let Some(reference) = everywhere {
         for product in products {
@@ -287,7 +302,7 @@ pub(crate) async fn cart_references(
     }
 
     let keys: Vec<CartKey> = sqlx::query_as(
-        "SELECT w.product_id, p.state -> 'rules' AS rules, p.next_boundary,
+        "SELECT w.product_id, p.state -> 'rules' AS rules, proofs.launches, p.next_boundary,
                 p.product_id IS NULL OR p.blocked OR late.due OR late.since IS NOT NULL AS stale,
                 COALESCE(p.blocked OR p.next_boundary < t.clock - make_interval(secs => $6), FALSE)
                 OR COALESCE(late.since < t.clock - make_interval(secs => $6), FALSE) AS paused
@@ -299,6 +314,16 @@ pub(crate) async fn cart_references(
          CROSS JOIN unnest($4::uuid[]) AS w(product_id)
          LEFT JOIN cart_offer_progress p ON p.market_id = m.market_id
               AND p.product_id = w.product_id AND p.customer_group_id = m.customer_group_id
+         CROSS JOIN LATERAL (
+             SELECT jsonb_object_agg(l.id, jsonb_build_object(
+                        'reference', l.reference_amount::text, 'at', cart_offer_us(l.launched_at)))
+                    AS launches
+             FROM jsonb_each(COALESCE(p.state -> 'rules', '{}'::jsonb)) AS r(rule, campaign)
+             JOIN cart_offer_launches l ON l.id = (r.campaign -> 'launch' ->> 'id')::uuid
+                  AND l.market_id = p.market_id AND l.product_id = p.product_id
+                  AND l.customer_group_id = p.customer_group_id AND l.rule_id = r.rule::uuid
+                  AND l.generation = (r.campaign ->> 'generation')::bigint
+             WHERE jsonb_typeof(r.campaign -> 'launch') = 'object') proofs
          CROSS JOIN LATERAL (
              SELECT COALESCE(p.next_boundary <= t.clock, FALSE) AS due, min(c.effective_at) AS since
              FROM cart_offer_change_scopes s
@@ -331,6 +356,12 @@ pub(crate) async fn cart_references(
             _ if key.paused => KeyRead::Paused,
             Some(rules) if !key.stale => KeyRead::Current(
                 serde_json::from_value(rules).map_err(|err| internal(err.to_string()))?,
+                match key.launches {
+                    Some(launches) => {
+                        serde_json::from_value(launches).map_err(|err| internal(err.to_string()))?
+                    }
+                    None => BTreeMap::new(),
+                },
             ),
             _ => KeyRead::Late,
         };
@@ -341,7 +372,9 @@ pub(crate) async fn cart_references(
         for (rule, generation) in rules {
             let states: Vec<Option<LineReference>> = keys
                 .iter()
-                .filter_map(|key| campaign_reference(key, *rule, *generation, token.is_none()))
+                .filter_map(|key| {
+                    campaign_reference(key, *rule, *generation, token.is_none(), covered)
+                })
                 .collect();
             let reference = if keys.is_empty() || states.is_empty() {
                 // The destination is not served.
@@ -359,14 +392,19 @@ pub(crate) async fn cart_references(
 
 /// State of one rule in one market. The outer `None` skips a market where nobody can be served,
 /// which only matters while the destination is unknown.
+///
+/// The amount served is the one of the immutable launch. A state that names a missing launch, or
+/// disagrees with it, or a launch frozen before `covered` (the coverage of the current epoch),
+/// blocks the line.
 fn campaign_reference(
     key: &KeyRead,
     rule: Uuid,
     generation: i64,
     any_destination: bool,
+    covered: i64,
 ) -> Option<Option<LineReference>> {
-    let campaigns = match key {
-        KeyRead::Current(campaigns) => campaigns,
+    let (campaigns, proofs) = match key {
+        KeyRead::Current(campaigns, proofs) => (campaigns, proofs),
         KeyRead::Late => return Some(Some(LineReference::Pending)),
         KeyRead::Paused => return Some(Some(LineReference::Blocked)),
     };
@@ -377,10 +415,16 @@ fn campaign_reference(
         return Some(Some(LineReference::Pending));
     }
     if let Some(launch) = campaign.live() {
-        return Some(Some(LineReference::Frozen {
-            launch_id: launch.id,
-            unit_amount: launch.reference,
-        }));
+        let proven = proofs
+            .get(&launch.id)
+            .filter(|proof| {
+                proof.reference == launch.reference && proof.at == launch.at && proof.at >= covered
+            })
+            .map_or(LineReference::Blocked, |proof| LineReference::Frozen {
+                launch_id: launch.id,
+                unit_amount: proof.reference,
+            });
+        return Some(Some(proven));
     }
     match campaign.reason {
         Some(OfferBlock::NotPayable) if any_destination => None,
@@ -799,8 +843,10 @@ pub(crate) async fn catalogue_cart_prices(
     if products.is_empty() {
         return Ok(prices);
     }
+    // After a restart the older cart prices are not trusted until the new epoch covers 30 days.
     let blocked: Option<bool> = sqlx::query_scalar(
-        "SELECT health = 'blocked' FROM cart_offer_channels
+        "SELECT health = 'blocked' OR (health = 'warming' AND announced_since < trusted_since)
+         FROM cart_offer_channels
          WHERE channel_id = $1 AND announced_since IS NOT NULL",
     )
     .bind(channel_id)

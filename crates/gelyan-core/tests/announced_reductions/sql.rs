@@ -4,7 +4,7 @@
 use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
-use crate::support::{Shop, connect_as_app};
+use crate::support::{Shop, connect_as_app, dec, merchandise};
 
 fn constraint_of(err: &sqlx::Error) -> Option<String> {
     err.as_database_error()
@@ -369,5 +369,333 @@ async fn a24_evidence_holds_no_personal_data(owner: PgPool) {
         .await
         .expect("scan");
         assert_eq!(hits, 0, "{table} holds personal or order data");
+    }
+}
+
+/// Market of a French guest.
+async fn guest_market(shop: &Shop) -> Uuid {
+    sqlx::query_scalar(
+        "SELECT market_id FROM cart_offer_market_members
+         WHERE channel_id = $1 AND customer_group_id = $2 AND destination = 'FR'
+           AND upper_inf(valid_during)",
+    )
+    .bind(shop.channel)
+    .bind(shop.guest)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("guest market")
+}
+
+async fn progress_state(shop: &Shop, market: Uuid, product: Uuid) -> serde_json::Value {
+    sqlx::query_scalar(
+        "SELECT state FROM cart_offer_progress
+         WHERE market_id = $1 AND product_id = $2 AND customer_group_id = $3",
+    )
+    .bind(market)
+    .bind(product)
+    .bind(shop.guest)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("progress")
+}
+
+/// `cart_offer_publish_keys` with an output written by hand, as `pool` would send it.
+async fn publish_raw(
+    conn: &mut PgConnection,
+    channel: Uuid,
+    output: &serde_json::Value,
+) -> Result<Vec<String>, sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    sqlx::query("SELECT cart_offer_take_guard(ARRAY[$1]::uuid[])")
+        .bind(channel)
+        .execute(&mut *tx)
+        .await?;
+    let accepted = sqlx::query_scalar("SELECT cart_offer_publish_keys($1, $2)")
+        .bind(channel)
+        .bind(output)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(accepted)
+}
+
+/// The key entry of `product` for the guest market in a prepared output.
+fn key_entry(
+    output: &mut serde_json::Value,
+    market: Uuid,
+    product: Uuid,
+    group: Uuid,
+) -> &mut serde_json::Value {
+    output["keys"]
+        .as_array_mut()
+        .expect("keys")
+        .iter_mut()
+        .find(|key| {
+            key["market_id"] == market.to_string()
+                && key["product_id"] == product.to_string()
+                && key["customer_group_id"] == group.to_string()
+        })
+        .expect("key of the guest market")
+}
+
+/// P14I-002: a published state can only name launches of its own key, rule and generation, with
+/// their frozen reference; the cart serves the amount of the immutable launch; a role that only
+/// inherits the reads of the application cannot publish.
+#[sqlx::test(migrations = "./migrations")]
+async fn a25_publication_cannot_diverge_from_the_frozen_launch(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    let other = shop.product("GILET", "100").await;
+    shop.at_day(10).await;
+    shop.price(product, "80").await;
+    shop.at_day(15).await;
+    shop.price(product, "100").await;
+    shop.at_day(32).await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    assert_eq!(shop.references(rule, product).await, [dec("80")]);
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("64"));
+
+    let market = guest_market(&shop).await;
+    let foreign: Uuid = sqlx::query_scalar(
+        "SELECT id FROM cart_offer_launches
+         WHERE product_id = $1 AND market_id = $2 AND customer_group_id = $3",
+    )
+    .bind(other)
+    .bind(market)
+    .bind(shop.guest)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("launch of another product");
+    let before = progress_state(&shop, market, product).await;
+
+    // A later step of the same key, evaluated honestly, then altered before publication.
+    shop.at_day(33).await;
+    shop.sql(&format!(
+        "UPDATE products SET attributes = '{{\"couleur\": \"bleu\"}}' WHERE id = '{product}'"
+    ))
+    .await;
+    let mut conn = shop.app.acquire().await.expect("connection");
+    let prepared = shop
+        .engine
+        .prepare_products(&mut conn, shop.channel, &[product])
+        .await
+        .expect("prepare")
+        .expect("keys to publish");
+    let rule_key = rule.to_string();
+    let forgeries: [(&str, serde_json::Value); 4] = [
+        ("reference", serde_json::json!("100")),
+        ("id", serde_json::json!(Uuid::now_v7())),
+        ("id", serde_json::json!(foreign)),
+        ("source", serde_json::json!(Uuid::now_v7())),
+    ];
+    for (field, value) in forgeries {
+        let mut forged = prepared.output().clone();
+        let key = key_entry(&mut forged, market, product, shop.guest);
+        key["state"]["rules"][&rule_key]["launch"][field] = value.clone();
+        let err = publish_raw(&mut conn, shop.channel, &forged)
+            .await
+            .expect_err("a state that differs from its launch");
+        assert_eq!(
+            constraint_of(&err).as_deref(),
+            Some("cart_offer_invalid_projection"),
+            "{field} = {value}: {err}"
+        );
+        assert_eq!(progress_state(&shop, market, product).await, before);
+    }
+    let mut generation = prepared.output().clone();
+    let key = key_entry(&mut generation, market, product, shop.guest);
+    key["state"]["rules"][&rule_key]["generation"] = serde_json::json!(2);
+    let err = publish_raw(&mut conn, shop.channel, &generation)
+        .await
+        .expect_err("another generation");
+    assert_eq!(
+        constraint_of(&err).as_deref(),
+        Some("cart_offer_invalid_projection"),
+        "{err}"
+    );
+    assert_eq!(progress_state(&shop, market, product).await, before);
+
+    // The privacy service inherits EXECUTE but is not a writer.
+    let mut privacy = PgConnection::connect_with(&shop.owner.connect_options())
+        .await
+        .expect("connection");
+    sqlx::query("SET ROLE gelyan_privacy")
+        .execute(&mut privacy)
+        .await
+        .expect("privacy role");
+    let err = publish_raw(&mut privacy, shop.channel, prepared.output())
+        .await
+        .expect_err("privacy cannot publish");
+    assert!(is_permission_denied(&err), "{err}");
+    for statement in [
+        "SELECT cart_offer_block_channel($1, 'test')",
+        "SELECT cart_offer_mark_swept($1, 0, 0)",
+        "SELECT cart_offer_publish_markets($1, 0, 1, '{}')",
+    ] {
+        let err = sqlx::query(statement)
+            .bind(shop.channel)
+            .execute(&mut privacy)
+            .await
+            .expect_err(statement);
+        assert!(is_permission_denied(&err), "{statement}: {err}");
+    }
+
+    let (published, _) = prepared.publish(&mut conn).await.expect("honest output");
+    assert!(published > 0);
+    drop(conn);
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("64"));
+
+    // Even a state rewritten by the schema owner is never served: the launch is the authority.
+    shop.sql(&format!(
+        "UPDATE cart_offer_progress
+         SET state = jsonb_set(state, '{{rules,{rule},launch,reference}}', '\"100\"')
+         WHERE market_id = '{market}' AND product_id = '{product}'
+           AND customer_group_id = '{guest}'",
+        guest = shop.guest
+    ))
+    .await;
+    let basket = shop.basket(&[(product, 1)], Some("NOEL20")).await;
+    assert_eq!(merchandise(&basket.cart), dec("100"), "never 80");
+    assert!(basket.cart.items[0].cart_reductions.is_empty());
+}
+
+/// P14I-034: the window of a frozen reference is the exact local one, to the microsecond.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_publication_checks_the_exact_local_window(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    // 80 € only during the first minutes of the window of a launch on day 32.
+    shop.at_minute(2 * 1440 - 10).await;
+    shop.price(product, "80").await;
+    shop.at_minute(2 * 1440 + 20).await;
+    shop.price(product, "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    let market = guest_market(&shop).await;
+    let current: Uuid = sqlx::query_scalar(
+        "SELECT id FROM cart_offer_intervals
+         WHERE market_id = $1 AND product_id = $2 AND customer_group_id = $3
+           AND upper_inf(validity)",
+    )
+    .bind(market)
+    .bind(product)
+    .bind(shop.guest)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("interval at 100 €");
+
+    let mut conn = shop.app.acquire().await.expect("connection");
+    let prepared = shop
+        .engine
+        .prepare_products(&mut conn, shop.channel, &[product])
+        .await
+        .expect("prepare")
+        .expect("keys to publish");
+    let rule_key = rule.to_string();
+    let shifted = |micros: i64, source: Option<Uuid>| {
+        let mut output = prepared.output().clone();
+        let launch = output["launches"]
+            .as_array_mut()
+            .expect("launches")
+            .iter_mut()
+            .find(|l| {
+                l["market_id"] == market.to_string()
+                    && l["product_id"] == product.to_string()
+                    && l["customer_group_id"] == shop.guest.to_string()
+                    && l["rule_id"] == rule_key
+            })
+            .expect("launch of the guest market");
+        let start = time::OffsetDateTime::parse(
+            launch["window_start"].as_str().expect("window start"),
+            &time::format_description::well_known::Rfc3339,
+        )
+        .expect("instant");
+        let moved = start + time::Duration::microseconds(micros);
+        launch["window_start"] = serde_json::json!(
+            moved
+                .format(&time::format_description::well_known::Rfc3339)
+                .expect("format")
+        );
+        if let Some(source) = source {
+            launch["reference_amount"] = serde_json::json!("100");
+            launch["source_interval"] = serde_json::json!(source);
+        }
+        let key = key_entry(&mut output, market, product, shop.guest);
+        let state = &mut key["state"]["rules"][&rule_key]["launch"];
+        state["window_start"] =
+            serde_json::json!(state["window_start"].as_i64().expect("micros") + micros);
+        if let Some(source) = source {
+            state["reference"] = serde_json::json!("100");
+            state["source"] = serde_json::json!(source);
+        }
+        output
+    };
+    for (micros, source) in [
+        (1, None),
+        (-1, None),
+        (3_600_000_000, Some(current)),
+        (-3_600_000_000, None),
+    ] {
+        let err = publish_raw(&mut conn, shop.channel, &shifted(micros, source))
+            .await
+            .expect_err("a window that is not the exact local one");
+        assert_eq!(
+            constraint_of(&err).as_deref(),
+            Some("cart_offer_invalid_projection"),
+            "{micros} µs: {err}"
+        );
+    }
+    let (published, _) = prepared.publish(&mut conn).await.expect("exact window");
+    assert!(published > 0);
+    drop(conn);
+    assert_eq!(shop.references(rule, product).await, [dec("80")]);
+}
+
+/// P14I-034: the SQL window and coverage instants are those of the engine around clock changes,
+/// including a 30-minute change and times that are skipped or repeated.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_sql_window_matches_the_engine_across_clock_changes(owner: PgPool) {
+    let app = connect_as_app(&owner, 1).await;
+    for (zone, starts) in [
+        (
+            "Europe/Paris",
+            [
+                "2027-03-27T12:00:00Z",
+                "2027-04-26T12:00:00Z",
+                "2027-10-30T12:00:00Z",
+                "2027-11-29T12:00:00Z",
+            ],
+        ),
+        (
+            "Australia/Lord_Howe",
+            [
+                "2027-04-03T00:00:00Z",
+                "2027-05-02T00:00:00Z",
+                "2027-10-02T00:00:00Z",
+                "2027-11-01T00:00:00Z",
+            ],
+        ),
+    ] {
+        for start in starts {
+            let rows: Vec<(time::OffsetDateTime, time::OffsetDateTime)> = sqlx::query_as(
+                "SELECT at, cart_offer_window_start(at, $2)
+                 FROM generate_series($1::timestamptz + interval '0.123457 seconds',
+                                      $1::timestamptz + interval '36 hours',
+                                      interval '5 minutes') AS at",
+            )
+            .bind(start)
+            .bind(zone)
+            .fetch_all(&app)
+            .await
+            .expect("window starts");
+            assert!(rows.len() > 400);
+            for (at, sql) in rows {
+                let engine = gelyan_types::subtract_calendar_days_in_timezone(at, 30, zone)
+                    .expect("engine window");
+                assert_eq!(sql, engine, "{zone} {at}");
+            }
+        }
     }
 }

@@ -856,6 +856,9 @@ impl<'a> Evaluator<'a> {
             }
         }
 
+        // A launch frozen before the coverage of the current epoch relied on a history that was
+        // restarted since: it ends, and the campaign starts again once the new history covers it.
+        let covered = coverage_at(self.env.trusted_since, &moment.context.timezone)?;
         let mut proof = None;
         let mut running: BTreeMap<Uuid, Decimal> = BTreeMap::new();
         let mut fresh: BTreeMap<Uuid, (i64, Uuid)> = BTreeMap::new();
@@ -866,6 +869,13 @@ impl<'a> Evaluator<'a> {
                     generation: rule.generation,
                     ..Campaign::default()
                 };
+            }
+            if campaign
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.at < covered)
+            {
+                end_launch(campaign, Some(OfferBlock::Coverage), Some(covered));
             }
             if !rule.targets(country) {
                 end_launch(campaign, Some(OfferBlock::Destination), None);

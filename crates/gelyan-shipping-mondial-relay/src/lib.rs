@@ -601,6 +601,28 @@ impl ShippingCarrier for MondialRelayCarrier {
         Ok(self.quotes_for(&cfg, request))
     }
 
+    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+        let c = &self.config;
+        // Everything `recorded_config` and `quotes_for` read, credentials only by presence.
+        Some((
+            MONDIAL_RELAY_MODULE_ID,
+            format!(
+                "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                c.enabled,
+                c.enseigne.is_some(),
+                c.private_key.is_some(),
+                c.relay_enabled,
+                c.relay_xl_enabled,
+                c.allowed_countries,
+                c.max_weight_grams,
+                c.relay_xl_max_weight_grams,
+                c.max_results,
+                c.free_shipping_threshold,
+                c.weight_bands,
+            ),
+        ))
+    }
+
     fn quote_rates_in_record(
         &self,
         settings: &RecordedSettings,

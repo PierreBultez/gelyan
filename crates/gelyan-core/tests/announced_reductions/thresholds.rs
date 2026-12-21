@@ -261,3 +261,233 @@ async fn a21_personal_needs_individual_codes(owner: PgPool) {
     let created = shop.create(&input).await;
     assert_eq!(created.classification.as_str(), "personal");
 }
+
+async fn rule_state(shop: &Shop, rule: uuid::Uuid) -> (bool, String, Option<String>) {
+    sqlx::query_as("SELECT is_active, offer_class, review_reason FROM sales_rules WHERE id = $1")
+        .bind(rule)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("rule")
+}
+
+fn threshold_code(
+    shop: &Shop,
+    minimum: &str,
+    from_day: i64,
+    to_day: i64,
+) -> gelyan_core::promotions::UpsertSalesRuleInput {
+    let mut input = shop.draft("Seuil", 10, Some("SEUIL20"), RuleActionType::Percent, "20");
+    input.valid_from = shop.day(from_day);
+    input.valid_to = Some(shop.day(to_day));
+    input.conditions = RuleConditions {
+        min_subtotal: Some(dec(minimum)),
+        ..RuleConditions::default()
+    };
+    input
+}
+
+/// P14I-019: the threshold is read on the effective unit price, catalogue promotion included, for
+/// the whole campaign: an offer no single unit can reach stays conditional and keeps the current
+/// price as its base.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_threshold_uses_the_effective_unit_price(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(20).await;
+    shop.price(product, "50").await;
+    shop.at_day(22).await;
+    shop.price(product, "100").await;
+    shop.sale(product, "80", 32, 50).await;
+    shop.at_day(33).await;
+    let rule = shop.create(&threshold_code(&shop, "90", 33, 48)).await.id;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (true, "conditional".to_owned(), None)
+    );
+    shop.at_day(34).await;
+    shop.project().await;
+    let two = shop.basket(&[(product, 2)], Some("SEUIL20")).await;
+    assert_eq!(
+        merchandise(&two.cart),
+        dec("128"),
+        "−20 % on 160 €, never on 50 €"
+    );
+    assert!(two.cart.items[0].cart_reductions.is_empty());
+
+    // A promotion that ends before the code lets one unit reach 90 € afterwards: announced.
+    let other = shop.product("GILET", "100").await;
+    let mut late = threshold_code(&shop, "90", 34, 48);
+    late.name = "Seuil gilet".to_owned();
+    late.single_coupon_code = Some("GILET20".to_owned());
+    late.priority = 11;
+    late.conditions.include_skus = vec!["GILET".to_owned()];
+    shop.sale(other, "80", 32, 40).await;
+    let announced = shop.create(&late).await.id;
+    assert_eq!(
+        rule_state(&shop, announced).await,
+        (true, "announced".to_owned(), None)
+    );
+
+    // Removing the promotion early would turn the first offer into an announced reduction: it is
+    // suspended for review instead.
+    shop.sql(&format!(
+        "DELETE FROM product_promotions WHERE product_id = '{product}'"
+    ))
+    .await;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (
+            false,
+            "announced".to_owned(),
+            Some("ambiguous_threshold".to_owned())
+        )
+    );
+}
+
+/// 100 € before tax at 20 %: 120 € including tax, below a 121 € threshold.
+async fn net_priced_threshold(owner: PgPool) -> (Shop, uuid::Uuid, uuid::Uuid) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.sql(&format!(
+        "UPDATE product_prices SET tax_included = FALSE WHERE product_id = '{product}'"
+    ))
+    .await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut input = threshold_code(&shop, "121", 0, 90);
+    input.valid_from = "2020-01-01T00:00:00Z".to_owned();
+    let rule = shop.create(&input).await.id;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (true, "conditional".to_owned(), None)
+    );
+    shop.project().await;
+    assert_eq!(shop.pays(product, Some("SEUIL20")).await, dec("120"));
+    (shop, product, rule)
+}
+
+/// P14I-028: a tax rate change that lets one unit reach the threshold suspends the offer.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_tax_change_reaching_the_threshold_suspends_the_offer(owner: PgPool) {
+    let (shop, product, rule) = net_priced_threshold(owner).await;
+    shop.sql(
+        "UPDATE tax_rules SET rate = 22 WHERE country_code = 'FR' AND rate = 20
+           AND product_tax_class_id = (SELECT id FROM tax_classes WHERE code = 'product_standard')",
+    )
+    .await;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (
+            false,
+            "announced".to_owned(),
+            Some("ambiguous_threshold".to_owned())
+        )
+    );
+    shop.project().await;
+    let basket = shop.basket(&[(product, 1)], None).await;
+    assert_eq!(merchandise(&basket.cart), dec("122"));
+    let refused = shop.apply(&basket.token, "SEUIL20").await;
+    assert!(refused.is_err(), "never 97,60 €: {refused:?}");
+}
+
+/// P14I-028: a scheduled rate counts as soon as it is saved.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_scheduled_tax_change_suspends_the_offer(owner: PgPool) {
+    let (shop, _, rule) = net_priced_threshold(owner).await;
+    let from = shop.day(60);
+    shop.sql(&format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         UPDATE tax_rules SET valid_period = tstzrange(lower(valid_period), '{from}', '[)')
+         WHERE country_code = 'FR' AND rate = 20 AND upper_inf(valid_period)
+           AND product_tax_class_id = (SELECT id FROM tax_classes WHERE code = 'product_standard');
+         INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code, rate, name,
+                                valid_period)
+         SELECT product_tax_class_id, customer_tax_class_id, 'FR', 22, 'TVA future',
+                tstzrange('{from}', NULL, '[)')
+         FROM tax_rules WHERE country_code = 'FR' AND rate = 20
+           AND product_tax_class_id = (SELECT id FROM tax_classes WHERE code = 'product_standard');
+         COMMIT;"
+    ))
+    .await;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (
+            false,
+            "announced".to_owned(),
+            Some("ambiguous_threshold".to_owned())
+        )
+    );
+}
+
+/// P14I-009: a progressive step at 100 % with shipping is checked like the first value, by the
+/// service and by the database, and a scope change that makes it universal suspends the rule.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_free_step_is_checked_like_the_first_value(owner: PgPool) {
+    use gelyan_core::promotions::ProgressiveStepInput;
+    let (shop, _, book) = shop_at_day_32(owner).await;
+    let steps = |shop: &Shop| {
+        vec![
+            ProgressiveStepInput {
+                starts_at: shop.day(33),
+                ends_at: shop.day(40),
+                action_value: dec("20"),
+            },
+            ProgressiveStepInput {
+                starts_at: shop.day(40),
+                ends_at: shop.day(50),
+                action_value: dec("100"),
+            },
+        ]
+    };
+    shop.at_day(33).await;
+    for code in [None, Some("PALIERS")] {
+        let mut input = shop.draft("Paliers", 10, code, RuleActionType::Percent, "20");
+        input.applies_to_shipping = true;
+        input.valid_from = shop.day(33);
+        input.valid_to = Some(shop.day(50));
+        input.progressive_steps = steps(&shop);
+        let err = gelyan_core::promotions::create_sales_rule(&shop.app, &input, &shop.carriers)
+            .await
+            .expect_err("free at the second step");
+        assert!(field_error(&err, "progressive_steps"), "{err:?}");
+    }
+    // Filters that leave no product out: only the database can tell.
+    let mut input = shop.draft(
+        "Paliers",
+        10,
+        Some("PALIERS"),
+        RuleActionType::Percent,
+        "20",
+    );
+    input.applies_to_shipping = true;
+    input.valid_from = shop.day(33);
+    input.valid_to = Some(shop.day(50));
+    input.progressive_steps = steps(&shop);
+    input.conditions = RuleConditions {
+        include_skus: vec!["HOODIE".to_owned(), "LIVRE".to_owned()],
+        ..RuleConditions::default()
+    };
+    let err = gelyan_core::promotions::create_sales_rule(&shop.app, &input, &shop.carriers)
+        .await
+        .expect_err("every product is reached");
+    assert!(field_error(&err, "progressive_steps"), "{err:?}");
+
+    // The hoodie alone is admissible while the book can be paid beside it.
+    input.conditions.include_skus = vec!["HOODIE".to_owned()];
+    let rule = shop.create(&input).await.id;
+    assert!(rule_state(&shop, rule).await.0);
+    shop.sql(&format!(
+        "DELETE FROM product_channels WHERE product_id = '{book}'"
+    ))
+    .await;
+    let (active, _, reason) = rule_state(&shop, rule).await;
+    assert!(!active);
+    assert_eq!(reason.as_deref(), Some("universal_free"));
+    let free: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cart_offer_intervals WHERE unit_amount = 0")
+            .fetch_one(&shop.owner)
+            .await
+            .expect("intervals");
+    assert_eq!(free, 0, "no free price was ever recorded");
+}

@@ -398,6 +398,14 @@ pub trait PaymentProvider: Send + Sync {
         Ok(self.is_enabled())
     }
 
+    /// Startup values that [`Self::is_enabled_in_record`] falls back to when a setting is not saved,
+    /// as `(settings module id, description)`. The server records a hash of it when it starts, so a
+    /// restart with other defaults is a dated change of the price history (P1.4i). `None`, the
+    /// default, when the record never uses startup values.
+    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+        None
+    }
+
     /// Whether the provider accepted orders under recorded settings (P1.4i). `None`, the default,
     /// means it cannot tell: a price is then never proven payable through it.
     fn is_enabled_in_record(
@@ -1187,6 +1195,14 @@ pub trait ShippingCarrier: Send + Sync {
         _settings: &RecordedSettings,
         _request: &ShippingRateRequest,
     ) -> Option<Vec<ShippingRateQuote>> {
+        None
+    }
+
+    /// Startup values that [`Self::quote_rates_in_record`] falls back to when a setting is not
+    /// saved, as `(settings module id, description)`. The server records a hash of it when it
+    /// starts, so a restart with other defaults is a dated change of the price history (P1.4i).
+    /// `None`, the default, when the record never uses startup values.
+    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
         None
     }
 

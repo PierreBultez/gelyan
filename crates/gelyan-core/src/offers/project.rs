@@ -55,6 +55,12 @@ pub struct PreparedOutput {
 }
 
 impl PreparedOutput {
+    /// The evaluated output exactly as `cart_offer_publish_keys` receives it, for audits and
+    /// contract tests of the publication checks.
+    pub fn output(&self) -> &serde_json::Value {
+        &self.output
+    }
+
     /// Second half of a pass, under the channel guard. Returns the published and the skipped keys:
     /// a key another projector moved first is skipped, never written twice.
     pub async fn publish(&self, conn: &mut PgConnection) -> Result<(usize, usize), GelyanError> {
@@ -206,6 +212,35 @@ impl OfferEngine {
         payments: Vec<Arc<dyn PaymentProvider>>,
     ) -> Self {
         Self { carriers, payments }
+    }
+
+    /// Records a hash of the startup defaults that carriers and payment methods fall back to under
+    /// recorded settings. A restart with other defaults becomes a change of the price history of
+    /// every channel, dated now; an unchanged start writes nothing. Returns the modules recorded.
+    pub async fn record_runtime_defaults(&self, pool: &PgPool) -> Result<i32, GelyanError> {
+        use sha2::{Digest, Sha256};
+        let mut defaults = serde_json::Map::new();
+        let described = self
+            .carriers
+            .iter()
+            .filter_map(|carrier| carrier.recorded_defaults())
+            .chain(self.payments.iter().filter_map(|p| p.recorded_defaults()));
+        for (module, description) in described {
+            let fingerprint = hex::encode(Sha256::digest(description.as_bytes()));
+            defaults.insert(module.to_owned(), Value::String(fingerprint));
+        }
+        if defaults.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        let mut tx = conn.begin().await.map_err(db_err)?;
+        let changed: i32 = sqlx::query_scalar("SELECT cart_offer_record_defaults($1)")
+            .bind(Value::Object(defaults))
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(changed)
     }
 
     /// Apply the partition revisions not applied yet, in order.

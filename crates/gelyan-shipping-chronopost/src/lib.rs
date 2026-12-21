@@ -972,6 +972,28 @@ impl ShippingCarrier for ChronopostCarrier {
         Ok(self.quotes_for(&config, request))
     }
 
+    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+        let c = &self.config;
+        // Everything `recorded_config` and `quotes_for` read, credentials only by presence.
+        Some((
+            CHRONOPOST_MODULE_ID,
+            format!(
+                "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                c.enabled,
+                c.account_number.is_some(),
+                c.password.is_some(),
+                c.product_code.is_some(),
+                c.allowed_countries,
+                c.free_shipping_threshold,
+                c.max_weight_grams,
+                c.max_results,
+                c.weight_bands,
+                self.endpoint.is_some(),
+                self.demo_synthetic_labels,
+            ),
+        ))
+    }
+
     fn quote_rates_in_record(
         &self,
         settings: &RecordedSettings,

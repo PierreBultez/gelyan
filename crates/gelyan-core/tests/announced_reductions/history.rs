@@ -649,3 +649,296 @@ async fn a24_publication_is_prepared_until_the_projector_catches_up(owner: PgPoo
         "{behind:?}"
     );
 }
+
+async fn channel_health(shop: &Shop) -> String {
+    sqlx::query_scalar("SELECT health FROM cart_offer_channels WHERE channel_id = $1")
+        .bind(shop.channel)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("health")
+}
+
+/// P14I-029: a restart after a gap opens a new epoch. Older launches stop at once and stay as
+/// evidence; nothing can start before 30 new local days; then the running campaign starts again
+/// from the new history only.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_restart_after_a_gap_opens_a_new_epoch(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("80"));
+
+    // Nothing is written from day 32 to day 70, then the history is found incomplete.
+    shop.at_day(70).await;
+    shop.sql(&format!(
+        "SELECT cart_offer_block_channel('{}', 'capture stopped')",
+        shop.channel
+    ))
+    .await;
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("100"));
+    shop.sql(&format!(
+        "BEGIN; SELECT cart_offer_restart_coverage('{}'); COMMIT;",
+        shop.channel
+    ))
+    .await;
+    let restarted: bool = sqlx::query_scalar(
+        "SELECT ch.trusted_since = ch.last_effective_at AND ch.trusted_since > now() + interval '69 days'
+         FROM cart_offer_channels ch WHERE ch.channel_id = $1",
+    )
+    .bind(shop.channel)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("epoch");
+    assert!(restarted, "the epoch is the change set of the restart");
+    assert_eq!(channel_health(&shop).await, "warming");
+
+    // Right after the restart, before and after projection: never the old 80 €.
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("100"));
+    shop.project().await;
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("100"));
+    assert_eq!(
+        shop.references(rule, product).await,
+        [dec("100")],
+        "evidence kept"
+    );
+    let mut draft = shop.draft("Hiver", 20, Some("HIVER10"), RuleActionType::Percent, "10");
+    draft.valid_from = shop.day(70);
+    let refused = gelyan_core::promotions::create_sales_rule(&shop.app, &draft, &shop.carriers)
+        .await
+        .expect_err("a new announcement before the new coverage");
+    assert!(
+        format!("{refused:?}").contains("Historique incomplet"),
+        "{refused:?}"
+    );
+
+    shop.at_day(99).await;
+    shop.project().await;
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("100"));
+
+    // 30 complete local days after the restart, the campaign starts again from the new epoch.
+    shop.at_day(102).await;
+    shop.project().await;
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("80"));
+    assert_eq!(
+        shop.references(rule, product).await,
+        [dec("100"), dec("100")]
+    );
+    let after_restart: bool = sqlx::query_scalar(
+        "SELECT bool_and(l.window_start >= ch.trusted_since) FILTER (WHERE l.ordinal > 1)
+         FROM cart_offer_launches l JOIN cart_offer_channels ch ON ch.channel_id = l.channel_id
+         WHERE l.rule_id = $1",
+    )
+    .bind(rule)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("new launches");
+    assert!(after_restart);
+}
+
+/// P14I-029: a block decided as a precaution is lifted without a new epoch only when every recorded
+/// input still matches the database. A write that bypassed capture forces a restart.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_verified_resume_needs_a_matching_history(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    shop.at_day(40).await;
+    let resume = format!("SELECT cart_offer_resume_verified('{}')", shop.channel);
+    let block = format!(
+        "SELECT cart_offer_block_channel('{}', 'check')",
+        shop.channel
+    );
+
+    shop.sql(&block).await;
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("100"));
+    let resumed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(resume.clone()))
+        .fetch_one(&shop.owner)
+        .await
+        .expect("resume");
+    assert!(resumed);
+    shop.project().await;
+    assert_ne!(channel_health(&shop).await, "blocked");
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("80"));
+
+    shop.sql(&block).await;
+    shop.sql(&format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         ALTER TABLE product_prices DISABLE TRIGGER USER;
+         UPDATE product_prices SET price = 70 WHERE product_id = '{product}';
+         ALTER TABLE product_prices ENABLE TRIGGER USER;
+         COMMIT;"
+    ))
+    .await;
+    let resumed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(resume))
+        .fetch_one(&shop.owner)
+        .await
+        .expect("resume");
+    assert!(!resumed, "a missed capture is detected");
+    assert_eq!(channel_health(&shop).await, "blocked");
+}
+
+/// Open intervals of the code path of `product` for a French guest: an offer someone can pay.
+async fn open_code_paths(shop: &Shop, product: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM cart_offer_intervals i
+         JOIN cart_offer_market_members m ON m.market_id = i.market_id AND upper_inf(m.valid_during)
+              AND m.customer_group_id = i.customer_group_id AND m.destination = 'FR'
+         WHERE i.product_id = $1 AND i.customer_group_id = $2 AND i.path_kind = 'code'
+           AND upper_inf(i.validity)",
+    )
+    .bind(product)
+    .bind(shop.guest)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("code paths")
+}
+
+/// P14I-004: switching bank transfer, the only payment method, on and off for the channel is part
+/// of the history, and so are its startup defaults: an offer is only launched while somebody can
+/// pay it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_bank_transfer_settings_and_defaults_are_recorded(owner: PgPool) {
+    use gelyan_core::offers::OfferEngine;
+    use gelyan_payment_bank_transfer::{BankTransferConfig, BankTransferProvider};
+    use std::sync::Arc;
+
+    let shop = Shop::open(owner).await;
+    let engine = |enabled: bool| {
+        let config = BankTransferConfig {
+            enabled,
+            ..BankTransferConfig::demo_defaults()
+        };
+        let provider = BankTransferProvider::new_with_demo_mode(config, true).expect("provider");
+        OfferEngine::from_parts(shop.carriers.clone(), vec![Arc::new(provider)])
+    };
+    let (off, on) = (engine(false), engine(true));
+    assert_eq!(
+        off.record_runtime_defaults(&shop.app)
+            .await
+            .expect("defaults"),
+        1
+    );
+    assert_eq!(
+        off.record_runtime_defaults(&shop.app).await.expect("same"),
+        0
+    );
+    let product = shop.product("PULL", "100").await;
+    let project = |engine: &OfferEngine| {
+        let engine = engine.clone();
+        let app = shop.app.clone();
+        async move { engine.project_pending(&app).await.expect("projection") }
+    };
+    shop.at_day(32).await;
+    project(&off).await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    project(&off).await;
+    assert!(
+        shop.references(rule, product).await.is_empty(),
+        "nobody can pay"
+    );
+
+    // Switched on for the channel: the offer can be paid and starts.
+    shop.at_day(33).await;
+    shop.sql(&format!(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('channel', '{}', 'bank_transfer', 'enabled', 'true')",
+        shop.channel
+    ))
+    .await;
+    project(&off).await;
+    assert_eq!(shop.references(rule, product).await, [dec("100")]);
+    assert!(open_code_paths(&shop, product).await > 0);
+
+    // The override removed, the startup default applies again: nobody can pay.
+    shop.at_day(34).await;
+    shop.sql("DELETE FROM config_values WHERE module_id = 'bank_transfer'")
+        .await;
+    project(&off).await;
+    assert_eq!(open_code_paths(&shop, product).await, 0);
+
+    // The server restarts with bank transfer on by default: a dated change of the history.
+    shop.at_day(35).await;
+    assert_eq!(
+        on.record_runtime_defaults(&shop.app)
+            .await
+            .expect("defaults"),
+        1
+    );
+    project(&on).await;
+    assert!(open_code_paths(&shop, product).await > 0);
+    // The price paid with the code between day 33 and 34 is the lowest of the 30 days (A7).
+    assert_eq!(
+        shop.references(rule, product).await,
+        [dec("100"), dec("80")]
+    );
+    let versions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cart_offer_facts
+         WHERE channel_id = $1 AND kind = 'config' AND entity_key = 'bank_transfer'",
+    )
+    .bind(shop.channel)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("versions");
+    assert_eq!(versions, 4, "two defaults and one override, each dated");
+}
+
+/// P14I-014: a store that changes channel takes its saved delivery settings from one history to
+/// the other.
+#[sqlx::test(migrations = "./migrations")]
+async fn a27_store_move_recaptures_its_local_settings(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    shop.product("PULL", "100").await;
+    let other: Uuid = sqlx::query_scalar(
+        "WITH g AS (SELECT cart_offer_take_guard(NULL))
+         INSERT INTO channels (legal_entity_id, code, name, base_currency, default_country,
+                               default_tax_included)
+         SELECT legal_entity_id, 'pro', 'Pro', base_currency, default_country, TRUE
+         FROM channels, g WHERE id = $1 RETURNING id",
+    )
+    .bind(shop.channel)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("second channel");
+    let store: Uuid = sqlx::query_scalar(
+        "WITH g AS (SELECT cart_offer_take_guard(NULL))
+         INSERT INTO stores (channel_id, code, name, base_url, is_default)
+         SELECT $1, 'annexe', 'Annexe', 'http://localhost:4299', FALSE FROM g RETURNING id",
+    )
+    .bind(shop.channel)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("store");
+    shop.sql(&format!(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('store', '{store}', 'shipping_standard', 'enabled', 'false')"
+    ))
+    .await;
+    shop.sql(&format!(
+        "UPDATE stores SET channel_id = '{other}' WHERE id = '{store}'"
+    ))
+    .await;
+
+    let holds = |channel: Uuid| {
+        let owner = shop.owner.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT COALESCE(bool_or(e ->> 'scope_id' = $2::text), FALSE)
+                 FROM cart_offer_facts f, jsonb_array_elements(f.payload) e
+                 WHERE f.channel_id = $1 AND f.kind = 'config'
+                   AND f.entity_key = 'shipping_standard' AND f.to_revision IS NULL",
+            )
+            .bind(channel)
+            .bind(store)
+            .fetch_one(&owner)
+            .await
+            .expect("config facts")
+        }
+    };
+    assert!(holds(other).await, "the setting joined the new channel");
+    assert!(!holds(shop.channel).await, "and left the old one");
+}

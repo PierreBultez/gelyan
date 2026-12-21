@@ -1227,6 +1227,12 @@ impl ShippingCarrier for StandardShippingCarrier {
         Self::evaluate_rates(&cfg, request)
     }
 
+    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+        serde_json::to_string(&self.config)
+            .ok()
+            .map(|defaults| (SHIPPING_STANDARD_MODULE_ID, defaults))
+    }
+
     fn quote_rates_in_record(
         &self,
         settings: &RecordedSettings,

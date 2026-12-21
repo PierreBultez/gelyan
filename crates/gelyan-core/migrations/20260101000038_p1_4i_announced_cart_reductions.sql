@@ -55,15 +55,56 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE
 SET search_path = pg_catalog, pg_temp
 AS $$ SELECT (extract(epoch FROM at) * 1000000)::bigint $$;
 
--- First instant preceded by 30 complete local days of recording.
-CREATE FUNCTION cart_offer_coverage_at(trusted_since TIMESTAMPTZ, zone TEXT) RETURNS TIMESTAMPTZ
+-- Instant of a local time, resolved as the engine does (`compatible`): a time skipped by a clock
+-- change moves forward by the gap, a time that occurs twice takes its first occurrence. PostgreSQL
+-- alone would take the second one.
+CREATE FUNCTION cart_offer_local_instant(local_at TIMESTAMP, zone TEXT) RETURNS TIMESTAMPTZ
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp
 AS $$
-    SELECT (CASE WHEN d.local_start = d.day THEN d.day ELSE d.day + interval '1 day' END
-            + interval '30 days') AT TIME ZONE zone
+    SELECT COALESCE(
+        (SELECT min(c.at - b.back)
+         FROM unnest(ARRAY[interval '2 hours', interval '1 hour', interval '30 minutes']) AS b(back)
+         WHERE (c.at - b.back) AT TIME ZONE zone = local_at),
+        c.at)
+    FROM (SELECT local_at AT TIME ZONE zone AS at) c
+$$;
+
+-- First instant preceded by 30 complete local days of recording.
+CREATE FUNCTION cart_offer_coverage_at(trusted_since TIMESTAMPTZ, zone TEXT) RETURNS TIMESTAMPTZ
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT cart_offer_local_instant(
+               CASE WHEN d.local_start = d.day THEN d.day ELSE d.day + interval '1 day' END
+               + interval '30 days', zone)
     FROM (SELECT trusted_since AT TIME ZONE zone AS local_start,
                  date_trunc('day', trusted_since AT TIME ZONE zone) AS day) d
+$$;
+
+-- Start of the comparison window of a reduction announced at `launched_at`: the same local time,
+-- 30 calendar days before (decision 9).
+CREATE FUNCTION cart_offer_window_start(launched_at TIMESTAMPTZ, zone TEXT) RETURNS TIMESTAMPTZ
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$ SELECT cart_offer_local_instant((launched_at AT TIME ZONE zone) - interval '30 days', zone) $$;
+
+-- Projection writes belong to the application and to the schema owner. A role that only inherits
+-- the reads of the application, such as the privacy service, cannot publish or alter evidence.
+-- Called from owner functions, where `current_user` is the owner.
+CREATE FUNCTION cart_offer_require_writer() RETURNS VOID
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+    caller TEXT := CASE current_setting('role') WHEN 'none' THEN session_user::text
+                                                ELSE current_setting('role') END;
+BEGIN
+    IF caller NOT IN ('gelyan_app', current_user::text) THEN
+        RAISE EXCEPTION 'cart_offer_writer_only: % cannot write the price history', caller
+            USING ERRCODE = 'insufficient_privilege', CONSTRAINT = 'cart_offer_writer_only';
+    END IF;
+END;
 $$;
 
 CREATE TABLE cart_offer_channels (
@@ -270,6 +311,14 @@ CREATE TABLE cart_offer_steps (
     action_value NUMERIC(19, 4) NOT NULL CHECK (action_value > 0),
     PRIMARY KEY (campaign_id, generation, ordinal),
     CHECK (starts_at < ends_at AND isfinite(starts_at) AND isfinite(ends_at))
+);
+
+-- Startup defaults that carriers and payment methods fall back to under recorded settings, as a
+-- hash only. Each module listed here is captured like a delivery or payment module.
+CREATE TABLE cart_offer_runtime_defaults (
+    module_id   TEXT PRIMARY KEY CHECK (module_id ~ '^[a-z0-9_-]{1,64}$'),
+    fingerprint TEXT NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{64}$'),
+    recorded_at TIMESTAMPTZ NOT NULL
 );
 
 -- Transaction-local work, empty outside a running transaction.
@@ -721,13 +770,16 @@ AS $$
       AND (upper_inf(r.valid_period) OR upper(r.valid_period) > cart_offer_clock())
 $$;
 
--- Modules whose settings decide whether a basket can be delivered, paid or taxed.
+-- Modules whose settings decide whether a basket can be delivered, paid or taxed: tax settings,
+-- the bundled delivery and payment modules, and every module that declared startup defaults.
 CREATE FUNCTION cart_offer_captures_config(p_module TEXT, p_path TEXT) RETURNS BOOLEAN
-LANGUAGE sql IMMUTABLE
-SET search_path = pg_catalog, pg_temp
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
 AS $$
     SELECT (p_module = 'core' AND p_path LIKE 'tax.%')
-        OR (p_module ~ '(shipping|payment)' AND p_path NOT LIKE 'label.%')
+        OR ((p_module ~ '(shipping|payment)' OR p_module = 'bank_transfer'
+             OR EXISTS (SELECT 1 FROM cart_offer_runtime_defaults WHERE module_id = p_module))
+            AND p_path NOT LIKE 'label.%')
 $$;
 
 -- Only plain commercial settings are copied. Any other value is recorded as present, never read.
@@ -790,6 +842,14 @@ BEGIN
                OR (cv.scope_type = 'channel' AND cv.scope_id = p_channel)
                OR (cv.scope_type = 'store'
                    AND cv.scope_id IN (SELECT id FROM stores WHERE channel_id = p_channel)));
+        -- The startup defaults the module falls back to: another hash is another version.
+        SELECT CASE WHEN d.fingerprint IS NULL THEN result
+                    ELSE COALESCE(result, '[]'::jsonb) || jsonb_build_array(jsonb_build_object(
+                             'scope', 'runtime', 'scope_id', NULL, 'path', 'defaults',
+                             'value', to_jsonb(d.fingerprint), 'set', TRUE)) END
+          INTO result
+        FROM (SELECT 1) one
+        LEFT JOIN cart_offer_runtime_defaults d ON d.module_id = p_key;
     END IF;
     RETURN result;
 END;
@@ -814,22 +874,40 @@ BEGIN
     WHERE ch.id = p_rule.channel_id;
     minimum := round(COALESCE((p_rule.conditions ->> 'min_subtotal')::numeric, 0), units);
     IF minimum <= power(10::numeric, -units) THEN RETURN 'announced'; END IF;
+    -- One unit reaches the minimum at an instant of the campaign when it has a base price there
+    -- and neither a base price nor a catalogue promotion below the minimum: the effective unit price
+    -- the cart applies, rounded like it. The highest rate of the country stands for the tax.
     IF EXISTS (
         SELECT 1
         FROM product_channels pc
         JOIN channels ch ON ch.id = pc.channel_id
-        JOIN LATERAL cart_offer_product_facts(pc.channel_id, ARRAY[pc.product_id]) f ON TRUE
         JOIN products p ON p.id = pc.product_id
-        JOIN product_prices pp ON pp.product_id = p.id AND pp.channel_id = pc.channel_id
+        JOIN LATERAL cart_offer_product_facts(pc.channel_id, ARRAY[pc.product_id]) f ON TRUE
+        CROSS JOIN LATERAL (
+            SELECT COALESCE((SELECT max(tr.rate) FROM tax_rules tr
+                             WHERE tr.product_tax_class_id = p.tax_class_id
+                               AND tr.country_code = ch.default_country), 0) AS rate) t
+        CROSS JOIN LATERAL (
+            SELECT range_agg(pp.valid_period) AS priced,
+                   range_agg(pp.valid_period) FILTER (WHERE round(catalog_amount_on_tax_basis(
+                       pp.price, pp.tax_included, ch.default_tax_included, t.rate), units) < minimum)
+                   AS low
+            FROM product_prices pp
+            WHERE pp.product_id = p.id AND pp.channel_id = pc.channel_id
+              AND pp.customer_group_id IS NULL AND pp.min_qty <= 1
+              AND pp.currency_code = ch.base_currency) b
+        CROSS JOIN LATERAL (
+            SELECT range_agg(pr.valid_period) AS low
+            FROM product_promotions pr
+            WHERE pr.product_id = p.id AND pr.channel_id = pc.channel_id
+              AND pr.customer_group_id IS NULL AND pr.currency_code = ch.base_currency
+              AND round(catalog_amount_on_tax_basis(pr.promotional_price, pr.tax_included,
+                        ch.default_tax_included, t.rate), units) < minimum) q
         WHERE pc.channel_id = p_rule.channel_id
-          AND pp.customer_group_id IS NULL AND pp.min_qty <= 1
-          AND pp.currency_code = ch.base_currency
-          AND pp.valid_period && p_rule.valid_period
-          AND round(catalog_amount_on_tax_basis(pp.price, pp.tax_included, ch.default_tax_included,
-                  COALESCE((SELECT max(tr.rate) FROM tax_rules tr
-                            WHERE tr.product_tax_class_id = p.tax_class_id
-                              AND tr.country_code = ch.default_country), 0)), units) >= minimum
           AND cart_offer_rule_covers(p_rule.conditions, f.payload)
+          AND NOT isempty((b.priced * tstzmultirange(p_rule.valid_period))
+                          - COALESCE(b.low, '{}'::tstzmultirange)
+                          - COALESCE(q.low, '{}'::tstzmultirange))
     ) THEN
         RETURN 'announced';
     END IF;
@@ -874,6 +952,7 @@ DECLARE
     wildcard BOOLEAN;
     reaches  UUID[];
     rec      RECORD;
+    fiscal   BOOLEAN;
 BEGIN
     IF EXISTS (SELECT 1 FROM cart_offer_dirty WHERE writer = me AND channel_id = target) THEN
         IF EXISTS (SELECT 1 FROM cart_offer_dirty
@@ -896,9 +975,13 @@ BEGIN
         WHERE d.writer = me AND d.channel_id = target AND d.kind = 'product'
           AND d.entity_key = f.product_id::text;
 
-        -- A price or scope change that lets one unit reach the threshold of a conditional offer
-        -- would silently turn it into an announced reduction: suspend it for review instead.
-        IF cardinality(touched) > 0 AND EXISTS (
+        -- A price, promotion, scope, tax rate or tax setting change that lets one unit reach the
+        -- threshold of a conditional offer would silently turn it into an announced reduction:
+        -- suspend it for review instead. Tax inputs reach every product of the channel.
+        fiscal := EXISTS (SELECT 1 FROM cart_offer_dirty
+                          WHERE writer = me AND channel_id = target
+                            AND kind IN ('tax', 'context', 'config'));
+        IF (cardinality(touched) > 0 OR fiscal) AND EXISTS (
             SELECT 1 FROM sales_rules WHERE channel_id = target AND is_active
               AND offer_class = 'conditional' AND conditions ? 'min_subtotal') THEN
             FOR rec IN
@@ -906,10 +989,11 @@ BEGIN
                 WHERE r.channel_id = target AND r.is_active AND r.offer_class = 'conditional'
                   AND r.conditions ? 'min_subtotal'
                   AND (upper_inf(r.valid_period) OR upper(r.valid_period) > cart_offer_clock())
-                  AND EXISTS (SELECT 1 FROM cart_offer_dirty d
-                              WHERE d.writer = me AND d.channel_id = target AND d.kind = 'product'
-                                AND d.payload IS NOT NULL
-                                AND cart_offer_rule_covers(r.conditions, d.payload))
+                  AND (fiscal OR EXISTS (
+                          SELECT 1 FROM cart_offer_dirty d
+                          WHERE d.writer = me AND d.channel_id = target AND d.kind = 'product'
+                            AND d.payload IS NOT NULL
+                            AND cart_offer_rule_covers(r.conditions, d.payload)))
                   AND cart_offer_classify(r) = 'announced'
                 ORDER BY r.id
             LOOP
@@ -920,11 +1004,28 @@ BEGIN
             END LOOP;
         END IF;
 
-        UPDATE cart_offer_dirty SET payload = cart_offer_entity_fact(target, kind, entity_key)
-        WHERE writer = me AND channel_id = target AND kind <> 'product';
+        -- A product leaving the reach of a 100 % rule with shipping, at any of its steps, can
+        -- leave nothing to pay in any basket: suspend that rule for review too.
+        IF cardinality(touched) > 0 THEN
+            FOR rec IN
+                SELECT r.id FROM sales_rules r
+                WHERE r.channel_id = target AND r.is_active AND r.applies_to_shipping
+                  AND r.action_type = 'percent' AND cart_offer_universal_free(r)
+                ORDER BY r.id
+            LOOP
+                UPDATE sales_rules
+                   SET is_active = FALSE, review_reason = 'universal_free',
+                       review_previous_active = TRUE, updated_at = transaction_timestamp()
+                 WHERE id = rec.id;
+            END LOOP;
+        END IF;
 
+        UPDATE cart_offer_dirty SET payload = cart_offer_entity_fact(target, kind, entity_key)
+        WHERE writer = me AND channel_id = target AND kind NOT IN ('product', 'epoch');
+
+        -- The marker of a new epoch is kept even when nothing else changed.
         DELETE FROM cart_offer_dirty d
-        WHERE d.writer = me AND d.channel_id = target
+        WHERE d.writer = me AND d.channel_id = target AND d.kind <> 'epoch'
           AND d.payload IS NOT DISTINCT FROM (
               SELECT f.payload FROM cart_offer_facts f
               WHERE f.channel_id = target AND f.kind = d.kind AND f.entity_key = d.entity_key
@@ -966,7 +1067,7 @@ BEGIN
 
             wildcard := EXISTS (SELECT 1 FROM cart_offer_dirty
                                 WHERE writer = me AND channel_id = target
-                                  AND kind IN ('context', 'tax', 'config'));
+                                  AND kind IN ('context', 'tax', 'config', 'epoch'));
             SELECT COALESCE(array_agg(entity_key::uuid), '{}') INTO scope FROM cart_offer_dirty
             WHERE writer = me AND channel_id = target AND kind = 'product';
 
@@ -984,11 +1085,11 @@ BEGIN
 
             UPDATE cart_offer_facts f SET to_revision = ch.head_revision + 1
             FROM cart_offer_dirty d
-            WHERE d.writer = me AND d.channel_id = target AND f.channel_id = target
+            WHERE d.writer = me AND d.channel_id = target AND d.kind <> 'epoch' AND f.channel_id = target
               AND f.kind = d.kind AND f.entity_key = d.entity_key AND f.to_revision IS NULL;
             INSERT INTO cart_offer_facts (channel_id, kind, entity_key, from_revision, payload)
             SELECT target, kind, entity_key, ch.head_revision + 1, payload FROM cart_offer_dirty
-            WHERE writer = me AND channel_id = target AND payload IS NOT NULL;
+            WHERE writer = me AND channel_id = target AND kind <> 'epoch' AND payload IS NOT NULL;
 
             -- Scope of the new rule versions, read against the products just recorded.
             IF NOT wildcard THEN
@@ -1014,6 +1115,13 @@ BEGIN
             FROM cart_offer_changes chg
             WHERE c.channel_id = target AND chg.channel_id = target
               AND chg.revision = ch.head_revision + 1;
+            -- A restarted history is trusted from this change set on, dated under the guard.
+            IF EXISTS (SELECT 1 FROM cart_offer_dirty
+                       WHERE writer = me AND channel_id = target AND kind = 'epoch') THEN
+                UPDATE cart_offer_channels SET trusted_since = stamp, health = 'warming',
+                                               health_reason = NULL
+                 WHERE channel_id = target;
+            END IF;
             -- Only wakes the projector sooner: the stream itself is what it reads.
             PERFORM pg_notify('gelyan_cart_offers', target::text);
         END IF;
@@ -1086,8 +1194,9 @@ BEGIN
             SELECT NEW.id, at, at FROM (SELECT cart_offer_clock() AS at) c;
             INSERT INTO cart_offer_guards (writer, channel_id) VALUES (pg_current_xact_id(), NEW.id);
             PERFORM cart_offer_touch(ARRAY[NEW.id], 'tax', '*');
-            FOR r IN SELECT DISTINCT to_jsonb(module_id) FROM config_values
-                     WHERE cart_offer_captures_config(module_id, path) LOOP
+            FOR r IN SELECT to_jsonb(module_id) FROM config_values
+                     WHERE cart_offer_captures_config(module_id, path)
+                     UNION SELECT to_jsonb(module_id) FROM cart_offer_runtime_defaults LOOP
                 PERFORM cart_offer_touch(ARRAY[NEW.id], 'config', r #>> '{}');
             END LOOP;
         ELSIF o -> 'base_currency' IS DISTINCT FROM n -> 'base_currency' THEN
@@ -1099,6 +1208,11 @@ BEGIN
             PERFORM cart_offer_touch(ARRAY[(r ->> 'channel_id')::uuid], 'context', '*');
             IF TG_OP = 'UPDATE' AND o -> 'channel_id' IS DISTINCT FROM n -> 'channel_id' THEN
                 PERFORM cart_offer_touch(ARRAY[(r ->> 'channel_id')::uuid], 'product', '*');
+                -- Settings saved for the store leave one channel and join the other.
+                PERFORM cart_offer_touch(ARRAY[(r ->> 'channel_id')::uuid], 'config', cv.module_id)
+                FROM (SELECT DISTINCT module_id FROM config_values
+                      WHERE scope_type = 'store' AND scope_id = (r ->> 'id')::uuid
+                        AND cart_offer_captures_config(module_id, path)) cv;
             END IF;
         END LOOP;
     WHEN 'sales_rules' THEN
@@ -1261,6 +1375,7 @@ DECLARE
     stamp   TIMESTAMPTZ;
     context JSONB;
 BEGIN
+    PERFORM cart_offer_require_writer();
     PERFORM cart_offer_take_guard(ARRAY[p_channel]);
     SELECT * INTO ch FROM cart_offer_channels WHERE channel_id = p_channel;
     IF ch.partition_revision <> p_expected THEN RETURN FALSE; END IF;
@@ -1334,12 +1449,14 @@ DECLARE
     coverage TIMESTAMPTZ;
     accepted TEXT[];
     units    SMALLINT;
+    zone     TEXT;
 BEGIN
+    PERFORM cart_offer_require_writer();
     PERFORM cart_offer_take_guard(ARRAY[p_channel]);
     SELECT * INTO ch FROM cart_offer_channels WHERE channel_id = p_channel;
     now_at := cart_offer_clock();
-    SELECT cart_offer_coverage_at(ch.trusted_since, le.timezone), cur.minor_units
-      INTO coverage, units
+    SELECT cart_offer_coverage_at(ch.trusted_since, le.timezone), cur.minor_units, le.timezone
+      INTO coverage, units, zone
     FROM channels c JOIN legal_entities le ON le.id = c.legal_entity_id
     JOIN currencies cur ON cur.code = c.base_currency
     WHERE c.id = p_channel;
@@ -1464,8 +1581,7 @@ BEGIN
         WHERE (l.inherited_from IS NULL AND (
                   ch.health = 'blocked'
                   OR l.launched_at < coverage
-                  OR l.window_start NOT BETWEEN l.launched_at - interval '30 days 3 hours'
-                                            AND l.launched_at - interval '29 days 21 hours'
+                  OR l.window_start <> cart_offer_window_start(l.launched_at, zone)
                   OR l.reference_amount IS DISTINCT FROM (
                         SELECT min(i.unit_amount) FROM cart_offer_intervals i
                         WHERE i.product_id = l.product_id AND i.market_id = ANY (m.history_market_ids)
@@ -1482,6 +1598,29 @@ BEGIN
                          l.window_start, l.reference_amount, l.source_interval)))
     ) THEN
         PERFORM cart_offer_refuse_output('a reference price does not match the recorded prices');
+    END IF;
+
+    -- A cart reads the state of its key: every launch it names, running or suspended, must be a
+    -- launch of that key, rule and generation, with the same frozen reference and window.
+    IF EXISTS (
+        SELECT 1
+        FROM jsonb_to_recordset(p_output -> 'keys') AS k(market_id UUID, product_id UUID,
+             customer_group_id UUID, state JSONB)
+        CROSS JOIN LATERAL jsonb_each(COALESCE(k.state -> 'rules', '{}'::jsonb)) AS r(rule, campaign)
+        LEFT JOIN cart_offer_launches l ON l.id = (r.campaign -> 'launch' ->> 'id')::uuid
+        WHERE k.market_id || ':' || k.product_id || ':' || k.customer_group_id = ANY (accepted)
+          AND jsonb_typeof(r.campaign -> 'launch') IS DISTINCT FROM 'null'
+          AND (l.id IS NULL
+               OR (l.market_id, l.product_id, l.customer_group_id, l.rule_id, l.generation)
+                  IS DISTINCT FROM (k.market_id, k.product_id, k.customer_group_id, r.rule::uuid,
+                                    (r.campaign ->> 'generation')::bigint)
+               OR l.reference_amount IS DISTINCT FROM (r.campaign -> 'launch' ->> 'reference')::numeric
+               OR cart_offer_us(l.launched_at) IS DISTINCT FROM (r.campaign -> 'launch' ->> 'at')::bigint
+               OR cart_offer_us(l.window_start)
+                  IS DISTINCT FROM (r.campaign -> 'launch' ->> 'window_start')::bigint
+               OR l.source_interval IS DISTINCT FROM (r.campaign -> 'launch' ->> 'source')::uuid)
+    ) THEN
+        PERFORM cart_offer_refuse_output('a campaign state does not match its frozen launch');
     END IF;
 
     INSERT INTO cart_offer_progress (market_id, product_id, customer_group_id, channel_id,
@@ -1513,6 +1652,7 @@ AS $$
 DECLARE
     moved BIGINT;
 BEGIN
+    PERFORM cart_offer_require_writer();
     PERFORM cart_offer_take_guard(ARRAY[p_channel]);
     UPDATE cart_offer_channels c
        SET swept_revision = p_revision,
@@ -1533,23 +1673,163 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
+    PERFORM cart_offer_require_writer();
     PERFORM cart_offer_take_guard(ARRAY[p_channel]);
     UPDATE cart_offer_channels SET health = 'blocked', health_reason = left(p_reason, 200)
     WHERE channel_id = p_channel;
 END;
 $$;
 
+-- Every input of a channel, marked for capture by the current transaction.
+CREATE FUNCTION cart_offer_touch_channel(p_channel UUID) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    item TEXT;
+BEGIN
+    PERFORM cart_offer_touch(ARRAY[p_channel], 'product', '*');
+    PERFORM cart_offer_touch(ARRAY[p_channel], 'context', '*');
+    PERFORM cart_offer_touch(ARRAY[p_channel], 'tax', '*');
+    FOR item IN
+        SELECT module_id FROM config_values WHERE cart_offer_captures_config(module_id, path)
+        UNION
+        SELECT module_id FROM cart_offer_runtime_defaults
+        UNION
+        SELECT entity_key FROM cart_offer_facts
+        WHERE channel_id = p_channel AND kind = 'config' AND to_revision IS NULL
+    LOOP
+        PERFORM cart_offer_touch(ARRAY[p_channel], 'config', item);
+    END LOOP;
+    FOR item IN
+        SELECT id::text FROM sales_rules WHERE channel_id = p_channel
+        UNION
+        SELECT entity_key FROM cart_offer_facts
+        WHERE channel_id = p_channel AND kind = 'rule' AND to_revision IS NULL
+    LOOP
+        PERFORM cart_offer_touch(ARRAY[p_channel], 'rule', item);
+    END LOOP;
+END;
+$$;
+
+-- A recorded version as it stands now: prices, tax rules and rules that have since ended are left
+-- out, as a capture made now would leave them out.
+CREATE FUNCTION cart_offer_live_payload(p_kind TEXT, p_payload JSONB) RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    WITH t AS (SELECT cart_offer_us(cart_offer_clock()) AS now_us)
+    SELECT CASE
+        WHEN p_payload IS NULL THEN NULL
+        WHEN p_kind = 'product' THEN p_payload
+            || jsonb_build_object(
+                   'prices', (SELECT COALESCE(jsonb_agg(e ORDER BY n), '[]'::jsonb)
+                              FROM jsonb_array_elements(p_payload -> 'prices') WITH ORDINALITY AS a(e, n)
+                              WHERE jsonb_typeof(e -> 'to') <> 'number' OR (e ->> 'to')::bigint > t.now_us),
+                   'promotions', (SELECT COALESCE(jsonb_agg(e ORDER BY n), '[]'::jsonb)
+                                  FROM jsonb_array_elements(p_payload -> 'promotions') WITH ORDINALITY AS a(e, n)
+                                  WHERE jsonb_typeof(e -> 'to') <> 'number' OR (e ->> 'to')::bigint > t.now_us))
+        WHEN p_kind = 'tax' THEN (SELECT COALESCE(jsonb_agg(e ORDER BY n), '[]'::jsonb)
+                                  FROM jsonb_array_elements(p_payload) WITH ORDINALITY AS a(e, n)
+                                  WHERE jsonb_typeof(e -> 'to') <> 'number' OR (e ->> 'to')::bigint > t.now_us)
+        WHEN p_kind = 'rule' AND jsonb_typeof(p_payload -> 'to') = 'number'
+             AND (p_payload ->> 'to')::bigint <= t.now_us THEN NULL
+        ELSE p_payload END
+    FROM t
+$$;
+
+-- Restarts the trusted history of a channel after a gap. The new epoch is the change set written
+-- at commit, under the guard: every input is captured again, the history is trusted from that
+-- instant only, and nothing can be announced before 30 more complete local days. Older evidence
+-- stays; launches frozen before the new coverage are never served again.
 CREATE FUNCTION cart_offer_restart_coverage(p_channel UUID) RETURNS VOID
 LANGUAGE plpgsql
 SET search_path = pg_catalog, public, pg_temp
 AS $$
 BEGIN
     PERFORM cart_offer_take_guard(ARRAY[p_channel]);
-    UPDATE cart_offer_channels
-       SET health = 'warming', health_reason = NULL,
-           trusted_since = GREATEST(trusted_since, last_effective_at)
+    PERFORM cart_offer_touch(ARRAY[p_channel], 'epoch', 'restart');
+    PERFORM cart_offer_touch_channel(p_channel);
+    UPDATE cart_offer_channels SET health = 'warming', health_reason = NULL
      WHERE channel_id = p_channel;
     UPDATE cart_offer_progress SET blocked = FALSE WHERE channel_id = p_channel AND blocked;
+END;
+$$;
+
+-- Lifts a block decided as a precaution, keeping the epoch, only when every recorded input of the
+-- channel still matches the database. Returns FALSE and changes nothing otherwise: a restart is
+-- then needed. It cannot show what happened while capture was off: after a restore, disabled
+-- triggers or any write that bypassed capture, restart instead.
+CREATE FUNCTION cart_offer_resume_verified(p_channel UUID) RETURNS BOOLEAN
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    differs BOOLEAN;
+BEGIN
+    PERFORM cart_offer_take_guard(ARRAY[p_channel]);
+    WITH current AS (
+        SELECT 'product'::text AS kind, f.product_id::text AS entity_key, f.payload
+        FROM cart_offer_product_facts(p_channel, ARRAY(
+                 SELECT product_id FROM product_channels WHERE channel_id = p_channel)) f
+        UNION ALL
+        SELECT kind, entity_key, cart_offer_entity_fact(p_channel, kind, entity_key)
+        FROM (SELECT 'context' AS kind, '*' AS entity_key
+              UNION ALL SELECT 'tax', '*'
+              UNION SELECT 'config', module_id FROM config_values
+                    WHERE cart_offer_captures_config(module_id, path)
+              UNION SELECT 'config', module_id FROM cart_offer_runtime_defaults
+              UNION SELECT 'rule', id::text FROM sales_rules WHERE channel_id = p_channel
+              UNION SELECT kind, entity_key FROM cart_offer_facts
+                    WHERE channel_id = p_channel AND kind IN ('config', 'rule')
+                      AND to_revision IS NULL) keys
+    ), recorded AS (
+        SELECT kind, entity_key, cart_offer_live_payload(kind, payload) AS payload
+        FROM cart_offer_facts WHERE channel_id = p_channel AND to_revision IS NULL
+    )
+    SELECT EXISTS (SELECT 1 FROM current c FULL JOIN recorded r USING (kind, entity_key)
+                   WHERE c.payload IS DISTINCT FROM r.payload)
+      INTO differs;
+    IF differs THEN RETURN FALSE; END IF;
+    UPDATE cart_offer_channels SET health = 'warming', health_reason = NULL
+     WHERE channel_id = p_channel AND health = 'blocked';
+    UPDATE cart_offer_progress SET blocked = FALSE WHERE channel_id = p_channel AND blocked;
+    RETURN TRUE;
+END;
+$$;
+
+-- Records the startup defaults hash of each module, at server start. Only a changed hash takes the
+-- guard of every channel and becomes a dated change of their price history.
+CREATE FUNCTION cart_offer_record_defaults(p_defaults JSONB) RETURNS INTEGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    item    RECORD;
+    changed INTEGER := 0;
+BEGIN
+    PERFORM cart_offer_require_writer();
+    IF NOT EXISTS (
+        SELECT 1 FROM jsonb_each_text(p_defaults) AS x(module_id, fingerprint)
+        LEFT JOIN cart_offer_runtime_defaults d USING (module_id)
+        WHERE d.fingerprint IS DISTINCT FROM x.fingerprint) THEN
+        RETURN 0;
+    END IF;
+    PERFORM cart_offer_take_guard(NULL);
+    FOR item IN
+        SELECT x.module_id, x.fingerprint FROM jsonb_each_text(p_defaults) AS x(module_id, fingerprint)
+        LEFT JOIN cart_offer_runtime_defaults d USING (module_id)
+        WHERE d.fingerprint IS DISTINCT FROM x.fingerprint
+        ORDER BY x.module_id
+    LOOP
+        INSERT INTO cart_offer_runtime_defaults (module_id, fingerprint, recorded_at)
+        VALUES (item.module_id, item.fingerprint, cart_offer_clock())
+        ON CONFLICT (module_id) DO UPDATE
+        SET fingerprint = EXCLUDED.fingerprint, recorded_at = EXCLUDED.recorded_at;
+        PERFORM cart_offer_touch(cart_offer_all_channels(), 'config', item.module_id);
+        changed := changed + 1;
+    END LOOP;
+    RETURN changed;
 END;
 $$;
 
@@ -1564,6 +1844,7 @@ DECLARE
     same            BOOLEAN;
     has_rows        BOOLEAN;
 BEGIN
+    PERFORM cart_offer_require_writer();
     SELECT offer_generation, channel_id INTO rule_generation, rule_channel
     FROM sales_rules WHERE id = p_rule FOR UPDATE;
     IF NOT FOUND THEN
@@ -1639,6 +1920,11 @@ BEGIN
         RAISE EXCEPTION 'cart_offer_steps: progressive steps must fill the campaign period with a growing benefit'
             USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_offer_steps';
     END IF;
+    IF rule.is_active AND cart_offer_universal_free(rule) THEN
+        RAISE EXCEPTION 'chk_sales_rules_universal_free_steps: a step at 100 %% with shipping must leave something to pay'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_universal_free_steps',
+                  TABLE = 'sales_rules';
+    END IF;
     RETURN NULL;
 END;
 $$;
@@ -1651,13 +1937,17 @@ CREATE CONSTRAINT TRIGGER verify_steps AFTER UPDATE ON sales_rules
 -- 6. `sales_rules` integrity
 -- ============================================================================
 
--- True when an active 100 % rule including shipping leaves no published product outside its reach:
--- every basket it applies to would be free and impossible to order, with or without a code.
+-- True when an active rule including shipping reaches 100 %, at once or at one of the steps of its
+-- generation, and leaves no published product outside its reach: every basket it applies to would
+-- be free and impossible to order, with or without a code.
 CREATE FUNCTION cart_offer_universal_free(p_rule sales_rules) RETURNS BOOLEAN
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, public, pg_temp
 AS $$
-    SELECT p_rule.action_type = 'percent' AND p_rule.action_value >= 100 AND p_rule.applies_to_shipping
+    SELECT p_rule.action_type = 'percent' AND p_rule.applies_to_shipping
+       AND GREATEST(p_rule.action_value, (SELECT max(s.action_value) FROM cart_offer_steps s
+                                          WHERE s.campaign_id = p_rule.id
+                                            AND s.generation = p_rule.offer_generation)) >= 100
        AND (
             (COALESCE(jsonb_array_length(p_rule.conditions -> 'include_category_ids'), 0)
              + COALESCE(jsonb_array_length(p_rule.conditions -> 'include_skus'), 0)
@@ -1856,14 +2146,15 @@ BEGIN
         REVOKE ALL ON cart_offer_channels, cart_offer_changes, cart_offer_change_scopes,
             cart_offer_facts, cart_offer_markets, cart_offer_market_members, cart_offer_progress,
             cart_offer_intervals, cart_offer_launches, cart_offer_interval_launches, cart_offer_steps,
-            cart_offer_guards, cart_offer_dirty FROM gelyan_app;
+            cart_offer_runtime_defaults, cart_offer_guards, cart_offer_dirty FROM gelyan_app;
         GRANT SELECT ON cart_offer_channels, cart_offer_changes, cart_offer_change_scopes,
             cart_offer_facts, cart_offer_markets, cart_offer_market_members, cart_offer_progress,
             cart_offer_intervals, cart_offer_launches, cart_offer_interval_launches, cart_offer_steps
             TO gelyan_app;
         -- Read helpers and the rule trigger run with the caller's rights.
         GRANT EXECUTE ON FUNCTION cart_offer_clock(), cart_offer_us(TIMESTAMPTZ),
-            cart_offer_coverage_at(TIMESTAMPTZ, TEXT), cart_offer_options(JSONB),
+            cart_offer_local_instant(TIMESTAMP, TEXT), cart_offer_coverage_at(TIMESTAMPTZ, TEXT),
+            cart_offer_window_start(TIMESTAMPTZ, TEXT), cart_offer_options(JSONB),
             cart_offer_stock_state(BOOLEAN, BOOLEAN, NUMERIC, NUMERIC),
             cart_offer_product_facts(UUID, UUID[]), cart_offer_rule_covers(JSONB, JSONB),
             cart_offer_rule_availability(UUID, TEXT), cart_offer_classify(sales_rules),
@@ -1873,11 +2164,14 @@ BEGIN
             cart_offer_share_channel(UUID),
             cart_offer_publish_markets(UUID, BIGINT, BIGINT, JSONB),
             cart_offer_publish_keys(UUID, JSONB), cart_offer_mark_swept(UUID, BIGINT, BIGINT),
-            cart_offer_block_channel(UUID, TEXT), cart_offer_set_steps(UUID, JSONB) TO gelyan_app;
+            cart_offer_block_channel(UUID, TEXT), cart_offer_set_steps(UUID, JSONB),
+            cart_offer_record_defaults(JSONB) TO gelyan_app;
+        GRANT SELECT ON cart_offer_runtime_defaults TO gelyan_app;
     END IF;
     -- `gelyan_privacy` is a member of `gelyan_app` (P1.3c): it reads what the application reads
-    -- and, like it, can neither write nor erase commercial evidence. Who may consult the evidence
-    -- is decided by the Admin marketing permissions.
+    -- and can neither write nor erase commercial evidence. The projection writers also refuse it
+    -- (`cart_offer_require_writer`), although it inherits their EXECUTE right. Who may consult the
+    -- evidence is decided by the Admin marketing permissions.
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_privacy') THEN
         GRANT EXECUTE ON FUNCTION cart_offer_stock_state(BOOLEAN, BOOLEAN, NUMERIC, NUMERIC)
             TO gelyan_privacy;

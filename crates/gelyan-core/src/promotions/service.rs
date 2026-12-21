@@ -1847,10 +1847,10 @@ async fn validate_upsert_input_tx(
     // subtotal, minimum quantity, destinations or groups (reviews P14E-033, P14E-058). Only a
     // product filter keeps an item outside the rule payable. `cart_offer_universal_free` also
     // refuses filters that leave no product out.
+    // A later progressive step counts like the first value (review P14I-009).
     let c = &conditions;
-    if input.is_active
+    let reaches_everything = input.is_active
         && input.action_type == RuleActionType::Percent
-        && input.action_value >= Decimal::ONE_HUNDRED
         && input.applies_to_shipping
         && c.include_category_ids.is_empty()
         && c.include_skus.is_empty()
@@ -1858,10 +1858,20 @@ async fn validate_upsert_input_tx(
         && c.exclude_category_ids.is_empty()
         && c.exclude_skus.is_empty()
         && c.exclude_attribute_options.is_empty()
-        && !c.exclude_on_sale
-    {
+        && !c.exclude_on_sale;
+    if reaches_everything && input.action_value >= Decimal::ONE_HUNDRED {
         fields.insert(
             "action_value".to_owned(),
+            vec![UNIVERSAL_FREE_RULE_FR.to_owned()],
+        );
+    } else if reaches_everything
+        && input
+            .progressive_steps
+            .iter()
+            .any(|step| step.action_value >= Decimal::ONE_HUNDRED)
+    {
+        fields.insert(
+            "progressive_steps".to_owned(),
             vec![UNIVERSAL_FREE_RULE_FR.to_owned()],
         );
     }
@@ -2046,7 +2056,7 @@ fn rule_field_err(field: &str, message: &str) -> GelyanError {
 
 /// Constraints of `sales_rules` that depend on the catalogue or the price history, so only the
 /// database can check them, with the field the merchant has to change.
-const RULE_CONSTRAINT_FIELDS: [(&str, &str, &str); 8] = [
+const RULE_CONSTRAINT_FIELDS: [(&str, &str, &str); 9] = [
     (
         "chk_sales_rules_threshold_precision",
         "conditions.min_subtotal",
@@ -2055,6 +2065,11 @@ const RULE_CONSTRAINT_FIELDS: [(&str, &str, &str); 8] = [
     (
         "chk_sales_rules_universal_free_automatic",
         "action_value",
+        UNIVERSAL_FREE_RULE_FR,
+    ),
+    (
+        "chk_sales_rules_universal_free_steps",
+        "progressive_steps",
         UNIVERSAL_FREE_RULE_FR,
     ),
     (
