@@ -378,6 +378,7 @@ async fn a26_a_product_with_many_keys_is_published_in_bounded_batches(owner: PgP
     let recorded = keys().await;
     assert!(recorded > 100, "{recorded} keys");
     assert!(first.largest_batch_keys <= 100, "{first:?}");
+    assert_eq!(first.oversized_batches, 0, "{first:?}");
     assert!(first.batches >= 2, "{first:?}");
 
     let sale = shop.percent(10, None, "20").await;
@@ -388,6 +389,58 @@ async fn a26_a_product_with_many_keys_is_published_in_bounded_batches(owner: PgP
     assert_eq!(keys().await, recorded, "every key is current");
     assert!(changed.largest_batch_keys <= 100, "{changed:?}");
     assert!(changed.batches >= 2, "{changed:?}");
+    assert_eq!(shop.pays(product, None).await, dec("72"));
+    assert_eq!(shop.references(sale, product).await, [dec("100")]);
+}
+
+/// P14I-023: with 110 closed groups beside the 4 open ones, each of the two zones is one market
+/// family of 114 keys, above the bound of 100: the closed markets of a zone follow the history of
+/// its open market. Each family is published whole, alone in its transaction, and counted; no key
+/// is published apart from the other groups of its zone, and every key ends up current.
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_a_family_above_the_bound_is_published_whole(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.sql(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO customer_groups (code, name, tax_class_id, price_access)
+         SELECT 'ferme-' || n, 'Groupe fermé ' || n,
+                (SELECT tax_class_id FROM customer_groups ORDER BY code LIMIT 1), 'closed'
+         FROM generate_series(1, 110) AS n;
+         COMMIT;",
+    )
+    .await;
+    // Current keys of the product, and those left at an older revision.
+    let keys = || async {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT count(*) FILTER (WHERE p.applied_revision = ch.head_revision AND NOT p.blocked),
+                    count(*) FILTER (WHERE p.applied_revision <> ch.head_revision)
+             FROM cart_offer_progress p
+             JOIN cart_offer_channels ch ON ch.channel_id = p.channel_id
+             WHERE p.product_id = $1",
+        )
+        .bind(product)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("keys")
+    };
+    shop.at_day(32).await;
+    let first = shop.project().await;
+    assert!(first.complete && first.stale_keys == 0, "{first:?}");
+    assert_eq!(keys().await, (228, 0), "two zones of 114 keys");
+    assert_eq!(first.largest_batch_keys, 114, "{first:?}");
+    assert_eq!(first.oversized_batches, 2, "{first:?}");
+    assert_eq!(first.batches, 2, "one transaction per family: {first:?}");
+
+    let sale = shop.percent(10, None, "20").await;
+    shop.at_day(33).await;
+    shop.price(product, "90").await;
+    let changed = shop.project().await;
+    assert!(changed.complete && changed.stale_keys == 0, "{changed:?}");
+    assert_eq!(keys().await, (228, 0), "every key is current");
+    assert_eq!(changed.oversized_batches, 2, "{changed:?}");
+    assert_eq!(changed.largest_batch_keys, 114, "{changed:?}");
     assert_eq!(shop.pays(product, None).await, dec("72"));
     assert_eq!(shop.references(sale, product).await, [dec("100")]);
 }

@@ -423,11 +423,9 @@ async fn a26_the_end_delay_includes_the_wait_for_the_guard(owner: PgPool) {
         Vec::new(),
         stopped,
     ));
-    let expirer = crate::support::connect_as_app_named(&shop.owner, 1, "expiry").await;
-    let expiry_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&expirer)
-        .await
-        .expect("expiry pid");
+    let (expirer, expiry_pids) =
+        crate::support::connect_as_app_pinned(&shop.owner, 1, "expiry").await;
+    let expiry_pid = expiry_pids[0];
     let expiring =
         tokio::spawn(
             async move { gelyan_core::orders::expire_unpaid_order(&expirer, order).await },

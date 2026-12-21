@@ -203,6 +203,14 @@ pub struct ProjectionReport {
     /// Most keys one guarded publication held: at most [`MAX_KEYS_PER_BATCH`] unless one market
     /// family alone has more (review P14I-023).
     pub largest_batch_keys: usize,
+    /// Publications above [`MAX_KEYS_PER_BATCH`] keys. A market family of one product (its
+    /// markets and the markets of their history, for every customer group) is always published
+    /// in one transaction, whatever its size: a launch reads the intervals of every group of its
+    /// comparison market, so publishing part of the family would let a reference rest on
+    /// intervals not yet at the same revision (decision 26). The bound applies to how families
+    /// are packed; a family above it is published alone, counted here and logged as a warning,
+    /// so a catalogue with that many customer groups is seen (review P14I-023).
+    pub oversized_batches: usize,
     /// The pass stopped at its deadline with products left; the next one resumes there.
     pub yielded: bool,
     /// The channel was entirely up to date at the end.
@@ -749,9 +757,17 @@ impl OfferEngine {
                 report.guard_wait += outcome.guard_wait;
                 report.published_keys += outcome.published;
                 report.stale_keys += outcome.skipped;
-                report.largest_batch_keys = report
-                    .largest_batch_keys
-                    .max(outcome.published + outcome.skipped);
+                let batch_keys = outcome.published + outcome.skipped;
+                report.largest_batch_keys = report.largest_batch_keys.max(batch_keys);
+                if batch_keys > MAX_KEYS_PER_BATCH {
+                    report.oversized_batches += 1;
+                    tracing::warn!(
+                        %channel_id,
+                        keys = batch_keys,
+                        hold_ms = outcome.guard_hold.as_millis(),
+                        "one market family exceeded the cart offer batch bound"
+                    );
+                }
                 budget = next_key_budget(budget, outcome.guard_hold, keys);
             }
             report.batches += outcomes.len().max(1);
@@ -798,6 +814,7 @@ impl OfferEngine {
             sum.longest_guard_hold = sum.longest_guard_hold.max(report.longest_guard_hold);
             sum.holds_over_budget += report.holds_over_budget;
             sum.largest_batch_keys = sum.largest_batch_keys.max(report.largest_batch_keys);
+            sum.oversized_batches += report.oversized_batches;
             sum.complete &= report.complete;
         }
         Ok(total)

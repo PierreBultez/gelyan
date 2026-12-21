@@ -203,9 +203,9 @@ pub async fn connect_as_app(migrator: &PgPool, max_connections: u32) -> PgPool {
     connect_as_app_named(migrator, max_connections, "gelyan-test").await
 }
 
-/// [`connect_as_app`] whose backends carry `name` as `application_name`, so a barrier can tell
-/// them from any other backend of the database.
-pub async fn connect_as_app_named(migrator: &PgPool, max_connections: u32, name: &str) -> PgPool {
+/// [`connect_as_app`] whose backends carry `name` as `application_name`, for logs only: a barrier
+/// identifies a requester by the PIDs of its pinned pool ([`connect_as_app_pinned`]).
+async fn connect_as_app_named(migrator: &PgPool, max_connections: u32, name: &str) -> PgPool {
     let options = (*migrator.connect_options()).clone().application_name(name);
     PgPoolOptions::new()
         .max_connections(max_connections)
@@ -218,6 +218,50 @@ pub async fn connect_as_app_named(migrator: &PgPool, max_connections: u32, name:
         .connect_with(options)
         .await
         .expect("gelyan_app pool")
+}
+
+/// A `gelyan_app` pool whose `connections` backends are all opened now and kept for its whole
+/// life, with their PIDs: every transaction the pool runs, a checkout or a projector pass, runs on
+/// one of them (review P14I-026). A barrier waits for these PIDs, never for a name. A backend the
+/// pool would replace is not in the list, so the barrier then times out instead of opening.
+pub async fn connect_as_app_pinned(
+    migrator: &PgPool,
+    connections: u32,
+    name: &str,
+) -> (PgPool, Vec<i32>) {
+    let options = (*migrator.connect_options()).clone().application_name(name);
+    let pool = PgPoolOptions::new()
+        .min_connections(connections)
+        .max_connections(connections)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .test_before_acquire(false)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with(options)
+        .await
+        .expect("gelyan_app pool");
+    let mut held = Vec::new();
+    let mut pids = Vec::new();
+    for _ in 0..connections {
+        let mut conn = pool.acquire().await.expect("pinned backend");
+        pids.push(
+            sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *conn)
+                .await
+                .expect("backend pid"),
+        );
+        held.push(conn);
+    }
+    drop(held);
+    pids.sort_unstable();
+    pids.dedup();
+    assert_eq!(pids.len(), connections as usize, "distinct backends");
+    (pool, pids)
 }
 
 pub struct Shop {
