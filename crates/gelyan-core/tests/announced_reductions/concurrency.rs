@@ -412,7 +412,7 @@ async fn a27_release_and_checkout_in_both_orders(owner: PgPool) {
             .execute(&mut *tx)
             .await
             .expect("guard");
-        let canceller = connect_as_app_named(&shop.owner, 2, "cancel").await;
+        let canceller = connect_as_app_named(&shop.owner, 1, "cancel").await;
         let cancel = {
             let app = canceller.clone();
             let order = held.order_id;
@@ -559,8 +559,8 @@ async fn a27_generator_and_deletion_in_both_orders(owner: PgPool) {
             .execute(&mut *tx)
             .await
             .expect("guard");
-        let generator = connect_as_app_named(&shop.owner, 2, "generate").await;
-        let deleter = connect_as_app_named(&shop.owner, 2, "delete").await;
+        let generator = connect_as_app_named(&shop.owner, 1, "generate").await;
+        let deleter = connect_as_app_named(&shop.owner, 1, "delete").await;
         let generate = {
             let app = generator.clone();
             move || tokio::spawn(async move { run_coupon_batch_generation(&app, batch).await })
@@ -930,7 +930,7 @@ async fn destination_change_keeps_a_method_chosen_meanwhile(owner: PgPool) {
     .expect("choose a method");
 
     let moved = tokio::spawn({
-        let shop_pool = connect_as_app_named(&shop.owner, 2, "destination").await;
+        let shop_pool = connect_as_app_named(&shop.owner, 1, "destination").await;
         let carriers = shop.carriers.clone();
         let token = basket.token.clone();
         async move {
