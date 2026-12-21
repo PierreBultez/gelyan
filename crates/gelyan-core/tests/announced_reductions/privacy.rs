@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::support::Shop;
 
-async fn verified_request(shop: &Shop, orders: &[Uuid]) -> (Uuid, Uuid) {
+pub(crate) async fn verified_request(shop: &Shop, orders: &[Uuid]) -> (Uuid, Uuid) {
     let admin = create_admin_user(
         &shop.owner,
         &CreateAdminInput {

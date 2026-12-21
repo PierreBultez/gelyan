@@ -11,8 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use gelyan_core::LocalMediaStorage;
 use gelyan_core::offers::{GUARD_HOLD_BUDGET, ProjectionReport, projection_lag};
 use gelyan_core::promotions::{RuleActionType, RuleConditions, UpsertSalesRuleInput};
+use gelyan_ext::MediaStorage;
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -247,8 +249,9 @@ async fn bench_a20_1000_products(owner: PgPool) {
 
 /// A26: a global replay of 1,000 products by the real projector, beside eight workers running
 /// 60 checkouts and 40 real Admin price edits, while the real maintenance pass expires one unpaid
-/// order coming due every second. The same mutations run once without the replay as a control.
-/// Then a lag past the budget pauses the claims and the projector recovers.
+/// order and one privacy export coming due every second. The same mutations and the same due work
+/// run once without the replay as a control. Then a lag past the budget pauses the claims and the
+/// projector recovers.
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "benchmark"]
 async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
@@ -261,43 +264,57 @@ async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
     // Control: the same 60 checkouts and 40 real price edits, without a replay.
     let baseline = mixed_transactions(&shop, 0).await;
     print_mixed("baseline", &baseline);
+    let storage_dir = std::env::temp_dir().join(format!("gelyan-p14i-bench-{}", Uuid::now_v7()));
+    let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(storage_dir.clone()));
+    // Control of the due work: one unpaid order and one export coming due every second, without
+    // a replay (reviews P14I-024, P14I-045).
+    let quiet = start_due(&shop, &storage).await;
+    let quiet = finish_due(&shop, quiet, "without_replay").await;
 
-    // Due work: one unpaid order expiring every second through the replay (review P14I-024).
-    let due = due_orders(&shop, DUE_ORDERS).await;
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let maintenance = {
-        let pool = shop.app.clone();
-        tokio::spawn(async move { maintenance_ticks(pool, stopped).await })
-    };
+    // The same due work through global replays, one after another until the last deadline, so
+    // that every due item meets a replay (review P14I-024).
+    let due = start_due(&shop, &storage).await;
     bump_global(&shop, global, &mut global_input, 1).await;
+    let replaying = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let replay = {
         let shop = Arc::clone(&shop);
+        let replaying = Arc::clone(&replaying);
+        let mut input = global_input.clone();
         tokio::spawn(async move {
             let started = Instant::now();
-            let report = shop
+            let first = shop
                 .engine
                 .project_channel(&shop.app, shop.channel)
                 .await
                 .expect("replay");
-            (started.elapsed(), report)
+            let first_time = started.elapsed();
+            let (mut more, mut step) = (Vec::new(), 2_u32);
+            while replaying.load(Ordering::Relaxed) {
+                bump_global(&shop, global, &mut input, step).await;
+                step += 1;
+                more.push(
+                    shop.engine
+                        .project_channel(&shop.app, shop.channel)
+                        .await
+                        .expect("next replay"),
+                );
+            }
+            (first_time, first, more, input, step)
         })
     };
     let loaded = mixed_transactions(&shop, 1).await;
-    let (replay_time, replay) = replay.await.expect("replay");
+    let busy = finish_due(&shop, due, "with_replay").await;
+    replaying.store(false, Ordering::Relaxed);
+    let (replay_time, replay, more, input, next_step) = replay.await.expect("replay");
+    global_input = input;
     let (_, leftover) = project(&shop).await;
-    let handled = all_due_handled(&shop, &due).await;
-    stop.send(true).expect("stop");
-    let late = maintenance.await.expect("maintenance");
-    let lateness = summary(&late);
-    let delays = expiry_delays(&shop, &due).await;
-    let delay = summary(&delays);
-    let released: Decimal = sqlx::query_scalar(
-        "SELECT COALESCE(sum(qty_delta), 0) FROM inventory_reservations WHERE order_id = ANY($1)",
-    )
-    .bind(&due)
-    .fetch_one(&shop.owner)
-    .await
-    .expect("reservations");
+    let replays = 1 + more.len();
+    let batches = replay.batches + more.iter().map(|r| r.batches).sum::<usize>();
+    let over = replay.holds_over_budget + more.iter().map(|r| r.holds_over_budget).sum::<usize>();
+    let longest = more
+        .iter()
+        .map(|r| r.longest_guard_hold)
+        .fold(replay.longest_guard_hold, Duration::max);
     println!(
         "BENCH a26 replay products=1000 duration_ms={} batches={} guard_hold_max_ms={} holds_over_50ms={} published_keys={} leftover_products={} rule={global}",
         ms(replay_time),
@@ -307,45 +324,49 @@ async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
         replay.published_keys,
         leftover.products
     );
-    print_mixed("loaded", &loaded);
     println!(
-        "BENCH a26 maintenance ticks={} wake_lateness_p95_ms={} wake_lateness_max_ms={} due_orders={} expired={} expiry_delay_p50_ms={} expiry_delay_p95_ms={} expiry_delay_max_ms={} reserved_left={released}",
-        late.len(),
-        ms(lateness.p95),
-        ms(lateness.max),
-        due.len(),
-        delays.len(),
-        ms(delay.p50),
-        ms(delay.p95),
-        ms(delay.max)
+        "BENCH a26 replays_during_due_work replays={replays} batches={batches} guard_hold_max_ms={} holds_over_50ms={over}",
+        ms(longest)
     );
+    print_mixed("loaded", &loaded);
+    // What the replay adds to the end of the due work, at p95.
+    println!(
+        "BENCH a26 replay_adds expiry_end_p95_ms={} export_end_p95_ms={}",
+        signed_ms(busy.expiry_end.p95, quiet.expiry_end.p95),
+        signed_ms(busy.export_end.p95, quiet.export_end.p95)
+    );
+    let _ = std::fs::remove_dir_all(&storage_dir);
     // Both series ran the same mutations (review P14I-025).
     for (series, mixed) in [("baseline", &baseline), ("loaded", &loaded)] {
         assert_eq!(mixed.orders, 60, "{series}: orders placed");
         assert_eq!(mixed.effective_edits, 40, "{series}: real price changes");
     }
-    assert!(handled, "a due order was never expired");
-    assert_eq!(delays.len(), due.len(), "every due order is expired once");
+    for phase in [&quiet, &busy] {
+        assert!(
+            phase.expiry_end.max < Duration::from_secs(1),
+            "{}: a due order was released {:?} past its deadline",
+            phase.label,
+            phase.expiry_end.max
+        );
+        assert!(
+            phase.export_end.max < Duration::from_secs(1),
+            "{}: a due export was deleted {:?} past its deadline",
+            phase.label,
+            phase.export_end.max
+        );
+    }
     assert!(
-        delay.max < Duration::from_secs(1),
-        "a due order waited {:?} past its deadline",
-        delay.max
-    );
-    assert_eq!(
-        released,
-        Decimal::ZERO,
-        "expired orders release their stock"
+        busy.expiry_end.p95 < quiet.expiry_end.p95 + Duration::from_secs(1)
+            && busy.export_end.p95 < quiet.export_end.p95 + Duration::from_secs(1),
+        "the replay delayed the maintenance by a second or more"
     );
     assert!(
-        replay.holds_over_budget * 100 <= replay.batches * 5,
-        "guard held past {GUARD_HOLD_BUDGET:?} on {} of {} batches (longest {:?})",
-        replay.holds_over_budget,
-        replay.batches,
-        replay.longest_guard_hold
+        over * 100 <= batches * 5,
+        "guard held past {GUARD_HOLD_BUDGET:?} on {over} of {batches} batches (longest {longest:?})"
     );
 
     // Lag past the budget: a change waits more than 60 s on the history clock.
-    bump_global(&shop, global, &mut global_input, 2).await;
+    bump_global(&shop, global, &mut global_input, next_step).await;
     shop.at_hour(32 * 24 + 1).await;
     let lag = projection_lag(&shop.app).await.expect("lag");
     println!("BENCH a26 forced_lag {lag:?}");
@@ -361,8 +382,367 @@ async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
     assert!(lag.iter().all(|l| !l.needs_attention()), "{lag:?}");
 }
 
-/// Unpaid orders coming due one a second during the replay.
+/// P14I-045: an expiry that waits for the channel guard after it started ends after that wait.
+/// Its start delay (the history row) leaves the wait out; the end delay the observer sees after
+/// the commit includes it. The wait is proven with `pg_blocking_pids`; the hold only gives it a
+/// length.
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_the_end_delay_includes_the_wait_for_the_guard(owner: PgPool) {
+    const HOLD: Duration = Duration::from_millis(400);
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let basket = shop.ship(&shop.basket(&[(product, 1)], None).await).await;
+    let order = shop
+        .place(&shop.checkout(&basket))
+        .await
+        .expect("order")
+        .order_id;
+    sqlx::query("UPDATE orders SET expires_at = now() WHERE id = $1")
+        .bind(order)
+        .execute(&shop.owner)
+        .await
+        .expect("due now");
+
+    let mut holder = shop.app.acquire().await.expect("holder");
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .expect("holder pid");
+    let mut tx = sqlx::Connection::begin(&mut *holder).await.expect("begin");
+    sqlx::query("SELECT cart_offer_take_guard(ARRAY[$1]::uuid[])")
+        .bind(shop.channel)
+        .execute(&mut *tx)
+        .await
+        .expect("guard");
+    let (_stop, stopped) = tokio::sync::watch::channel(false);
+    let observer = tokio::spawn(observe_ends(
+        shop.owner.clone(),
+        vec![order],
+        Vec::new(),
+        stopped,
+    ));
+    let expirer = crate::support::connect_as_app_named(&shop.owner, 1, "expiry").await;
+    let expiry_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&expirer)
+        .await
+        .expect("expiry pid");
+    let expiring =
+        tokio::spawn(
+            async move { gelyan_core::orders::expire_unpaid_order(&expirer, order).await },
+        );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let waiting: bool = sqlx::query_scalar("SELECT $1 = ANY (pg_blocking_pids($2))")
+            .bind(holder_pid)
+            .bind(expiry_pid)
+            .fetch_one(&shop.owner)
+            .await
+            .expect("blocking pids");
+        if waiting {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the expiry never waited for the guard"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(HOLD).await;
+    tx.commit().await.expect("release the guard");
+    tokio::time::timeout(Duration::from_secs(20), expiring)
+        .await
+        .expect("expiry ends")
+        .expect("task")
+        .expect("expire");
+    let ends = tokio::time::timeout(Duration::from_secs(20), observer)
+        .await
+        .expect("observer ends")
+        .expect("observer");
+    let starts = expiry_start_delays(&shop, &[order]).await;
+    assert_eq!((starts.len(), ends.orders.len()), (1, 1));
+    assert!(ends.orders[0] >= HOLD, "end {:?}", ends.orders[0]);
+    assert!(
+        starts[0] + HOLD <= ends.orders[0],
+        "the start delay {:?} leaves the wait out, the end delay {:?} includes it",
+        starts[0],
+        ends.orders[0]
+    );
+}
+
+/// Unpaid orders, and privacy exports, coming due one a second in each phase.
 const DUE_ORDERS: usize = 12;
+/// Period of the observer connection that sees each due item end.
+const OBSERVE_EVERY: Duration = Duration::from_millis(5);
+
+/// Due work in progress: the maintenance pass and the observer run until [`finish_due`].
+struct DuePhase {
+    orders: Vec<Uuid>,
+    exports: Vec<Uuid>,
+    stop: tokio::sync::watch::Sender<bool>,
+    maintenance: tokio::task::JoinHandle<Vec<Duration>>,
+    observer: tokio::task::JoinHandle<Ends>,
+}
+
+/// What a phase of due work measured.
+struct DueReport {
+    label: &'static str,
+    /// From each deadline to the moment the observer saw the order canceled and its stock
+    /// released, after the commit.
+    expiry_end: Summary,
+    /// From each deadline to the moment the observer saw the export deleted.
+    export_end: Summary,
+}
+
+async fn start_due(shop: &Shop, storage: &Arc<dyn MediaStorage>) -> DuePhase {
+    let orders = due_orders(shop, DUE_ORDERS).await;
+    let exports = due_exports(shop, storage.as_ref(), DUE_ORDERS).await;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let maintenance = {
+        let pool = shop.app.clone();
+        let privacy = privacy_pool(&shop.owner).await;
+        let storage = Arc::clone(storage);
+        let stopped = stopped.clone();
+        tokio::spawn(async move { maintenance_ticks(pool, privacy, storage, stopped).await })
+    };
+    let observer = tokio::spawn(observe_ends(
+        shop.owner.clone(),
+        orders.clone(),
+        exports.clone(),
+        stopped,
+    ));
+    DuePhase {
+        orders,
+        exports,
+        stop,
+        maintenance,
+        observer,
+    }
+}
+
+/// Wait for the due work of a phase, stop it and print what it measured. The start delay of an
+/// expiry is the timestamp of its history row: the start of its transaction, before it waits
+/// for the channel guard (review P14I-045). The end delay is seen after the commit.
+async fn finish_due(shop: &Shop, phase: DuePhase, label: &'static str) -> DueReport {
+    let handled = all_due_handled(shop, &phase.orders).await;
+    let ends = phase.observer.await.expect("observer");
+    phase.stop.send(true).expect("stop");
+    let late = phase.maintenance.await.expect("maintenance");
+    let starts = expiry_start_delays(shop, &phase.orders).await;
+    let picked = export_pickup_delays(shop, &phase.exports).await;
+    assert!(handled, "{label}: a due order was never expired");
+    assert_eq!(
+        starts.len(),
+        phase.orders.len(),
+        "{label}: every due order is expired once"
+    );
+    assert_eq!(
+        ends.orders.len(),
+        phase.orders.len(),
+        "{label}: every release is seen"
+    );
+    assert_eq!(
+        picked.len(),
+        phase.exports.len(),
+        "{label}: every due export is deleted"
+    );
+    assert_eq!(
+        ends.exports.len(),
+        phase.exports.len(),
+        "{label}: every deletion is seen"
+    );
+    assert!(!late.is_empty(), "{label}: the maintenance pass never ran");
+    let lateness = summary(&late);
+    let start = summary(&starts);
+    let pickup = summary(&picked);
+    let released: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(sum(qty_delta), 0) FROM inventory_reservations WHERE order_id = ANY($1)",
+    )
+    .bind(&phase.orders)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("reservations");
+    let (expiry_end, export_end) = (summary(&ends.orders), summary(&ends.exports));
+    println!(
+        "BENCH a26 maintenance {label} ticks={} wake_lateness_p95_ms={} wake_lateness_max_ms={} due_orders={} expired={} expiry_start_delay_p50_ms={} expiry_start_delay_p95_ms={} expiry_end_delay_p50_ms={} expiry_end_delay_p95_ms={} expiry_end_delay_max_ms={} reserved_left={released}",
+        late.len(),
+        ms(lateness.p95),
+        ms(lateness.max),
+        phase.orders.len(),
+        starts.len(),
+        ms(start.p50),
+        ms(start.p95),
+        ms(expiry_end.p50),
+        ms(expiry_end.p95),
+        ms(expiry_end.max)
+    );
+    println!(
+        "BENCH a26 exports {label} due_exports={} deleted={} export_pickup_delay_p50_ms={} export_pickup_delay_p95_ms={} export_end_delay_p50_ms={} export_end_delay_p95_ms={} export_end_delay_max_ms={}",
+        phase.exports.len(),
+        picked.len(),
+        ms(pickup.p50),
+        ms(pickup.p95),
+        ms(export_end.p50),
+        ms(export_end.p95),
+        ms(export_end.max)
+    );
+    assert_eq!(
+        released,
+        Decimal::ZERO,
+        "{label}: expired orders release their stock"
+    );
+    DueReport {
+        label,
+        expiry_end,
+        export_end,
+    }
+}
+
+/// A `gelyan_privacy` pool, the login the server gives privacy maintenance.
+async fn privacy_pool(owner: &PgPool) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(|conn, _meta| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE gelyan_privacy").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with((*owner.connect_options()).clone())
+        .await
+        .expect("gelyan_privacy pool")
+}
+
+/// `count` ready privacy exports of one verified request, stored as files and due one a second
+/// from two seconds on. Written by the schema owner, triggers off, like the privacy tests age an
+/// export: the bench measures their expiry, not their preparation.
+async fn due_exports(shop: &Shop, storage: &dyn MediaStorage, count: usize) -> Vec<Uuid> {
+    let (request, admin) = crate::privacy::verified_request(shop, &[]).await;
+    let mut ids = Vec::new();
+    let mut keys = Vec::new();
+    for _ in 0..count {
+        let id = Uuid::now_v7();
+        let key = format!("privacy/exports/{id}.json");
+        storage
+            .put(&key, b"{}".to_vec(), "application/json")
+            .await
+            .expect("export file");
+        ids.push(id);
+        keys.push(key);
+    }
+    let mut tx = shop.owner.begin().await.expect("tx");
+    sqlx::query("ALTER TABLE privacy_exports DISABLE TRIGGER USER")
+        .execute(&mut *tx)
+        .await
+        .expect("triggers off");
+    sqlx::query(
+        "INSERT INTO privacy_exports (id, request_id, scope, format_version, storage_key, sha256,
+                                      byte_size, created_by, created_at, expires_at, ready_at)
+         SELECT d.id, $3, 'access', '2.6', d.key, repeat('0', 64), 2, $4,
+                now() - interval '24 hours' + make_interval(secs => 2 + d.n),
+                now() + make_interval(secs => 2 + d.n),
+                now() - interval '24 hours' + make_interval(secs => 2 + d.n)
+         FROM unnest($1::uuid[], $2::text[]) WITH ORDINALITY AS d(id, key, n)",
+    )
+    .bind(&ids)
+    .bind(&keys)
+    .bind(request)
+    .bind(admin)
+    .execute(&mut *tx)
+    .await
+    .expect("due exports");
+    sqlx::query("ALTER TABLE privacy_exports ENABLE TRIGGER USER")
+        .execute(&mut *tx)
+        .await
+        .expect("triggers on");
+    tx.commit().await.expect("commit");
+    ids
+}
+
+/// When the observer first saw each item end, from its deadline.
+#[derive(Default)]
+struct Ends {
+    orders: Vec<Duration>,
+    exports: Vec<Duration>,
+}
+
+/// An observer connection that sees, after each commit, the orders canceled with their stock
+/// released and the exports deleted, every [`OBSERVE_EVERY`], until all ended or `stop`. Its
+/// resolution is that period.
+async fn observe_ends(
+    owner: PgPool,
+    orders: Vec<Uuid>,
+    exports: Vec<Uuid>,
+    stop: tokio::sync::watch::Receiver<bool>,
+) -> Ends {
+    let mut conn = owner.acquire().await.expect("observer");
+    let mut seen_orders: std::collections::BTreeMap<Uuid, i64> = std::collections::BTreeMap::new();
+    let mut seen_exports: std::collections::BTreeMap<Uuid, i64> = std::collections::BTreeMap::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while (seen_orders.len() < orders.len() || seen_exports.len() < exports.len())
+        && !*stop.borrow()
+        && Instant::now() < deadline
+    {
+        let ended: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT o.id, (extract(epoch FROM clock_timestamp() - o.expires_at) * 1000000)::bigint
+             FROM orders o
+             WHERE o.id = ANY($1) AND o.order_status = 'canceled'
+               AND COALESCE((SELECT sum(r.qty_delta) FROM inventory_reservations r
+                             WHERE r.order_id = o.id), 0) = 0",
+        )
+        .bind(&orders)
+        .fetch_all(&mut *conn)
+        .await
+        .expect("observe orders");
+        for (id, micros) in ended {
+            seen_orders.entry(id).or_insert(micros);
+        }
+        let deleted: Vec<(Uuid, i64)> = sqlx::query_as(
+            "SELECT x.id, (extract(epoch FROM clock_timestamp() - x.expires_at) * 1000000)::bigint
+             FROM privacy_exports x WHERE x.id = ANY($1) AND x.deleted_at IS NOT NULL",
+        )
+        .bind(&exports)
+        .fetch_all(&mut *conn)
+        .await
+        .expect("observe exports");
+        for (id, micros) in deleted {
+            seen_exports.entry(id).or_insert(micros);
+        }
+        tokio::time::sleep(OBSERVE_EVERY).await;
+    }
+    let delay = |micros: &i64| Duration::from_micros(u64::try_from(*micros).unwrap_or(0));
+    Ends {
+        orders: seen_orders.values().map(delay).collect(),
+        exports: seen_exports.values().map(delay).collect(),
+    }
+}
+
+/// How long after its deadline each due export was deleted, on the database clock of the
+/// deleting statement.
+async fn export_pickup_delays(shop: &Shop, exports: &[Uuid]) -> Vec<Duration> {
+    let micros: Vec<i64> = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM deleted_at - expires_at) * 1000000)::bigint
+         FROM privacy_exports WHERE id = ANY($1) AND deleted_at IS NOT NULL",
+    )
+    .bind(exports)
+    .fetch_all(&shop.owner)
+    .await
+    .expect("export delays");
+    micros
+        .into_iter()
+        .map(|m| Duration::from_micros(u64::try_from(m).unwrap_or(0)))
+        .collect()
+}
+
+/// `later - earlier` in milliseconds, signed.
+fn signed_ms(later: Duration, earlier: Duration) -> String {
+    if later >= earlier {
+        ms(later - earlier)
+    } else {
+        format!("-{}", ms(earlier - later))
+    }
+}
 /// Maintenance pass period of the bench: well under the second a due order may wait.
 const MAINTENANCE_EVERY: Duration = Duration::from_millis(250);
 
@@ -430,8 +810,10 @@ async fn all_due_handled(shop: &Shop, due: &[Uuid]) -> bool {
     }
 }
 
-/// How long after its deadline each due order was expired, both on the database clock.
-async fn expiry_delays(shop: &Shop, due: &[Uuid]) -> Vec<Duration> {
+/// How long after its deadline each due order started to expire: its history row carries the
+/// start of the expiring transaction (`now()`), taken before the wait for the channel guard, so
+/// this is a start delay, not the moment the stock was released (review P14I-045).
+async fn expiry_start_delays(shop: &Shop, due: &[Uuid]) -> Vec<Duration> {
     let micros: Vec<i64> = sqlx::query_scalar(
         "SELECT (extract(epoch FROM h.created_at - o.expires_at) * 1000000)::bigint
          FROM orders o JOIN order_status_history h
@@ -550,9 +932,15 @@ async fn current_price(shop: &Shop, product: Uuid) -> Decimal {
 /// returns how late each pass started against its schedule.
 async fn maintenance_ticks(
     pool: PgPool,
+    privacy: PgPool,
+    storage: Arc<dyn MediaStorage>,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Vec<Duration> {
-    let registry = gelyan_ext::GelyanBuilder::new().build().expect("registry");
+    let registry = gelyan_ext::GelyanBuilder::new()
+        .with_media_storage(storage)
+        .build()
+        .expect("registry");
+    // Like the server: privacy maintenance, the order expiry included, on its own login.
     let worker = gelyan_core::AsyncWorker::new(
         pool,
         gelyan_core::WorkerConfig {
@@ -562,7 +950,8 @@ async fn maintenance_ticks(
             ..gelyan_core::WorkerConfig::default()
         },
         &registry,
-    );
+    )
+    .with_privacy_db(privacy);
     let mut late = Vec::new();
     let mut due = tokio::time::Instant::now();
     let mut ticks = 0_u64;
