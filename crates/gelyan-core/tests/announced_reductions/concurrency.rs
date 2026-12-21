@@ -896,3 +896,56 @@ async fn a27_store_move_during_a_pass_is_never_published(owner: PgPool) {
         "the frozen reference stays"
     );
 }
+
+/// A destination change read the selected method before a concurrent method choice committed:
+/// it must not erase that choice when it writes the cart (seen in CI as « Livraison À choisir »).
+#[sqlx::test(migrations = "./migrations")]
+async fn destination_change_keeps_a_method_chosen_meanwhile(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    let basket = shop.basket_to(&[(product, 1)], None, "FR", "35000").await;
+    assert_eq!(basket.cart.shipping_method_code, None);
+
+    // The method choice holds the cart row, not yet committed.
+    let (mut chooser, pid) = pinned(&shop).await;
+    let mut choice = chooser.begin().await.expect("begin");
+    sqlx::query(
+        "UPDATE carts SET shipping_carrier_code = 'flat_test', shipping_method_code = 'standard'
+         WHERE guest_token_hash = $1",
+    )
+    .bind(gelyan_core::cart::hash_opaque_token(&basket.token))
+    .execute(&mut *choice)
+    .await
+    .expect("choose a method");
+
+    let moved = tokio::spawn({
+        let shop_pool = shop.app.clone();
+        let carriers = shop.carriers.clone();
+        let token = basket.token.clone();
+        async move {
+            gelyan_core::cart::update_cart_destination_with_services(
+                &shop_pool,
+                Some(&token),
+                None,
+                "FR",
+                Some("75001"),
+                &carriers,
+                &[],
+            )
+            .await
+        }
+    });
+    waiters_of(&shop.owner, pid, 1).await;
+    choice.commit().await.expect("commit the choice");
+
+    let out = moved.await.expect("task").expect("destination");
+    assert_eq!(out.cart.shipping_method_code.as_deref(), Some("standard"));
+    assert_eq!(out.cart.destination_postcode.as_deref(), Some("75001"));
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT shipping_method_code FROM carts WHERE guest_token_hash = $1")
+            .bind(gelyan_core::cart::hash_opaque_token(&basket.token))
+            .fetch_one(&shop.owner)
+            .await
+            .expect("cart");
+    assert_eq!(stored.as_deref(), Some("standard"));
+}

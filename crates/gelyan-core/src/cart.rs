@@ -275,13 +275,11 @@ async fn get_guest_cart_inner(
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
     if let Some(token) = cart_token.map(str::trim).filter(|s| !s.is_empty()) {
-        let shipping_res =
-            resolve_selected_shipping_outside_tx(pool, token, None, None, None, shipping_carriers)
-                .await?;
-
         let token_hash = hash_opaque_token(token);
-        let mut tx = pool.begin().await.map_err(db_err)?;
-        crate::offers::share_cart_channel(&mut tx, &token_hash).await?;
+        let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+            resolve_selected_shipping_outside_tx(pool, token, None, None, None, shipping_carriers)
+        })
+        .await?;
         let existing = sqlx::query_scalar!(
             r#"
             SELECT id
@@ -600,20 +598,19 @@ async fn update_cart_destination_inner(
 
     // Resolve updated shipping quote strictly OUTSIDE the mutation TX so we never commit
     // an intermediate `shipping = 0` state between two transactions.
-    let shipping_res = resolve_selected_shipping_projected_outside_tx(
-        pool,
-        &token,
-        CartShippingProjection::Destination {
-            country_code,
-            postcode,
-        },
-        None,
-        shipping_carriers,
-    )
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &hash_opaque_token(&token), || {
+        resolve_selected_shipping_projected_outside_tx(
+            pool,
+            &token,
+            CartShippingProjection::Destination {
+                country_code,
+                postcode,
+            },
+            None,
+            shipping_carriers,
+        )
+    })
     .await?;
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
-    crate::offers::share_cart_channel(&mut tx, &hash_opaque_token(&token)).await?;
 
     let cart_row = sqlx::query!(
         r#"
@@ -859,21 +856,20 @@ async fn add_cart_item_inner(
 
     let (token, cart_id) = resolve_or_create_active_cart(pool, cart_token, store_code).await?;
 
-    let shipping_res = resolve_selected_shipping_projected_outside_tx(
-        pool,
-        &token,
-        CartShippingProjection::AddItem {
-            product_id,
-            qty,
-            custom_options: &custom_options,
-        },
-        None,
-        shipping_carriers,
-    )
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &hash_opaque_token(&token), || {
+        resolve_selected_shipping_projected_outside_tx(
+            pool,
+            &token,
+            CartShippingProjection::AddItem {
+                product_id,
+                qty,
+                custom_options: &custom_options,
+            },
+            None,
+            shipping_carriers,
+        )
+    })
     .await?;
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
-    crate::offers::share_cart_channel(&mut tx, &hash_opaque_token(&token)).await?;
 
     // Serialize concurrent mutations on the same cart.
     let cart_row = sqlx::query!(
@@ -1053,18 +1049,17 @@ async fn update_cart_item_inner(
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
     validate_positive_qty(qty)?;
-    let shipping_res = resolve_selected_shipping_projected_outside_tx(
-        pool,
-        cart_token,
-        CartShippingProjection::UpdateItem { item_id, qty },
-        None,
-        shipping_carriers,
-    )
-    .await?;
-
     let token_hash = hash_opaque_token(cart_token.trim());
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+        resolve_selected_shipping_projected_outside_tx(
+            pool,
+            cart_token,
+            CartShippingProjection::UpdateItem { item_id, qty },
+            None,
+            shipping_carriers,
+        )
+    })
+    .await?;
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
 
     let updated = sqlx::query_scalar!(
@@ -1180,18 +1175,17 @@ async fn remove_cart_item_inner(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    let shipping_res = resolve_selected_shipping_projected_outside_tx(
-        pool,
-        cart_token,
-        CartShippingProjection::RemoveItem { item_id },
-        None,
-        shipping_carriers,
-    )
-    .await?;
-
     let token_hash = hash_opaque_token(cart_token.trim());
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+        resolve_selected_shipping_projected_outside_tx(
+            pool,
+            cart_token,
+            CartShippingProjection::RemoveItem { item_id },
+            None,
+            shipping_carriers,
+        )
+    })
+    .await?;
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
 
     let deleted = sqlx::query_scalar!(
@@ -1285,17 +1279,17 @@ pub async fn apply_cart_coupon_with_services(
     )
     .await?;
 
-    let shipping_res = resolve_selected_shipping_outside_tx(
-        pool,
-        trimmed_token,
-        None,
-        None,
-        None,
-        shipping_carriers,
-    )
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+        resolve_selected_shipping_outside_tx(
+            pool,
+            trimmed_token,
+            None,
+            None,
+            None,
+            shipping_carriers,
+        )
+    })
     .await?;
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
     let locked_cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
     sqlx::query("UPDATE carts SET coupon_code = $2, updated_at = now() WHERE id = $1")
         .bind(locked_cart_id)
@@ -1350,18 +1344,18 @@ pub async fn remove_cart_coupon_with_services(
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
     let trimmed_token = cart_token.trim();
-    let shipping_res = resolve_selected_shipping_outside_tx(
-        pool,
-        trimmed_token,
-        None,
-        None,
-        None,
-        shipping_carriers,
-    )
-    .await?;
-
     let token_hash = hash_opaque_token(trimmed_token);
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+        resolve_selected_shipping_outside_tx(
+            pool,
+            trimmed_token,
+            None,
+            None,
+            None,
+            shipping_carriers,
+        )
+    })
+    .await?;
     let locked_cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
     sqlx::query("UPDATE carts SET coupon_code = NULL, updated_at = now() WHERE id = $1")
         .bind(locked_cart_id)
@@ -1655,147 +1649,150 @@ pub async fn select_cart_shipping_method_with_pickup_for_customer(
         });
     }
 
-    let (shipping_res, relay_dest_patch): (ShippingResolution, Option<(String, String)>) =
-        if let Some(point_id) = trimmed_point_id {
-            let carrier = matched_carrier.ok_or_else(|| GelyanError::Validation {
-                code: "invalid_shipping_method".to_owned(),
-                message: format!(
-                    "shipping method '{carrier_norm}/{method_norm}' is not available for this cart"
-                ),
-                fields: BTreeMap::new(),
-            })?;
-            let search_ctx = read_cart_pickup_search_context(pool, cart_token).await?;
-            if !search_ctx.has_physical_items {
-                return Err(GelyanError::Validation {
-                    code: "pickup_point_not_expected".to_owned(),
-                    message: "virtual carts do not require a pick-up point".to_owned(),
-                    fields: BTreeMap::new(),
-                });
-            }
-            let lookup_country = pickup_country_code
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_uppercase)
-                .unwrap_or_else(|| search_ctx.destination_country.clone());
+    let token_hash = hash_opaque_token(cart_token.trim());
+    let (mut tx, (shipping_res, relay_dest_patch)) =
+        begin_with_fresh_quote(pool, &token_hash, move || async move {
+            let quoted: (ShippingResolution, Option<(String, String)>) =
+                if let Some(point_id) = trimmed_point_id {
+                    let carrier = matched_carrier.ok_or_else(|| GelyanError::Validation {
+                        code: "invalid_shipping_method".to_owned(),
+                        message: format!(
+                            "shipping method '{carrier_norm}/{method_norm}' is not available for this cart"
+                        ),
+                        fields: BTreeMap::new(),
+                    })?;
+                    let search_ctx = read_cart_pickup_search_context(pool, cart_token).await?;
+                    if !search_ctx.has_physical_items {
+                        return Err(GelyanError::Validation {
+                            code: "pickup_point_not_expected".to_owned(),
+                            message: "virtual carts do not require a pick-up point".to_owned(),
+                            fields: BTreeMap::new(),
+                        });
+                    }
+                    let lookup_country = pickup_country_code
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_ascii_uppercase)
+                        .unwrap_or_else(|| search_ctx.destination_country.clone());
 
-            // The settings the proof below is obtained under, read first: a change during the call
-            // leaves an older version, which then never earns the outage tolerance (P14C-001).
-            let contract_version = crate::pickup::pickup_contract_version(
-                pool,
-                carrier.pickup_config_module_id(),
-                search_ctx.channel_id,
-                search_ctx.store_id,
-            )
-            .await?;
-            // Fetch point from carrier strictly OUTSIDE any SQL transaction.
-            let point_opt = match carrier
-                .get_pickup_point(
-                    search_ctx.channel_id,
-                    search_ctx.store_id,
-                    method_norm,
-                    &lookup_country,
-                    point_id,
-                    search_ctx.total_weight_grams,
-                )
-                .await
-            {
-                Ok(p) => p,
-                Err(err) => {
-                    return match classify_carrier_error(&err) {
-                        Some(CarrierErrorCategory::Rejected) => Err(GelyanError::Validation {
+                    // The settings the proof below is obtained under, read first: a change during the call
+                    // leaves an older version, which then never earns the outage tolerance (P14C-001).
+                    let contract_version = crate::pickup::pickup_contract_version(
+                        pool,
+                        carrier.pickup_config_module_id(),
+                        search_ctx.channel_id,
+                        search_ctx.store_id,
+                    )
+                    .await?;
+                    // Fetch point from carrier strictly OUTSIDE any SQL transaction.
+                    let point_opt = match carrier
+                        .get_pickup_point(
+                            search_ctx.channel_id,
+                            search_ctx.store_id,
+                            method_norm,
+                            &lookup_country,
+                            point_id,
+                            search_ctx.total_weight_grams,
+                        )
+                        .await
+                    {
+                        Ok(p) => p,
+                        Err(err) => {
+                            return match classify_carrier_error(&err) {
+                                Some(CarrierErrorCategory::Rejected) => Err(GelyanError::Validation {
+                                    code: "pickup_point_unavailable".to_owned(),
+                                    message: "the requested pick-up point is not available".to_owned(),
+                                    fields: BTreeMap::from([(
+                                        "pickup_point_id".to_owned(),
+                                        vec!["ce point relais n'est pas disponible".to_owned()],
+                                    )]),
+                                }),
+                                Some(
+                                    CarrierErrorCategory::Unavailable | CarrierErrorCategory::Misconfigured,
+                                )
+                                | None => Err(GelyanError::ServiceUnavailableCode {
+                                    code: "pickup_search_unavailable".to_owned(),
+                                    message: "pick-up point service is temporarily unavailable".to_owned(),
+                                }),
+                            };
+                        }
+                    };
+
+                    let now = clock_override.unwrap_or_else(OffsetDateTime::now_utc);
+                    let today_paris = today_in_paris(now);
+
+                    let Some(point) = point_opt else {
+                        return Err(GelyanError::Validation {
                             code: "pickup_point_unavailable".to_owned(),
-                            message: "the requested pick-up point is not available".to_owned(),
+                            message: "the requested pick-up point was not found or is inactive".to_owned(),
                             fields: BTreeMap::from([(
                                 "pickup_point_id".to_owned(),
-                                vec!["ce point relais n'est pas disponible".to_owned()],
+                                vec!["ce point relais n'est plus disponible".to_owned()],
                             )]),
-                        }),
-                        Some(
-                            CarrierErrorCategory::Unavailable | CarrierErrorCategory::Misconfigured,
-                        )
-                        | None => Err(GelyanError::ServiceUnavailableCode {
-                            code: "pickup_search_unavailable".to_owned(),
-                            message: "pick-up point service is temporarily unavailable".to_owned(),
-                        }),
+                        });
                     };
-                }
-            };
 
-            let now = clock_override.unwrap_or_else(OffsetDateTime::now_utc);
-            let today_paris = today_in_paris(now);
+                    if point.country_code != lookup_country
+                        || point
+                            .max_weight_grams
+                            .is_some_and(|max_w| search_ctx.total_weight_grams > max_w)
+                        || is_closed_for_next_7_days(&point.closures, today_paris)
+                    {
+                        return Err(GelyanError::Validation {
+                            code: "pickup_point_unavailable".to_owned(),
+                            message: "the selected pick-up point cannot accept this parcel right now"
+                                .to_owned(),
+                            fields: BTreeMap::from([(
+                                "pickup_point_id".to_owned(),
+                                vec![
+                                    "ce point relais ne peut pas recevoir ce colis actuellement".to_owned(),
+                                ],
+                            )]),
+                        });
+                    }
 
-            let Some(point) = point_opt else {
-                return Err(GelyanError::Validation {
-                    code: "pickup_point_unavailable".to_owned(),
-                    message: "the requested pick-up point was not found or is inactive".to_owned(),
-                    fields: BTreeMap::from([(
-                        "pickup_point_id".to_owned(),
-                        vec!["ce point relais n'est plus disponible".to_owned()],
-                    )]),
-                });
-            };
+                    let snapshot = PickupPointSnapshot::from_pickup_point(&point, now, Some(now))
+                        .with_checked_weight(search_ctx.total_weight_grams)
+                        .with_contract_version(contract_version);
+                    let base_res = resolve_selected_shipping_outside_tx(
+                        pool,
+                        cart_token,
+                        Some(&point.country_code),
+                        Some(&point.postcode),
+                        Some((carrier_norm, method_norm)),
+                        shipping_carriers,
+                    )
+                    .await?;
 
-            if point.country_code != lookup_country
-                || point
-                    .max_weight_grams
-                    .is_some_and(|max_w| search_ctx.total_weight_grams > max_w)
-                || is_closed_for_next_7_days(&point.closures, today_paris)
-            {
-                return Err(GelyanError::Validation {
-                    code: "pickup_point_unavailable".to_owned(),
-                    message: "the selected pick-up point cannot accept this parcel right now"
-                        .to_owned(),
-                    fields: BTreeMap::from([(
-                        "pickup_point_id".to_owned(),
-                        vec![
-                            "ce point relais ne peut pas recevoir ce colis actuellement".to_owned(),
-                        ],
-                    )]),
-                });
-            }
-
-            let snapshot = PickupPointSnapshot::from_pickup_point(&point, now, Some(now))
-                .with_checked_weight(search_ctx.total_weight_grams)
-                .with_contract_version(contract_version);
-            let base_res = resolve_selected_shipping_outside_tx(
-                pool,
-                cart_token,
-                Some(&point.country_code),
-                Some(&point.postcode),
-                Some((carrier_norm, method_norm)),
-                shipping_carriers,
-            )
-            .await?;
-
-            match base_res {
-                ShippingResolution::Selected(quote) => (
-                    ShippingResolution::SelectedWithPickup(quote, Box::new(snapshot)),
-                    Some((point.country_code, point.postcode)),
-                ),
-                _ => {
-                    return Err(GelyanError::Validation {
-                        code: "pickup_point_unavailable".to_owned(),
-                        message: "shipping method is not eligible for the selected pick-up point"
-                            .to_owned(),
-                        fields: BTreeMap::new(),
-                    });
-                }
-            }
-        } else {
-            let res = resolve_selected_shipping_outside_tx(
-                pool,
-                cart_token,
-                None,
-                None,
-                Some((carrier_norm, method_norm)),
-                shipping_carriers,
-            )
-            .await?;
-            (res, None)
-        };
-
-    let token_hash = hash_opaque_token(cart_token.trim());
-    let mut tx = pool.begin().await.map_err(db_err)?;
+                    match base_res {
+                        ShippingResolution::Selected(quote) => (
+                            ShippingResolution::SelectedWithPickup(quote, Box::new(snapshot)),
+                            Some((point.country_code, point.postcode)),
+                        ),
+                        _ => {
+                            return Err(GelyanError::Validation {
+                                code: "pickup_point_unavailable".to_owned(),
+                                message: "shipping method is not eligible for the selected pick-up point"
+                                    .to_owned(),
+                                fields: BTreeMap::new(),
+                            });
+                        }
+                    }
+                } else {
+                    let res = resolve_selected_shipping_outside_tx(
+                        pool,
+                        cart_token,
+                        None,
+                        None,
+                        Some((carrier_norm, method_norm)),
+                        shipping_carriers,
+                    )
+                    .await?;
+                    (res, None)
+                };
+            Ok(quoted)
+        })
+        .await?;
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
 
     if let Some((ref country, ref postcode)) = relay_dest_patch {
@@ -2369,6 +2366,52 @@ async fn resolve_selected_shipping_projected_with_basis_outside_tx(
     } else {
         Ok((ShippingResolution::Cleared, Some(quoted_weight)))
     }
+}
+
+/// Quotes of one cart before its writer gives up and asks the shopper to refresh.
+const QUOTE_ATTEMPTS: usize = 3;
+
+/// Quotes the cart's shipping outside any transaction (carriers may call their API), then opens
+/// the transaction that writes the cart and locks it. A writer that committed on the cart in
+/// between (a method chosen, a line added, a new destination) makes the quote stale: every
+/// committed cart writer rewrites the `carts` row, so its `xmin` tells. The quote is then taken
+/// again, at most [`QUOTE_ATTEMPTS`] times, before a `cart_changed` conflict.
+async fn begin_with_fresh_quote<'p, T, F, Fut>(
+    pool: &'p PgPool,
+    token_hash: &[u8],
+    mut quote: F,
+) -> Result<(Transaction<'p, Postgres>, T), GelyanError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, GelyanError>>,
+{
+    const VERSION: &str = "SELECT xmin::text FROM carts WHERE guest_token_hash = $1";
+    const LOCKED_VERSION: &str =
+        "SELECT xmin::text FROM carts WHERE guest_token_hash = $1 FOR UPDATE";
+    for _ in 0..QUOTE_ATTEMPTS {
+        let seen: Option<String> = sqlx::query_scalar(VERSION)
+            .bind(token_hash)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+        let quoted = quote().await?;
+        let mut tx = pool.begin().await.map_err(db_err)?;
+        // The price history comes before the cart, as in every writer (P1.4i, decision 16).
+        crate::offers::share_cart_channel(&mut tx, token_hash).await?;
+        let locked: Option<String> = sqlx::query_scalar(LOCKED_VERSION)
+            .bind(token_hash)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if locked == seen {
+            return Ok((tx, quoted));
+        }
+        tx.rollback().await.map_err(db_err)?;
+    }
+    Err(GelyanError::Conflict {
+        code: "cart_changed".to_owned(),
+        message: "the cart kept changing while its shipping was quoted; refresh it".to_owned(),
+    })
 }
 
 pub(crate) async fn lock_active_cart_by_token(

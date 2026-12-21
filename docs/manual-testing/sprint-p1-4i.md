@@ -90,3 +90,31 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
     ```
 
     ✅ Prints `DROP DATABASE`.
+
+## Retest after fix
+
+**Fix:** a cart writer quotes shipping outside its transaction. If the cart changes in between (for example, a delivery method is chosen while the address is being saved), the writer now takes the quote again instead of writing the stale one. CI saw that stale write as a checkout stuck on « Choisissez un mode de livraison » with « Livraison À choisir » in the summary. Only the delivery choice at checkout is affected. Run these from the repository root.
+
+1. **The race itself, made deterministic (terminal).**
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres cargo test -p gelyan-core --test announced_reductions -- destination_change_keeps_a_method_chosen_meanwhile
+   ```
+
+   ✅ `test result: ok. 1 passed`. The test holds a method choice on the cart row, changes the destination meanwhile, then checks that the method is still selected, both in the response and in the database.
+
+2. **Checkout keeps the chosen delivery (browser).** Start the disposable stack as in step 1 of the walkthrough. Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir` and click **Ajouter au panier**. In the cart, click **+** once (quantity 2), then **Passer la commande**. Choose **Colis suivi France métropolitaine** *before* typing the address. Then fill in `retest-p14i@example.test`, `Camille`, `Recette`, `5 rue de la Monnaie`, `35000`, `Rennes`, choose **Virement bancaire**, tick the terms of sale and click **Commande avec obligation de paiement**.
+
+   ✅
+   - Once the postcode is entered, the summary still shows `Colis suivi France métropolitaine (≤ 2 kg) 5,90 €` and `Total TTC 185,70 €`, not « À choisir ».
+   - The order is placed: the page opens `/order-confirmation?order=ORD-2026-000001` with « Merci, Camille ».
+
+3. **Automated gate (terminal).** Stop the stack first.
+
+   ```bash
+   ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with every check passed, including the Playwright spec `13-admin-p1-2-invoicing-shipments` that failed in CI.
+
+4. **Clean up (terminal).** As in step 10 of the walkthrough.
