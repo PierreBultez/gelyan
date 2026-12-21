@@ -213,3 +213,85 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    ```
 
    ✅ Prints `DROP DATABASE`.
+
+## Retest after the counter-review
+
+**Fix:** the 13 findings of the counter-review (P14I-038 to P14I-045, and the rest of P14I-012, 023, 024, 025 and 026), lots 1 to 5. Migration 38 was changed again (it is not merged yet), so start from a fresh database. Impacted here: startup defaults replayed at their instant, which shelf prices count, free units and their companions, thresholds under a scheduled tax rate, the scope confirmation (wider audience, edited drafts), the references tab while a key waits, large products, and the load measurements. Run everything from the repository root.
+
+1. **Announced reductions suite on a fresh database (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_retest;"
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions
+   ```
+
+   ✅ `test result: ok. 97 passed; 0 failed; 5 ignored`. The new tests: `history::a13_restart_*` (038), `orderable::a7_a_price_nobody_could_pay_is_no_reference` and `a7_another_payment_method_keeps_the_dip` (041), `orderable::a18_products_priced_later_never_hide_the_companion`, `a18_companion_first_in_key_order`, `a18_a_later_code_never_erases_a_free_unit` and `a18_free_unit_projected_on_its_day` (012, 039), `thresholds::a21_a_rate_*` (040), `thresholds::a24_publication_preview_decides_the_confirmation` (042), `freshness::a26_every_reader_waits_for_a_passed_step` (044), `freshness::a26_a_product_with_many_keys_is_published_in_bounded_batches` (023), `concurrency::a14_the_barrier_waits_for_its_own_requester` (026) and `bench::a26_the_end_delay_includes_the_wait_for_the_guard` (045).
+
+2. **The Admin checks the draft it writes (terminal 2).** A draft edited while the server checks it, or while the dialog is open, is checked again, and the write carries the confirmed draft (043).
+
+   ```bash
+   npx ng test admin --watch=false --include apps/admin/src/app/pages/marketing/sales-rules.spec.ts
+   ```
+
+   ✅ `Tests  26 passed (26)`.
+
+3. **Start the disposable stack and move the clock (terminals 1 and 2).** Run step 1 of the walkthrough, then step 3 (clock 32 days ahead).
+
+   ✅ As in those steps: the log contains `price history projector started`, then `CREATE FUNCTION`.
+
+4. **Create a rule for two customer groups (browser).** Sign in to the Admin as in step 2 of the walkthrough and open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Fill in name and label `Noël -20 %`, priority `100`, *Pourcentage* `20`, code `NOEL20`. In **Groupes de clients éligibles**, untick *Clients professionnels* and *VIP*. Click **Créer la règle**, then **Publier la réduction**.
+
+   ✅ The dialog reads *Portée : 30 produits concernés, 7 produits exclus.*, with no line about new groups. The rule page then shows *Partiellement prête*, *30 produit(s) avec un prix de référence figé sur 37 concerné(s)*.
+
+5. **A wider audience asks again (browser, then terminal 2).** On the rule page, tick *VIP* in **Groupes de clients éligibles** and click **Enregistrer les modifications**. Click **Annuler** in the dialog, then run:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -Atc "SELECT string_agg(g.code, ',' ORDER BY g.code) FROM sales_rules r JOIN sales_rule_customer_groups rg ON rg.rule_id = r.id JOIN customer_groups g ON g.id = rg.customer_group_id WHERE r.name = 'Noël -20 %'"
+   ```
+
+   Click **Enregistrer les modifications** again, then **Publier la réduction**, and run the same query.
+
+   ✅
+   - The dialog *Publier une réduction annoncée ?* reads *Nouveaux groupes de clients : VIP. La réduction leur est annoncée avec leur propre prix de référence.* (042).
+   - After **Annuler** the query prints `general,guest`: nothing was written.
+   - After **Publier la réduction** it prints `general,guest,vip`.
+
+6. **Ordinary load and the P1.4e comparison (terminal 2, optional).** Stop the stack first (Ctrl+C in terminal 1).
+
+   ```bash
+   BENCH_LABEL=p1.4i DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test --release -p gelyan-core --test common_load -- --ignored --nocapture --test-threads=1
+   ```
+
+   ✅ Three lines `BENCH common_load version=p1.4i round=N … orders=60 order_attempts=60 … effective_edits=40` (here 134–170 tx/s mixed, p95 68–100 ms; the figures vary with the machine) and `test result: ok. 1 passed`. The P1.4e figures in the [implementation notes §6](../specs/cart-announced-reductions-implementation.md#6-measurements-a20-a26) come from the same file run on the P1.4e merge-base (`ac50639`) with its `P1.4i only` line removed (025).
+
+7. **Due work beside replays (terminal 2, optional, about one minute).**
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test --release -p gelyan-core --test announced_reductions bench::bench_a26 -- --ignored --nocapture --test-threads=1
+   ```
+
+   ✅
+   - `BENCH a26 maintenance without_replay …` and `… with_replay …`: `due_orders=12 expired=12`, `reserved_left=0`, every `expiry_end_delay_*` under 1 000 ms (here at most 97.4 ms).
+   - `BENCH a26 exports without_replay …` and `… with_replay …`: `due_exports=12 deleted=12`, every `export_end_delay_*` under 1 000 ms (here at most 64.8 ms).
+   - `BENCH a26 replays_during_due_work … holds_over_50ms=0` and `BENCH a26 replay_adds …` well under 1 000 ms.
+   - Both series with `orders=60` and `effective_edits=40`; `order_attempts` may exceed 60 under the replay (a checkout quoted before its product was replayed is refused once with `cart_changed`, then succeeds).
+   - `test result: ok. 1 passed`.
+
+8. **Automated gate (terminal 2).** As in step 8 of the previous retest.
+
+   ```bash
+   RUST_TEST_THREADS=6 ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,163 passed, 0 failed, 15 ignored benchmarks; Vitest storefront 298, Admin 468; Playwright + axe 152; Factur-X all PASS).
+
+9. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the test database.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i_retest WITH (FORCE);"
+   ```
+
+   ✅ Prints `DROP DATABASE`.
