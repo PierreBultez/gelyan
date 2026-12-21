@@ -237,28 +237,64 @@ impl MondialRelayCarrier {
         self
     }
 
-    /// Settings recorded for the price history, when they let a method be offered.
+    /// Startup values the price history records: everything [`Self::recorded_config`] and
+    /// [`Self::quotes_for`] read, credentials by presence only (review P14I-038).
+    fn startup_record(&self) -> RecordedStartup {
+        let c = &self.config;
+        RecordedStartup {
+            enabled: c.enabled,
+            enseigne: c.enseigne.is_some(),
+            private_key: c.private_key.is_some(),
+            relay_enabled: c.relay_enabled,
+            relay_xl_enabled: c.relay_xl_enabled,
+            allowed_countries: c.allowed_countries.clone(),
+            max_weight_grams: c.max_weight_grams,
+            relay_xl_max_weight_grams: c.relay_xl_max_weight_grams,
+            max_results: c.max_results,
+            free_shipping_threshold: c.free_shipping_threshold,
+            weight_bands: c.weight_bands.clone(),
+        }
+    }
+
+    /// Settings recorded for the price history, on top of the startup values recorded with them:
+    /// `None` when none were recorded (the record cannot tell), `Some(None)` when no method could
+    /// be offered.
     fn recorded_config(
-        &self,
         settings: &RecordedSettings,
         channel_id: Uuid,
         store_id: Uuid,
-    ) -> Option<MondialRelayConfig> {
-        let cfg = self
-            .config
-            .apply_overrides(&settings.values(MONDIAL_RELAY_MODULE_ID, channel_id, Some(store_id)))
-            .ok()?;
+    ) -> Option<Option<MondialRelayConfig>> {
+        let startup: RecordedStartup =
+            serde_json::from_value(settings.startup(MONDIAL_RELAY_MODULE_ID)?.clone()).ok()?;
+        let base = MondialRelayConfig {
+            enabled: startup.enabled,
+            relay_enabled: startup.relay_enabled,
+            relay_xl_enabled: startup.relay_xl_enabled,
+            allowed_countries: startup.allowed_countries.clone(),
+            max_weight_grams: startup.max_weight_grams,
+            relay_xl_max_weight_grams: startup.relay_xl_max_weight_grams,
+            max_results: startup.max_results,
+            free_shipping_threshold: startup.free_shipping_threshold,
+            weight_bands: startup.weight_bands.clone(),
+            ..MondialRelayConfig::default()
+        };
+        let Ok(cfg) = base.apply_overrides(&settings.values(
+            MONDIAL_RELAY_MODULE_ID,
+            channel_id,
+            Some(store_id),
+        )) else {
+            return Some(None);
+        };
         let filled = |path: &str, startup: bool| {
             settings
                 .is_set(MONDIAL_RELAY_MODULE_ID, channel_id, Some(store_id), path)
                 .unwrap_or(startup)
         };
-        let complete = filled(CONFIG_CREDENTIALS_ENSEIGNE, self.config.enseigne.is_some())
-            && filled(
-                CONFIG_CREDENTIALS_PRIVATE_KEY,
-                self.config.private_key.is_some(),
-            );
-        (cfg.enabled && complete && (cfg.relay_enabled || cfg.relay_xl_enabled)).then_some(cfg)
+        let complete = filled(CONFIG_CREDENTIALS_ENSEIGNE, startup.enseigne)
+            && filled(CONFIG_CREDENTIALS_PRIVATE_KEY, startup.private_key);
+        Some(
+            (cfg.enabled && complete && (cfg.relay_enabled || cfg.relay_xl_enabled)).then_some(cfg),
+        )
     }
 
     fn quotes_for(
@@ -601,26 +637,10 @@ impl ShippingCarrier for MondialRelayCarrier {
         Ok(self.quotes_for(&cfg, request))
     }
 
-    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
-        let c = &self.config;
-        // Everything `recorded_config` and `quotes_for` read, credentials only by presence.
-        Some((
-            MONDIAL_RELAY_MODULE_ID,
-            format!(
-                "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-                c.enabled,
-                c.enseigne.is_some(),
-                c.private_key.is_some(),
-                c.relay_enabled,
-                c.relay_xl_enabled,
-                c.allowed_countries,
-                c.max_weight_grams,
-                c.relay_xl_max_weight_grams,
-                c.max_results,
-                c.free_shipping_threshold,
-                c.weight_bands,
-            ),
-        ))
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
+        serde_json::to_value(self.startup_record())
+            .ok()
+            .map(|values| (MONDIAL_RELAY_MODULE_ID, values))
     }
 
     fn quote_rates_in_record(
@@ -632,7 +652,7 @@ impl ShippingCarrier for MondialRelayCarrier {
             return Some(Vec::new());
         }
         Some(
-            self.recorded_config(settings, request.channel_id, request.store_id)
+            Self::recorded_config(settings, request.channel_id, request.store_id)?
                 .map(|cfg| self.quotes_for(&cfg, request))
                 .unwrap_or_default(),
         )
@@ -646,7 +666,11 @@ impl ShippingCarrier for MondialRelayCarrier {
         country_code: &str,
         _is_eu_vat_territory: bool,
     ) -> String {
-        self.recorded_config(settings, channel_id, store_id)
+        let Some(config) = Self::recorded_config(settings, channel_id, store_id) else {
+            // Unknown conditions: the country stays a market of its own.
+            return format!("?{country_code}");
+        };
+        config
             .filter(|cfg| cfg.allows_country(country_code))
             .map(|cfg| {
                 cfg.weight_bands
@@ -1140,6 +1164,23 @@ impl ShippingCarrier for MondialRelayCarrier {
     fn label_portal_url(&self) -> Option<&'static str> {
         Some("https://connect.mondialrelay.com")
     }
+}
+
+/// Startup values of the carrier as the price history records them: no credential, only whether
+/// each one was filled in (review P14I-038).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct RecordedStartup {
+    enabled: bool,
+    enseigne: bool,
+    private_key: bool,
+    relay_enabled: bool,
+    relay_xl_enabled: bool,
+    allowed_countries: Vec<String>,
+    max_weight_grams: i64,
+    relay_xl_max_weight_grams: i64,
+    max_results: u8,
+    free_shipping_threshold: Option<Decimal>,
+    weight_bands: Vec<config::WeightBandRow>,
 }
 
 #[cfg(test)]

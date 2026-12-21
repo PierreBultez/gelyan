@@ -608,34 +608,62 @@ impl ChronopostCarrier {
         Ok(self.ready(self.resolve_config(channel_id, store_id).await?))
     }
 
-    /// Settings recorded for the price history, when they let the method be offered.
+    /// Startup values the price history records: everything [`Self::recorded_config`] and
+    /// [`Self::quotes_for`] read, credentials by presence only (review P14I-038).
+    fn startup_record(&self) -> RecordedStartup {
+        let c = &self.config;
+        RecordedStartup {
+            network: self.endpoint.is_some() && !self.demo_synthetic_labels,
+            enabled: c.enabled,
+            account_number: c.account_number.is_some(),
+            password: c.password.is_some(),
+            product_code: c.product_code.is_some(),
+            allowed_countries: c.allowed_countries.clone(),
+            free_shipping_threshold: c.free_shipping_threshold,
+            max_weight_grams: c.max_weight_grams,
+            max_results: c.max_results,
+            weight_bands: c.weight_bands.clone(),
+        }
+    }
+
+    /// Settings recorded for the price history, on top of the startup values recorded with them:
+    /// `None` when none were recorded (the record cannot tell), `Some(None)` when the method could
+    /// not be offered.
     fn recorded_config(
-        &self,
         settings: &RecordedSettings,
         channel_id: Uuid,
         store_id: Uuid,
-    ) -> Option<ChronopostConfig> {
-        if self.endpoint.is_none() || self.demo_synthetic_labels {
-            return None;
+    ) -> Option<Option<ChronopostConfig>> {
+        let startup: RecordedStartup =
+            serde_json::from_value(settings.startup(CHRONOPOST_MODULE_ID)?.clone()).ok()?;
+        if !startup.network {
+            return Some(None);
         }
-        let config = self
-            .config
-            .apply_overrides(&settings.values(CHRONOPOST_MODULE_ID, channel_id, Some(store_id)))
-            .ok()?;
+        let base = ChronopostConfig {
+            enabled: startup.enabled,
+            allowed_countries: startup.allowed_countries.clone(),
+            free_shipping_threshold: startup.free_shipping_threshold,
+            max_weight_grams: startup.max_weight_grams,
+            max_results: startup.max_results,
+            weight_bands: startup.weight_bands.clone(),
+            ..ChronopostConfig::default()
+        };
+        let Ok(config) = base.apply_overrides(&settings.values(
+            CHRONOPOST_MODULE_ID,
+            channel_id,
+            Some(store_id),
+        )) else {
+            return Some(None);
+        };
         let filled = |path: &str, startup: bool| {
             settings
                 .is_set(CHRONOPOST_MODULE_ID, channel_id, Some(store_id), path)
                 .unwrap_or(startup)
         };
-        let complete = filled(
-            config::CONFIG_ACCOUNT_NUMBER,
-            self.config.account_number.is_some(),
-        ) && filled(config::CONFIG_PASSWORD, self.config.password.is_some())
-            && filled(
-                config::CONFIG_PRODUCT_CODE,
-                self.config.product_code.is_some(),
-            );
-        (config.enabled && complete).then_some(config)
+        let complete = filled(config::CONFIG_ACCOUNT_NUMBER, startup.account_number)
+            && filled(config::CONFIG_PASSWORD, startup.password)
+            && filled(config::CONFIG_PRODUCT_CODE, startup.product_code);
+        Some((config.enabled && complete).then_some(config))
     }
 
     fn quotes_for(
@@ -972,26 +1000,10 @@ impl ShippingCarrier for ChronopostCarrier {
         Ok(self.quotes_for(&config, request))
     }
 
-    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
-        let c = &self.config;
-        // Everything `recorded_config` and `quotes_for` read, credentials only by presence.
-        Some((
-            CHRONOPOST_MODULE_ID,
-            format!(
-                "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-                c.enabled,
-                c.account_number.is_some(),
-                c.password.is_some(),
-                c.product_code.is_some(),
-                c.allowed_countries,
-                c.free_shipping_threshold,
-                c.max_weight_grams,
-                c.max_results,
-                c.weight_bands,
-                self.endpoint.is_some(),
-                self.demo_synthetic_labels,
-            ),
-        ))
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
+        serde_json::to_value(self.startup_record())
+            .ok()
+            .map(|values| (CHRONOPOST_MODULE_ID, values))
     }
 
     fn quote_rates_in_record(
@@ -1003,7 +1015,7 @@ impl ShippingCarrier for ChronopostCarrier {
             return Some(Vec::new());
         }
         Some(
-            self.recorded_config(settings, request.channel_id, request.store_id)
+            Self::recorded_config(settings, request.channel_id, request.store_id)?
                 .map(|config| self.quotes_for(&config, request))
                 .unwrap_or_default(),
         )
@@ -1017,7 +1029,11 @@ impl ShippingCarrier for ChronopostCarrier {
         country_code: &str,
         _is_eu_vat_territory: bool,
     ) -> String {
-        self.recorded_config(settings, channel_id, store_id)
+        let Some(config) = Self::recorded_config(settings, channel_id, store_id) else {
+            // Unknown conditions: the country stays a market of its own.
+            return format!("?{country_code}");
+        };
+        config
             .filter(|config| config.allows_country(country_code))
             .map(|config| {
                 config
@@ -1646,6 +1662,23 @@ fn map_label_post_failure(failure: BoundedHttpFailure) -> LabelError {
             reason: LabelFailureReason::CarrierUnavailable,
         },
     }
+}
+
+/// Startup values of the carrier as the price history records them: no credential, only whether
+/// each one was filled in (review P14I-038).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct RecordedStartup {
+    /// Live quotes were possible: a network endpoint without synthetic demo labels.
+    network: bool,
+    enabled: bool,
+    account_number: bool,
+    password: bool,
+    product_code: bool,
+    allowed_countries: Vec<String>,
+    free_shipping_threshold: Option<Decimal>,
+    max_weight_grams: i64,
+    max_results: u8,
+    weight_bands: Vec<config::WeightBandRow>,
 }
 
 #[cfg(test)]

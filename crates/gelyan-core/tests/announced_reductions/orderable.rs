@@ -6,6 +6,7 @@ use gelyan_core::promotions::{
     CouponNotApplicableReason, ProgressiveStepInput, RuleActionType, RuleConditions,
 };
 use gelyan_ext::ShippingCarrier;
+use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -295,4 +296,104 @@ async fn a24_preview_names_an_unorderable_product(owner: PgPool) {
     );
     assert!(!reasons.iter().any(|(sku, _)| sku == "PULL"), "{reasons:?}");
     let _ = open;
+}
+
+/// A second payment method that takes every order, for P14I-041.
+struct AlwaysPays;
+
+#[async_trait::async_trait]
+impl gelyan_ext::PaymentProvider for AlwaysPays {
+    fn code(&self) -> &'static str {
+        "always_test"
+    }
+
+    fn title(&self) -> &str {
+        "Carte"
+    }
+
+    fn order_expiration_seconds(&self) -> i64 {
+        86_400
+    }
+
+    fn is_enabled_in_record(
+        &self,
+        _settings: &gelyan_ext::RecordedSettings,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Option<bool> {
+        Some(true)
+    }
+
+    async fn initiate_payment(
+        &self,
+        _ctx: &gelyan_ext::PaymentInitiationContext,
+    ) -> Result<gelyan_ext::PaymentInitiationResult, gelyan_types::GelyanError> {
+        Err(gelyan_types::GelyanError::Validation {
+            code: "not_supported".to_owned(),
+            message: "test provider".to_owned(),
+            fields: std::collections::BTreeMap::new(),
+        })
+    }
+}
+
+/// P14I-041: the price falls to 10 while the merchant switched off bank transfer for the channel.
+/// With no other payment method nobody could buy at 10, so it is no reference; with another one,
+/// it is. Returns the references of the next code and the price paid with it.
+async fn dip_without_bank_transfer(owner: PgPool, other_method: bool) -> (Vec<Decimal>, Decimal) {
+    use gelyan_core::offers::OfferEngine;
+    use gelyan_payment_bank_transfer::BankTransferProvider;
+
+    let shop = Shop::open(owner).await;
+    let engine = if other_method {
+        let payments: Vec<Arc<dyn gelyan_ext::PaymentProvider>> =
+            vec![Arc::new(BankTransferProvider::demo()), Arc::new(AlwaysPays)];
+        OfferEngine::from_parts(shop.carriers.clone(), payments)
+    } else {
+        shop.engine.clone()
+    };
+    let project = || {
+        let engine = engine.clone();
+        let app = shop.app.clone();
+        async move { engine.project_pending(&app).await.expect("projection") }
+    };
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(10).await;
+    shop.sql(&format!(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('channel', '{}', 'bank_transfer', 'enabled', 'false')",
+        shop.channel
+    ))
+    .await;
+    shop.price(product, "10").await;
+    project().await;
+    shop.at_day(15).await;
+    shop.price(product, "100").await;
+    shop.sql("DELETE FROM config_values WHERE module_id = 'bank_transfer'")
+        .await;
+    project().await;
+    shop.at_day(32).await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    project().await;
+    (
+        shop.references(rule, product).await,
+        shop.pays(product, Some("NOEL20")).await,
+    )
+}
+
+/// P14I-041: a catalogue price nobody could pay is no reference.
+#[sqlx::test(migrations = "./migrations")]
+async fn a7_a_price_nobody_could_pay_is_no_reference(owner: PgPool) {
+    assert_eq!(
+        dip_without_bank_transfer(owner, false).await,
+        (vec![dec("100")], dec("80"))
+    );
+}
+
+/// P14I-041: another payment method open during the dip makes it a practised price.
+#[sqlx::test(migrations = "./migrations")]
+async fn a7_another_payment_method_keeps_the_dip(owner: PgPool) {
+    assert_eq!(
+        dip_without_bank_transfer(owner, true).await,
+        (vec![dec("10")], dec("8"))
+    );
 }

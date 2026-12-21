@@ -137,6 +137,11 @@ async fn p1_4i_announced_reduction_http_contract(owner: PgPool) {
 
     let state = shipping_fixture::checkout_state(pool.clone());
     let engine = OfferEngine::new(&state.registry);
+    // Like the worker when the server starts: the startup values of the modules come first.
+    engine
+        .record_runtime_defaults(&pool)
+        .await
+        .expect("startup defaults");
     let app = build_app_router(state, &[], None);
     engine.project_pending(&pool).await.expect("initial pass");
 

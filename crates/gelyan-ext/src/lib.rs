@@ -298,12 +298,35 @@ pub struct RecordedSetting {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecordedSettings {
     rows: Vec<RecordedSetting>,
+    /// Startup values each module declared ([`PaymentProvider::recorded_defaults`],
+    /// [`ShippingCarrier::recorded_defaults`]), as they were recorded at that instant.
+    startup: BTreeMap<String, serde_json::Value>,
 }
 
 impl RecordedSettings {
     #[must_use]
     pub fn new(rows: Vec<RecordedSetting>) -> Self {
-        Self { rows }
+        Self {
+            rows,
+            startup: BTreeMap::new(),
+        }
+    }
+
+    /// Settings with the startup values the modules declared at that instant.
+    #[must_use]
+    pub fn with_startup(
+        rows: Vec<RecordedSetting>,
+        startup: BTreeMap<String, serde_json::Value>,
+    ) -> Self {
+        Self { rows, startup }
+    }
+
+    /// Startup values recorded for a module at that instant, or `None` when none were recorded:
+    /// a module that falls back to them cannot then tell what a shopper could do (review
+    /// P14I-038). They never come from the running process.
+    #[must_use]
+    pub fn startup(&self, module_id: &str) -> Option<&serde_json::Value> {
+        self.startup.get(module_id)
     }
 
     fn effective(
@@ -399,15 +422,19 @@ pub trait PaymentProvider: Send + Sync {
     }
 
     /// Startup values that [`Self::is_enabled_in_record`] falls back to when a setting is not saved,
-    /// as `(settings module id, description)`. The server records a hash of it when it starts, so a
-    /// restart with other defaults is a dated change of the price history (P1.4i). `None`, the
-    /// default, when the record never uses startup values.
-    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+    /// as `(settings module id, values)`. The values must hold no secret: a credential is described
+    /// by its presence only. The server records them when it starts, version by version, so a
+    /// restart with other defaults is a dated change of the price history and a late replay reads
+    /// the values of its own instant from [`RecordedSettings::startup`] (P1.4i, review P14I-038).
+    /// `None`, the default, when the record never uses startup values.
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
         None
     }
 
     /// Whether the provider accepted orders under recorded settings (P1.4i). `None`, the default,
-    /// means it cannot tell: a price is then never proven payable through it.
+    /// means it cannot tell: a price is then never proven payable through it. A provider that falls
+    /// back to startup values reads them from [`RecordedSettings::startup`], never from the running
+    /// process, and answers `None` when none were recorded.
     fn is_enabled_in_record(
         &self,
         _settings: &RecordedSettings,
@@ -1189,7 +1216,9 @@ pub trait ShippingCarrier: Send + Sync {
 
     /// The quotes [`Self::quote_rates`] gave under recorded settings (P1.4i): same arithmetic, no
     /// call, no current setting. `None`, the default, means the carrier cannot tell: a price is
-    /// then never proven payable through it.
+    /// then never proven payable through it. A carrier that falls back to startup values reads them
+    /// from [`RecordedSettings::startup`], never from the running process, and answers `None` when
+    /// none were recorded.
     fn quote_rates_in_record(
         &self,
         _settings: &RecordedSettings,
@@ -1199,10 +1228,10 @@ pub trait ShippingCarrier: Send + Sync {
     }
 
     /// Startup values that [`Self::quote_rates_in_record`] falls back to when a setting is not
-    /// saved, as `(settings module id, description)`. The server records a hash of it when it
-    /// starts, so a restart with other defaults is a dated change of the price history (P1.4i).
+    /// saved, as `(settings module id, values)`, like [`PaymentProvider::recorded_defaults`]: no
+    /// secret, credentials by presence only, recorded version by version (review P14I-038).
     /// `None`, the default, when the record never uses startup values.
-    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
         None
     }
 

@@ -787,7 +787,14 @@ impl StandardShippingCarrier {
         &self,
         overrides: &BTreeMap<String, serde_json::Value>,
     ) -> Result<StandardShippingConfig, GelyanError> {
-        let mut cfg = self.config.clone();
+        Self::overrides_on(self.config.clone(), overrides)
+    }
+
+    /// `overrides` applied on top of `base`, then validated.
+    fn overrides_on(
+        mut cfg: StandardShippingConfig,
+        overrides: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<StandardShippingConfig, GelyanError> {
         let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
         if let Some(v) = overrides.get(CONFIG_ENABLED) {
@@ -938,12 +945,18 @@ impl StandardShippingCarrier {
         self.apply_overrides(&overrides)
     }
 
+    /// Settings recorded at one instant, on top of the startup values recorded with them (review
+    /// P14I-038). `None` when no startup values were recorded: the record cannot tell.
     fn recorded_config(
-        &self,
         settings: &RecordedSettings,
         channel_id: Uuid,
-    ) -> Result<StandardShippingConfig, GelyanError> {
-        self.apply_overrides(&settings.values(SHIPPING_STANDARD_MODULE_ID, channel_id, None))
+    ) -> Option<Result<StandardShippingConfig, GelyanError>> {
+        let startup: StandardShippingConfig =
+            serde_json::from_value(settings.startup(SHIPPING_STANDARD_MODULE_ID)?.clone()).ok()?;
+        Some(Self::overrides_on(
+            startup,
+            &settings.values(SHIPPING_STANDARD_MODULE_ID, channel_id, None),
+        ))
     }
 
     /// Pure deterministic rate evaluation given an already-resolved [`StandardShippingConfig`].
@@ -1227,8 +1240,9 @@ impl ShippingCarrier for StandardShippingCarrier {
         Self::evaluate_rates(&cfg, request)
     }
 
-    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
-        serde_json::to_string(&self.config)
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
+        // The startup configuration holds no credential.
+        serde_json::to_value(&self.config)
             .ok()
             .map(|defaults| (SHIPPING_STANDARD_MODULE_ID, defaults))
     }
@@ -1239,7 +1253,7 @@ impl ShippingCarrier for StandardShippingCarrier {
         request: &ShippingRateRequest,
     ) -> Option<Vec<ShippingRateQuote>> {
         // Invalid settings refuse the checkout: no quote.
-        let Ok(cfg) = self.recorded_config(settings, request.channel_id) else {
+        let Ok(cfg) = Self::recorded_config(settings, request.channel_id)? else {
             return Some(Vec::new());
         };
         Some(Self::evaluate_rates(&cfg, request).unwrap_or_default())
@@ -1253,7 +1267,11 @@ impl ShippingCarrier for StandardShippingCarrier {
         country_code: &str,
         is_eu_vat_territory: bool,
     ) -> String {
-        let Ok(cfg) = self.recorded_config(settings, channel_id) else {
+        let Some(cfg) = Self::recorded_config(settings, channel_id) else {
+            // Unknown conditions: the country stays a market of its own.
+            return format!("?{country_code}");
+        };
+        let Ok(cfg) = cfg else {
             return String::new();
         };
         if !cfg.enabled {

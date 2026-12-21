@@ -706,26 +706,31 @@ impl PaymentProvider for BankTransferProvider {
         Ok(cfg.enabled)
     }
 
-    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
         Some((
             BANK_TRANSFER_CODE,
-            format!("enabled={}", self.config.enabled),
+            serde_json::json!({ "enabled": self.config.enabled }),
         ))
     }
 
+    /// A saved setting decides; otherwise the startup value recorded at that instant, never the
+    /// running one (review P14I-038).
     fn is_enabled_in_record(
         &self,
         settings: &RecordedSettings,
         channel_id: Uuid,
         _store_id: Uuid,
     ) -> Option<bool> {
-        Some(
+        let saved = settings
+            .values(BANK_TRANSFER_CODE, channel_id, None)
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool);
+        saved.or_else(|| {
             settings
-                .values(BANK_TRANSFER_CODE, channel_id, None)
-                .get("enabled")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(self.config.enabled),
-        )
+                .startup(BANK_TRANSFER_CODE)?
+                .get("enabled")?
+                .as_bool()
+        })
     }
 
     async fn resolve_title(

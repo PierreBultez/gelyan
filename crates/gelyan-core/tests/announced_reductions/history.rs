@@ -3,6 +3,7 @@
 use gelyan_core::promotions::{
     Announcement, CouponMode, PersonalReason, ProgressiveStepInput, RuleActionType, RuleConditions,
 };
+use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -833,6 +834,17 @@ async fn a13_bank_transfer_settings_and_defaults_are_recorded(owner: PgPool) {
         let app = shop.app.clone();
         async move { engine.project_pending(&app).await.expect("projection") }
     };
+    // Switched on for the channel until day 31: the shelf price can be paid (P14I-041).
+    let switch_on = format!(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('channel', '{}', 'bank_transfer', 'enabled', 'true')",
+        shop.channel
+    );
+    shop.sql(&switch_on).await;
+    project(&off).await;
+    shop.at_day(31).await;
+    shop.sql("DELETE FROM config_values WHERE module_id = 'bank_transfer'")
+        .await;
     shop.at_day(32).await;
     project(&off).await;
     let rule = shop.percent(10, Some("NOEL20"), "20").await;
@@ -844,12 +856,7 @@ async fn a13_bank_transfer_settings_and_defaults_are_recorded(owner: PgPool) {
 
     // Switched on for the channel: the offer can be paid and starts.
     shop.at_day(33).await;
-    shop.sql(&format!(
-        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
-         VALUES ('channel', '{}', 'bank_transfer', 'enabled', 'true')",
-        shop.channel
-    ))
-    .await;
+    shop.sql(&switch_on).await;
     project(&off).await;
     assert_eq!(shop.references(rule, product).await, [dec("100")]);
     assert!(open_code_paths(&shop, product).await > 0);
@@ -884,7 +891,121 @@ async fn a13_bank_transfer_settings_and_defaults_are_recorded(owner: PgPool) {
     .fetch_one(&shop.owner)
     .await
     .expect("versions");
-    assert_eq!(versions, 4, "two defaults and one override, each dated");
+    assert_eq!(
+        versions, 7,
+        "the defaults of the shop, two other defaults and four override changes, each dated"
+    );
+}
+
+/// One restart scenario of P14I-038: bank transfer alone, switched on for the channel until day
+/// 31, then left to its startup value: `start_enabled`, and the opposite after a restart on day
+/// 34, when the channel switches it on again. A first code runs from day 32 to 33; `early`
+/// projects it before the restart, otherwise its revisions wait. Returns the references of the
+/// next code and the price paid with it.
+async fn restart_scenario(
+    owner: PgPool,
+    start_enabled: bool,
+    early: bool,
+) -> (Vec<Decimal>, Decimal) {
+    use gelyan_core::offers::OfferEngine;
+    use gelyan_payment_bank_transfer::{BankTransferConfig, BankTransferProvider};
+    use std::sync::Arc;
+
+    let shop = Shop::open(owner).await;
+    let engine = |enabled: bool| {
+        let config = BankTransferConfig {
+            enabled,
+            ..BankTransferConfig::demo_defaults()
+        };
+        let provider = BankTransferProvider::new_with_demo_mode(config, true).expect("provider");
+        OfferEngine::from_parts(shop.carriers.clone(), vec![Arc::new(provider)])
+    };
+    let project = |engine: &OfferEngine| {
+        let engine = engine.clone();
+        let app = shop.app.clone();
+        async move { engine.project_pending(&app).await.expect("projection") }
+    };
+    let before = engine(start_enabled);
+    before
+        .record_runtime_defaults(&shop.app)
+        .await
+        .expect("startup defaults");
+    let switch_on = format!(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('channel', '{}', 'bank_transfer', 'enabled', 'true')",
+        shop.channel
+    );
+    shop.sql(&switch_on).await;
+    let product = shop.product("PULL", "100").await;
+    project(&before).await;
+    shop.at_day(31).await;
+    shop.sql("DELETE FROM config_values WHERE module_id = 'bank_transfer'")
+        .await;
+    shop.at_day(32).await;
+    project(&before).await;
+    let first = shop.percent(10, Some("PREMIER"), "20").await;
+    shop.at_day(33).await;
+    shop.deactivate(first).await;
+    if early {
+        project(&before).await;
+    }
+    // The server restarts with the opposite default, then the channel switches bank transfer on.
+    shop.at_day(34).await;
+    let after = engine(!start_enabled);
+    assert_eq!(
+        after
+            .record_runtime_defaults(&shop.app)
+            .await
+            .expect("startup defaults"),
+        1
+    );
+    shop.sql(&switch_on).await;
+    project(&after).await;
+    shop.at_day(35).await;
+    let second = shop.percent(10, Some("SECOND"), "10").await;
+    project(&after).await;
+    (
+        shop.references(second, product).await,
+        shop.pays(product, Some("SECOND")).await,
+    )
+}
+
+/// P14I-038: a code nobody could pay at startup stays unpayable when its revisions are replayed
+/// after a restart that switched bank transfer on by default.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_restart_never_makes_a_past_code_payable(owner: PgPool) {
+    assert_eq!(
+        restart_scenario(owner, false, false).await,
+        (vec![dec("100")], dec("90"))
+    );
+}
+
+/// P14I-038: the same history projected before the restart gives the same prices.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_restart_projected_before_gives_the_same_prices(owner: PgPool) {
+    assert_eq!(
+        restart_scenario(owner, false, true).await,
+        (vec![dec("100")], dec("90"))
+    );
+}
+
+/// P14I-038: a code that could be paid at startup keeps its price when its revisions are replayed
+/// after a restart that switched bank transfer off by default.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_restart_never_hides_a_past_payable_code(owner: PgPool) {
+    assert_eq!(
+        restart_scenario(owner, true, false).await,
+        (vec![dec("80")], dec("72"))
+    );
+}
+
+/// P14I-038: the same history projected before that restart gives the same prices.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_restart_off_projected_before_gives_the_same_prices(owner: PgPool) {
+    assert_eq!(
+        restart_scenario(owner, true, true).await,
+        (vec![dec("80")], dec("72"))
+    );
 }
 
 /// P14I-014: a store that changes channel takes its saved delivery settings from one history to

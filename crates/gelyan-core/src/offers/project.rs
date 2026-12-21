@@ -261,20 +261,22 @@ impl OfferEngine {
         Self { carriers, payments }
     }
 
-    /// Records a hash of the startup defaults that carriers and payment methods fall back to under
-    /// recorded settings. A restart with other defaults becomes a change of the price history of
-    /// every channel, dated now; an unchanged start writes nothing. Returns the modules recorded.
+    /// Records the startup defaults that carriers and payment methods fall back to under recorded
+    /// settings, as the modules declare them (no secret). A restart with other defaults becomes a
+    /// change of the price history of every channel, dated now, and an earlier instant keeps the
+    /// values recorded then (review P14I-038); an unchanged start writes nothing. Returns the
+    /// modules recorded.
     pub async fn record_runtime_defaults(&self, pool: &PgPool) -> Result<i32, GelyanError> {
-        use sha2::{Digest, Sha256};
         let mut defaults = serde_json::Map::new();
         let described = self
             .carriers
             .iter()
             .filter_map(|carrier| carrier.recorded_defaults())
             .chain(self.payments.iter().filter_map(|p| p.recorded_defaults()));
-        for (module, description) in described {
-            let fingerprint = hex::encode(Sha256::digest(description.as_bytes()));
-            defaults.insert(module.to_owned(), Value::String(fingerprint));
+        for (module, startup) in described {
+            if startup.is_object() {
+                defaults.insert(module.to_owned(), startup);
+            }
         }
         if defaults.is_empty() {
             return Ok(0);

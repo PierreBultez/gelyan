@@ -223,8 +223,14 @@ impl Shop {
             .fetch_one(&owner)
             .await
             .expect("clock");
+        // Like the worker when it starts: the startup values of the modules are recorded first.
+        let engine = OfferEngine::from_parts(carriers.clone(), payments);
+        engine
+            .record_runtime_defaults(&app)
+            .await
+            .expect("startup defaults");
         Self {
-            engine: OfferEngine::from_parts(carriers.clone(), payments),
+            engine,
             owner,
             app,
             channel,

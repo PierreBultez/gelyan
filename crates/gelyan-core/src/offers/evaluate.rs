@@ -338,7 +338,16 @@ struct Evaluator<'a> {
     env: &'a Environment<'a>,
     product: Uuid,
     recorded: Vec<Recorded>,
-    routes: HashMap<(i64, Shipment), Vec<Route>>,
+    routes: HashMap<(i64, Shipment), Routes>,
+}
+
+/// Delivery and payment routes of one basket, and whether a module could not tell.
+#[derive(Debug, Clone, Default)]
+struct Routes {
+    found: Vec<Route>,
+    /// A payment method or a carrier answered `None` where it mattered: an empty `found` is then
+    /// no proof that nobody could order.
+    unknown: bool,
 }
 
 fn published_stores(context: &ContextFact, product: Option<&ProductFact>) -> Vec<Uuid> {
@@ -752,10 +761,13 @@ impl<'a> Evaluator<'a> {
         };
 
         // A price nobody can buy is not a practised price: while the last units are gone or held
-        // by an order, the history keeps its coverage but records no amount (review P14I-003).
+        // by an order (review P14I-003), or while no payment method or carrier could take the
+        // order (review P14I-041), the history keeps its coverage but records no amount. A module
+        // that cannot tell keeps the amount: an unproven low price can only lower a reference.
         // Back-orders count as available.
         let mut desired = Vec::new();
-        if product.stock == Availability::Available {
+        let orderable = self.orderable(moment, product, price, token)?;
+        if product.stock == Availability::Available && orderable != Some(false) {
             desired.push((
                 PathKind::Catalogue,
                 stable_id(&[&"path", &"catalogue"]),
@@ -1352,12 +1364,57 @@ impl<'a> Evaluator<'a> {
         Ok(test)
     }
 
+    /// Whether one unit could be ordered in the destination of `token` at this instant:
+    /// `Some(false)` when the recorded settings leave no payment method or no carrier for it,
+    /// `None` when a module cannot tell (review P14I-041).
+    fn orderable(
+        &mut self,
+        moment: &Moment<'_>,
+        product: &ProductFact,
+        price: ShelfPrice,
+        token: &str,
+    ) -> Result<Option<bool>, GelyanError> {
+        let (country, postcode) = sample_address(token);
+        let delivered = needs_delivery(product);
+        let weight = if delivered { product.weight } else { Some(0) };
+        let Some(weight) = weight.filter(|w| !delivered || *w > 0) else {
+            return Ok(Some(false));
+        };
+        let routes = self.scan_routes(
+            moment,
+            Shipment {
+                country: country.to_owned(),
+                postcode,
+                subtotal: price.shown,
+                weight,
+                delivered,
+                items: 1,
+            },
+        )?;
+        Ok(if !routes.found.is_empty() {
+            Some(true)
+        } else if routes.unknown {
+            None
+        } else {
+            Some(false)
+        })
+    }
+
     /// Delivery and payment routes of a basket under the recorded settings.
     fn routes(
         &mut self,
         moment: &Moment<'_>,
         shipment: Shipment,
     ) -> Result<Vec<Route>, GelyanError> {
+        Ok(self.scan_routes(moment, shipment)?.found)
+    }
+
+    /// [`Self::routes`], with whether a module could not tell.
+    fn scan_routes(
+        &mut self,
+        moment: &Moment<'_>,
+        shipment: Shipment,
+    ) -> Result<Routes, GelyanError> {
         let cache_key = (moment.revision, shipment);
         if let Some(routes) = self.routes.get(&cache_key) {
             return Ok(routes.clone());
@@ -1375,12 +1432,23 @@ impl<'a> Evaluator<'a> {
         let flags = moment.context.country(country);
         let currency = moment.context.currency()?;
         let mut routes = Vec::new();
+        let mut unknown = false;
         for store in &moment.stores {
-            let provider = env.payments.iter().find(|provider| {
-                provider.is_enabled_in_record(&moment.settings.modules, env.channel_id, *store)
-                    == Some(true)
-            });
+            let answers: Vec<Option<bool>> = env
+                .payments
+                .iter()
+                .map(|provider| {
+                    provider.is_enabled_in_record(&moment.settings.modules, env.channel_id, *store)
+                })
+                .collect();
+            let provider = env
+                .payments
+                .iter()
+                .zip(&answers)
+                .find(|(_, answer)| **answer == Some(true))
+                .map(|(provider, _)| provider);
             let Some(provider) = provider else {
+                unknown |= answers.contains(&None);
                 continue;
             };
             if !delivered {
@@ -1416,9 +1484,12 @@ impl<'a> Evaluator<'a> {
                 channel_tax_included: moment.context.tax_included,
             };
             for carrier in env.carriers {
-                let quotes = carrier
-                    .quote_rates_in_record(&moment.settings.modules, &request)
-                    .unwrap_or_default();
+                let Some(quotes) =
+                    carrier.quote_rates_in_record(&moment.settings.modules, &request)
+                else {
+                    unknown = true;
+                    continue;
+                };
                 routes.extend(quotes.into_iter().map(|quote| Route {
                     key: format!(
                         "{}:{}:{}",
@@ -1433,6 +1504,10 @@ impl<'a> Evaluator<'a> {
         }
         routes.sort_by(|a, b| a.key.cmp(&b.key).then(b.amount.cmp(&a.amount)));
         routes.dedup_by(|a, b| a.key == b.key);
+        let routes = Routes {
+            found: routes,
+            unknown,
+        };
         self.routes.insert(cache_key, routes.clone());
         Ok(routes)
     }

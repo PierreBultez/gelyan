@@ -362,6 +362,9 @@ struct FactRow {
     payload: Value,
 }
 
+/// Saved settings of one module at one revision, with the startup values it recorded.
+type ModuleRecord = (Vec<RecordedSetting>, Option<Value>);
+
 #[derive(Deserialize)]
 struct SettingRow {
     scope: String,
@@ -452,7 +455,7 @@ impl History {
         .await
         .map_err(db_err)?;
 
-        let mut modules: BTreeMap<String, Versions<Vec<RecordedSetting>>> = BTreeMap::new();
+        let mut modules: BTreeMap<String, Versions<ModuleRecord>> = BTreeMap::new();
         for row in &rows {
             let (from, to) = (row.from_revision, row.to_revision);
             match row.kind.as_str() {
@@ -469,7 +472,14 @@ impl History {
                     versions.push(from, to, product);
                 }
                 _ => {
-                    let settings = decode::<Vec<SettingRow>>(row)?
+                    let rows = decode::<Vec<SettingRow>>(row)?;
+                    // The startup values the module recorded at that revision (review P14I-038).
+                    let startup = rows
+                        .iter()
+                        .find(|setting| setting.scope == "runtime" && setting.path == "defaults")
+                        .and_then(|setting| setting.value.clone())
+                        .filter(Value::is_object);
+                    let settings = rows
                         .into_iter()
                         .filter_map(|setting| {
                             Some(RecordedSetting {
@@ -486,10 +496,11 @@ impl History {
                             })
                         })
                         .collect();
-                    modules
-                        .entry(row.entity_key.clone())
-                        .or_default()
-                        .push(from, to, settings);
+                    modules.entry(row.entity_key.clone()).or_default().push(
+                        from,
+                        to,
+                        (settings, startup),
+                    );
                 }
             }
         }
@@ -500,17 +511,21 @@ impl History {
             .collect();
         cuts.insert(0);
         for cut in cuts {
-            let settings = modules
-                .values()
-                .filter_map(|versions| versions.at(cut))
-                .flatten()
-                .cloned()
-                .collect();
+            let mut settings = Vec::new();
+            let mut startup = BTreeMap::new();
+            for (module, versions) in &modules {
+                if let Some((rows, values)) = versions.at(cut) {
+                    settings.extend(rows.iter().cloned());
+                    if let Some(values) = values {
+                        startup.insert(module.clone(), values.clone());
+                    }
+                }
+            }
             history.settings.push(
                 cut,
                 None,
                 SettingsFact {
-                    modules: RecordedSettings::new(settings),
+                    modules: RecordedSettings::with_startup(settings, startup),
                 },
             );
         }

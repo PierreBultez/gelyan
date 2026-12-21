@@ -313,11 +313,15 @@ CREATE TABLE cart_offer_steps (
     CHECK (starts_at < ends_at AND isfinite(starts_at) AND isfinite(ends_at))
 );
 
--- Startup defaults that carriers and payment methods fall back to under recorded settings, as a
--- hash only. Each module listed here is captured like a delivery or payment module.
+-- Startup defaults that carriers and payment methods fall back to under recorded settings. The
+-- module declares them without any secret (a credential by its presence only). Every version is
+-- copied into the configuration facts, so a late replay reads the values of its own instant, not
+-- those of the running process (review P14I-038). Each module listed here is captured like a
+-- delivery or payment module.
 CREATE TABLE cart_offer_runtime_defaults (
     module_id   TEXT PRIMARY KEY CHECK (module_id ~ '^[a-z0-9_-]{1,64}$'),
-    fingerprint TEXT NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{64}$'),
+    startup     JSONB NOT NULL
+                CHECK (jsonb_typeof(startup) = 'object' AND octet_length(startup::text) <= 65536),
     recorded_at TIMESTAMPTZ NOT NULL
 );
 
@@ -842,11 +846,11 @@ BEGIN
                OR (cv.scope_type = 'channel' AND cv.scope_id = p_channel)
                OR (cv.scope_type = 'store'
                    AND cv.scope_id IN (SELECT id FROM stores WHERE channel_id = p_channel)));
-        -- The startup defaults the module falls back to: another hash is another version.
-        SELECT CASE WHEN d.fingerprint IS NULL THEN result
+        -- The startup defaults the module falls back to: other values are another version.
+        SELECT CASE WHEN d.startup IS NULL THEN result
                     ELSE COALESCE(result, '[]'::jsonb) || jsonb_build_array(jsonb_build_object(
                              'scope', 'runtime', 'scope_id', NULL, 'path', 'defaults',
-                             'value', to_jsonb(d.fingerprint), 'set', TRUE)) END
+                             'value', d.startup, 'set', TRUE)) END
           INTO result
         FROM (SELECT 1) one
         LEFT JOIN cart_offer_runtime_defaults d ON d.module_id = p_key;
@@ -1810,22 +1814,22 @@ DECLARE
 BEGIN
     PERFORM cart_offer_require_writer();
     IF NOT EXISTS (
-        SELECT 1 FROM jsonb_each_text(p_defaults) AS x(module_id, fingerprint)
+        SELECT 1 FROM jsonb_each(p_defaults) AS x(module_id, startup)
         LEFT JOIN cart_offer_runtime_defaults d USING (module_id)
-        WHERE d.fingerprint IS DISTINCT FROM x.fingerprint) THEN
+        WHERE d.startup IS DISTINCT FROM x.startup) THEN
         RETURN 0;
     END IF;
     PERFORM cart_offer_take_guard(NULL);
     FOR item IN
-        SELECT x.module_id, x.fingerprint FROM jsonb_each_text(p_defaults) AS x(module_id, fingerprint)
+        SELECT x.module_id, x.startup FROM jsonb_each(p_defaults) AS x(module_id, startup)
         LEFT JOIN cart_offer_runtime_defaults d USING (module_id)
-        WHERE d.fingerprint IS DISTINCT FROM x.fingerprint
+        WHERE d.startup IS DISTINCT FROM x.startup
         ORDER BY x.module_id
     LOOP
-        INSERT INTO cart_offer_runtime_defaults (module_id, fingerprint, recorded_at)
-        VALUES (item.module_id, item.fingerprint, cart_offer_clock())
+        INSERT INTO cart_offer_runtime_defaults (module_id, startup, recorded_at)
+        VALUES (item.module_id, item.startup, cart_offer_clock())
         ON CONFLICT (module_id) DO UPDATE
-        SET fingerprint = EXCLUDED.fingerprint, recorded_at = EXCLUDED.recorded_at;
+        SET startup = EXCLUDED.startup, recorded_at = EXCLUDED.recorded_at;
         PERFORM cart_offer_touch(cart_offer_all_channels(), 'config', item.module_id);
         changed := changed + 1;
     END LOOP;

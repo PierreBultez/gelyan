@@ -882,14 +882,14 @@ impl PaymentProvider for StripePaymentProvider {
         Ok(cfg.enabled)
     }
 
-    fn recorded_defaults(&self) -> Option<(&'static str, String)> {
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
+        // The secret key by its presence only.
         Some((
             MODULE_ID,
-            format!(
-                "enabled={} secret_key={}",
-                self.config.enabled,
-                !self.config.secret_key.trim().is_empty()
-            ),
+            serde_json::json!({
+                "enabled": self.config.enabled,
+                "secret_key": !self.config.secret_key.trim().is_empty(),
+            }),
         ))
     }
 
@@ -899,15 +899,18 @@ impl PaymentProvider for StripePaymentProvider {
         channel_id: Uuid,
         store_id: Uuid,
     ) -> Option<bool> {
+        // Saved settings decide; otherwise the startup values recorded at that instant, never the
+        // running ones (review P14I-038).
+        let startup = |path: &str| settings.startup(MODULE_ID)?.get(path)?.as_bool();
         let enabled = settings
             .values(MODULE_ID, channel_id, Some(store_id))
             .get("enabled")
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(self.config.enabled);
+            .or_else(|| startup("enabled"))?;
         let has_key = settings
             .is_set(MODULE_ID, channel_id, Some(store_id), "secret_key")
             .unwrap_or(false)
-            || !self.config.secret_key.trim().is_empty();
+            || startup("secret_key")?;
         Some(enabled && has_key)
     }
 
