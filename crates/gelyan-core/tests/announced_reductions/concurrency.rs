@@ -73,7 +73,7 @@ async fn spawn_checkout(
     tokio::task::JoinHandle<Result<gelyan_core::orders::PlaceOrderOutput, GelyanError>>,
     Vec<i32>,
 ) {
-    let (app, pids) = connect_as_app_pinned(&shop.owner, 2, &format!("checkout-{subject}")).await;
+    let (app, pids) = connect_as_app_pinned(&shop.owner, 1, &format!("checkout-{subject}")).await;
     let carriers = shop.carriers.clone();
     let task = tokio::spawn(async move {
         gelyan_core::orders::place_order_for_storefront(
@@ -188,7 +188,7 @@ async fn a15_activation_committed_during_a_pass_is_captured_once(owner: PgPool) 
             .await
             .expect("activate");
 
-        let (projector, projector_pids) = connect_as_app_pinned(&shop.owner, 2, "projector").await;
+        let (projector, projector_pids) = connect_as_app_pinned(&shop.owner, 1, "projector").await;
         let engine = shop.engine.clone();
         let channel = shop.channel;
         let pass = tokio::spawn(async move { engine.project_channel(&projector, channel).await });
@@ -970,7 +970,7 @@ async fn a14_the_barrier_waits_for_its_own_requester(owner: PgPool) {
             tx.rollback().await.expect("release");
         })
     };
-    let (requester_pool, requester_pids) = connect_as_app_pinned(&shop.owner, 2, "requester").await;
+    let (requester_pool, requester_pids) = connect_as_app_pinned(&shop.owner, 1, "requester").await;
     let (decoy_pool, decoy_pids) = connect_as_app_pinned(&shop.owner, 1, "requester").await;
     let decoy = guarded(decoy_pool);
     queued(&shop.owner, holder_pid, &[&decoy_pids]).await;
