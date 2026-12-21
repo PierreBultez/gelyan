@@ -66,6 +66,9 @@ pub use security::{
     KeyRateLimiter, TrustedProxies,
 };
 
+/// Longest wait of a shopper for the price history of their cart.
+const CART_CATCH_UP_BUDGET: Duration = Duration::from_millis(50);
+
 /// Shared runtime state injected into Axum route handlers.
 #[derive(Clone)]
 pub struct AppState {
@@ -91,6 +94,8 @@ pub struct AppState {
     pub mediator: Option<dto::MediatorDto>,
     pub version: &'static str,
     pub registry: Arc<GelyanRegistry>,
+    /// Announced cart reductions: brings a cart's reference prices up to date before pricing.
+    pub(crate) offers: gelyan_core::offers::OfferEngine,
     pub config_service: Arc<ConfigService>,
     pub trusted_proxies: Arc<TrustedProxies>,
     pub admin_login_limiter: Arc<IpRateLimiter>,
@@ -223,6 +228,7 @@ impl AppState {
             native_withdrawal: false,
             kulamail: None,
             version: env!("CARGO_PKG_VERSION"),
+            offers: gelyan_core::offers::OfferEngine::new(&registry),
             registry,
             config_service,
             trusted_proxies: Arc::new(cfg.trusted_proxies),
@@ -282,6 +288,18 @@ impl AppState {
     ) -> Self {
         self.catalog_import = Some(runtime);
         self
+    }
+
+    /// Give the projector a short head start on the products of a cart before it is priced
+    /// (`cart-announced-reductions.md` decision 18). Whatever is left is shown as pending.
+    pub(crate) async fn catch_up_cart(
+        &self,
+        cart_token: Option<&str>,
+        product: Option<uuid::Uuid>,
+    ) {
+        self.offers
+            .catch_up_cart(&self.db, cart_token, product, CART_CATCH_UP_BUDGET)
+            .await;
     }
 
     /// Current CGV version accepted at checkout for the active default store: the
@@ -1078,6 +1096,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/marketing/sales-rules/{id}/deactivate",
             post(admin_promotions::post_deactivate_sales_rule),
+        )
+        .route(
+            "/marketing/sales-rules/{id}/references",
+            get(admin_promotions::list_sales_rule_references_handler),
         )
         .route(
             "/marketing/sales-rules/{id}/coupons",

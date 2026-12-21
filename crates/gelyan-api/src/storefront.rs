@@ -414,6 +414,7 @@ pub async fn get_cart(
     Query(query): Query<StoreQuery>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = extract_cart_token(&headers);
+    state.catch_up_cart(token, None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let cart = get_guest_cart_for_customer(
         &state.db,
@@ -449,6 +450,7 @@ pub async fn patch_cart_destination(
     Json(body): Json<UpdateCartDestinationRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = extract_cart_token(&headers);
+    state.catch_up_cart(token, None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let cart = update_cart_destination_for_customer(
         &state.db,
@@ -482,6 +484,7 @@ pub async fn get_cart_shipping_rates(
     headers: HeaderMap,
 ) -> Result<Json<CartShippingRatesResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let rates = quote_cart_shipping_rates(&state.db, token, &carriers)
         .await
@@ -841,6 +844,7 @@ pub async fn put_cart_shipping(
     Json(body): Json<SelectCartShippingRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let cart = select_cart_shipping_method_with_pickup_for_customer(
         &state.db,
@@ -883,6 +887,7 @@ pub async fn post_cart_item(
         .custom_options
         .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
     let token = extract_cart_token(&headers);
+    state.catch_up_cart(token, Some(body.product_id)).await;
 
     let carriers = state.registry.shipping_carriers_vec();
     let cart = add_cart_item_for_customer(
@@ -926,6 +931,7 @@ pub async fn patch_cart_item(
     Json(body): Json<UpdateCartItemRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let qty = parse_qty(&body.qty)?;
 
     let carriers = state.registry.shipping_carriers_vec();
@@ -967,6 +973,7 @@ pub async fn delete_cart_item(
     Path(item_id): Path<Uuid>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
 
     let carriers = state.registry.shipping_carriers_vec();
     let cart = remove_cart_item_for_customer(
@@ -1007,6 +1014,7 @@ pub async fn post_cart_coupon(
     Json(body): Json<ApplyCartCouponRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let client_ip = client_ip_from_request(peer_addr, &headers, &state.trusted_proxies)
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let throttle_key = state.config_service.account_keys().throttle;
@@ -1044,6 +1052,7 @@ pub async fn delete_cart_coupon(
     headers: HeaderMap,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let cart = remove_cart_coupon_with_services(
         &state.db,
@@ -1079,6 +1088,7 @@ pub async fn post_place_order(
     Json(body): Json<PlaceOrderRequestDto>,
 ) -> Result<(StatusCode, Json<PlaceOrderResponseDto>), ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     // An account belongs to one channel: a session of another channel orders as a guest.
     let customer = match customer {
         Some(c) => {
@@ -1165,6 +1175,7 @@ pub async fn post_place_order(
         terms_accepted: body.terms_accepted,
         terms_version: body.terms_version,
         expected_grand_total: body.expected_grand_total,
+        pricing_revision: body.pricing_revision,
     };
 
     let explicit_shipping = match (

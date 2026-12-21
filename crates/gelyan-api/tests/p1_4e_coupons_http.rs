@@ -300,7 +300,7 @@ async fn p1_4e_storefront_and_admin_http_contract(owner: PgPool) {
     .expect("demo product");
 
     // 4. Create several rules via Admin HTTP API
-    // 4a. Active single-code rule "PROMO10" (-10% personal)
+    // 4a. Active single-code rule "PROMO10" (-10 % from two articles: not an announced reduction)
     let r_create1 = send_req(
         &app,
         Method::POST,
@@ -316,14 +316,14 @@ async fn p1_4e_storefront_and_admin_http_contract(owner: PgPool) {
             "valid_from_local": "2020-01-01T00:00:00Z",
             "valid_to_local": null,
             "coupon_mode": "single_code",
-            "announcement": "personal",
+            "announcement": "public",
             "priority": 10,
             "stop_further_rules": false,
             "action_type": "percent",
             "action_value": "10",
             "applies_to_shipping": false,
             "free_shipping_methods": [],
-            "conditions": {},
+            "conditions": { "min_qty": 2 },
             "customer_group_ids": all_group_ids,
             "single_coupon_code": "PROMO10",
             "single_coupon_usage_limit": 50
@@ -385,11 +385,11 @@ async fn p1_4e_storefront_and_admin_http_contract(owner: PgPool) {
             "is_active": true,
             "valid_from_local": "2020-01-01T00:00:00Z",
             "coupon_mode": "single_code",
-            "announcement": "personal",
+            "announcement": "public",
             "priority": 10,
             "action_type": "percent",
             "action_value": "10",
-            "conditions": {},
+            "conditions": { "min_qty": 2 },
             "customer_group_ids": all_group_ids,
             "single_coupon_code": "PROMO10",
             "expected_updated_at": "2020-01-01T00:00:00Z"

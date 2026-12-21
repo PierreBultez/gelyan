@@ -1030,6 +1030,7 @@ impl Shop {
         let placed = place_order_for_storefront_with_pickup(
             &self.pool,
             &gelyan_core::PlaceOrderInput {
+                pricing_revision: None,
                 cart_token: token,
                 customer_email: "relais@example.test".to_owned(),
                 customer_first_name: "Camille".to_owned(),

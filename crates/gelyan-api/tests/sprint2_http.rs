@@ -394,6 +394,7 @@ async fn admin_auth_csrf_config_scopes_audit_and_static_admin_end_to_end(pool: P
     let order = place_order(
         &app_pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart.cart_token.unwrap(),
             customer_email: "bob@example.invalid".to_owned(),
             customer_first_name: "Bob".to_owned(),

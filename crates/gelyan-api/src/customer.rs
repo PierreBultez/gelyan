@@ -645,6 +645,9 @@ pub struct CustomerOrderLineDto {
     pub options: Vec<CustomerLineOptionDto>,
     pub unit_price_incl_tax_display: String,
     pub row_total_incl_tax_display: String,
+    /// Announced reductions frozen on this line, with the 30-day prior price they start from, in
+    /// the order they applied. Empty for any other line.
+    pub cart_reductions: Vec<crate::promotions_dto::CartReductionDto>,
 }
 
 /// One tracking number (`tracking_url` only when it is `https`).
@@ -757,6 +760,7 @@ fn detail_dto(d: CustomerOrderDetail) -> CustomerOrderDetailDto {
                     .collect(),
                 unit_price_incl_tax_display: l.unit_price_incl_tax_display,
                 row_total_incl_tax_display: l.row_total_incl_tax_display,
+                cart_reductions: l.cart_reductions.into_iter().map(Into::into).collect(),
             })
             .collect(),
         coupon_code: d.coupon_code,
@@ -834,6 +838,7 @@ async fn signed_in_response(
     instance: &str,
 ) -> Result<Response, ApiError> {
     let guest = headers.get(CART_TOKEN_HEADER).and_then(|v| v.to_str().ok());
+    state.catch_up_cart(guest, None).await;
     let merge = merge_at_sign_in(
         &state.db,
         signed.customer_id,
@@ -1028,15 +1033,18 @@ pub async fn delete_session(
         ) {
             let kept = match guest_cart_store(&state.db, cart_token, session.channel_id).await {
                 Ok(None) => Ok(()),
-                Ok(Some(store_id)) => merge_at_sign_in(
-                    &state.db,
-                    session.customer_id,
-                    store_id,
-                    Some(cart_token),
-                    state.registry.cart_hooks(),
-                )
-                .await
-                .map(|_| ()),
+                Ok(Some(store_id)) => {
+                    state.catch_up_cart(Some(cart_token), None).await;
+                    merge_at_sign_in(
+                        &state.db,
+                        session.customer_id,
+                        store_id,
+                        Some(cart_token),
+                        state.registry.cart_hooks(),
+                    )
+                    .await
+                    .map(|_| ())
+                }
                 Err(err) => Err(err),
             };
             if let Err(err) = kept {

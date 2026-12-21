@@ -250,6 +250,7 @@ async fn guest_order(pool: &PgPool, keys: &AccountKeys) -> String {
     gelyan_core::orders::place_order_for_storefront(
         pool,
         &gelyan_core::PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: GUEST_EMAIL.to_owned(),
             customer_first_name: "Gaël".to_owned(),

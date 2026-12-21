@@ -139,6 +139,7 @@ async fn payment_alerts_and_manual_refund_rule_over_http(owner: PgPool) {
     let placed = place_order(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart.cart_token.expect("token"),
             customer_email: "claire@example.test".to_owned(),
             customer_first_name: "Claire".to_owned(),
@@ -540,6 +541,7 @@ async fn invoicing_authentication_roles_csrf_and_openapi(owner: PgPool) {
     let placed = place_order(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: product.cart_token.expect("token"),
             customer_email: "buyer@example.test".to_owned(),
             customer_first_name: "Claire".to_owned(),

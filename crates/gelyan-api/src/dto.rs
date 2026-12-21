@@ -938,6 +938,9 @@ pub struct CartItemDto {
     /// EU Omnibus 30-day reference of the product (available lines only).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omnibus: Option<OmnibusReferenceDto>,
+    /// Announced reductions applied to this line, with the 30-day prior price they start from, in
+    /// the order they applied. Empty for any other line.
+    pub cart_reductions: Vec<crate::promotions_dto::CartReductionDto>,
 }
 
 impl From<CartItemView> for CartItemDto {
@@ -973,6 +976,7 @@ impl From<CartItemView> for CartItemDto {
             requires_shipping: v.requires_shipping,
             image_url: v.image_url,
             omnibus: v.omnibus.map(Into::into),
+            cart_reductions: v.cart_reductions.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1035,6 +1039,9 @@ pub struct CartDto {
     // store internal data there (fraud scores, ERP ids…). It stays server-side / Admin-only.
     #[schema(format = DateTime)]
     pub expires_at: String,
+    /// Opaque fingerprint of the quoted prices. Send it back as `pricing_revision` with
+    /// `place-order`: required when the cart holds an announced reduction.
+    pub pricing_revision: String,
 }
 
 impl From<CartView> for CartDto {
@@ -1075,6 +1082,7 @@ impl From<CartView> for CartDto {
             grand_total_display: v.grand_total_display,
             tax_breakdown: v.tax_breakdown.into_iter().map(Into::into).collect(),
             expires_at: format_rfc3339(v.expires_at),
+            pricing_revision: v.pricing_revision,
         }
     }
 }
@@ -1385,6 +1393,10 @@ pub struct PlaceOrderRequestDto {
     pub terms_version: String,
     /// Client-verified grand total; rejected with `409 urn:gelyan:error:price_changed` on drift.
     pub expected_grand_total: Money,
+    /// `pricing_revision` of the cart shown to the buyer. Required when the cart holds an announced
+    /// reduction; `409 cart_changed` when it is missing or no longer current.
+    #[serde(default)]
+    pub pricing_revision: Option<String>,
     /// Signed-in customers only: save the entered shipping (else billing) address to the
     /// address book once the order is placed. Ignored for guests.
     #[serde(default)]
@@ -1698,6 +1710,9 @@ pub struct AdminOrderItemDto {
     #[schema(example = "79,90\u{202F}€")]
     pub row_total_incl_tax_display: String,
     pub selected_options: Vec<SelectedVariantOptionDto>,
+    /// Announced reductions frozen on this line, with the 30-day prior price they start from, in
+    /// the order they applied. Empty for any other line.
+    pub cart_reductions: Vec<crate::promotions_dto::CartReductionDto>,
 }
 
 impl From<AdminOrderItemView> for AdminOrderItemDto {
@@ -1725,6 +1740,7 @@ impl From<AdminOrderItemView> for AdminOrderItemDto {
             row_total_incl_tax: v.row_total_incl_tax,
             row_total_incl_tax_display: v.row_total_incl_tax_display,
             selected_options: v.selected_options.into_iter().map(Into::into).collect(),
+            cart_reductions: v.cart_reductions.into_iter().map(Into::into).collect(),
         }
     }
 }

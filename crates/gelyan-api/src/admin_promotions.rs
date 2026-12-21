@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::can_manage_marketing_rules;
+use gelyan_core::offers::list_rule_references;
 use gelyan_core::promotions::{
     CouponMode, GenerateCouponsInput, SalesRuleListFilter, SalesRuleSort, SalesRuleStatus,
     SimulationInput, UpsertSalesRuleInput, create_sales_rule, deactivate_sales_rule,
@@ -23,8 +24,9 @@ use uuid::Uuid;
 use crate::error::{AdminJson, AdminPath, AdminQuery};
 use crate::promotions_dto::{
     AdminCouponBatchDto, AdminCouponBatchListResponseDto, AdminCustomerGroupListResponseDto,
-    AdminSalesRuleCouponListResponseDto, AdminSalesRuleDetailDto, AdminSalesRuleListResponseDto,
-    AdminSimulationResultDto, GenerateAdminCouponsRequestDto, SimulateAdminCartRulesRequestDto,
+    AdminRuleReferenceListResponseDto, AdminSalesRuleCouponListResponseDto,
+    AdminSalesRuleDetailDto, AdminSalesRuleListResponseDto, AdminSimulationResultDto,
+    GenerateAdminCouponsRequestDto, SimulateAdminCartRulesRequestDto,
     UpsertAdminSalesRuleRequestDto,
 };
 use crate::security::AuthenticatedAdmin;
@@ -74,6 +76,15 @@ pub struct SalesRuleListQuery {
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct SalesRuleCouponBatchesQuery {
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SalesRuleReferencesQuery {
+    /// Free-text search on SKU or product name.
+    pub q: Option<String>,
     pub page: Option<i64>,
     pub per_page: Option<i64>,
 }
@@ -254,6 +265,42 @@ pub async fn get_sales_rule_handler(
         .await
         .map_err(|err| ApiError::from(err).with_instance(instance))?;
     Ok(Json(detail.into()))
+}
+
+/// List the 30-day reference prices of an announced reduction, by product, group and destination.
+/// Still answers after the rule was deleted.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/marketing/sales-rules/{id}/references",
+    operation_id = "listAdminSalesRuleReferences",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Sales rule UUID"), SalesRuleReferencesQuery),
+    responses(
+        (status = 200, description = "Paginated reference prices", body = AdminRuleReferenceListResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Rule not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid pagination", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn list_sales_rule_references_handler(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminQuery(query): AdminQuery<SalesRuleReferencesQuery>,
+) -> Result<Json<AdminRuleReferenceListResponseDto>, ApiError> {
+    let instance = format!("/api/admin/v1/marketing/sales-rules/{id}/references");
+    require_marketing_role(&auth, &instance)?;
+    let page = list_rule_references(
+        &state.db,
+        id,
+        query.q.as_deref(),
+        query.page.unwrap_or(1),
+        query.per_page.unwrap_or(20),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    Ok(Json(page.into()))
 }
 
 /// Update an existing cart price rule.

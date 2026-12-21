@@ -6,13 +6,15 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
+use gelyan_core::offers::{PaginatedRuleReferences, RulePublication, RuleReference};
 use gelyan_core::promotions::{
     AnnouncedQualification, Announcement, AppliedRuleSnapshot, AttributeOptionCondition,
-    CartCouponStatus, CouponBatchView, CouponFormat, CouponMode, CouponNotApplicableReason,
-    CustomerGroupView, FreeShippingMethodRef, GenerateCouponsInput, PaginatedCoupons,
-    PaginatedSalesRules, RuleActionType, RuleConditions, SalesRuleCouponView, SalesRuleDetailView,
-    SalesRuleSummaryView, SimulationInput, SimulationLineInput, SimulationLineResult,
-    SimulationResult, UpsertSalesRuleInput,
+    CartCouponStatus, CartReduction, CouponBatchView, CouponFormat, CouponMode,
+    CouponNotApplicableReason, CustomerGroupView, FreeShippingMethodRef, GenerateCouponsInput,
+    PaginatedCoupons, PaginatedSalesRules, PersonalReason, ProgressiveStepInput,
+    ProgressiveStepView, RuleActionType, RuleConditions, SalesRuleCouponView, SalesRuleDetailView,
+    SalesRuleSummaryView, SimulatedOffer, SimulationInput, SimulationLineInput,
+    SimulationLineResult, SimulationResult, UpsertSalesRuleInput,
 };
 use gelyan_types::{CurrencyCode, GelyanError, Money};
 use rust_decimal::Decimal;
@@ -129,6 +131,43 @@ impl From<AppliedRuleSnapshot> for AppliedRuleDto {
     }
 }
 
+/// One announced reduction on one line, calculated from the lowest price of the 30 days before its
+/// announcement. Amounts are in the price mode of the shop, always tax-included for consumers.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CartReductionDto {
+    pub sales_rule_id: Uuid,
+    pub label: String,
+    /// Prior price of one unit.
+    pub reference_unit_price: Money,
+    #[schema(example = "80,00\u{202F}€")]
+    pub reference_unit_price_display: String,
+    #[schema(example = "1")]
+    pub discounted_quantity: String,
+    pub discount_amount: Money,
+    #[schema(example = "36,00\u{202F}€")]
+    pub discount_amount_display: String,
+    /// Line amount right after this reduction.
+    pub resulting_line_amount: Money,
+    #[schema(example = "64,00\u{202F}€")]
+    pub resulting_line_amount_display: String,
+}
+
+impl From<CartReduction> for CartReductionDto {
+    fn from(v: CartReduction) -> Self {
+        Self {
+            sales_rule_id: v.sales_rule_id,
+            label: v.label,
+            reference_unit_price: v.reference_unit_price,
+            reference_unit_price_display: v.reference_unit_price_display,
+            discounted_quantity: v.discounted_quantity,
+            discount_amount: v.discount_amount,
+            discount_amount_display: v.discount_amount_display,
+            resulting_line_amount: v.resulting_line_amount,
+            resulting_line_amount_display: v.resulting_line_amount_display,
+        }
+    }
+}
+
 /// Structured reason why a valid coupon on the cart is currently not applying.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "code", rename_all = "snake_case")]
@@ -143,7 +182,10 @@ pub enum CouponNotApplicableReasonDto {
     },
     NoEligibleItems,
     Destination,
+    /// The delivery country is needed to know the prior price.
     PendingDestination,
+    /// The prior price is not established yet.
+    ReferencePending,
     NotCombinable,
 }
 
@@ -167,6 +209,7 @@ impl From<CouponNotApplicableReason> for CouponNotApplicableReasonDto {
             CouponNotApplicableReason::NoEligibleItems => Self::NoEligibleItems,
             CouponNotApplicableReason::Destination => Self::Destination,
             CouponNotApplicableReason::PendingDestination => Self::PendingDestination,
+            CouponNotApplicableReason::ReferencePending => Self::ReferencePending,
             CouponNotApplicableReason::NotCombinable => Self::NotCombinable,
         }
     }
@@ -367,6 +410,157 @@ impl From<AnnouncedQualification> for AdminAnnouncedQualificationDto {
     }
 }
 
+/// Where an offer stands, apart from the activation the merchant asked for.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminRulePublicationDto {
+    /// `"inactive"`, `"scheduled"`, `"warming"`, `"partially_ready"`, `"ready"`, `"blocked"`,
+    /// `"exhausted"`, or `"ended"`.
+    pub status: String,
+    /// Products the announced reduction reaches. Zero for any other offer.
+    pub affected_count: i64,
+    /// Products with a frozen reference price.
+    pub ready_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub next_check_at: Option<String>,
+    /// `"coverage"`, `"destination"`, `"unsupported_market"`, `"not_payable"`, `"priority"`,
+    /// `"quota"`, or `"gap"`.
+    pub reasons: Vec<String>,
+}
+
+impl From<RulePublication> for AdminRulePublicationDto {
+    fn from(v: RulePublication) -> Self {
+        Self {
+            status: v.status.as_str().to_owned(),
+            affected_count: v.affected_count,
+            ready_count: v.ready_count,
+            next_check_at: v.next_check_at.map(format_rfc3339),
+            reasons: v
+                .reasons
+                .into_iter()
+                .map(|reason| reason.as_str().to_owned())
+                .collect(),
+        }
+    }
+}
+
+/// One declared step of a progressive reduction, as saved.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminProgressiveStepDto {
+    #[schema(format = DateTime)]
+    pub starts_at: String,
+    #[schema(format = DateTime)]
+    pub ends_at: String,
+    /// Local wall-clock datetime in `channel_timezone` (`YYYY-MM-DDTHH:MM`).
+    pub starts_at_local: String,
+    pub ends_at_local: String,
+    pub action_value: String,
+    #[schema(example = "20\u{202F}%")]
+    pub action_value_display: String,
+}
+
+impl From<ProgressiveStepView> for AdminProgressiveStepDto {
+    fn from(v: ProgressiveStepView) -> Self {
+        Self {
+            starts_at: format_rfc3339(v.starts_at),
+            ends_at: format_rfc3339(v.ends_at),
+            starts_at_local: v.starts_at_local,
+            ends_at_local: v.ends_at_local,
+            action_value: v.action_value,
+            action_value_display: v.action_value_display,
+        }
+    }
+}
+
+/// One step of a progressive reduction to save.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpsertAdminProgressiveStepDto {
+    /// Local wall-clock datetime (`YYYY-MM-DDTHH:MM` or RFC 3339 instant) in the store timezone.
+    pub starts_at: String,
+    pub ends_at: String,
+    /// Decimal string.
+    pub action_value: String,
+}
+
+/// Frozen reference price of one product, for one group in one set of destinations.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminRuleReferenceDto {
+    pub product_id: Uuid,
+    pub sku: String,
+    pub product_name: String,
+    pub customer_group_name: String,
+    /// Country codes. `CC!` is the part of a country under other VAT rules.
+    pub destinations: Vec<String>,
+    /// Same vocabulary as the publication status of the rule.
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub launched_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub window_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_unit_price: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "80,00\u{202F}€")]
+    pub reference_unit_price_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offered_unit_price: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "64,00\u{202F}€")]
+    pub offered_unit_price_display: Option<String>,
+    /// Where the lowest price came from: `"catalogue"`, `"automatic"`, or `"code"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub next_check_at: Option<String>,
+}
+
+impl From<RuleReference> for AdminRuleReferenceDto {
+    fn from(v: RuleReference) -> Self {
+        Self {
+            product_id: v.product_id,
+            sku: v.sku,
+            product_name: v.product_name,
+            customer_group_name: v.customer_group_name,
+            destinations: v.destinations,
+            status: v.status.as_str().to_owned(),
+            reason: v.reason.map(|reason| reason.as_str().to_owned()),
+            launched_at: v.launched_at.map(format_rfc3339),
+            window_start: v.window_start.map(format_rfc3339),
+            reference_unit_price: v.reference,
+            reference_unit_price_display: v.reference_display,
+            offered_unit_price: v.offered,
+            offered_unit_price_display: v.offered_display,
+            source_kind: v.source_kind,
+            next_check_at: v.next_check_at.map(format_rfc3339),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminRuleReferenceListResponseDto {
+    pub items: Vec<AdminRuleReferenceDto>,
+    pub total: i64,
+    pub page: i64,
+    pub per_page: i64,
+}
+
+impl From<PaginatedRuleReferences> for AdminRuleReferenceListResponseDto {
+    fn from(v: PaginatedRuleReferences) -> Self {
+        Self {
+            items: v.items.into_iter().map(Into::into).collect(),
+            total: v.total,
+            page: v.page,
+            per_page: v.per_page,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminSalesRuleSummaryDto {
     pub id: Uuid,
@@ -388,7 +582,14 @@ pub struct AdminSalesRuleSummaryDto {
     pub coupon_mode: String,
     /// `"public"` or `"personal"`.
     pub announcement: String,
-    pub is_announced_reduction: bool,
+    /// `"announced"`, `"conditional"`, `"personal"`, `"basket"`, or `"shipping"`.
+    pub classification: String,
+    pub publication: AdminRulePublicationDto,
+    /// Why the rule was suspended for review: `"personal_shared_code"`,
+    /// `"personal_unconfirmed"`, `"ambiguous_threshold"`, or `"universal_free"`. Cleared by the
+    /// next save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_reason: Option<String>,
     pub priority: i32,
     pub stop_further_rules: bool,
     /// `"percent"`, `"fixed_per_item"`, `"fixed_cart"`, or `"free_shipping"`.
@@ -422,7 +623,9 @@ impl From<SalesRuleSummaryView> for AdminSalesRuleSummaryDto {
             valid_to: v.valid_to.map(format_rfc3339),
             coupon_mode: v.coupon_mode.as_str().to_owned(),
             announcement: v.announcement.as_str().to_owned(),
-            is_announced_reduction: v.is_announced_reduction,
+            classification: v.classification.as_str().to_owned(),
+            publication: v.publication.into(),
+            review_reason: v.review_reason.map(|reason| reason.as_str().to_owned()),
             priority: v.priority,
             stop_further_rules: v.stop_further_rules,
             action_type: v.action_type.as_str().to_owned(),
@@ -505,7 +708,22 @@ pub struct AdminSalesRuleDetailDto {
     pub single_coupon_times_used: Option<i32>,
     pub uses_count: i64,
     pub has_orders: bool,
+    /// `"birthday"`, `"after_purchase"`, or `"individual_goodwill"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personal_reason: Option<String>,
+    pub individual_distribution_confirmed: bool,
+    pub progressive_steps: Vec<AdminProgressiveStepDto>,
     pub announced_qualification: AdminAnnouncedQualificationDto,
+    /// `"announced"`, `"conditional"`, `"personal"`, `"basket"`, or `"shipping"`.
+    pub classification: String,
+    pub publication: AdminRulePublicationDto,
+    /// Why the rule was suspended for review: `"personal_shared_code"`,
+    /// `"personal_unconfirmed"`, `"ambiguous_threshold"`, or `"universal_free"`. Cleared by the
+    /// next save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_reason: Option<String>,
+    /// Whether the rule was active before its suspension for review.
+    pub review_previous_active: bool,
     #[schema(format = DateTime)]
     pub created_at: String,
     #[schema(format = DateTime)]
@@ -554,7 +772,14 @@ impl From<SalesRuleDetailView> for AdminSalesRuleDetailDto {
             single_coupon_times_used: v.single_coupon_times_used,
             uses_count: v.uses_count,
             has_orders: v.has_orders,
+            personal_reason: v.personal_reason.map(|reason| reason.as_str().to_owned()),
+            individual_distribution_confirmed: v.individual_distribution_confirmed,
+            progressive_steps: v.progressive_steps.into_iter().map(Into::into).collect(),
             announced_qualification: v.announced_qualification.into(),
+            classification: v.classification.as_str().to_owned(),
+            publication: v.publication.into(),
+            review_reason: v.review_reason.map(|reason| reason.as_str().to_owned()),
+            review_previous_active: v.review_previous_active,
             created_at: format_rfc3339(v.created_at),
             updated_at: format_rfc3339(v.updated_at),
         }
@@ -574,9 +799,20 @@ pub struct UpsertAdminSalesRuleRequestDto {
     pub customer_group_ids: Vec<Uuid>,
     /// `"automatic"`, `"single_code"`, or `"generated"`.
     pub coupon_mode: String,
-    /// Optional `"public"` or `"personal"` (defaults to `public` for automatic/single_code, `personal` for generated).
+    /// `"public"` (default) or `"personal"`. Only generated single-use codes can be personal.
     #[serde(default)]
     pub announcement: Option<String>,
+    /// Required for a personal offer: `"birthday"`, `"after_purchase"`, or
+    /// `"individual_goodwill"`.
+    #[serde(default)]
+    pub personal_reason: Option<String>,
+    /// The merchant gives each code to one chosen customer. Required for a personal offer.
+    #[serde(default)]
+    pub individual_distribution_confirmed: bool,
+    /// Adjacent steps filling the whole period, with a benefit that only grows. Empty for a
+    /// constant reduction.
+    #[serde(default)]
+    pub progressive_steps: Vec<UpsertAdminProgressiveStepDto>,
     pub priority: i32,
     #[serde(default)]
     pub stop_further_rules: bool,
@@ -618,6 +854,28 @@ impl TryFrom<UpsertAdminSalesRuleRequestDto> for UpsertSalesRuleInput {
             .filter(|s| !s.is_empty())
             .map(|raw| Announcement::parse_input(raw, "announcement"))
             .transpose()?;
+        let personal_reason = v
+            .personal_reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| PersonalReason::parse_input(raw, "personal_reason"))
+            .transpose()?;
+        let progressive_steps = v
+            .progressive_steps
+            .into_iter()
+            .enumerate()
+            .map(|(idx, step)| {
+                Ok(ProgressiveStepInput {
+                    starts_at: step.starts_at,
+                    ends_at: step.ends_at,
+                    action_value: parse_required_decimal(
+                        &step.action_value,
+                        &format!("progressive_steps[{idx}].action_value"),
+                    )?,
+                })
+            })
+            .collect::<Result<Vec<_>, GelyanError>>()?;
         let action_type = RuleActionType::parse_input(&v.action_type, "action_type")?;
         let action_value = parse_optional_decimal(v.action_value.as_deref(), "action_value")?
             .unwrap_or(Decimal::ZERO);
@@ -634,6 +892,9 @@ impl TryFrom<UpsertAdminSalesRuleRequestDto> for UpsertSalesRuleInput {
             customer_group_ids: v.customer_group_ids,
             coupon_mode,
             announcement,
+            personal_reason,
+            individual_distribution_confirmed: v.individual_distribution_confirmed,
+            progressive_steps,
             priority: v.priority,
             stop_further_rules: v.stop_further_rules,
             action_type,
@@ -891,6 +1152,8 @@ pub struct AdminSimulationLineDto {
     pub row_total_incl_tax: Money,
     pub row_total_incl_tax_display: String,
     pub tax_rate_percent: String,
+    /// Announced reductions applied to this line, in the order they applied.
+    pub cart_reductions: Vec<CartReductionDto>,
 }
 
 impl From<SimulationLineResult> for AdminSimulationLineDto {
@@ -913,6 +1176,56 @@ impl From<SimulationLineResult> for AdminSimulationLineDto {
             row_total_incl_tax: v.row_total_incl_tax,
             row_total_incl_tax_display: v.row_total_incl_tax_display,
             tax_rate_percent: v.tax_rate_percent,
+            cart_reductions: v.cart_reductions.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// A product the simulated draft leaves out.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminExcludedProductDto {
+    pub product_id: Uuid,
+    pub sku: String,
+    /// `"perishable"` (always sold at its current price) or `"coverage"` (fewer than 30 days of
+    /// price history).
+    pub reason: String,
+}
+
+/// How the simulated draft would be published.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminSimulatedOfferDto {
+    /// `"announced"`, `"conditional"`, `"personal"`, `"basket"`, or `"shipping"`.
+    pub classification: String,
+    /// Same vocabulary as the publication status of a saved rule.
+    pub status: String,
+    /// `true` when the reference prices shown are those of a launch made now. The real ones are
+    /// frozen at publication.
+    pub indicative: bool,
+    /// Products the announced reduction reaches. Zero for any other offer.
+    pub affected_count: i64,
+    pub excluded_count: i64,
+    /// First excluded products, by SKU.
+    pub excluded: Vec<AdminExcludedProductDto>,
+}
+
+impl From<SimulatedOffer> for AdminSimulatedOfferDto {
+    fn from(v: SimulatedOffer) -> Self {
+        Self {
+            classification: v.classification.as_str().to_owned(),
+            status: v.status.as_str().to_owned(),
+            indicative: v.indicative,
+            affected_count: v.scope.affected_count,
+            excluded_count: v.scope.excluded_count,
+            excluded: v
+                .scope
+                .excluded
+                .into_iter()
+                .map(|product| AdminExcludedProductDto {
+                    product_id: product.product_id,
+                    sku: product.sku,
+                    reason: product.reason,
+                })
+                .collect(),
         }
     }
 }
@@ -941,6 +1254,9 @@ pub struct AdminSimulationResultDto {
     pub grand_total: Money,
     pub grand_total_display: String,
     pub tax_breakdown: Vec<TaxBreakdownEntryDto>,
+    /// Present when a draft was simulated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offer: Option<AdminSimulatedOfferDto>,
 }
 
 impl From<SimulationResult> for AdminSimulationResultDto {
@@ -967,6 +1283,7 @@ impl From<SimulationResult> for AdminSimulationResultDto {
             grand_total: v.grand_total,
             grand_total_display: v.grand_total_display,
             tax_breakdown: v.tax_breakdown.into_iter().map(Into::into).collect(),
+            offer: v.offer.map(Into::into),
         }
     }
 }
