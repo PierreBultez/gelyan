@@ -22,7 +22,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use gelyan_ext::{
     BankTransferInstructions, ConfigResolver, GelyanModule, PaymentInitiationContext,
-    PaymentInitiationResult, PaymentProvider,
+    PaymentInitiationResult, PaymentProvider, RecordedSettings,
 };
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
@@ -704,6 +704,21 @@ impl PaymentProvider for BankTransferProvider {
     ) -> Result<bool, GelyanError> {
         let cfg = self.resolve_config_for_channel(channel_id).await?;
         Ok(cfg.enabled)
+    }
+
+    fn is_enabled_in_record(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Option<bool> {
+        Some(
+            settings
+                .values(BANK_TRANSFER_CODE, channel_id, None)
+                .get("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(self.config.enabled),
+        )
     }
 
     async fn resolve_title(

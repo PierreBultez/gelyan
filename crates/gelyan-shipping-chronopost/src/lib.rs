@@ -28,8 +28,8 @@ use gelyan_ext::{
     CancelLabelRequest, CarrierErrorCategory, ConfigResolver, DeliveryMethodSummary, GelyanModule,
     LabelError, LabelFailureReason, LabelParty, LabelReadiness, LabelReadinessStatus, LabelRequest,
     LabelResult, LabelSettings, PickupCarrierStatus, PickupConnectionOutcome, PickupPoint,
-    PickupPointSearch, PickupSearchProfile, ProfileSecret, ShippingCarrier, ShippingRateQuote,
-    ShippingRateRequest, carrier_error, is_closed_for_coming_week,
+    PickupPointSearch, PickupSearchProfile, ProfileSecret, RecordedSettings, ShippingCarrier,
+    ShippingRateQuote, ShippingRateRequest, carrier_error, is_closed_for_coming_week,
 };
 use gelyan_shipping_support::{
     BoundedHttpFailure, Clock, MAX_CHRONOPOST_SOAP_ANSWER_BYTES, REQUEST_TIMEOUT, SoapReply,
@@ -608,6 +608,78 @@ impl ChronopostCarrier {
         Ok(self.ready(self.resolve_config(channel_id, store_id).await?))
     }
 
+    /// Settings recorded for the price history, when they let the method be offered.
+    fn recorded_config(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Option<ChronopostConfig> {
+        if self.endpoint.is_none() || self.demo_synthetic_labels {
+            return None;
+        }
+        let config = self
+            .config
+            .apply_overrides(&settings.values(CHRONOPOST_MODULE_ID, channel_id, Some(store_id)))
+            .ok()?;
+        let filled = |path: &str, startup: bool| {
+            settings
+                .is_set(CHRONOPOST_MODULE_ID, channel_id, Some(store_id), path)
+                .unwrap_or(startup)
+        };
+        let complete = filled(
+            config::CONFIG_ACCOUNT_NUMBER,
+            self.config.account_number.is_some(),
+        ) && filled(config::CONFIG_PASSWORD, self.config.password.is_some())
+            && filled(
+                config::CONFIG_PRODUCT_CODE,
+                self.config.product_code.is_some(),
+            );
+        (config.enabled && complete).then_some(config)
+    }
+
+    fn quotes_for(
+        &self,
+        config: &ChronopostConfig,
+        request: &ShippingRateRequest,
+    ) -> Vec<ShippingRateQuote> {
+        if !config.allows_country(&request.destination_country) {
+            return Vec::new();
+        }
+        let Some((_, price)) =
+            config.matching_band(&request.destination_country, request.total_weight_grams)
+        else {
+            return Vec::new();
+        };
+        let order_amount = if request.channel_tax_included {
+            request.subtotal_incl_tax
+        } else {
+            request.subtotal_excl_tax
+        };
+        let is_free = config
+            .free_shipping_threshold
+            .is_some_and(|threshold| order_amount >= threshold);
+
+        vec![ShippingRateQuote {
+            carrier_code: CHRONOPOST_CARRIER_CODE.to_owned(),
+            method_code: METHOD_PICKUP.to_owned(),
+            carrier_title: self.title().to_owned(),
+            method_title: config.title.clone(),
+            description: Some("Retrait en relais Pickup Chronopost.".to_owned()),
+            amount: Money::rounded(
+                if is_free { Decimal::ZERO } else { price },
+                request.currency,
+                request.currency_minor_units,
+            ),
+            price_tax_included: request.channel_tax_included,
+            // No source gives a delivery time for the merchant's contract (P14C-023).
+            estimated_days_min: None,
+            estimated_days_max: None,
+            is_pickup_point: true,
+            pickup_countries: config.eligible_countries(request.total_weight_grams),
+        }]
+    }
+
     fn today_paris(&self) -> time::Date {
         paris_date_of((self.clock)())
     }
@@ -897,41 +969,43 @@ impl ShippingCarrier for ChronopostCarrier {
         else {
             return Ok(Vec::new());
         };
-        if !config.allows_country(&request.destination_country) {
-            return Ok(Vec::new());
-        }
-        let Some((_, price)) =
-            config.matching_band(&request.destination_country, request.total_weight_grams)
-        else {
-            return Ok(Vec::new());
-        };
-        let order_amount = if request.channel_tax_included {
-            request.subtotal_incl_tax
-        } else {
-            request.subtotal_excl_tax
-        };
-        let is_free = config
-            .free_shipping_threshold
-            .is_some_and(|threshold| order_amount >= threshold);
+        Ok(self.quotes_for(&config, request))
+    }
 
-        Ok(vec![ShippingRateQuote {
-            carrier_code: CHRONOPOST_CARRIER_CODE.to_owned(),
-            method_code: METHOD_PICKUP.to_owned(),
-            carrier_title: self.title().to_owned(),
-            method_title: config.title.clone(),
-            description: Some("Retrait en relais Pickup Chronopost.".to_owned()),
-            amount: Money::rounded(
-                if is_free { Decimal::ZERO } else { price },
-                request.currency,
-                request.currency_minor_units,
-            ),
-            price_tax_included: request.channel_tax_included,
-            // No source gives a delivery time for the merchant's contract (P14C-023).
-            estimated_days_min: None,
-            estimated_days_max: None,
-            is_pickup_point: true,
-            pickup_countries: config.eligible_countries(request.total_weight_grams),
-        }])
+    fn quote_rates_in_record(
+        &self,
+        settings: &RecordedSettings,
+        request: &ShippingRateRequest,
+    ) -> Option<Vec<ShippingRateQuote>> {
+        if request.item_count == 0 || request.total_weight_grams <= 0 {
+            return Some(Vec::new());
+        }
+        Some(
+            self.recorded_config(settings, request.channel_id, request.store_id)
+                .map(|config| self.quotes_for(&config, request))
+                .unwrap_or_default(),
+        )
+    }
+
+    fn destination_key_in_record(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+        store_id: Uuid,
+        country_code: &str,
+        _is_eu_vat_territory: bool,
+    ) -> String {
+        self.recorded_config(settings, channel_id, store_id)
+            .filter(|config| config.allows_country(country_code))
+            .map(|config| {
+                config
+                    .weight_bands
+                    .iter()
+                    .filter(|band| band.country_code.trim().eq_ignore_ascii_case(country_code))
+                    .map(|band| format!("{}:{};", band.up_to_grams, band.price))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     async fn search_pickup_points(

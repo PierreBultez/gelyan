@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    ConfigResolver, DeliveryMethodSummary, GelyanModule, ShippingCarrier, ShippingRateQuote,
-    ShippingRateRequest,
+    ConfigResolver, DeliveryMethodSummary, GelyanModule, RecordedSettings, ShippingCarrier,
+    ShippingRateQuote, ShippingRateRequest,
 };
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
@@ -938,6 +938,14 @@ impl StandardShippingCarrier {
         self.apply_overrides(&overrides)
     }
 
+    fn recorded_config(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+    ) -> Result<StandardShippingConfig, GelyanError> {
+        self.apply_overrides(&settings.values(SHIPPING_STANDARD_MODULE_ID, channel_id, None))
+    }
+
     /// Pure deterministic rate evaluation given an already-resolved [`StandardShippingConfig`].
     pub fn evaluate_rates(
         cfg: &StandardShippingConfig,
@@ -1217,6 +1225,62 @@ impl ShippingCarrier for StandardShippingCarrier {
     ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
         let cfg = self.resolve_config_for_channel(request.channel_id).await?;
         Self::evaluate_rates(&cfg, request)
+    }
+
+    fn quote_rates_in_record(
+        &self,
+        settings: &RecordedSettings,
+        request: &ShippingRateRequest,
+    ) -> Option<Vec<ShippingRateQuote>> {
+        // Invalid settings refuse the checkout: no quote.
+        let Ok(cfg) = self.recorded_config(settings, request.channel_id) else {
+            return Some(Vec::new());
+        };
+        Some(Self::evaluate_rates(&cfg, request).unwrap_or_default())
+    }
+
+    fn destination_key_in_record(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+        _store_id: Uuid,
+        country_code: &str,
+        is_eu_vat_territory: bool,
+    ) -> String {
+        let Ok(cfg) = self.recorded_config(settings, channel_id) else {
+            return String::new();
+        };
+        if !cfg.enabled {
+            return String::new();
+        }
+        let reaches = |countries: &[String]| {
+            u8::from(matches_allowed_countries(
+                countries,
+                country_code,
+                is_eu_vat_territory,
+            ))
+        };
+        let mut key = format!(
+            "{}{}",
+            reaches(&cfg.flat_rate_allowed_countries),
+            reaches(&cfg.free_shipping_allowed_countries),
+        );
+        // Table rates rank an exact country above a group, so each match level is told apart.
+        for row in cfg.table_rates.iter().filter(|_| cfg.table_rates_enabled) {
+            let matcher = row.country_code.trim();
+            key.push(if matcher.eq_ignore_ascii_case(country_code) {
+                '3'
+            } else if matcher.eq_ignore_ascii_case("DOM") && is_french_dom(country_code) {
+                '2'
+            } else if matcher.eq_ignore_ascii_case("EU") && is_eu_vat_territory {
+                '1'
+            } else if matcher == "*" {
+                '0'
+            } else {
+                '-'
+            });
+        }
+        key
     }
 }
 

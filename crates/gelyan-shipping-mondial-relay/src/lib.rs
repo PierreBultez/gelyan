@@ -25,7 +25,8 @@ use gelyan_ext::{
     CancelLabelRequest, CarrierErrorCategory, ConfigResolver, DeliveryMethodSummary, GelyanModule,
     LabelError, LabelFailureReason, LabelParty, LabelReadiness, LabelReadinessStatus, LabelRequest,
     LabelResult, LabelSettings, PickupCarrierStatus, PickupConnectionOutcome, PickupPoint,
-    PickupPointSearch, ShippingCarrier, ShippingRateQuote, ShippingRateRequest, carrier_error,
+    PickupPointSearch, RecordedSettings, ShippingCarrier, ShippingRateQuote, ShippingRateRequest,
+    carrier_error,
 };
 use gelyan_shipping_support::{
     BoundedHttpFailure, MAX_LABEL_PDF_BYTES, MAX_MONDIAL_RELAY_API2_XML_BYTES, REQUEST_TIMEOUT,
@@ -234,6 +235,95 @@ impl MondialRelayCarrier {
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Settings recorded for the price history, when they let a method be offered.
+    fn recorded_config(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Option<MondialRelayConfig> {
+        let cfg = self
+            .config
+            .apply_overrides(&settings.values(MONDIAL_RELAY_MODULE_ID, channel_id, Some(store_id)))
+            .ok()?;
+        let filled = |path: &str, startup: bool| {
+            settings
+                .is_set(MONDIAL_RELAY_MODULE_ID, channel_id, Some(store_id), path)
+                .unwrap_or(startup)
+        };
+        let complete = filled(CONFIG_CREDENTIALS_ENSEIGNE, self.config.enseigne.is_some())
+            && filled(
+                CONFIG_CREDENTIALS_PRIVATE_KEY,
+                self.config.private_key.is_some(),
+            );
+        (cfg.enabled && complete && (cfg.relay_enabled || cfg.relay_xl_enabled)).then_some(cfg)
+    }
+
+    fn quotes_for(
+        &self,
+        cfg: &MondialRelayConfig,
+        request: &ShippingRateRequest,
+    ) -> Vec<ShippingRateQuote> {
+        let dest_country = request.destination_country.trim().to_ascii_uppercase();
+        if !cfg.allows_country(&dest_country) {
+            return Vec::new();
+        }
+
+        let order_amount = if request.channel_tax_included {
+            request.subtotal_incl_tax
+        } else {
+            request.subtotal_excl_tax
+        };
+        let is_free = cfg
+            .free_shipping_threshold
+            .is_some_and(|threshold| order_amount >= threshold);
+        let d = request.currency_minor_units;
+
+        let mut quotes = Vec::new();
+        let candidates: [(&str, bool, &str, &str); 2] = [
+            (
+                METHOD_RELAY,
+                cfg.relay_enabled,
+                &cfg.relay_title,
+                "Retrait en Point Relais Mondial Relay.",
+            ),
+            (
+                METHOD_RELAY_XL,
+                cfg.relay_xl_enabled,
+                &cfg.relay_xl_title,
+                "Retrait en Point Relais XL Mondial Relay.",
+            ),
+        ];
+
+        for (method_code, enabled, title, desc) in candidates {
+            if !enabled {
+                continue;
+            }
+            let Some((_, band_price)) =
+                cfg.matching_band(&dest_country, method_code, request.total_weight_grams)
+            else {
+                continue;
+            };
+            let amount_val = if is_free { Decimal::ZERO } else { band_price };
+            let pickup_countries = cfg.eligible_countries(method_code, request.total_weight_grams);
+            quotes.push(ShippingRateQuote {
+                carrier_code: MONDIAL_RELAY_CARRIER_CODE.to_owned(),
+                method_code: method_code.to_owned(),
+                carrier_title: self.title().to_owned(),
+                method_title: title.to_owned(),
+                description: Some(desc.to_owned()),
+                amount: Money::rounded(amount_val, request.currency, d),
+                price_tax_included: request.channel_tax_included,
+                estimated_days_min: Some(3),
+                estimated_days_max: Some(5),
+                is_pickup_point: true,
+                pickup_countries,
+            });
+        }
+
+        quotes
     }
 
     async fn resolve_config_for_scope(
@@ -508,64 +598,44 @@ impl ShippingCarrier for MondialRelayCarrier {
         if !cfg.is_effectively_enabled() {
             return Ok(Vec::new());
         }
-        let dest_country = request.destination_country.trim().to_ascii_uppercase();
-        if !cfg.allows_country(&dest_country) {
-            return Ok(Vec::new());
+        Ok(self.quotes_for(&cfg, request))
+    }
+
+    fn quote_rates_in_record(
+        &self,
+        settings: &RecordedSettings,
+        request: &ShippingRateRequest,
+    ) -> Option<Vec<ShippingRateQuote>> {
+        if request.item_count == 0 || request.total_weight_grams <= 0 {
+            return Some(Vec::new());
         }
+        Some(
+            self.recorded_config(settings, request.channel_id, request.store_id)
+                .map(|cfg| self.quotes_for(&cfg, request))
+                .unwrap_or_default(),
+        )
+    }
 
-        let order_amount = if request.channel_tax_included {
-            request.subtotal_incl_tax
-        } else {
-            request.subtotal_excl_tax
-        };
-        let is_free = cfg
-            .free_shipping_threshold
-            .is_some_and(|threshold| order_amount >= threshold);
-        let d = request.currency_minor_units;
-
-        let mut quotes = Vec::new();
-        let candidates: [(&str, bool, &str, &str); 2] = [
-            (
-                METHOD_RELAY,
-                cfg.relay_enabled,
-                &cfg.relay_title,
-                "Retrait en Point Relais Mondial Relay.",
-            ),
-            (
-                METHOD_RELAY_XL,
-                cfg.relay_xl_enabled,
-                &cfg.relay_xl_title,
-                "Retrait en Point Relais XL Mondial Relay.",
-            ),
-        ];
-
-        for (method_code, enabled, title, desc) in candidates {
-            if !enabled {
-                continue;
-            }
-            let Some((_, band_price)) =
-                cfg.matching_band(&dest_country, method_code, request.total_weight_grams)
-            else {
-                continue;
-            };
-            let amount_val = if is_free { Decimal::ZERO } else { band_price };
-            let pickup_countries = cfg.eligible_countries(method_code, request.total_weight_grams);
-            quotes.push(ShippingRateQuote {
-                carrier_code: MONDIAL_RELAY_CARRIER_CODE.to_owned(),
-                method_code: method_code.to_owned(),
-                carrier_title: self.title().to_owned(),
-                method_title: title.to_owned(),
-                description: Some(desc.to_owned()),
-                amount: Money::rounded(amount_val, request.currency, d),
-                price_tax_included: request.channel_tax_included,
-                estimated_days_min: Some(3),
-                estimated_days_max: Some(5),
-                is_pickup_point: true,
-                pickup_countries,
-            });
-        }
-
-        Ok(quotes)
+    fn destination_key_in_record(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+        store_id: Uuid,
+        country_code: &str,
+        _is_eu_vat_territory: bool,
+    ) -> String {
+        self.recorded_config(settings, channel_id, store_id)
+            .filter(|cfg| cfg.allows_country(country_code))
+            .map(|cfg| {
+                cfg.weight_bands
+                    .iter()
+                    .filter(|band| band.country_code.trim().eq_ignore_ascii_case(country_code))
+                    .map(|band| {
+                        format!("{}:{}:{};", band.method_code, band.up_to_grams, band.price)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     async fn search_pickup_points(

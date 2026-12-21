@@ -882,6 +882,24 @@ impl PaymentProvider for StripePaymentProvider {
         Ok(cfg.enabled)
     }
 
+    fn is_enabled_in_record(
+        &self,
+        settings: &gelyan_ext::RecordedSettings,
+        channel_id: Uuid,
+        store_id: Uuid,
+    ) -> Option<bool> {
+        let enabled = settings
+            .values(MODULE_ID, channel_id, Some(store_id))
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.config.enabled);
+        let has_key = settings
+            .is_set(MODULE_ID, channel_id, Some(store_id), "secret_key")
+            .unwrap_or(false)
+            || !self.config.secret_key.trim().is_empty();
+        Some(enabled && has_key)
+    }
+
     async fn service_mode(
         &self,
         channel_id: Option<Uuid>,

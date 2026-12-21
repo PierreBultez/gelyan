@@ -280,6 +280,88 @@ pub enum PaymentServiceMode {
     Unavailable,
 }
 
+/// One setting as it was recorded for the price history (P1.4i). Secrets and free text are never
+/// copied: only the fact that they were filled in is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedSetting {
+    pub module_id: String,
+    pub scope: Scope,
+    pub path: String,
+    pub value: Option<serde_json::Value>,
+    pub is_set: bool,
+}
+
+/// Delivery and payment settings in force at one past instant.
+///
+/// Carriers and payment providers answer from this record whether a basket could be delivered and
+/// paid, without any call and without reading today's settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordedSettings {
+    rows: Vec<RecordedSetting>,
+}
+
+impl RecordedSettings {
+    #[must_use]
+    pub fn new(rows: Vec<RecordedSetting>) -> Self {
+        Self { rows }
+    }
+
+    fn effective(
+        &self,
+        module_id: &str,
+        channel_id: Uuid,
+        store_id: Option<Uuid>,
+    ) -> BTreeMap<&str, &RecordedSetting> {
+        let rank = |scope: Scope| match scope {
+            Scope::Global => Some(0_u8),
+            Scope::Channel(id) if id == channel_id => Some(1),
+            Scope::Store(id) if Some(id) == store_id => Some(2),
+            Scope::Channel(_) | Scope::Store(_) => None,
+        };
+        let mut best: BTreeMap<&str, (u8, &RecordedSetting)> = BTreeMap::new();
+        for row in self.rows.iter().filter(|row| row.module_id == module_id) {
+            let Some(level) = rank(row.scope) else {
+                continue;
+            };
+            if best.get(row.path.as_str()).is_none_or(|(b, _)| *b < level) {
+                best.insert(&row.path, (level, row));
+            }
+        }
+        best.into_iter()
+            .map(|(path, (_, row))| (path, row))
+            .collect()
+    }
+
+    /// Recorded values of a module, resolved `Store -> Channel -> Global` like
+    /// [`ConfigResolver::get_module_values`].
+    #[must_use]
+    pub fn values(
+        &self,
+        module_id: &str,
+        channel_id: Uuid,
+        store_id: Option<Uuid>,
+    ) -> BTreeMap<String, serde_json::Value> {
+        self.effective(module_id, channel_id, store_id)
+            .into_iter()
+            .filter_map(|(path, row)| Some((path.to_owned(), row.value.clone()?)))
+            .collect()
+    }
+
+    /// Whether a setting was filled in, or `None` when nothing was stored for it.
+    #[must_use]
+    pub fn is_set(
+        &self,
+        module_id: &str,
+        channel_id: Uuid,
+        store_id: Option<Uuid>,
+        path: &str,
+    ) -> Option<bool> {
+        self.effective(module_id, channel_id, store_id)
+            .get(path)
+            .map(|row| row.is_set)
+    }
+}
+
 #[async_trait]
 pub trait PaymentProvider: Send + Sync {
     /// Stable provider code stored in `order_payments.provider_code`.
@@ -314,6 +396,17 @@ pub trait PaymentProvider: Send + Sync {
         _store_id: Uuid,
     ) -> Result<bool, GelyanError> {
         Ok(self.is_enabled())
+    }
+
+    /// Whether the provider accepted orders under recorded settings (P1.4i). `None`, the default,
+    /// means it cannot tell: a price is then never proven payable through it.
+    fn is_enabled_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Option<bool> {
+        None
     }
 
     /// Optional health telemetry from the provider's effective checkout configuration.
@@ -1084,6 +1177,30 @@ pub trait ShippingCarrier: Send + Sync {
         _request: &ShippingRateRequest,
     ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
         Ok(Vec::new())
+    }
+
+    /// The quotes [`Self::quote_rates`] gave under recorded settings (P1.4i): same arithmetic, no
+    /// call, no current setting. `None`, the default, means the carrier cannot tell: a price is
+    /// then never proven payable through it.
+    fn quote_rates_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        _request: &ShippingRateRequest,
+    ) -> Option<Vec<ShippingRateQuote>> {
+        None
+    }
+
+    /// Names the delivery conditions of a country under recorded settings. Two countries with the
+    /// same key must always get the same quotes. Defaults to one key per country.
+    fn destination_key_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        country_code: &str,
+        _is_eu_vat_territory: bool,
+    ) -> String {
+        country_code.to_owned()
     }
 
     /// Search nearby pick-up points sorted by distance.
