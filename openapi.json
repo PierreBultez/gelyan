@@ -30188,7 +30188,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "`\"perishable\"` (always sold at its current price) or `\"coverage\"` (fewer than 30 days of\nprice history)."
+            "description": "`\"perishable\"` (always sold at its current price), `\"unavailable\"` (no cart can order it\nnow) or `\"coverage\"` (fewer than 30 days of price history)."
           },
           "sku": {
             "type": "string"

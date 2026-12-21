@@ -583,7 +583,8 @@ pub(crate) async fn provisional_references(
 pub struct ExcludedProduct {
     pub product_id: Uuid,
     pub sku: String,
-    /// `perishable` (sold at its current price only) or `coverage` (fewer than 30 days of history).
+    /// `perishable` (sold at its current price only), `unavailable` (no cart can order it now) or
+    /// `coverage` (fewer than 30 days of history).
     pub reason: String,
 }
 
@@ -604,8 +605,9 @@ pub(crate) async fn draft_scope(
     channel_id: Uuid,
     conditions: &Value,
 ) -> Result<DraftScope, GelyanError> {
-    let rows: Vec<(Uuid, String, bool, bool)> = sqlx::query_as(
+    let rows: Vec<(Uuid, String, bool, bool, bool)> = sqlx::query_as(
         "SELECT f.entity_key::uuid, f.payload ->> 'sku', (f.payload ->> 'perishable')::boolean,
+                f.payload ->> 'stock' = 'available',
                 EXISTS (SELECT 1 FROM cart_offer_intervals i
                         JOIN cart_offer_markets m ON m.id = i.market_id AND m.channel_id = $1
                         WHERE i.product_id = f.entity_key::uuid
@@ -622,11 +624,14 @@ pub(crate) async fn draft_scope(
     .await
     .map_err(db_err)?;
     let mut scope = DraftScope::default();
-    for (product_id, sku, perishable, recorded) in rows {
-        let reason = match (perishable, recorded) {
-            (true, _) => "perishable",
-            (false, false) => "coverage",
-            (false, true) => {
+    for (product_id, sku, perishable, available, recorded) in rows {
+        // A product nobody can order has no public price to freeze: it waits for its stock, whatever
+        // its history (P14I-003), and its history is not what it lacks.
+        let reason = match (perishable, available, recorded) {
+            (true, _, _) => "perishable",
+            (false, false, _) => "unavailable",
+            (false, true, false) => "coverage",
+            (false, true, true) => {
                 scope.affected_count += 1;
                 continue;
             }

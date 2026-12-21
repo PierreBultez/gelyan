@@ -267,3 +267,32 @@ async fn a17_a_country_without_postcode_waits_when_zones_differ(owner: PgPool) {
     let paris = shop.send_to(&waiting, "FR", "75004").await;
     assert_eq!(merchandise(&paris.cart), dec("80"));
 }
+
+/// P14I-008: the scope preview says why a product is left out; one nobody can order now is
+/// unavailable, not short of history.
+#[sqlx::test(migrations = "./migrations")]
+async fn a24_preview_names_an_unorderable_product(owner: PgPool) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open(owner).await;
+    let open = shop.product("PULL", "100").await;
+    let empty = shop.product("GILET", "100").await;
+    set_stock(&shop, empty, 0, false).await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let draft = shop.draft("Noël", 10, Some("NOEL20"), RuleActionType::Percent, "20");
+    let preview = preview_sales_rule_publication(&shop.app, None, &draft, &shop.carriers)
+        .await
+        .expect("preview");
+    let reasons: Vec<(String, String)> = preview
+        .scope
+        .excluded
+        .iter()
+        .map(|product| (product.sku.clone(), product.reason.clone()))
+        .collect();
+    assert!(
+        reasons.contains(&("GILET".to_owned(), "unavailable".to_owned())),
+        "{reasons:?}"
+    );
+    assert!(!reasons.iter().any(|(sku, _)| sku == "PULL"), "{reasons:?}");
+    let _ = open;
+}

@@ -1186,8 +1186,8 @@ impl From<SimulationLineResult> for AdminSimulationLineDto {
 pub struct AdminExcludedProductDto {
     pub product_id: Uuid,
     pub sku: String,
-    /// `"perishable"` (always sold at its current price) or `"coverage"` (fewer than 30 days of
-    /// price history).
+    /// `"perishable"` (always sold at its current price), `"unavailable"` (no cart can order it
+    /// now) or `"coverage"` (fewer than 30 days of price history).
     pub reason: String,
 }
 

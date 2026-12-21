@@ -12,8 +12,8 @@
 export interface AdminExcludedProductDto {
   product_id: string;
   /**
-     * `"perishable"` (always sold at its current price) or `"coverage"` (fewer than 30 days of
-     * price history).
+     * `"perishable"` (always sold at its current price), `"unavailable"` (no cart can order it
+     * now) or `"coverage"` (fewer than 30 days of price history).
      */
   reason: string;
   sku: string;

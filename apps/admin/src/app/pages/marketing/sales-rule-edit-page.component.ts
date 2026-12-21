@@ -435,6 +435,7 @@ export const ANNOUNCED_SCOPE_CONFIRMATION =
 const EXCLUSION_REASON_LABELS: Record<string, string> = {
   perishable: 'denrée périssable, toujours vendue à son prix courant',
   coverage: 'moins de 30 jours d’historique de prix',
+  unavailable: 'indisponible à la commande pour l’instant',
 };
 
 function frenchCount(count: number, one: string, many: string): string {
