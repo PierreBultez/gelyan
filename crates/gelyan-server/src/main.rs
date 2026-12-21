@@ -1416,10 +1416,29 @@ async fn serve() -> Result<(), GelyanError> {
             }
             Ok::<(), GelyanError>(())
         };
+        // P1.4i: the price history of announced cart reductions has its own task and
+        // connections, so maintenance never delays a reference price and the reverse.
+        let offers_pool = gelyan_core::connect_pool(&database_url, 3).await?;
+        let offers_worker = gelyan_core::offers::ProjectionWorker::new(
+            offers_pool,
+            gelyan_core::offers::OfferEngine::new(&registry),
+        );
+        let offers_shutdown = shutdown_rx.clone();
+        let offers_task = async move {
+            offers_worker.run(offers_shutdown).await;
+            Ok::<(), GelyanError>(())
+        };
         let import_task = import_worker.run(shutdown_rx.clone());
         let reindex_task = reindex_worker.run(shutdown_rx.clone());
         let worker_task = worker.run(shutdown_rx);
-        tokio::try_join!(http_srv, worker_task, import_task, reindex_task, purge_task)?;
+        tokio::try_join!(
+            http_srv,
+            worker_task,
+            import_task,
+            reindex_task,
+            purge_task,
+            offers_task
+        )?;
     } else {
         http_srv.await?;
     }
