@@ -295,3 +295,111 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    ```
 
    ✅ Prints `DROP DATABASE`.
+
+## Retest after the second counter-review
+
+**Fix:** the 8 new findings of the second counter-review (P14I-046 to P14I-053) and the rest of P14I-023, 025 and 026. Migration 38 was changed again (it is not merged yet), so start from a fresh database. Impacted here:
+- thresholds classified for the customer groups the offer reaches;
+- shelf prices a module cannot confirm;
+- free lines and their companions;
+- a publication that changes between the preview and the write;
+- fields made invalid during a save;
+- country names in the Admin;
+- large market families, lock barriers and the dated measurements.
+
+Run everything from the repository root.
+
+1. **Announced reductions suite and HTTP contract on a fresh database (terminal 2).** Six test threads, as in the [development setup](../development-setup.md#parallel-sqlx-tests-and-postgresql-lock-capacity): with 20 threads the suite can reach the 100 connection slots of a stock PostgreSQL.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_retest;"
+   ```
+
+   ```bash
+   RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-api --test p1_4i_announced_http
+   ```
+
+   ✅ `test result: ok. 112 passed; 0 failed; 5 ignored`, then `test result: ok. 1 passed`. The new tests, by finding:
+   - 046: `thresholds::a21_a_class_without_group_keeps_it_conditional` (192 €, never 96 €), `a21_a_group_left_out_keeps_it_conditional`, `a21_a_group_reached_makes_it_announced`, `a21_a_group_added_apart_from_the_service_is_refused`.
+   - 047: `orderable::a7_an_unconfirmed_dip_suspends_the_reference` (no 8 € reference), `a7_a_confirmed_route_proves_the_dip`, `a7_a_certain_refusal_leaves_the_dip_out`.
+   - 048 and 049: `orderable::a18_the_end_of_a_companion_rule_wakes_the_free_line`, `a18_the_start_of_a_companion_rule_ends_the_free_line`, `a18_another_code_never_hides_the_companion`, `a18_an_automatic_free_companion_still_proves_nothing`.
+   - 050: `thresholds::a21_a_catalogue_change_after_the_preview_needs_a_new_confirmation`, `a21_a_revision_outside_the_confirmed_scope_keeps_the_confirmation`, `a21_a_wider_scope_after_the_confirmation_is_refused`. The HTTP test also refuses a stale token with `409 sales_rule_publication_changed`.
+   - 023: `freshness::a26_a_family_above_the_bound_is_published_whole` (two families of 114 keys, one transaction each).
+   - 026: every barrier of `concurrency::*` now waits for the PIDs of the requester's own pool, including `a14_the_barrier_waits_for_its_own_requester` with two decoys that carry the requester's name.
+
+2. **The Admin writes only what was confirmed and names every country (terminal 2).**
+
+   ```bash
+   npx ng test admin --watch=false --include apps/admin/src/app/pages/marketing/sales-rules.spec.ts --include apps/admin/src/app/core/admin-countries.spec.ts
+   ```
+
+   ✅ `Tests  33 passed (33)`. These cover:
+   - the write carries the token of the confirmed preview (050);
+   - a changed publication is previewed and confirmed again, and the editor stops after three changes (050);
+   - a field made invalid during the preview or during the dialog writes nothing, and the field is signalled (051);
+   - *Belgique, Allemagne, Irlande du Nord* appear in the dialog and in the references tab, never `XI` (053).
+
+3. **Start the disposable stack and move the clock (terminals 1 and 2).** Run step 1 of the walkthrough, then step 3 (clock 32 days ahead).
+
+   ✅ As in those steps: the log contains `price history projector started`, then `CREATE FUNCTION`.
+
+4. **A publication that changes behind the dialog is confirmed again (browser, then terminal 2).** Sign in to the Admin as in step 2 of the walkthrough and open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Fill in:
+   - name and label: `Noël -20 %`;
+   - priority: `100`;
+   - *Pourcentage*: `20`;
+   - code: `NOEL20`.
+
+   Click **Créer la règle**. Leave the dialog *Publier une réduction annoncée ?* open and run:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -c "UPDATE products SET status = 'draft' WHERE sku = 'KPG-BOOK-003'"
+   ```
+
+   Click **Publier la réduction**, then run:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -Atc "SELECT count(*) FROM sales_rules WHERE name = 'Noël -20 %'"
+   ```
+
+   Click **Publier la réduction** in the dialog that comes back.
+
+   ✅
+   - The first dialog reads *Portée : 30 produits concernés, 7 produits exclus.*
+   - `UPDATE 1`.
+   - After the first click, the dialog comes back with *Portée : 29 produits concernés, 7 produits exclus.* (050). In the browser's network panel the write `POST …/marketing/sales-rules` answers `409 Conflict`, followed by a new `POST …/publication-preview`.
+   - The query prints `0`: nothing was written.
+   - After the second click, the rule page shows *Active*, *Réduction annoncée*, *Partiellement prête* and *29 produit(s) avec un prix de référence figé*.
+
+5. **Dated measurements (terminal 2, optional, about two minutes after the release build).** Stop the stack first (Ctrl+C in terminal 1).
+
+   ```bash
+   RUST_TEST_THREADS=1 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test --release -p gelyan-core --test announced_reductions bench::bench_a26 -- --ignored --nocapture --test-threads=1
+   ```
+
+   ✅
+   - The two throughput series are named after what they call: `BENCH a26 services_catch_up_control …` and `BENCH a26 services_catch_up_during_replay …` (052). Each has `orders=60` and `effective_edits=40`; here 91–96 tx/s.
+   - `holds_over_50ms=0`.
+   - `due_orders=12 expired=12`, `due_exports=12 deleted=12`, every end delay under 1 000 ms.
+   - `test result: ok. 1 passed`.
+
+   The dated series of the [implementation notes §6](../specs/cart-announced-reductions-implementation.md#6-measurements-a20-a26) give the commit, date, data, level, orders and edits of each figure (025, 052).
+
+6. **Automated gate (terminal 2).**
+
+   ```bash
+   RUST_TEST_THREADS=6 ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,179 passed, 0 failed, 15 ignored benchmarks; Vitest storefront 298, Admin 475; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
+
+7. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the test database.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i_retest WITH (FORCE);"
+   ```
+
+   ✅ Prints `DROP DATABASE`.
