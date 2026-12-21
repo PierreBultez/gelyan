@@ -338,7 +338,7 @@ struct Evaluator<'a> {
     env: &'a Environment<'a>,
     product: Uuid,
     recorded: Vec<Recorded>,
-    routes: HashMap<(i64, String, Decimal, i64, bool), Vec<Route>>,
+    routes: HashMap<(i64, Shipment), Vec<Route>>,
 }
 
 fn published_stores(context: &ContextFact, product: Option<&ProductFact>) -> Vec<Uuid> {
@@ -351,6 +351,18 @@ fn published_stores(context: &ContextFact, product: Option<&ProductFact>) -> Vec
         .copied()
         .filter(|store| product.stores.as_ref().is_none_or(|s| s.contains(store)))
         .collect()
+}
+
+/// What a carrier is asked to quote: the destination (its sample postcode included) and the
+/// basket.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Shipment {
+    country: String,
+    postcode: &'static str,
+    subtotal: Decimal,
+    weight: i64,
+    delivered: bool,
+    items: usize,
 }
 
 fn needs_delivery(product: &ProductFact) -> bool {
@@ -739,16 +751,22 @@ impl<'a> Evaluator<'a> {
             return Ok(());
         };
 
-        let mut desired = vec![(
-            PathKind::Catalogue,
-            stable_id(&[&"path", &"catalogue"]),
-            price.amount,
-            Vec::new(),
-            Witness {
-                kind: "published".to_owned(),
-                key: String::new(),
-            },
-        )];
+        // A price nobody can buy is not a practised price: while the last units are gone or held
+        // by an order, the history keeps its coverage but records no amount (review P14I-003).
+        // Back-orders count as available.
+        let mut desired = Vec::new();
+        if product.stock == Availability::Available {
+            desired.push((
+                PathKind::Catalogue,
+                stable_id(&[&"path", &"catalogue"]),
+                price.amount,
+                Vec::new(),
+                Witness {
+                    kind: "published".to_owned(),
+                    key: String::new(),
+                },
+            ));
+        }
         let offers = self.offers(moment, item, market, token, &regime, product, class, price)?;
         desired.extend(offers);
         self.apply_paths(item, moment, desired);
@@ -830,7 +848,7 @@ impl<'a> Evaluator<'a> {
         class: &str,
         price: ShelfPrice,
     ) -> Result<Vec<DesiredPath>, GelyanError> {
-        let (country, _) = sample_address(token);
+        let (country, postcode) = sample_address(token);
         let line = unit_line(self.product, product, price);
         let mut basket =
             self.basket(moment, country, vec![line.clone()], needs_delivery(product))?;
@@ -984,6 +1002,7 @@ impl<'a> Evaluator<'a> {
                     &shared,
                     None,
                     prefer,
+                    postcode,
                 )?
             } else {
                 PathTest::default()
@@ -1009,6 +1028,7 @@ impl<'a> Evaluator<'a> {
                         &rules,
                         Some(*id),
                         prefer,
+                        postcode,
                     )?;
                     note(&test);
                     codes.push((*id, test));
@@ -1038,6 +1058,7 @@ impl<'a> Evaluator<'a> {
                         &rules,
                         coupon,
                         None,
+                        postcode,
                     )?;
                     test.reached.retain(|other, _| other == id);
                     note(&test);
@@ -1203,6 +1224,7 @@ impl<'a> Evaluator<'a> {
         rules: &[PromotionRuleInput],
         coupon: Option<Uuid>,
         prefer: Option<String>,
+        postcode: &'static str,
     ) -> Result<PathTest, GelyanError> {
         basket.rules = rules.to_vec();
         basket.cart_coupon_rule_id = coupon;
@@ -1211,7 +1233,17 @@ impl<'a> Evaluator<'a> {
         let delivered = needs_delivery(product);
         let weight = if delivered { product.weight } else { Some(0) };
         let routes = match weight.filter(|w| !delivered || *w > 0) {
-            Some(weight) => self.routes(moment, &country, price.shown, weight, delivered, 1)?,
+            Some(weight) => self.routes(
+                moment,
+                Shipment {
+                    country: country.clone(),
+                    postcode,
+                    subtotal: price.shown,
+                    weight,
+                    delivered,
+                    items: 1,
+                },
+            )?,
             None => Vec::new(),
         };
         if routes.is_empty() {
@@ -1257,6 +1289,33 @@ impl<'a> Evaluator<'a> {
             }) else {
                 continue;
             };
+            // The companion proves a payable basket only if nothing the pair does not show can
+            // make it free: its own references are not read here, so no announced rule that can
+            // reach zero may touch it, and every other automatic rule that reaches it is evaluated
+            // with the pair (review P14I-001).
+            let companion_line = unit_line(*id, companion, other);
+            let reaching: Vec<&(&RuleFact, PromotionRuleInput)> = moment
+                .rules
+                .iter()
+                .filter(|(rule, _)| {
+                    rule.groups.contains(&item.group)
+                        && line_matches_conditions(&companion_line, &rule.conditions)
+                })
+                .collect();
+            if reaching
+                .iter()
+                .any(|(rule, _)| rule.is_announced() && rule.may_free())
+            {
+                item.witnesses.insert(*id);
+                continue;
+            }
+            let extra: Vec<PromotionRuleInput> = reaching
+                .iter()
+                .filter(|(rule, input)| {
+                    rule.is_automatic() && !basket.rules.iter().any(|r| r.rule_id == input.rule_id)
+                })
+                .map(|(_, input)| input.clone())
+                .collect();
             let delivered = needs_delivery(product) || needs_delivery(companion);
             let weight = [product, companion]
                 .iter()
@@ -1268,15 +1327,19 @@ impl<'a> Evaluator<'a> {
             item.witnesses.insert(*id);
             let routes = self.routes(
                 moment,
-                &country,
-                price.shown + other.shown,
-                weight,
-                delivered,
-                2,
+                Shipment {
+                    country: country.clone(),
+                    postcode,
+                    subtotal: price.shown + other.shown,
+                    weight,
+                    delivered,
+                    items: 2,
+                },
             )?;
             let mut pair = basket.clone();
             pair.requires_shipping = delivered;
-            pair.lines.push(unit_line(*id, companion, other));
+            pair.lines.push(companion_line);
+            pair.rules.extend(extra);
             let paired = run_routes(&pair, &routes, "companion", prefer.as_deref())?;
             if let Some(mut path) = paired.path {
                 path.witness.key = id.to_string();
@@ -1293,22 +1356,21 @@ impl<'a> Evaluator<'a> {
     fn routes(
         &mut self,
         moment: &Moment<'_>,
-        country: &str,
-        subtotal: Decimal,
-        weight: i64,
-        delivered: bool,
-        items: usize,
+        shipment: Shipment,
     ) -> Result<Vec<Route>, GelyanError> {
-        let cache_key = (
-            moment.revision,
-            country.to_owned(),
-            subtotal,
-            weight,
-            delivered,
-        );
+        let cache_key = (moment.revision, shipment);
         if let Some(routes) = self.routes.get(&cache_key) {
             return Ok(routes.clone());
         }
+        let Shipment {
+            country,
+            postcode,
+            subtotal,
+            weight,
+            delivered,
+            items,
+        } = cache_key.1.clone();
+        let country = country.as_str();
         let env = self.env;
         let flags = moment.context.country(country);
         let currency = moment.context.currency()?;
@@ -1334,9 +1396,17 @@ impl<'a> Evaluator<'a> {
                 store_id: *store,
                 store_locale: "fr-FR".to_owned(),
                 destination_country: country.to_owned(),
-                destination_postcode: None,
+                // The sample postcode of the destination: carriers see the territory the cart
+                // resolves for a real address there (review P14I-005).
+                destination_postcode: (!postcode.is_empty()).then(|| postcode.to_owned()),
                 destination_is_eu_member: flags.is_some_and(|c| c.eu_member),
-                destination_is_eu_vat_territory: flags.is_some_and(|c| c.eu_vat),
+                destination_is_eu_vat_territory: crate::tax::resolve_vat_territory(
+                    country,
+                    postcode,
+                    true,
+                    flags.is_some_and(|c| c.eu_vat),
+                )
+                .is_inside_eu_vat(),
                 currency,
                 currency_minor_units: moment.context.minor_units,
                 subtotal_excl_tax: subtotal,

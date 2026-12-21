@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::db_err;
 use super::evaluate::{ANY_PRODUCT, Campaign, OfferBlock, Proof, Recorded, prove};
-use super::facts::{destination_token, internal};
+use super::facts::{destination_tokens, internal};
 use super::partition::load_markets;
 use super::project::{Pin, RECORDED_DAYS, stale_products};
 use crate::pricing::PriceInterval;
@@ -269,7 +269,8 @@ pub(crate) async fn cart_references(
     if rules.is_empty() || products.is_empty() {
         return Ok(references);
     }
-    let token = destination.map(|(country, postcode)| destination_token(country, postcode));
+    let tokens = destination_tokens(destination);
+    let any_destination = tokens.as_ref().is_none_or(|tokens| tokens.len() > 1);
     let channel: Option<(bool, bool, bool, i64)> = sqlx::query_as(
         "SELECT ch.health = 'blocked', ch.partition_revision < ch.partition_dirty_revision,
                 EXISTS (SELECT 1 FROM cart_offer_changes c
@@ -310,7 +311,7 @@ pub(crate) async fn cart_references(
          CROSS JOIN LATERAL (SELECT cart_offer_clock() AS clock) t
          JOIN cart_offer_market_members m ON m.channel_id = ch.channel_id
               AND m.customer_group_id = $2 AND upper_inf(m.valid_during)
-              AND ($3::text IS NULL OR m.destination = $3)
+              AND ($3::text[] IS NULL OR m.destination = ANY ($3))
          CROSS JOIN unnest($4::uuid[]) AS w(product_id)
          LEFT JOIN cart_offer_progress p ON p.market_id = m.market_id
               AND p.product_id = w.product_id AND p.customer_group_id = m.customer_group_id
@@ -336,7 +337,7 @@ pub(crate) async fn cart_references(
     )
     .bind(channel_id)
     .bind(customer_group_id)
-    .bind(&token)
+    .bind(&tokens)
     .bind(products)
     .bind(Uuid::nil())
     .bind(MAX_LAG_SECONDS)
@@ -373,7 +374,7 @@ pub(crate) async fn cart_references(
             let states: Vec<Option<LineReference>> = keys
                 .iter()
                 .filter_map(|key| {
-                    campaign_reference(key, *rule, *generation, token.is_none(), covered)
+                    campaign_reference(key, *rule, *generation, any_destination, covered)
                 })
                 .collect();
             let reference = if keys.is_empty() || states.is_empty() {
@@ -471,7 +472,7 @@ pub(crate) async fn provisional_references(
     .fetch_one(&mut *conn)
     .await
     .map_err(db_err)?;
-    let token = destination.map(|(country, postcode)| destination_token(country, postcode));
+    let tokens = destination_tokens(destination);
     let markets = load_markets(&mut *conn, channel_id).await?;
     let targets: Vec<_> = markets
         .values()
@@ -479,9 +480,9 @@ pub(crate) async fn provisional_references(
             market.members.iter().any(|member| {
                 member.group == customer_group_id
                     && member.to.is_none()
-                    && token
+                    && tokens
                         .as_ref()
-                        .is_none_or(|token| *token == member.destination)
+                        .is_none_or(|tokens| tokens.contains(&member.destination))
             })
         })
         .collect();

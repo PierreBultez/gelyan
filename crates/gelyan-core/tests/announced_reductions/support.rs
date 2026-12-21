@@ -92,6 +92,56 @@ impl ShippingCarrier for FlatCarrier {
     }
 }
 
+/// Delivers only inside the EU VAT territory, like a carrier limited to an EU zone.
+pub struct EuOnlyCarrier(pub Decimal);
+
+impl EuOnlyCarrier {
+    fn quote(&self, req: &ShippingRateRequest) -> Vec<ShippingRateQuote> {
+        if req.destination_is_eu_vat_territory {
+            FlatCarrier(self.0).quote(req)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[async_trait]
+impl ShippingCarrier for EuOnlyCarrier {
+    fn code(&self) -> &'static str {
+        "flat_test"
+    }
+
+    fn title(&self) -> &'static str {
+        "Livraison"
+    }
+
+    async fn quote_rates(
+        &self,
+        req: &ShippingRateRequest,
+    ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+        Ok(self.quote(req))
+    }
+
+    fn quote_rates_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        req: &ShippingRateRequest,
+    ) -> Option<Vec<ShippingRateQuote>> {
+        Some(self.quote(req))
+    }
+
+    fn destination_key_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _country_code: &str,
+        is_eu_vat_territory: bool,
+    ) -> String {
+        if is_eu_vat_territory { "eu" } else { "none" }.to_owned()
+    }
+}
+
 pub async fn connect_as_app(migrator: &PgPool, max_connections: u32) -> PgPool {
     PgPoolOptions::new()
         .max_connections(max_connections)
@@ -139,6 +189,13 @@ impl Shop {
     }
 
     pub async fn open_with_shipping(owner: PgPool, shipping: Decimal) -> Self {
+        Self::open_with_carriers(owner, vec![Arc::new(FlatCarrier(shipping))]).await
+    }
+
+    pub async fn open_with_carriers(
+        owner: PgPool,
+        carriers: Vec<Arc<dyn ShippingCarrier>>,
+    ) -> Self {
         seed_baseline(&owner).await.expect("seed");
         let app = connect_as_app(&owner, 8).await;
         let channel: Uuid =
@@ -154,7 +211,6 @@ impl Shop {
             .fetch_one(&owner)
             .await
             .expect("guest group");
-        let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![Arc::new(FlatCarrier(shipping))];
         let payments: Vec<Arc<dyn PaymentProvider>> = vec![Arc::new(BankTransferProvider::demo())];
         let started = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&owner)

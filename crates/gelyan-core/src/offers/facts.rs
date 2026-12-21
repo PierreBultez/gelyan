@@ -244,6 +244,16 @@ impl RuleFact {
         self.class == "announced"
     }
 
+    /// Whether the rule, at its first value or at one of its steps, can leave a unit at zero.
+    pub fn may_free(&self) -> bool {
+        let hundred = Decimal::ONE_HUNDRED;
+        match self.action.as_str() {
+            "percent" => self.value >= hundred || self.steps.iter().any(|s| s.value >= hundred),
+            "free_shipping" => false,
+            _ => true,
+        }
+    }
+
     pub fn value_at(&self, at: i64) -> Decimal {
         self.steps
             .iter()
@@ -543,6 +553,21 @@ pub(super) fn destination_token(country: &str, postcode: &str) -> String {
     } else {
         country
     }
+}
+
+/// Destinations an address can be, `None` for every destination. A country given without a
+/// postcode, where a postcode can change the VAT territory, is each of its zones: the cart
+/// compares them as it does for an unknown country (review P14I-020).
+pub(super) fn destination_tokens(destination: Option<(&str, &str)>) -> Option<Vec<String>> {
+    let (country, postcode) = destination?;
+    let token = destination_token(country, postcode);
+    if postcode.trim().is_empty() && !token.ends_with('!') {
+        let special = format!("{token}!");
+        if !sample_address(&special).1.is_empty() {
+            return Some(vec![token, special]);
+        }
+    }
+    Some(vec![token])
 }
 
 pub(super) fn destinations(context: &ContextFact) -> BTreeSet<String> {

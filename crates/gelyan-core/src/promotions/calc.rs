@@ -471,6 +471,9 @@ pub fn evaluate_cart_promotions(
             _ => None,
         };
         let mut discounted_qty: BTreeMap<usize, Decimal> = BTreeMap::new();
+        // Undiscounted part and prior price of each referenced line: the benefit is judged on the
+        // allocated share, once the total discount is rounded (review P14I-006).
+        let mut bases: BTreeMap<usize, (Decimal, Decimal)> = BTreeMap::new();
 
         let mut rule_line_shares: Vec<(usize, Decimal)> = Vec::new();
         let mut rule_ship_disc = zero;
@@ -494,7 +497,8 @@ pub fn evaluate_cart_promotions(
                         let base = reference_base(m_i, unit_amount, qty);
                         let share = m_i - base * (Decimal::ONE - rate);
                         discounted_qty.insert(idx, qty);
-                        lowers_price(m_i, share, base, d).then_some((idx, share))
+                        bases.insert(idx, (Decimal::ZERO, base));
+                        (share > Decimal::ZERO).then_some((idx, share))
                     })
                     .collect();
                 let sum_m: Decimal = shares.iter().map(|&(idx, _)| remaining_lines[idx]).sum();
@@ -562,7 +566,8 @@ pub fn evaluate_cart_promotions(
                                 let base = reference_base(m_disc, unit_amount, q_disc);
                                 let share = m_disc - (base - *value * q_disc).max(Decimal::ZERO);
                                 discounted_qty.insert(idx, q_disc);
-                                if !lowers_price(m_disc, share, base, d) {
+                                bases.insert(idx, (m_i - m_disc, base));
+                                if share <= Decimal::ZERO {
                                     continue;
                                 }
                                 share
@@ -640,6 +645,13 @@ pub fn evaluate_cart_promotions(
             }
         }
 
+        // A referenced line keeps its share only if, once allocated, it really lowers the line
+        // below its prior price; a dropped share is simply not granted.
+        rule_line_shares.retain(|&(idx, share)| {
+            bases.get(&idx).is_none_or(|(kept, base)| {
+                lowers_price(remaining_lines[idx] - *kept, share, *base, d)
+            })
+        });
         let rule_line_total: Decimal = rule_line_shares.iter().map(|(_, s)| *s).sum();
         let zero_benefit_coupon = zero_benefit_coupon && rule_line_total.is_zero();
         let applied = rule_line_total > Decimal::ZERO
@@ -931,6 +943,40 @@ mod tests {
         assert_eq!(
             announced_price(dec!(0.02), dec!(0.01), percent(dec!(10))),
             dec!(0.02)
+        );
+    }
+
+    /// Review P14I-006: a half-cent reduction is judged once the total discount is rounded and
+    /// allocated, never on the line's own rounded net.
+    #[test]
+    fn a_half_cent_reduction_is_judged_after_allocation() {
+        assert_eq!(
+            announced_price(dec!(0.05), dec!(0.05), percent(dec!(10))),
+            dec!(0.04)
+        );
+        // Two lines of 0.05 € share one rounded cent: one line gets it, the other keeps its price
+        // and shows no reduction.
+        let rule = announced(10, percent(dec!(10)));
+        let lines: Vec<PromotionLineInput> = (0..2)
+            .map(|_| {
+                let mut line = mk_line(dec!(0.05), Decimal::ONE);
+                line.references.insert(rule.rule_id, frozen(dec!(0.05)));
+                line
+            })
+            .collect();
+        let out = evaluate_cart_promotions(&calc_input(lines, vec![rule])).unwrap();
+        let mut discounts = out.line_discounts.clone();
+        discounts.sort();
+        assert_eq!(discounts, [dec!(0), dec!(0.01)]);
+        assert_eq!(out.applied_rules[0].line_shares.len(), 1);
+        assert_eq!(
+            out.applied_rules[0].line_shares[0]
+                .reference
+                .as_ref()
+                .unwrap()
+                .resulting_line_amount
+                .amount,
+            dec!(0.04)
         );
     }
 

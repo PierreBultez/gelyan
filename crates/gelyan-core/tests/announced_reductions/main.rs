@@ -14,6 +14,7 @@ mod bench;
 mod cart;
 mod concurrency;
 mod history;
+mod orderable;
 mod privacy;
 mod sql;
 mod support;

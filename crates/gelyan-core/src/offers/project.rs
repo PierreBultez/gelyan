@@ -330,18 +330,40 @@ impl OfferEngine {
             }
         }
 
+        // Candidates for the paid companion of a free line, among products a shopper can really
+        // buy over the batch's revisions: published in a store, in stock, priced, deliverable, and
+        // reached by no announced rule that can make them free (their own references are not
+        // read). The free rules that need one include a step at 100 % (reviews P14I-012, P14I-030).
         let companions: Vec<Uuid> = sqlx::query_scalar(
             "SELECT entity_key::uuid FROM (
-                 SELECT DISTINCT entity_key FROM cart_offer_facts
-                 WHERE channel_id = $1 AND kind = 'product' AND from_revision <= $2
-                   AND (to_revision IS NULL OR to_revision > $3)
-                   AND payload ->> 'stock' = 'available' AND payload -> 'prices' <> '[]'::jsonb
+                 SELECT DISTINCT f.entity_key FROM cart_offer_facts f
+                 WHERE f.channel_id = $1 AND f.kind = 'product' AND f.from_revision <= $2
+                   AND (f.to_revision IS NULL OR f.to_revision > $3)
+                   AND f.payload ->> 'stock' = 'available' AND f.payload -> 'prices' <> '[]'::jsonb
+                   AND f.payload -> 'stores' <> '[]'::jsonb
+                   AND (f.payload ->> 'type' IN ('virtual', 'downloadable', 'configurable')
+                        OR COALESCE((f.payload ->> 'weight')::bigint, 0) > 0)
+                   AND NOT EXISTS (SELECT 1 FROM cart_offer_facts a
+                                   WHERE a.channel_id = $1 AND a.kind = 'rule'
+                                     AND a.from_revision <= $2
+                                     AND (a.to_revision IS NULL OR a.to_revision > $3)
+                                     AND a.payload ->> 'class' = 'announced'
+                                     AND (a.payload ->> 'action' IN ('fixed_per_item', 'fixed_cart')
+                                          OR (a.payload ->> 'action' = 'percent'
+                                              AND ((a.payload ->> 'value')::numeric >= 100
+                                                   OR EXISTS (SELECT 1 FROM jsonb_array_elements(
+                                                                  COALESCE(a.payload -> 'steps', '[]')) st
+                                                              WHERE (st ->> 'value')::numeric >= 100))))
+                                     AND cart_offer_rule_covers(a.payload -> 'conditions', f.payload))
                    AND EXISTS (SELECT 1 FROM cart_offer_facts r
                                WHERE r.channel_id = $1 AND r.kind = 'rule'
                                  AND (r.to_revision IS NULL OR r.to_revision > $3)
                                  AND r.payload ->> 'class' = 'announced'
                                  AND (r.payload ->> 'action' = 'fixed_per_item'
-                                      OR (r.payload ->> 'value')::numeric >= 100))
+                                      OR (r.payload ->> 'value')::numeric >= 100
+                                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(
+                                                     COALESCE(r.payload -> 'steps', '[]')) st
+                                                 WHERE (st ->> 'value')::numeric >= 100)))
                  ORDER BY entity_key LIMIT $4) p",
         )
         .bind(channel_id)
