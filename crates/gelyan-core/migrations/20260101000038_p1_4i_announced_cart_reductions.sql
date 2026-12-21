@@ -859,9 +859,10 @@ BEGIN
 END;
 $$;
 
--- Class of an offer (decisions 2 to 4). A minimum subtotal makes it conditional only when one unit
--- of every eligible product stays strictly below it during the whole campaign.
-CREATE FUNCTION cart_offer_classify(p_rule sales_rules) RETURNS TEXT
+-- Class of an offer for an audience (decisions 2 to 4). A minimum subtotal makes it conditional only
+-- when one unit of every eligible product stays strictly below it during the whole campaign, for
+-- every customer group the offer reaches.
+CREATE FUNCTION cart_offer_classify(p_rule sales_rules, p_groups UUID[]) RETURNS TEXT
 LANGUAGE plpgsql STABLE
 SET search_path = pg_catalog, public, pg_temp
 AS $$
@@ -878,28 +879,33 @@ BEGIN
     WHERE ch.id = p_rule.channel_id;
     minimum := round(COALESCE((p_rule.conditions ->> 'min_subtotal')::numeric, 0), units);
     IF minimum <= power(10::numeric, -units) THEN RETURN 'announced'; END IF;
-    -- One unit reaches the minimum at an instant of the campaign when, under a tax rate in force at
-    -- that instant, it has a base price there and neither a base price nor a catalogue promotion
-    -- below the minimum: the effective unit price the cart applies, rounded like it. Each rate of
-    -- the product class in the country counts only during its own period, and no rate applies
-    -- where none is in force (review P14I-040): a rate that never meets the campaign never makes a
-    -- unit reach the minimum.
+    -- One unit reaches the minimum at an instant of the campaign when, under the tax rate the cart
+    -- applies to a group of the audience at that instant, it has a base price there and neither a
+    -- base price nor a catalogue promotion below the minimum: the effective unit price the cart
+    -- applies, rounded like it. The rate is the one the cart picks for a shelf price: the product
+    -- class, the customer class of a group the offer reaches, the country of the channel, no region
+    -- and no postcode pattern (review P14I-046). Each rate counts only during its own period, and
+    -- no price exists where none is in force (review P14I-040). A channel exempt from VAT prices at
+    -- a zero rate.
     IF EXISTS (
         SELECT 1
         FROM product_channels pc
         JOIN channels ch ON ch.id = pc.channel_id
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
         JOIN products p ON p.id = pc.product_id
         JOIN LATERAL cart_offer_product_facts(pc.channel_id, ARRAY[pc.product_id]) f ON TRUE
         CROSS JOIN LATERAL (
             SELECT tr.rate, tstzmultirange(tr.valid_period) AS during
             FROM tax_rules tr
-            WHERE tr.product_tax_class_id = p.tax_class_id AND tr.country_code = ch.default_country
+            WHERE NOT le.is_vat_exempt
+              AND tr.product_tax_class_id = p.tax_class_id
+              AND tr.country_code = ch.default_country
+              AND btrim(tr.region_code) = ''
+              AND regexp_replace(tr.postcode_pattern, '[[:space:]-]', '', 'g') = ''
+              AND tr.customer_tax_class_id IN (SELECT g.tax_class_id FROM customer_groups g
+                                               WHERE g.id = ANY(p_groups))
             UNION ALL
-            SELECT 0, tstzmultirange(tstzrange(NULL, NULL))
-                      - COALESCE((SELECT range_agg(tr.valid_period) FROM tax_rules tr
-                                  WHERE tr.product_tax_class_id = p.tax_class_id
-                                    AND tr.country_code = ch.default_country),
-                                 '{}'::tstzmultirange)) t
+            SELECT 0, tstzmultirange(tstzrange(NULL, NULL)) WHERE le.is_vat_exempt) t
         CROSS JOIN LATERAL (
             SELECT range_agg(pp.valid_period) AS priced,
                    range_agg(pp.valid_period) FILTER (WHERE round(catalog_amount_on_tax_basis(
@@ -926,6 +932,16 @@ BEGIN
     END IF;
     RETURN 'conditional';
 END;
+$$;
+
+-- Class of a saved offer, for the customer groups recorded for it.
+CREATE FUNCTION cart_offer_classify(p_rule sales_rules) RETURNS TEXT
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT cart_offer_classify(p_rule, ARRAY(SELECT g.customer_group_id
+                                             FROM sales_rule_customer_groups g
+                                             WHERE g.rule_id = p_rule.id));
 $$;
 
 -- SKUs a rule version reaches, or NULL when it can reach any of them.
@@ -2140,6 +2156,31 @@ CREATE CONSTRAINT TRIGGER personal_codes AFTER UPDATE OF announcement, review_re
     WHEN (NEW.announcement = 'personal' AND NEW.review_reason IS NULL)
     EXECUTE FUNCTION enforce_personal_rule_codes();
 
+-- The class of an active offer is decided for the customer groups it reaches (review P14I-046): the
+-- service writes the rule row, which classifies it, once its groups are recorded. A group added or
+-- removed apart from that leaves a class decided for another audience, and is refused.
+CREATE FUNCTION cart_offer_check_audience() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    target UUID;
+    rule   sales_rules;
+BEGIN
+    IF TG_OP = 'DELETE' THEN target := OLD.rule_id; ELSE target := NEW.rule_id; END IF;
+    SELECT * INTO rule FROM sales_rules WHERE id = target;
+    IF FOUND AND rule.is_active AND rule.review_reason IS NULL
+       AND rule.offer_class IS DISTINCT FROM cart_offer_classify(rule) THEN
+        RAISE EXCEPTION 'chk_sales_rules_offer_audience: the class of the offer was decided for other customer groups'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_offer_audience',
+                  TABLE = 'sales_rule_customer_groups';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER offer_audience AFTER INSERT OR UPDATE OR DELETE ON sales_rule_customer_groups
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cart_offer_check_audience();
+
 -- ============================================================================
 -- 7. Privileges
 -- ============================================================================
@@ -2171,6 +2212,7 @@ BEGIN
             cart_offer_stock_state(BOOLEAN, BOOLEAN, NUMERIC, NUMERIC),
             cart_offer_product_facts(UUID, UUID[]), cart_offer_rule_covers(JSONB, JSONB),
             cart_offer_rule_availability(UUID, TEXT), cart_offer_classify(sales_rules),
+            cart_offer_classify(sales_rules, UUID[]),
             cart_offer_universal_free(sales_rules) TO gelyan_app;
         GRANT EXECUTE ON FUNCTION cart_offer_take_guard(UUID[]),
             cart_offer_guard_products(UUID[], UUID[]), cart_offer_guard_order(TEXT, UUID),

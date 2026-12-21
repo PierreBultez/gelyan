@@ -2284,6 +2284,13 @@ async fn insert_sales_rule(
         .await
         .map_err(db_err)?;
     }
+    // The database classifies a rule for the groups it reaches (review P14I-046): the row was
+    // written before them, so it is classified again now that they are recorded.
+    sqlx::query("UPDATE sales_rules SET updated_at = updated_at WHERE id = $1")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_rule_db_err)?;
 
     if let Some((raw_code, norm_code, usage_limit)) = &v.single_coupon {
         sqlx::query(
@@ -2413,6 +2420,23 @@ async fn replace_sales_rule(
         });
     }
 
+    // The groups come first: the rule row is classified for the groups it reaches (review P14I-046).
+    sqlx::query("DELETE FROM sales_rule_customer_groups WHERE rule_id = $1")
+        .bind(rule_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    for gid in &v.customer_group_ids {
+        sqlx::query(
+            "INSERT INTO sales_rule_customer_groups (rule_id, customer_group_id) VALUES ($1, $2)",
+        )
+        .bind(rule_id)
+        .bind(*gid)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    }
+
     let label_json = serde_json::to_value(&v.label_i18n).map_err(ser_err)?;
     let methods_json = serde_json::to_value(&v.free_shipping_methods).map_err(ser_err)?;
     let cond_json = serde_json::to_value(&v.conditions).map_err(ser_err)?;
@@ -2467,22 +2491,6 @@ async fn replace_sales_rule(
     .execute(&mut *tx)
     .await
     .map_err(map_rule_db_err)?;
-
-    sqlx::query("DELETE FROM sales_rule_customer_groups WHERE rule_id = $1")
-        .bind(rule_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    for gid in &v.customer_group_ids {
-        sqlx::query(
-            "INSERT INTO sales_rule_customer_groups (rule_id, customer_group_id) VALUES ($1, $2)",
-        )
-        .bind(rule_id)
-        .bind(*gid)
-        .execute(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    }
 
     // Reconcile coupons when switching coupon_mode on an unused rule (`!has_orders`), preventing
     // orphaned generated or single-code rows.
@@ -3508,7 +3516,7 @@ async fn simulate_offer_tx(
     let class: String = sqlx::query_scalar(
         "SELECT cart_offer_classify(jsonb_populate_record(NULL::sales_rules, jsonb_build_object(
              'channel_id', $1, 'action_type', $2, 'announcement', $3, 'conditions', $4::jsonb,
-             'valid_period', tstzrange($5, $6, '[)'))))",
+             'valid_period', tstzrange($5, $6, '[)'))), $7)",
     )
     .bind(draft.channel_id)
     .bind(draft.action_type.as_str())
@@ -3516,6 +3524,7 @@ async fn simulate_offer_tx(
     .bind(&conditions)
     .bind(draft.valid_from)
     .bind(draft.valid_to)
+    .bind(&draft.customer_group_ids)
     .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
@@ -3632,7 +3641,7 @@ pub async fn preview_sales_rule_publication(
     let class: String = sqlx::query_scalar(
         "SELECT cart_offer_classify(jsonb_populate_record(NULL::sales_rules, jsonb_build_object(
              'channel_id', $1, 'action_type', $2, 'announcement', $3, 'conditions', $4::jsonb,
-             'valid_period', tstzrange($5, $6, '[)'))))",
+             'valid_period', tstzrange($5, $6, '[)'))), $7)",
     )
     .bind(draft.channel_id)
     .bind(draft.action_type.as_str())
@@ -3640,6 +3649,7 @@ pub async fn preview_sales_rule_publication(
     .bind(&conditions)
     .bind(draft.valid_from)
     .bind(draft.valid_to)
+    .bind(&draft.customer_group_ids)
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;

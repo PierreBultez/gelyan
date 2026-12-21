@@ -708,3 +708,174 @@ async fn a21_a_rate_during_the_campaign_makes_it_announced(owner: PgPool) {
     let (class, _) = threshold_under_a_rate_period(owner, 40, Some(45)).await;
     assert_eq!(class, "announced");
 }
+
+/// P14I-046: 100 € before tax, 120 € at 20 % for guests, with a low of 50 € before tax on days 20
+/// to 22. A customer tax class taxes the product at 22 %, and belongs to a group only when
+/// `grouped`. A -20 % code with a 121 € minimum runs from day 33 to 48 for guests, and for that
+/// group when `reached`. Returns the class of the preview, the class saved and what two units cost
+/// a guest with the code on day 34.
+async fn threshold_beside_another_class(
+    owner: PgPool,
+    grouped: bool,
+    reached: bool,
+) -> (
+    gelyan_core::promotions::OfferClass,
+    String,
+    rust_decimal::Decimal,
+) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.sql(&format!(
+        "UPDATE product_prices SET tax_included = FALSE WHERE product_id = '{product}'"
+    ))
+    .await;
+    let group = if grouped {
+        "INSERT INTO customer_groups (code, name, tax_class_id)
+         SELECT 'test', 'Groupe de test', id FROM tax_classes WHERE code = 'customer_test';"
+    } else {
+        ""
+    };
+    shop.sql(&format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO tax_classes (code, name, class_type)
+         VALUES ('customer_test', 'Classe de test', 'customer');
+         INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code, rate, name,
+                                valid_period)
+         SELECT tr.product_tax_class_id, (SELECT id FROM tax_classes WHERE code = 'customer_test'),
+                'FR', 22, 'TVA de test', tr.valid_period
+         FROM tax_rules tr JOIN customer_groups g ON g.tax_class_id = tr.customer_tax_class_id
+         WHERE g.code = 'guest' AND tr.country_code = 'FR' AND tr.rate = 20
+           AND tr.product_tax_class_id = (SELECT id FROM tax_classes WHERE code = 'product_standard');
+         {group}
+         COMMIT;"
+    ))
+    .await;
+    shop.at_day(20).await;
+    shop.price(product, "50").await;
+    shop.at_day(22).await;
+    shop.price(product, "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut input = threshold_code(&shop, "121", 33, 48);
+    input.customer_group_ids = vec![shop.guest];
+    if reached {
+        let test: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM customer_groups WHERE code = 'test'")
+                .fetch_one(&shop.owner)
+                .await
+                .expect("test group");
+        input.customer_group_ids.push(test);
+    }
+    let preview = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview");
+    let rule = shop.create(&input).await.id;
+    let (_, class, _) = rule_state(&shop, rule).await;
+    shop.at_day(34).await;
+    shop.project().await;
+    let pair = shop.basket(&[(product, 2)], Some("SEUIL20")).await;
+    (preview.classification, class, merchandise(&pair.cart))
+}
+
+/// P14I-046: a class no customer belongs to never makes the offer announced: 192 €, never 96 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_class_without_group_keeps_it_conditional(owner: PgPool) {
+    use gelyan_core::promotions::OfferClass;
+    assert_eq!(
+        threshold_beside_another_class(owner, false, false).await,
+        (
+            OfferClass::Conditional,
+            "conditional".to_owned(),
+            dec("192")
+        )
+    );
+}
+
+/// P14I-046: a group the offer leaves out never makes it announced either.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_group_left_out_keeps_it_conditional(owner: PgPool) {
+    use gelyan_core::promotions::OfferClass;
+    assert_eq!(
+        threshold_beside_another_class(owner, true, false).await,
+        (
+            OfferClass::Conditional,
+            "conditional".to_owned(),
+            dec("192")
+        )
+    );
+}
+
+/// P14I-046: a group the offer reaches, whose rate lets one unit reach the minimum, makes it
+/// announced: in the preview, in the saved rule and in the cart.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_group_reached_makes_it_announced(owner: PgPool) {
+    use gelyan_core::promotions::OfferClass;
+    let (preview, saved, _) = threshold_beside_another_class(owner, true, true).await;
+    assert_eq!(
+        (preview, saved),
+        (OfferClass::Announced, "announced".to_owned())
+    );
+}
+
+/// P14I-046: the class is decided for the recorded groups. A group added apart from the service to
+/// an active conditional offer, which would make it announced, is refused at commit.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_group_added_apart_from_the_service_is_refused(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.sql(&format!(
+        "UPDATE product_prices SET tax_included = FALSE WHERE product_id = '{product}'"
+    ))
+    .await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut input = threshold_code(&shop, "150", 0, 48);
+    input.valid_from = "2020-01-01T00:00:00Z".to_owned();
+    input.customer_group_ids = vec![shop.guest];
+    let rule = shop.create(&input).await.id;
+    assert_eq!(rule_state(&shop, rule).await.1, "conditional");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO tax_classes (code, name, class_type)
+         VALUES ('customer_test', 'Classe de test', 'customer');
+         INSERT INTO customer_groups (code, name, tax_class_id)
+         SELECT 'test', 'Groupe de test', id FROM tax_classes WHERE code = 'customer_test';
+         INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code, rate, name,
+                                valid_period)
+         SELECT tr.product_tax_class_id, (SELECT id FROM tax_classes WHERE code = 'customer_test'),
+                'FR', 200, 'TVA de test', tr.valid_period
+         FROM tax_rules tr JOIN customer_groups g ON g.tax_class_id = tr.customer_tax_class_id
+         WHERE g.code = 'guest' AND tr.country_code = 'FR' AND tr.rate = 20
+           AND tr.product_tax_class_id = (SELECT id FROM tax_classes WHERE code = 'product_standard');
+         COMMIT;"
+    )))
+    .execute(&shop.owner)
+    .await
+    .expect("another class");
+    assert_eq!(
+        rule_state(&shop, rule).await.1,
+        "conditional",
+        "a class nobody of the audience has changes nothing"
+    );
+    let refused = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO sales_rule_customer_groups (rule_id, customer_group_id)
+         SELECT '{rule}', id FROM customer_groups WHERE code = 'test';
+         COMMIT;"
+    )))
+    .execute(&shop.app)
+    .await;
+    let message = format!("{refused:?}");
+    assert!(
+        message.contains("chk_sales_rules_offer_audience"),
+        "{message}"
+    );
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (true, "conditional".to_owned(), None)
+    );
+}
