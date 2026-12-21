@@ -1461,6 +1461,7 @@ async fn i4_concurrent_checkout_and_import_keep_the_stock_invariant(migrator_poo
         };
         let bank = gelyan_payment_bank_transfer::BankTransferProvider::demo();
         let input = PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart.cart_token.clone().unwrap(),
             customer_email: format!("client{round}@example.fr"),
             customer_first_name: "Jeanne".to_owned(),

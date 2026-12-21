@@ -188,6 +188,7 @@ async fn place_bank_order_from_cart(
     let placed = place_order(
         app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token,
             customer_email: email.to_owned(),
             customer_first_name: "Camille".to_owned(),

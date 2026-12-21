@@ -71,6 +71,7 @@ async fn place_bank_order(app: &PgPool, product_id: Uuid) -> gelyan_core::PlaceO
     place_order(
         app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart.cart_token.expect("token"),
             customer_email: "claire@example.test".to_owned(),
             customer_first_name: "Claire".to_owned(),

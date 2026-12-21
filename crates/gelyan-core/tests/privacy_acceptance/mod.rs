@@ -220,6 +220,7 @@ async fn place_named_order(
     let placed = place_order(
         app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: out.cart_token.expect("cart token"),
             customer_email: email.to_owned(),
             customer_first_name: first.to_owned(),
@@ -1901,7 +1902,7 @@ async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
         .unwrap();
     let text = String::from_utf8(file.bytes.clone()).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&file.bytes).unwrap();
-    assert_eq!(doc["format_version"], json!("2.5"));
+    assert_eq!(doc["format_version"], json!("2.6"));
     // P14A-027: the account's own messages are listed (metadata only).
     let messages = doc["access"]["messages"].as_array().unwrap();
     let verification: Vec<_> = messages

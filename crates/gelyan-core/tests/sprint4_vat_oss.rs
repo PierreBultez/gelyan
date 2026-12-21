@@ -522,6 +522,7 @@ async fn eu_oss_threshold_tracker_crossing_cart_fixed_gross_fixed_net_and_exclus
             let placed = place_order(
                 &pool,
                 &PlaceOrderInput {
+                    pricing_revision: None,
                     cart_token: token,
                     customer_email: "eu@example.invalid".to_owned(),
                     customer_first_name: "Claire".to_owned(),
@@ -725,6 +726,7 @@ async fn art_293_b_exemption_prospective_toggle_and_multi_rate_breakdown_snapsho
     let order_normal = place_order(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: tok1,
             customer_email: "multi@example.invalid".to_owned(),
             customer_first_name: "Claire".to_owned(),
@@ -812,6 +814,7 @@ async fn art_293_b_exemption_prospective_toggle_and_multi_rate_breakdown_snapsho
     let order_exempt = place_order(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: tok_exempt,
             customer_email: "exempt@example.invalid".to_owned(),
             customer_first_name: "Claire".to_owned(),
@@ -989,6 +992,7 @@ async fn credit_memo_oss_reversal_uses_paris_issuance_year(owner: PgPool) {
     let order = place_order(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: "buyer@example.test".to_owned(),
             customer_first_name: "Claire".to_owned(),

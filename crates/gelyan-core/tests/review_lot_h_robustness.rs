@@ -74,6 +74,7 @@ fn checkout_input(
     provider_code: &str,
 ) -> PlaceOrderInput {
     PlaceOrderInput {
+        pricing_revision: None,
         cart_token,
         customer_email: "camille@example.invalid".to_owned(),
         customer_first_name: "Camille".to_owned(),

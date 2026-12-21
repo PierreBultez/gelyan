@@ -49,6 +49,7 @@ fn checkout_input(cart_token: String) -> PlaceOrderInput {
         phone: None,
     };
     PlaceOrderInput {
+        pricing_revision: None,
         cart_token,
         customer_email: "camille@example.invalid".to_owned(),
         customer_first_name: "Camille".to_owned(),

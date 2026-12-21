@@ -701,6 +701,7 @@ impl Shop {
         let placed = place_order_for_storefront_with_pickup(
             &self.app,
             &PlaceOrderInput {
+                pricing_revision: None,
                 cart_token: token,
                 customer_email: "relais@example.test".to_owned(),
                 customer_first_name: "Camille".to_owned(),
@@ -4424,6 +4425,7 @@ async fn bulk_generation_refuses_a_partial_unknown_weight(migrator: PgPool) {
     let placed = place_order_for_storefront_with_pickup(
         &shop.app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: "relais@example.test".to_owned(),
             customer_first_name: "Camille".to_owned(),
