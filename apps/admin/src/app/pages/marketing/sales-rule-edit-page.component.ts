@@ -1559,7 +1559,8 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   }
 
   private customerGroupName(id: string): string {
-    return this.customerGroups().find((group) => group.id === id)?.name ?? 'groupe inconnu';
+    const group = this.customerGroups().find((candidate) => candidate.id === id);
+    return group ? this.groupLabel(group.code, group.name) : 'groupe inconnu';
   }
 
   private buildPayload(expectedUpdatedAt: string | null): UpsertAdminSalesRuleRequestDto {
