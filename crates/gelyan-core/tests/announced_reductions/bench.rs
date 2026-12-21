@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use gelyan_core::offers::{ProjectionReport, projection_lag};
+use gelyan_core::offers::{GUARD_HOLD_BUDGET, ProjectionReport, projection_lag};
 use gelyan_core::promotions::{RuleActionType, RuleConditions, UpsertSalesRuleInput};
+use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -244,9 +245,10 @@ async fn bench_a20_1000_products(owner: PgPool) {
     a20(owner, 1_000, true).await;
 }
 
-/// A26: a global replay of 1,000 products while maintenance ticks every second and eight
-/// workers run 100 checkouts and Admin price edits. Then a lag past the budget pauses the
-/// claims and the projector recovers.
+/// A26: a global replay of 1,000 products by the real projector, beside eight workers running
+/// 60 checkouts and 40 real Admin price edits, while the real maintenance pass expires one unpaid
+/// order coming due every second. The same mutations run once without the replay as a control.
+/// Then a lag past the budget pauses the claims and the projector recovers.
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "benchmark"]
 async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
@@ -256,18 +258,12 @@ async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
     let (global, mut global_input) = global_rule(&shop).await;
     shop.project().await;
 
+    // Control: the same 60 checkouts and 40 real price edits, without a replay.
     let baseline = mixed_transactions(&shop, 0).await;
-    println!(
-        "BENCH a26 baseline transactions=100 concurrency=8 throughput_tps={}.{} p50_ms={} p95_ms={} max_ms={} cart_changed={}",
-        baseline.throughput_tenths / 10,
-        baseline.throughput_tenths % 10,
-        ms(baseline.latency.p50),
-        ms(baseline.latency.p95),
-        ms(baseline.latency.max),
-        baseline.retries
-    );
+    print_mixed("baseline", &baseline);
 
-    // Maintenance: one tick a second, measured against its schedule.
+    // Due work: one unpaid order expiring every second through the replay (review P14I-024).
+    let due = due_orders(&shop, DUE_ORDERS).await;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let maintenance = {
         let pool = shop.app.clone();
@@ -276,48 +272,76 @@ async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
     bump_global(&shop, global, &mut global_input, 1).await;
     let replay = {
         let shop = Arc::clone(&shop);
-        tokio::spawn(async move { replay_in_batches(&shop).await })
+        tokio::spawn(async move {
+            let started = Instant::now();
+            let report = shop
+                .engine
+                .project_channel(&shop.app, shop.channel)
+                .await
+                .expect("replay");
+            (started.elapsed(), report)
+        })
     };
     let loaded = mixed_transactions(&shop, 1).await;
-    let (replay_time, holds) = replay.await.expect("replay");
-    let (_, replay_report) = project(&shop).await;
-    let hold = summary(&holds);
+    let (replay_time, replay) = replay.await.expect("replay");
+    let (_, leftover) = project(&shop).await;
+    let handled = all_due_handled(&shop, &due).await;
     stop.send(true).expect("stop");
     let late = maintenance.await.expect("maintenance");
     let lateness = summary(&late);
+    let delays = expiry_delays(&shop, &due).await;
+    let delay = summary(&delays);
+    let released: Decimal = sqlx::query_scalar(
+        "SELECT COALESCE(sum(qty_delta), 0) FROM inventory_reservations WHERE order_id = ANY($1)",
+    )
+    .bind(&due)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("reservations");
     println!(
-        "BENCH a26 replay products=1000 duration_ms={} batches={} guard_hold_p50_ms={} guard_hold_p95_ms={} guard_hold_max_ms={} leftover_products={} rule={global}",
+        "BENCH a26 replay products=1000 duration_ms={} batches={} guard_hold_max_ms={} holds_over_50ms={} published_keys={} leftover_products={} rule={global}",
         ms(replay_time),
-        holds.len(),
-        ms(hold.p50),
-        ms(hold.p95),
-        ms(hold.max),
-        replay_report.products
+        replay.batches,
+        ms(replay.longest_guard_hold),
+        replay.holds_over_budget,
+        replay.published_keys,
+        leftover.products
     );
+    print_mixed("loaded", &loaded);
     println!(
-        "BENCH a26 loaded transactions=100 concurrency=8 throughput_tps={}.{} p50_ms={} p95_ms={} max_ms={} cart_changed={}",
-        loaded.throughput_tenths / 10,
-        loaded.throughput_tenths % 10,
-        ms(loaded.latency.p50),
-        ms(loaded.latency.p95),
-        ms(loaded.latency.max),
-        loaded.retries
-    );
-    println!(
-        "BENCH a26 maintenance ticks={} lateness_p95_ms={} lateness_max_ms={}",
+        "BENCH a26 maintenance ticks={} wake_lateness_p95_ms={} wake_lateness_max_ms={} due_orders={} expired={} expiry_delay_p50_ms={} expiry_delay_p95_ms={} expiry_delay_max_ms={} reserved_left={released}",
         late.len(),
         ms(lateness.p95),
-        ms(lateness.max)
+        ms(lateness.max),
+        due.len(),
+        delays.len(),
+        ms(delay.p50),
+        ms(delay.p95),
+        ms(delay.max)
+    );
+    // Both series ran the same mutations (review P14I-025).
+    for (series, mixed) in [("baseline", &baseline), ("loaded", &loaded)] {
+        assert_eq!(mixed.orders, 60, "{series}: orders placed");
+        assert_eq!(mixed.effective_edits, 40, "{series}: real price changes");
+    }
+    assert!(handled, "a due order was never expired");
+    assert_eq!(delays.len(), due.len(), "every due order is expired once");
+    assert!(
+        delay.max < Duration::from_secs(1),
+        "a due order waited {:?} past its deadline",
+        delay.max
+    );
+    assert_eq!(
+        released,
+        Decimal::ZERO,
+        "expired orders release their stock"
     );
     assert!(
-        lateness.max < Duration::from_secs(1),
-        "maintenance delayed by {:?}",
-        lateness.max
-    );
-    assert!(
-        hold.p95 < Duration::from_millis(50),
-        "guard held {:?} at p95",
-        hold.p95
+        replay.holds_over_budget * 100 <= replay.batches * 5,
+        "guard held past {GUARD_HOLD_BUDGET:?} on {} of {} batches (longest {:?})",
+        replay.holds_over_budget,
+        replay.batches,
+        replay.longest_guard_hold
     );
 
     // Lag past the budget: a change waits more than 60 s on the history clock.
@@ -337,55 +361,122 @@ async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
     assert!(lag.iter().all(|l| !l.needs_attention()), "{lag:?}");
 }
 
-/// The projector's batches over every product, timed one by one: same batch size, same
-/// evaluation and the same guarded publication as `OfferEngine::project_channel`.
-async fn replay_in_batches(shop: &Shop) -> (Duration, Vec<Duration>) {
-    let started = Instant::now();
-    let products: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM products WHERE sku LIKE 'B-%' ORDER BY id")
-            .fetch_all(&shop.owner)
-            .await
-            .expect("products");
-    let mut conn = shop.app.acquire().await.expect("connection");
-    let mut holds = Vec::new();
-    // 100 keys a batch over 8 keys a product, as the projector computes it.
-    for chunk in products.chunks(12) {
-        if let Some(prepared) = shop
-            .engine
-            .prepare_products(&mut conn, shop.channel, chunk)
-            .await
-            .expect("prepare")
-        {
-            holds.push(
-                prepared
-                    .publish_timed(&mut conn)
-                    .await
-                    .expect("publish")
-                    .guard_hold,
-            );
-        }
-        tokio::task::yield_now().await;
+/// Unpaid orders coming due one a second during the replay.
+const DUE_ORDERS: usize = 12;
+/// Maintenance pass period of the bench: well under the second a due order may wait.
+const MAINTENANCE_EVERY: Duration = Duration::from_millis(250);
+
+fn print_mixed(series: &str, mixed: &Mixed) {
+    println!(
+        "BENCH a26 {series} transactions=100 concurrency=8 mixed_tps={} orders={} order_attempts={} orders_per_s={} effective_edits={} p50_ms={} p95_ms={} max_ms={}",
+        tenths(mixed.throughput_tenths),
+        mixed.orders,
+        mixed.attempts,
+        tenths(mixed.orders_tenths),
+        mixed.effective_edits,
+        ms(mixed.latency.p50),
+        ms(mixed.latency.p95),
+        ms(mixed.latency.max)
+    );
+}
+
+fn tenths(value: u128) -> String {
+    format!("{}.{}", value / 10, value % 10)
+}
+
+/// `count` placed, unpaid orders (on SKUs the mixed series never touch), due one a second from
+/// two seconds on.
+async fn due_orders(shop: &Shop, count: usize) -> Vec<Uuid> {
+    let mut orders = Vec::new();
+    for i in 0..count {
+        let product = product_id(shop, &format!("B-{:04}", 993 + i % 8)).await;
+        let basket = shop.ship(&shop.basket(&[(product, 1)], None).await).await;
+        orders.push(
+            shop.place(&shop.checkout(&basket))
+                .await
+                .expect("order")
+                .order_id,
+        );
     }
-    (started.elapsed(), holds)
+    sqlx::query(
+        "UPDATE orders o SET expires_at = now() + make_interval(secs => 2 + d.n)
+         FROM unnest($1::uuid[]) WITH ORDINALITY AS d(id, n) WHERE o.id = d.id",
+    )
+    .bind(&orders)
+    .execute(&shop.owner)
+    .await
+    .expect("due dates");
+    orders
+}
+
+/// Whether every due order was expired, waiting for the last deadline (bounded).
+async fn all_due_handled(shop: &Shop, due: &[Uuid]) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let open: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM orders WHERE id = ANY($1) AND order_status = 'pending'",
+        )
+        .bind(due)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("open orders");
+        if open == 0 {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(MAINTENANCE_EVERY).await;
+    }
+}
+
+/// How long after its deadline each due order was expired, both on the database clock.
+async fn expiry_delays(shop: &Shop, due: &[Uuid]) -> Vec<Duration> {
+    let micros: Vec<i64> = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM h.created_at - o.expires_at) * 1000000)::bigint
+         FROM orders o JOIN order_status_history h
+           ON h.order_id = o.id AND h.order_status = 'canceled'
+         WHERE o.id = ANY($1)",
+    )
+    .bind(due)
+    .fetch_all(&shop.owner)
+    .await
+    .expect("expiry delays");
+    micros
+        .into_iter()
+        .map(|m| Duration::from_micros(u64::try_from(m).unwrap_or(0)))
+        .collect()
 }
 
 struct Mixed {
     /// Transactions per second, in tenths (no floats in Gelyan).
     throughput_tenths: u128,
+    /// Placed orders per second, in tenths.
+    orders_tenths: u128,
     latency: Summary,
-    retries: usize,
+    orders: usize,
+    /// Checkout attempts, a refused stale quote included.
+    attempts: usize,
+    /// Price edits that changed the price.
+    effective_edits: usize,
 }
 
-/// 100 transactions on eight workers: 60 checkouts and 40 Admin price edits.
+/// 100 transactions on eight workers: 60 checkouts and 40 Admin price edits, on the same SKUs in
+/// every series, each edit a real change (99.50 € then 99.00 €).
 async fn mixed_transactions(shop: &Arc<Shop>, round: u32) -> Mixed {
     let started = Instant::now();
     let next = Arc::new(AtomicUsize::new(0));
-    let retries = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let orders = Arc::new(AtomicUsize::new(0));
+    let edits = Arc::new(AtomicUsize::new(0));
+    let price = dec("100") - dec("0.5") * Decimal::from(round + 1);
     let mut workers = Vec::new();
     for worker in 0..8_u32 {
         let shop = Arc::clone(shop);
         let next = Arc::clone(&next);
-        let retries = Arc::clone(&retries);
+        let attempts = Arc::clone(&attempts);
+        let orders = Arc::clone(&orders);
+        let edits = Arc::clone(&edits);
         workers.push(tokio::spawn(async move {
             let mut latencies = Vec::new();
             loop {
@@ -393,11 +484,12 @@ async fn mixed_transactions(shop: &Arc<Shop>, round: u32) -> Mixed {
                 if n >= 100 {
                     break;
                 }
-                let sku = format!("B-{:04}", 2 + (n as u32 + round * 100) % 990);
+                let sku = format!("B-{:04}", 2 + n);
                 let product = product_id(&shop, &sku).await;
                 let begun = Instant::now();
                 if n % 5 < 3 {
                     loop {
+                        attempts.fetch_add(1, Ordering::Relaxed);
                         // As the storefront does before pricing a cart (`AppState::catch_up_cart`).
                         let basket = shop.basket(&[(product, 1)], None).await;
                         shop.engine
@@ -406,26 +498,22 @@ async fn mixed_transactions(shop: &Arc<Shop>, round: u32) -> Mixed {
                         let basket = shop.ship(&basket).await;
                         assert!(merchandise(&basket.cart) > dec("0"));
                         match shop.place(&shop.checkout(&basket)).await {
-                            Ok(_) => break,
+                            Ok(_) => {
+                                orders.fetch_add(1, Ordering::Relaxed);
+                                break;
+                            }
                             Err(gelyan_types::GelyanError::Conflict { code, .. })
                             | Err(gelyan_types::GelyanError::ConflictDetail { code, .. })
-                                if code == "cart_changed" || code == "price_changed" =>
-                            {
-                                retries.fetch_add(1, Ordering::Relaxed);
-                            }
+                                if code == "cart_changed" || code == "price_changed" => {}
                             Err(err) => panic!("worker {worker}: {err:?}"),
                         }
                     }
                 } else {
-                    shop.price(
-                        product,
-                        if round.is_multiple_of(2) {
-                            "99.50"
-                        } else {
-                            "100"
-                        },
-                    )
-                    .await;
+                    let before = current_price(&shop, product).await;
+                    shop.price(product, &price.to_string()).await;
+                    if current_price(&shop, product).await != before {
+                        edits.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
                 latencies.push(begun.elapsed());
             }
@@ -436,31 +524,57 @@ async fn mixed_transactions(shop: &Arc<Shop>, round: u32) -> Mixed {
     for worker in workers {
         latencies.extend(worker.await.expect("worker"));
     }
-    let elapsed = started.elapsed();
+    let elapsed = started.elapsed().as_millis().max(1);
+    let orders = orders.load(Ordering::Relaxed);
     Mixed {
-        throughput_tenths: 1_000_000 / elapsed.as_millis().max(1),
+        throughput_tenths: 1_000_000 / elapsed,
+        orders_tenths: 10_000 * orders as u128 / elapsed,
         latency: summary(&latencies),
-        retries: retries.load(Ordering::Relaxed),
+        orders,
+        attempts: attempts.load(Ordering::Relaxed),
+        effective_edits: edits.load(Ordering::Relaxed),
     }
 }
 
-/// Runs the expiry sweep every second until stopped and returns how late each tick started.
+/// Current base price of a product on the channel.
+async fn current_price(shop: &Shop, product: Uuid) -> Decimal {
+    sqlx::query_scalar("SELECT price FROM product_prices WHERE product_id = $1 AND channel_id = $2")
+        .bind(product)
+        .bind(shop.channel)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("price")
+}
+
+/// Runs the real maintenance pass of the worker every [`MAINTENANCE_EVERY`] until stopped and
+/// returns how late each pass started against its schedule.
 async fn maintenance_ticks(
     pool: PgPool,
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> Vec<Duration> {
+    let registry = gelyan_ext::GelyanBuilder::new().build().expect("registry");
+    let worker = gelyan_core::AsyncWorker::new(
+        pool,
+        gelyan_core::WorkerConfig {
+            run_maintenance: true,
+            sitemap_builds: false,
+            expiry_sweep_interval: MAINTENANCE_EVERY,
+            ..gelyan_core::WorkerConfig::default()
+        },
+        &registry,
+    );
     let mut late = Vec::new();
     let mut due = tokio::time::Instant::now();
+    let mut ticks = 0_u64;
     loop {
         tokio::select! {
             _ = tokio::time::sleep_until(due) => {}
             _ = stop.changed() => return late,
         }
         late.push(tokio::time::Instant::now().saturating_duration_since(due));
-        gelyan_core::sweep_expired_unpaid_orders(&pool, 100)
-            .await
-            .expect("expiry sweep");
-        due += Duration::from_secs(1);
+        worker.run_maintenance_tick(ticks).await;
+        ticks += 1;
+        due += MAINTENANCE_EVERY;
     }
 }
 

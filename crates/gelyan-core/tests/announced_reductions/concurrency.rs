@@ -9,7 +9,7 @@ use gelyan_types::GelyanError;
 use rust_decimal::Decimal;
 use sqlx::{Connection, PgConnection, PgPool};
 
-use crate::support::{Shop, connect_as_app, dec, merchandise};
+use crate::support::{Shop, connect_as_app_named, dec, merchandise};
 
 /// A dedicated `gelyan_app` connection and its backend PID.
 async fn pinned(shop: &Shop) -> (PgConnection, i32) {
@@ -27,36 +27,14 @@ async fn pinned(shop: &Shop) -> (PgConnection, i32) {
     (conn, pid)
 }
 
-/// Wait until some backend of this database waits for `holder`, and return it.
-async fn waiter_of(observer: &PgPool, holder: i32) -> i32 {
+/// Wait until every backend named in `names` (its `application_name`) is queued behind `holder`,
+/// directly or behind another waiter, and return their PIDs in the order of `names`. A backend
+/// of another name, or of another database, never opens the barrier (review P14I-026).
+async fn queued(observer: &PgPool, holder: i32, names: &[&str]) -> Vec<i32> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let wanted: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
     loop {
-        let waiting: Option<i32> = sqlx::query_scalar(
-            "SELECT pid FROM pg_stat_activity
-             WHERE datname = current_database() AND $1 = ANY (pg_blocking_pids(pid))
-             LIMIT 1",
-        )
-        .bind(holder)
-        .fetch_optional(observer)
-        .await
-        .expect("blocking pids");
-        if let Some(pid) = waiting {
-            return pid;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "no backend of this database waited for backend {holder}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-/// Wait until `count` backends of this database are queued behind `holder`, directly or behind
-/// another waiter.
-async fn waiters_of(observer: &PgPool, holder: i32, count: i64) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let waiting: i64 = sqlx::query_scalar(
+        let queue: Vec<(i32, String)> = sqlx::query_as(
             "WITH RECURSIVE queue(pid) AS (
                  SELECT pid FROM pg_stat_activity
                  WHERE datname = current_database() AND $1 = ANY (pg_blocking_pids(pid))
@@ -64,24 +42,39 @@ async fn waiters_of(observer: &PgPool, holder: i32, count: i64) {
                  SELECT a.pid FROM pg_stat_activity a JOIN queue q
                    ON q.pid = ANY (pg_blocking_pids(a.pid))
                  WHERE a.datname = current_database())
-             SELECT count(*) FROM queue",
+             SELECT a.pid, a.application_name FROM queue q
+             JOIN pg_stat_activity a ON a.pid = q.pid",
         )
         .bind(holder)
-        .fetch_one(observer)
+        .fetch_all(observer)
         .await
         .expect("blocking pids");
-        if waiting >= count {
-            return;
+        let found: Vec<Option<i32>> = wanted
+            .iter()
+            .map(|name| {
+                queue
+                    .iter()
+                    .find(|(_, application)| application == name)
+                    .map(|(pid, _)| *pid)
+            })
+            .collect();
+        if found.iter().all(Option::is_some) {
+            return found.into_iter().flatten().collect();
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "only {waiting} of {count} backends waited for backend {holder}"
+            "waiting for {wanted:?} behind backend {holder}, queued: {queue:?}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
 /// PlaceOrder on its own pool, as a second shopper would run it.
+/// `application_name` of the checkout spawned for `subject`.
+fn checkout_name(subject: u8) -> String {
+    format!("checkout-{subject}")
+}
+
 fn spawn_checkout(
     shop: &Shop,
     input: gelyan_core::orders::PlaceOrderInput,
@@ -90,7 +83,7 @@ fn spawn_checkout(
     let owner = shop.owner.clone();
     let carriers = shop.carriers.clone();
     tokio::spawn(async move {
-        let app = connect_as_app(&owner, 2).await;
+        let app = connect_as_app_named(&owner, 2, &checkout_name(subject)).await;
         gelyan_core::orders::place_order_for_storefront(
             &app,
             &input,
@@ -202,11 +195,11 @@ async fn a15_activation_committed_during_a_pass_is_captured_once(owner: PgPool) 
             .await
             .expect("activate");
 
-        let projector = connect_as_app(&shop.owner, 2).await;
+        let projector = connect_as_app_named(&shop.owner, 2, "projector").await;
         let engine = shop.engine.clone();
         let channel = shop.channel;
         let pass = tokio::spawn(async move { engine.project_channel(&projector, channel).await });
-        let waiter = waiter_of(&shop.owner, writer_pid).await;
+        let waiter = queued(&shop.owner, writer_pid, &["projector"]).await[0];
         assert_ne!(waiter, writer_pid);
         if commit {
             tx.commit().await.expect("commit");
@@ -268,7 +261,7 @@ async fn a19_checkout_waiting_for_an_edit_is_refused(owner: PgPool) {
         .expect("edit");
 
     let checkout = spawn_checkout(&shop, shop.checkout(&basket), 9);
-    waiter_of(&shop.owner, admin_pid).await;
+    queued(&shop.owner, admin_pid, &[&checkout_name(9)]).await;
     tx.commit().await.expect("commit edit");
     let refused = tokio::time::timeout(Duration::from_secs(20), checkout)
         .await
@@ -334,7 +327,7 @@ async fn a19_rename_at_equal_total_is_refused(owner: PgPool) {
         .expect("rename");
 
     let checkout = spawn_checkout(&shop, shop.checkout(&basket), 11);
-    waiter_of(&shop.owner, admin_pid).await;
+    queued(&shop.owner, admin_pid, &[&checkout_name(11)]).await;
     tx.commit().await.expect("commit rename");
     let refused = tokio::time::timeout(Duration::from_secs(20), checkout)
         .await
@@ -419,22 +412,33 @@ async fn a27_release_and_checkout_in_both_orders(owner: PgPool) {
             .execute(&mut *tx)
             .await
             .expect("guard");
+        let canceller = connect_as_app_named(&shop.owner, 2, "cancel").await;
         let cancel = {
-            let app = shop.app.clone();
+            let app = canceller.clone();
             let order = held.order_id;
             move || tokio::spawn(async move { cancel_order(&app, order, Some("test"), None).await })
         };
         let (cancelled, checkout) = if release_first {
             let cancelled = cancel();
-            waiters_of(&shop.owner, holder_pid, 1).await;
+            queued(&shop.owner, holder_pid, &["cancel"]).await;
             let checkout = spawn_checkout(&shop, shop.checkout(&second), 20 + round);
-            waiters_of(&shop.owner, holder_pid, 2).await;
+            queued(
+                &shop.owner,
+                holder_pid,
+                &["cancel", &checkout_name(20 + round)],
+            )
+            .await;
             (cancelled, checkout)
         } else {
             let checkout = spawn_checkout(&shop, shop.checkout(&second), 20 + round);
-            waiters_of(&shop.owner, holder_pid, 1).await;
+            queued(&shop.owner, holder_pid, &[&checkout_name(20 + round)]).await;
             let cancelled = cancel();
-            waiters_of(&shop.owner, holder_pid, 2).await;
+            queued(
+                &shop.owner,
+                holder_pid,
+                &[&checkout_name(20 + round), "cancel"],
+            )
+            .await;
             (cancelled, checkout)
         };
         tx.commit().await.expect("release the guard");
@@ -555,25 +559,27 @@ async fn a27_generator_and_deletion_in_both_orders(owner: PgPool) {
             .execute(&mut *tx)
             .await
             .expect("guard");
+        let generator = connect_as_app_named(&shop.owner, 2, "generate").await;
+        let deleter = connect_as_app_named(&shop.owner, 2, "delete").await;
         let generate = {
-            let app = shop.app.clone();
+            let app = generator.clone();
             move || tokio::spawn(async move { run_coupon_batch_generation(&app, batch).await })
         };
         let delete = {
-            let app = shop.app.clone();
+            let app = deleter.clone();
             move || tokio::spawn(async move { delete_sales_rule(&app, rule).await })
         };
         let (generated, deleted) = if delete_first {
             let deleted = delete();
-            waiters_of(&shop.owner, holder_pid, 1).await;
+            queued(&shop.owner, holder_pid, &["delete"]).await;
             let generated = generate();
-            waiters_of(&shop.owner, holder_pid, 2).await;
+            queued(&shop.owner, holder_pid, &["delete", "generate"]).await;
             (generated, deleted)
         } else {
             let generated = generate();
-            waiters_of(&shop.owner, holder_pid, 1).await;
+            queued(&shop.owner, holder_pid, &["generate"]).await;
             let deleted = delete();
-            waiters_of(&shop.owner, holder_pid, 2).await;
+            queued(&shop.owner, holder_pid, &["generate", "delete"]).await;
             (generated, deleted)
         };
         tx.commit().await.expect("release the guard");
@@ -740,7 +746,12 @@ async fn a27_last_code_goes_to_exactly_one_checkout(owner: PgPool) {
         .expect("code lock");
     let one = spawn_checkout(&shop, shop.checkout(&first), 1);
     let two = spawn_checkout(&shop, shop.checkout(&second), 2);
-    waiters_of(&shop.owner, holder_pid, 2).await;
+    queued(
+        &shop.owner,
+        holder_pid,
+        &[&checkout_name(1), &checkout_name(2)],
+    )
+    .await;
     tx.rollback().await.expect("release");
 
     let mut outcomes = Vec::new();
@@ -919,7 +930,7 @@ async fn destination_change_keeps_a_method_chosen_meanwhile(owner: PgPool) {
     .expect("choose a method");
 
     let moved = tokio::spawn({
-        let shop_pool = shop.app.clone();
+        let shop_pool = connect_as_app_named(&shop.owner, 2, "destination").await;
         let carriers = shop.carriers.clone();
         let token = basket.token.clone();
         async move {
@@ -935,7 +946,7 @@ async fn destination_change_keeps_a_method_chosen_meanwhile(owner: PgPool) {
             .await
         }
     });
-    waiters_of(&shop.owner, pid, 1).await;
+    queued(&shop.owner, pid, &["destination"]).await;
     choice.commit().await.expect("commit the choice");
 
     let out = moved.await.expect("task").expect("destination");
@@ -948,4 +959,58 @@ async fn destination_change_keeps_a_method_chosen_meanwhile(owner: PgPool) {
             .await
             .expect("cart");
     assert_eq!(stored.as_deref(), Some("standard"));
+}
+
+/// P14I-026: a decoy of the same database queued on the same lock does not open the barrier of
+/// the requester it waits for; the barrier opens once that requester is queued.
+#[sqlx::test(migrations = "./migrations")]
+async fn a14_the_barrier_waits_for_its_own_requester(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let (mut holder, holder_pid) = pinned(&shop).await;
+    let mut tx = holder.begin().await.expect("begin");
+    sqlx::query("SELECT cart_offer_take_guard(ARRAY[$1]::uuid[])")
+        .bind(shop.channel)
+        .execute(&mut *tx)
+        .await
+        .expect("guard");
+    let guarded = |name: &'static str| {
+        let owner = shop.owner.clone();
+        let channel = shop.channel;
+        tokio::spawn(async move {
+            let app = connect_as_app_named(&owner, 1, name).await;
+            let mut tx = app.begin().await.expect("begin");
+            sqlx::query("SELECT cart_offer_take_guard(ARRAY[$1]::uuid[])")
+                .bind(channel)
+                .execute(&mut *tx)
+                .await
+                .expect("guard");
+            tx.rollback().await.expect("release");
+        })
+    };
+    let decoy = guarded("decoy");
+    queued(&shop.owner, holder_pid, &["decoy"]).await;
+    // The decoy is queued and the requester is not started: its barrier must stay closed.
+    let observer = shop.owner.clone();
+    let mut barrier =
+        tokio::spawn(async move { queued(&observer, holder_pid, &["requester"]).await });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), &mut barrier)
+            .await
+            .is_err(),
+        "the decoy opened the barrier of the requester"
+    );
+    let requester = guarded("requester");
+    let pids = tokio::time::timeout(Duration::from_secs(20), barrier)
+        .await
+        .expect("barrier opens")
+        .expect("task");
+    assert_eq!(pids.len(), 1);
+    assert_ne!(pids[0], holder_pid);
+    tx.rollback().await.expect("release");
+    for task in [decoy, requester] {
+        tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("guarded ends")
+            .expect("task");
+    }
 }

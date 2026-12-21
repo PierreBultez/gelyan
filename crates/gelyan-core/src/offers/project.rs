@@ -24,6 +24,48 @@ use super::{db_err, share_channel};
 /// Most keys (SKU, market and group) published by one guarded transaction (decision 26): about
 /// 20 ms of guard hold on the reference hardware, under the 50 ms budget of A26.
 const MAX_KEYS_PER_BATCH: usize = 100;
+/// Guard hold a batch aims at. Above it the next batches shrink, well below it they grow back to
+/// [`MAX_KEYS_PER_BATCH`], so a loaded database keeps under the 50 ms of A26 (review P14I-037).
+const TARGET_GUARD_HOLD: Duration = Duration::from_millis(20);
+/// Longest guard hold A26 accepts at p95.
+pub const GUARD_HOLD_BUDGET: Duration = Duration::from_millis(50);
+
+/// Products per batch for a budget of keys: never fewer than one product, whose keys are
+/// published together.
+fn products_per_batch(key_budget: usize, keys_per_product: usize) -> usize {
+    (key_budget / keys_per_product.max(1)).max(1)
+}
+
+/// Next key budget after a batch held the guard for `hold`.
+fn next_key_budget(budget: usize, hold: Duration, keys_per_product: usize) -> usize {
+    if hold > TARGET_GUARD_HOLD {
+        (budget / 2).max(keys_per_product.clamp(1, MAX_KEYS_PER_BATCH))
+    } else if hold < TARGET_GUARD_HOLD / 4 {
+        (budget * 2).min(MAX_KEYS_PER_BATCH)
+    } else {
+        budget
+    }
+}
+
+/// Keys of one product: one per market and group it may be sold to.
+async fn keys_per_product(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    revision: i64,
+) -> Result<usize, GelyanError> {
+    let keys: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT (mm.market_id, mm.customer_group_id))
+         FROM cart_offer_market_members mm
+         JOIN cart_offer_markets m ON m.id = mm.market_id AND m.channel_id = mm.channel_id
+         WHERE m.channel_id = $1 AND (m.closed_revision IS NULL OR m.closed_revision > $2)",
+    )
+    .bind(channel_id)
+    .bind(revision)
+    .fetch_one(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(usize::try_from(keys.max(1)).unwrap_or(1))
+}
 /// Products tried as the paid companion of a free line.
 const MAX_COMPANIONS: i64 = 20;
 /// Days of intervals read before an edge: the window, and the gap that may precede it.
@@ -124,6 +166,9 @@ pub struct ProjectionReport {
     /// Longest time the projector held the channel guard, from taking it to the commit: what a
     /// cart, a checkout or an Admin edit can wait for it.
     pub longest_guard_hold: Duration,
+    /// Publications that held the guard longer than [`GUARD_HOLD_BUDGET`]: within budget at p95
+    /// while at most 5 % of `batches`.
+    pub holds_over_budget: usize,
     /// The channel was entirely up to date at the end.
     pub complete: bool,
 }
@@ -497,8 +542,13 @@ impl OfferEngine {
     ) -> Result<(), GelyanError> {
         let mut conn = pool.acquire().await.map_err(db_err)?;
         self.sync_markets(&mut conn, channel_id).await?;
-        self.project_products(&mut conn, channel_id, products)
-            .await?;
+        // The same bound on keys as the projector: a long cart is several short publications,
+        // and the caller's budget can stop between them (review P14I-023).
+        let keys = keys_per_product(&mut conn, channel_id, i64::MAX).await?;
+        for chunk in products.chunks(products_per_batch(MAX_KEYS_PER_BATCH, keys)) {
+            self.project_products(&mut conn, channel_id, chunk).await?;
+            tokio::task::yield_now().await;
+        }
         Ok(())
     }
 
@@ -598,28 +648,22 @@ impl OfferEngine {
         .map_err(db_err)?;
         report.products = products.len();
 
-        // Keys of one product: one per market and group it may be sold to.
-        let keys_per_product: i64 = sqlx::query_scalar(
-            "SELECT count(DISTINCT (mm.market_id, mm.customer_group_id))
-             FROM cart_offer_market_members mm
-             JOIN cart_offer_markets m ON m.id = mm.market_id AND m.channel_id = mm.channel_id
-             WHERE m.channel_id = $1 AND (m.closed_revision IS NULL OR m.closed_revision > $2)",
-        )
-        .bind(channel_id)
-        .bind(pin.swept)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(db_err)?;
-        let per_batch = MAX_KEYS_PER_BATCH / usize::try_from(keys_per_product.max(1)).unwrap_or(1);
-        for chunk in products.chunks(per_batch.max(1)) {
+        let keys = keys_per_product(&mut conn, channel_id, pin.swept).await?;
+        let mut budget = MAX_KEYS_PER_BATCH;
+        let mut rest: &[Uuid] = &products;
+        while !rest.is_empty() {
+            let (chunk, next) = rest.split_at(products_per_batch(budget, keys).min(rest.len()));
+            rest = next;
             let started = Instant::now();
             let outcome = self.project_products(&mut conn, channel_id, chunk).await?;
             report.slowest_batch = report.slowest_batch.max(started.elapsed());
             if let Some(outcome) = outcome {
                 report.longest_guard_hold = report.longest_guard_hold.max(outcome.guard_hold);
+                report.holds_over_budget += usize::from(outcome.guard_hold > GUARD_HOLD_BUDGET);
                 report.guard_wait += outcome.guard_wait;
                 report.published_keys += outcome.published;
                 report.stale_keys += outcome.skipped;
+                budget = next_key_budget(budget, outcome.guard_hold, keys);
             }
             report.batches += 1;
             tokio::task::yield_now().await;
@@ -658,6 +702,7 @@ impl OfferEngine {
             sum.slowest_batch = sum.slowest_batch.max(report.slowest_batch);
             sum.guard_wait += report.guard_wait;
             sum.longest_guard_hold = sum.longest_guard_hold.max(report.longest_guard_hold);
+            sum.holds_over_budget += report.holds_over_budget;
             sum.complete &= report.complete;
         }
         Ok(total)
@@ -752,4 +797,25 @@ pub async fn projection_lag(pool: &PgPool) -> Result<Vec<ProjectionLag>, GelyanE
     .fetch_all(pool)
     .await
     .map_err(db_err)
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    /// Reviews P14I-023, P14I-037: batches stay within the key budget, shrink under contention and
+    /// grow back, never below one product.
+    #[test]
+    fn batches_follow_the_key_budget() {
+        assert_eq!(products_per_batch(100, 8), 12);
+        assert_eq!(products_per_batch(100, 101), 1);
+        let slow = TARGET_GUARD_HOLD * 2;
+        let fast = TARGET_GUARD_HOLD / 8;
+        assert_eq!(next_key_budget(100, slow, 8), 50);
+        assert_eq!(next_key_budget(12, slow, 8), 8);
+        assert_eq!(next_key_budget(50, fast, 8), 100);
+        assert_eq!(next_key_budget(100, fast, 8), 100);
+        assert_eq!(next_key_budget(64, TARGET_GUARD_HOLD, 8), 64);
+        assert_eq!(next_key_budget(100, slow, 400), 100);
+    }
 }

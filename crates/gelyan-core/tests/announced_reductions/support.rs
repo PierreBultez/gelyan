@@ -143,6 +143,13 @@ impl ShippingCarrier for EuOnlyCarrier {
 }
 
 pub async fn connect_as_app(migrator: &PgPool, max_connections: u32) -> PgPool {
+    connect_as_app_named(migrator, max_connections, "gelyan-test").await
+}
+
+/// [`connect_as_app`] whose backends carry `name` as `application_name`, so a barrier can tell
+/// them from any other backend of the database.
+pub async fn connect_as_app_named(migrator: &PgPool, max_connections: u32, name: &str) -> PgPool {
+    let options = (*migrator.connect_options()).clone().application_name(name);
     PgPoolOptions::new()
         .max_connections(max_connections)
         .after_connect(|conn, _meta| {
@@ -151,7 +158,7 @@ pub async fn connect_as_app(migrator: &PgPool, max_connections: u32) -> PgPool {
                 Ok(())
             })
         })
-        .connect_with((*migrator.connect_options()).clone())
+        .connect_with(options)
         .await
         .expect("gelyan_app pool")
 }
@@ -616,37 +623,72 @@ pub fn merchandise(cart: &CartView) -> Decimal {
 
 /// Statements sent by sqlx on this thread, counted from its own `sqlx::query` events.
 /// With `SHOW_SQL` set, each statement summary is also printed, to see which reads a count holds.
+///
+/// One process-wide subscriber always listens to `sqlx::query` and adds each event to the counter
+/// installed on the emitting thread, if any. A thread-local subscriber per test would let the
+/// callsite interest cache of `tracing`, shared by the tests running in parallel, drop events
+/// (review P14I-021: a warm cart counted no statement at all under load).
 #[derive(Clone, Default)]
 pub struct Statements(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Statements {
+thread_local! {
+    static COUNTER: std::cell::RefCell<Option<Statements>> = const { std::cell::RefCell::new(None) };
+}
+
+struct StatementLayer;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementLayer {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if std::env::var_os("SHOW_SQL").is_some() {
-            struct V;
-            impl tracing::field::Visit for V {
-                fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
-                    if f.name() == "summary" {
-                        eprintln!("SQL {v:?}");
-                    }
+        let Some(counter) = COUNTER.with(|c| c.borrow().clone()) else {
+            return;
+        };
+        struct Summary(String);
+        impl tracing::field::Visit for Summary {
+            fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                if f.name() == "summary" {
+                    self.0 = format!("{v:?}");
                 }
             }
-            event.record(&mut V);
+        }
+        let mut summary = Summary(String::new());
+        event.record(&mut summary);
+        // A connection the pool opens under load sets its role first: not a read of the code
+        // under test, and its count depends on the machine's load.
+        if summary.0.trim_matches('"').starts_with("SET ROLE") {
+            return;
+        }
+        counter.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if std::env::var_os("SHOW_SQL").is_some() {
+            eprintln!("SQL {}", summary.0);
         }
     }
 }
 
+/// Counts statements on the current thread until dropped.
+pub struct Counting(());
+
+impl Drop for Counting {
+    fn drop(&mut self) {
+        COUNTER.with(|c| c.borrow_mut().take());
+    }
+}
+
 impl Statements {
-    pub fn install(&self) -> tracing::subscriber::DefaultGuard {
-        use tracing_subscriber::Layer as _;
-        use tracing_subscriber::layer::SubscriberExt as _;
-        let subscriber = tracing_subscriber::registry().with(
-            self.clone().with_filter(
-                tracing_subscriber::filter::Targets::new()
-                    .with_target("sqlx::query", tracing::Level::TRACE),
-            ),
-        );
-        tracing::subscriber::set_default(subscriber)
+    pub fn install(&self) -> Counting {
+        static GLOBAL: std::sync::Once = std::sync::Once::new();
+        GLOBAL.call_once(|| {
+            use tracing_subscriber::Layer as _;
+            use tracing_subscriber::layer::SubscriberExt as _;
+            let subscriber = tracing_subscriber::registry().with(
+                StatementLayer.with_filter(
+                    tracing_subscriber::filter::Targets::new()
+                        .with_target("sqlx::query", tracing::Level::TRACE),
+                ),
+            );
+            tracing::subscriber::set_global_default(subscriber).expect("one global subscriber");
+        });
+        COUNTER.with(|c| *c.borrow_mut() = Some(self.clone()));
+        Counting(())
     }
 
     pub fn take(&self) -> usize {

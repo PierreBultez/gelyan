@@ -22,8 +22,8 @@ pub(crate) use read::{
 
 pub use evaluate::OfferBlock;
 pub use project::{
-    OfferEngine, PreparedOutput, ProjectionLag, ProjectionReport, PublishOutcome, next_boundary,
-    pending_channels, projection_lag,
+    GUARD_HOLD_BUDGET, OfferEngine, PreparedOutput, ProjectionLag, ProjectionReport,
+    PublishOutcome, next_boundary, pending_channels, projection_lag,
 };
 
 pub use worker::ProjectionWorker;

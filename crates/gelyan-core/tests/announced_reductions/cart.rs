@@ -343,3 +343,57 @@ async fn a5_proof_reads_are_batched(owner: PgPool) {
     );
     assert_eq!(extra[0], extra[1], "proof reads do not grow with the lines");
 }
+
+/// P14I-021: with every line on a catalogue promotion, the comparison reads of the cart's
+/// finishing pass stay batched: the same few extra statements for 1 and 50 lines.
+#[sqlx::test(migrations = "./migrations")]
+async fn a5_catalogue_comparison_reads_are_batched(owner: PgPool) {
+    let shop = crate::support::Shop::open(owner).await;
+    let mut products = Vec::new();
+    for i in 0..50 {
+        products.push(shop.product(&format!("LIGNE-{i:02}"), "100").await);
+    }
+    for product in &products {
+        // On sale now, by the real clock the finishing pass reads.
+        shop.sale(*product, "90", 0, 60).await;
+    }
+    shop.at_day(32).await;
+    shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    let statements = crate::support::Statements::default();
+    let _logging = statements.install();
+    let announced_since: Option<OffsetDateTime> =
+        sqlx::query_scalar("SELECT announced_since FROM cart_offer_channels")
+            .fetch_one(&shop.owner)
+            .await
+            .expect("announced since");
+    assert!(announced_since.is_some());
+    let mut extra = Vec::new();
+    for lines in [1_usize, 50] {
+        let wanted: Vec<(uuid::Uuid, i64)> = products[..lines].iter().map(|p| (*p, 1)).collect();
+        let basket = shop.basket(&wanted, None).await;
+        assert!(basket.cart.items.iter().all(|item| item.omnibus.is_some()));
+        shop.refresh(&basket).await;
+        statements.take();
+        shop.refresh(&basket).await;
+        let compared = statements.take();
+        // Without any announced reduction, the comparison reads stop at the channel.
+        shop.sql("UPDATE cart_offer_channels SET announced_since = NULL")
+            .await;
+        shop.refresh(&basket).await;
+        statements.take();
+        shop.refresh(&basket).await;
+        let plain = statements.take();
+        shop.sql(&format!(
+            "UPDATE cart_offer_channels SET announced_since = '{}'",
+            announced_since.expect("set")
+        ))
+        .await;
+        extra.push(compared.saturating_sub(plain));
+    }
+    assert!(extra.iter().all(|e| *e <= 3), "extra statements: {extra:?}");
+    assert_eq!(
+        extra[0], extra[1],
+        "comparison reads do not grow with the lines"
+    );
+}

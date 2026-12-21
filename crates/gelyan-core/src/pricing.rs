@@ -1227,6 +1227,29 @@ pub async fn compute_omnibus_reference_for_locale(
     eval_ts: OffsetDateTime,
     locale: &str,
 ) -> Result<Option<OmnibusReferenceView>, GelyanError> {
+    compute_omnibus_reference_with_carts(
+        pool,
+        product_id,
+        channel_id,
+        currency_code,
+        eval_ts,
+        locale,
+        None,
+    )
+    .await
+}
+
+/// [`compute_omnibus_reference_for_locale`] with the cart prices of the price history already
+/// read for several products at once (a cart's lines, review P14I-021): `None` reads them here.
+pub(crate) async fn compute_omnibus_reference_with_carts(
+    pool: &PgPool,
+    product_id: Uuid,
+    channel_id: Uuid,
+    currency_code: CurrencyCode,
+    eval_ts: OffsetDateTime,
+    locale: &str,
+    prefetched: Option<&BTreeMap<Uuid, CartPrices>>,
+) -> Result<Option<OmnibusReferenceView>, GelyanError> {
     let channel_meta = sqlx::query!(
         r#"
         SELECT
@@ -1367,14 +1390,16 @@ pub async fn compute_omnibus_reference_for_locale(
         })
         .collect();
 
-    let carts = if promo_intervals.iter().any(|promo| promo.covers(eval_ts)) {
+    let carts = if !promo_intervals.iter().any(|promo| promo.covers(eval_ts)) {
+        CartPrices::default()
+    } else if let Some(prefetched) = prefetched {
+        prefetched.get(&product_id).cloned().unwrap_or_default()
+    } else {
         let mut conn = pool.acquire().await.map_err(db_err)?;
         catalogue_cart_prices(&mut conn, channel_id, currency_code.as_str(), &[product_id])
             .await?
             .remove(&product_id)
             .unwrap_or_default()
-    } else {
-        CartPrices::default()
     };
 
     evaluate_omnibus_timeline_with_carts(

@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::accounts::ThrottleKey;
 use crate::catalog::{parse_currency, resolve_active_store};
 use crate::pickup::{PickupPointSnapshot, is_closed_for_next_7_days, today_in_paris};
-use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_for_locale};
+use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_with_carts};
 use crate::promotions::{
     AppliedRuleSnapshot, AppliedRuleUsageTarget, CartCouponStatus, CartReduction,
     PromotionsLineMeta, evaluate_cart_promotions_in_tx, line_reductions,
@@ -2583,14 +2583,51 @@ async fn finalize_cart_for_storefront(
             .await
             .map_err(db_err)?;
         let eval_ts = OffsetDateTime::now_utc();
+        // The cart prices of the price history for every line at once: a fixed number of reads,
+        // whatever the number of lines on sale (review P14I-021).
+        let mut products: Vec<Uuid> = cart
+            .items
+            .iter()
+            .filter(|item| item.is_available)
+            .map(|item| item.product_id)
+            .collect();
+        products.sort_unstable();
+        products.dedup();
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        // Only the lines on a catalogue promotion compare against the cart prices.
+        let on_sale: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT product_id FROM offered_promotions
+             WHERE product_id = ANY($1) AND channel_id = $2 AND currency_code = $3
+               AND customer_group_id IS NULL AND valid_period @> $4::timestamptz",
+        )
+        .bind(&products)
+        .bind(cart.channel_id)
+        .bind(cart.currency_code.as_str())
+        .bind(eval_ts)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let carts = if on_sale.is_empty() {
+            BTreeMap::new()
+        } else {
+            crate::offers::catalogue_cart_prices(
+                &mut conn,
+                cart.channel_id,
+                cart.currency_code.as_str(),
+                &on_sale,
+            )
+            .await?
+        };
+        drop(conn);
         for item in cart.items.iter_mut().filter(|item| item.is_available) {
-            item.omnibus = compute_omnibus_reference_for_locale(
+            item.omnibus = compute_omnibus_reference_with_carts(
                 pool,
                 item.product_id,
                 cart.channel_id,
                 cart.currency_code,
                 eval_ts,
                 &locale,
+                Some(&carts),
             )
             .await?
             .filter(|view| view.current_price == item.unit_price_incl_tax);
