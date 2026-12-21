@@ -69,6 +69,47 @@ async fn queued(observer: &PgPool, holder: i32, names: &[&str]) -> Vec<i32> {
     }
 }
 
+/// Wait until every backend of `pids`, each given by the requester itself, is queued behind
+/// `holder`, directly or behind another waiter. A backend of another PID, of another database or
+/// of the same name never opens the barrier (review P14I-026).
+async fn queued_pids(observer: &PgPool, holder: i32, pids: &[i32]) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let queue: Vec<i32> = sqlx::query_scalar(
+            "WITH RECURSIVE queue(pid) AS (
+                 SELECT pid FROM pg_stat_activity
+                 WHERE datname = current_database() AND $1 = ANY (pg_blocking_pids(pid))
+                 UNION
+                 SELECT a.pid FROM pg_stat_activity a JOIN queue q
+                   ON q.pid = ANY (pg_blocking_pids(a.pid))
+                 WHERE a.datname = current_database())
+             SELECT pid FROM queue",
+        )
+        .bind(holder)
+        .fetch_all(observer)
+        .await
+        .expect("blocking pids");
+        if pids.iter().all(|pid| queue.contains(pid)) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "waiting for {pids:?} behind backend {holder}, queued: {queue:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Backend PID of a single-connection pool: the connection every transaction of the requester
+/// runs on, given by the requester before it starts (review P14I-026).
+async fn requester_pid(pool: &PgPool) -> i32 {
+    assert_eq!(pool.options().get_max_connections(), 1, "one backend");
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(pool)
+        .await
+        .expect("requester pid")
+}
+
 /// PlaceOrder on its own pool, as a second shopper would run it.
 /// `application_name` of the checkout spawned for `subject`.
 fn checkout_name(subject: u8) -> String {
@@ -413,6 +454,7 @@ async fn a27_release_and_checkout_in_both_orders(owner: PgPool) {
             .await
             .expect("guard");
         let canceller = connect_as_app_named(&shop.owner, 1, "cancel").await;
+        let cancel_pid = requester_pid(&canceller).await;
         let cancel = {
             let app = canceller.clone();
             let order = held.order_id;
@@ -420,7 +462,7 @@ async fn a27_release_and_checkout_in_both_orders(owner: PgPool) {
         };
         let (cancelled, checkout) = if release_first {
             let cancelled = cancel();
-            queued(&shop.owner, holder_pid, &["cancel"]).await;
+            queued_pids(&shop.owner, holder_pid, &[cancel_pid]).await;
             let checkout = spawn_checkout(&shop, shop.checkout(&second), 20 + round);
             queued(
                 &shop.owner,
@@ -433,6 +475,7 @@ async fn a27_release_and_checkout_in_both_orders(owner: PgPool) {
             let checkout = spawn_checkout(&shop, shop.checkout(&second), 20 + round);
             queued(&shop.owner, holder_pid, &[&checkout_name(20 + round)]).await;
             let cancelled = cancel();
+            queued_pids(&shop.owner, holder_pid, &[cancel_pid]).await;
             queued(
                 &shop.owner,
                 holder_pid,
@@ -561,6 +604,10 @@ async fn a27_generator_and_deletion_in_both_orders(owner: PgPool) {
             .expect("guard");
         let generator = connect_as_app_named(&shop.owner, 1, "generate").await;
         let deleter = connect_as_app_named(&shop.owner, 1, "delete").await;
+        let (generate_pid, delete_pid) = (
+            requester_pid(&generator).await,
+            requester_pid(&deleter).await,
+        );
         let generate = {
             let app = generator.clone();
             move || tokio::spawn(async move { run_coupon_batch_generation(&app, batch).await })
@@ -571,15 +618,15 @@ async fn a27_generator_and_deletion_in_both_orders(owner: PgPool) {
         };
         let (generated, deleted) = if delete_first {
             let deleted = delete();
-            queued(&shop.owner, holder_pid, &["delete"]).await;
+            queued_pids(&shop.owner, holder_pid, &[delete_pid]).await;
             let generated = generate();
-            queued(&shop.owner, holder_pid, &["delete", "generate"]).await;
+            queued_pids(&shop.owner, holder_pid, &[delete_pid, generate_pid]).await;
             (generated, deleted)
         } else {
             let generated = generate();
-            queued(&shop.owner, holder_pid, &["generate"]).await;
+            queued_pids(&shop.owner, holder_pid, &[generate_pid]).await;
             let deleted = delete();
-            queued(&shop.owner, holder_pid, &["generate", "delete"]).await;
+            queued_pids(&shop.owner, holder_pid, &[generate_pid, delete_pid]).await;
             (generated, deleted)
         };
         tx.commit().await.expect("release the guard");
@@ -929,8 +976,10 @@ async fn destination_change_keeps_a_method_chosen_meanwhile(owner: PgPool) {
     .await
     .expect("choose a method");
 
+    let destination_pool = connect_as_app_named(&shop.owner, 1, "destination").await;
+    let destination_pid = requester_pid(&destination_pool).await;
     let moved = tokio::spawn({
-        let shop_pool = connect_as_app_named(&shop.owner, 1, "destination").await;
+        let shop_pool = destination_pool.clone();
         let carriers = shop.carriers.clone();
         let token = basket.token.clone();
         async move {
@@ -946,7 +995,7 @@ async fn destination_change_keeps_a_method_chosen_meanwhile(owner: PgPool) {
             .await
         }
     });
-    queued(&shop.owner, pid, &["destination"]).await;
+    queued_pids(&shop.owner, pid, &[destination_pid]).await;
     choice.commit().await.expect("commit the choice");
 
     let out = moved.await.expect("task").expect("destination");
@@ -961,8 +1010,9 @@ async fn destination_change_keeps_a_method_chosen_meanwhile(owner: PgPool) {
     assert_eq!(stored.as_deref(), Some("standard"));
 }
 
-/// P14I-026: a decoy of the same database queued on the same lock does not open the barrier of
-/// the requester it waits for; the barrier opens once that requester is queued.
+/// P14I-026: a decoy of the same database queued on the same lock, and a decoy of another
+/// database queued under the same name, do not open the barrier of the requester; the barrier
+/// opens once the requester, whose PID comes from its own transaction, is queued.
 #[sqlx::test(migrations = "./migrations")]
 async fn a14_the_barrier_waits_for_its_own_requester(owner: PgPool) {
     let shop = Shop::open(owner).await;
@@ -973,39 +1023,109 @@ async fn a14_the_barrier_waits_for_its_own_requester(owner: PgPool) {
         .execute(&mut *tx)
         .await
         .expect("guard");
+    // Each guarded transaction gives its PID from inside, before it waits for the guard.
     let guarded = |name: &'static str| {
         let owner = shop.owner.clone();
         let channel = shop.channel;
-        tokio::spawn(async move {
+        let (sent, pid) = tokio::sync::oneshot::channel::<i32>();
+        let task = tokio::spawn(async move {
             let app = connect_as_app_named(&owner, 1, name).await;
             let mut tx = app.begin().await.expect("begin");
+            let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *tx)
+                .await
+                .expect("pid");
+            sent.send(pid).expect("send pid");
             sqlx::query("SELECT cart_offer_take_guard(ARRAY[$1]::uuid[])")
                 .bind(channel)
                 .execute(&mut *tx)
                 .await
                 .expect("guard");
             tx.rollback().await.expect("release");
-        })
+        });
+        (task, pid)
     };
-    let decoy = guarded("decoy");
-    queued(&shop.owner, holder_pid, &["decoy"]).await;
-    // The decoy is queued and the requester is not started: its barrier must stay closed.
+    let (decoy, decoy_pid) = guarded("decoy");
+    let decoy_pid = decoy_pid.await.expect("decoy pid");
+    queued_pids(&shop.owner, holder_pid, &[decoy_pid]).await;
+
+    // Another database: a backend named like the requester waits there on its own lock.
+    let other = format!("gelyan_p14i_decoy_{}", uuid::Uuid::now_v7().simple());
+    // The name is made here from a UUID: no outside input.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {other}")))
+        .execute(&shop.owner)
+        .await
+        .expect("other database");
+    let elsewhere = (*shop.owner.connect_options()).clone().database(&other);
+    let mut far_holder = PgConnection::connect_with(&elsewhere)
+        .await
+        .expect("far holder");
+    sqlx::query("SELECT pg_advisory_lock(26)")
+        .execute(&mut far_holder)
+        .await
+        .expect("far lock");
+    let mut far_decoy =
+        PgConnection::connect_with(&elsewhere.clone().application_name("requester"))
+            .await
+            .expect("far decoy");
+    let far_decoy_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut far_decoy)
+        .await
+        .expect("far pid");
+    let far_wait = tokio::spawn(async move {
+        sqlx::query("SELECT pg_advisory_lock(26)")
+            .execute(&mut far_decoy)
+            .await
+            .expect("far wait");
+        far_decoy
+    });
+    // The far decoy really waits, in its own database.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                            WHERE pid = $1 AND datname = $2 AND wait_event_type = 'Lock')",
+        )
+        .bind(far_decoy_pid)
+        .bind(&other)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("far decoy state");
+        if waiting {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "far decoy never waited"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Both decoys are queued and the requester is not started: its barrier must stay closed,
+    // whether it waits for a name or for the PID the requester gives.
     let observer = shop.owner.clone();
-    let mut barrier =
+    let mut by_name =
         tokio::spawn(async move { queued(&observer, holder_pid, &["requester"]).await });
     assert!(
-        tokio::time::timeout(Duration::from_millis(300), &mut barrier)
+        tokio::time::timeout(Duration::from_millis(300), &mut by_name)
             .await
             .is_err(),
-        "the decoy opened the barrier of the requester"
+        "a decoy opened the barrier of the requester"
     );
-    let requester = guarded("requester");
-    let pids = tokio::time::timeout(Duration::from_secs(20), barrier)
+    let (requester, requester_pid) = guarded("requester");
+    let requester_pid = requester_pid.await.expect("requester pid");
+    assert_ne!(requester_pid, far_decoy_pid);
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        queued_pids(&shop.owner, holder_pid, &[requester_pid]),
+    )
+    .await
+    .expect("barrier opens on the requester's PID");
+    let pids = tokio::time::timeout(Duration::from_secs(20), by_name)
         .await
         .expect("barrier opens")
         .expect("task");
-    assert_eq!(pids.len(), 1);
-    assert_ne!(pids[0], holder_pid);
+    assert_eq!(pids, [requester_pid], "the requester of this database");
     tx.rollback().await.expect("release");
     for task in [decoy, requester] {
         tokio::time::timeout(Duration::from_secs(20), task)
@@ -1013,4 +1133,20 @@ async fn a14_the_barrier_waits_for_its_own_requester(owner: PgPool) {
             .expect("guarded ends")
             .expect("task");
     }
+    sqlx::query("SELECT pg_advisory_unlock(26)")
+        .execute(&mut far_holder)
+        .await
+        .expect("far unlock");
+    let far_decoy = tokio::time::timeout(Duration::from_secs(20), far_wait)
+        .await
+        .expect("far decoy ends")
+        .expect("task");
+    far_decoy.close().await.expect("close far decoy");
+    far_holder.close().await.expect("close far holder");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE {other} WITH (FORCE)"
+    )))
+    .execute(&shop.owner)
+    .await
+    .expect("drop other database");
 }
