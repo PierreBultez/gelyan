@@ -248,9 +248,9 @@ async fn bench_a20_1000_products(owner: PgPool) {
 }
 
 /// A26: a global replay of 1,000 products by the real projector, beside eight workers running
-/// 60 checkouts and 40 real Admin price edits, while the real maintenance pass expires one unpaid
-/// order and one privacy export coming due every second. The same mutations and the same due work
-/// run once without the replay as a control. Then a lag past the budget pauses the claims and the
+/// 60 checkouts and 40 real SQL price updates through the core services (not HTTP), while the
+/// real maintenance pass expires one unpaid order and one privacy export coming due every second.
+/// The same mutations and the same due work run once without the replay as a control. Then a lag past the budget pauses the claims and the
 /// projector recovers.
 #[sqlx::test(migrations = "./migrations")]
 #[ignore = "benchmark"]
@@ -263,7 +263,7 @@ async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
 
     // Control: the same 60 checkouts and 40 real price edits, without a replay.
     let baseline = mixed_transactions(&shop, 0).await;
-    print_mixed("baseline", &baseline);
+    print_mixed("services_catch_up_control", &baseline);
     let storage_dir = std::env::temp_dir().join(format!("gelyan-p14i-bench-{}", Uuid::now_v7()));
     let storage: Arc<dyn MediaStorage> = Arc::new(LocalMediaStorage::new(storage_dir.clone()));
     // Control of the due work: one unpaid order and one export coming due every second, without
@@ -328,7 +328,7 @@ async fn bench_a26_replay_beside_checkouts_and_maintenance(owner: PgPool) {
         "BENCH a26 replays_during_due_work replays={replays} batches={batches} guard_hold_max_ms={} holds_over_50ms={over}",
         ms(longest)
     );
-    print_mixed("loaded", &loaded);
+    print_mixed("services_catch_up_during_replay", &loaded);
     // What the replay adds to the end of the due work, at p95.
     println!(
         "BENCH a26 replay_adds expiry_end_p95_ms={} export_end_p95_ms={}",
@@ -744,6 +744,8 @@ fn signed_ms(later: Duration, earlier: Duration) -> String {
 /// Maintenance pass period of the bench: well under the second a due order may wait.
 const MAINTENANCE_EVERY: Duration = Duration::from_millis(250);
 
+/// One series of [`mixed_transactions`]: direct calls of the core services with the storefront
+/// catch-up and SQL price updates, never HTTP (review P14I-052).
 fn print_mixed(series: &str, mixed: &Mixed) {
     println!(
         "BENCH a26 {series} transactions=100 concurrency=8 mixed_tps={} orders={} order_attempts={} orders_per_s={} effective_edits={} p50_ms={} p95_ms={} max_ms={}",
@@ -841,8 +843,10 @@ struct Mixed {
     effective_edits: usize,
 }
 
-/// 100 transactions on eight workers: 60 checkouts and 40 Admin price edits, on the same SKUs in
-/// every series, each edit a real change (99.50 € then 99.00 €).
+/// 100 transactions on eight workers, through the core services, not HTTP (review P14I-052):
+/// 60 checkouts that build a cart, run the storefront catch-up (`catch_up_cart`), choose a
+/// delivery and place the order, and 40 price updates written in SQL by the schema owner, on the
+/// same SKUs in every series, each update a real change (99.50 € then 99.00 €).
 async fn mixed_transactions(shop: &Arc<Shop>, round: u32) -> Mixed {
     let started = Instant::now();
     let next = Arc::new(AtomicUsize::new(0));

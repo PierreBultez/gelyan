@@ -1,5 +1,7 @@
-//! Common load of P1.4e and P1.4i (review P14I-025): ordinary checkouts and Admin price edits,
-//! with no announced reduction, measured with the same file on both versions. Ignored by
+//! Common load of P1.4e and P1.4i (review P14I-025): ordinary checkouts and price updates, with
+//! no announced reduction, measured with the same file on both versions. It calls the core cart
+//! and order services directly, without HTTP and without the storefront catch-up, and writes the
+//! price updates in SQL as the schema owner (review P14I-052). Ignored by
 //! default and run on demand:
 //!
 //! ```text
@@ -284,8 +286,8 @@ struct Round {
     effective_edits: usize,
 }
 
-/// 100 transactions on eight workers: 60 checkouts and 40 Admin price edits on distinct SKUs,
-/// each edit a real change.
+/// 100 transactions on eight workers: 60 checkouts and 40 SQL price updates on distinct SKUs,
+/// each update a real change.
 async fn round(shop: &Arc<Shop>, index: u32) -> Round {
     let started = Instant::now();
     let next = Arc::new(AtomicUsize::new(0));
