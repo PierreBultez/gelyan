@@ -559,3 +559,96 @@ async fn a24_publication_preview_decides_the_confirmation(owner: PgPool) {
         .expect("rules");
     assert_eq!(writes, 1, "a preview writes nothing");
 }
+
+/// P14I-040: 100 € before tax, 120 € at 20 %, with a low of 50 € before tax on days 20 to 22. A
+/// 22 % rate applies from `from` to `to` (open when `None`), 20 % elsewhere. A -20 % code with a
+/// 121 € minimum runs from day 33 to 48. Returns its class and what two units cost with it on
+/// day 34.
+async fn threshold_under_a_rate_period(
+    owner: PgPool,
+    from: i64,
+    to: Option<i64>,
+) -> (String, rust_decimal::Decimal) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.sql(&format!(
+        "UPDATE product_prices SET tax_included = FALSE WHERE product_id = '{product}'"
+    ))
+    .await;
+    let standard = "country_code = 'FR' AND product_tax_class_id =
+                    (SELECT id FROM tax_classes WHERE code = 'product_standard')";
+    let (start, end) = (shop.day(from), to.map(|day| shop.day(day)));
+    let after = match &end {
+        Some(end) => format!(
+            "INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code, rate,
+                                    name, valid_period)
+             SELECT product_tax_class_id, customer_tax_class_id, 'FR', 20, 'TVA reprise',
+                    tstzrange('{end}', NULL, '[)')
+             FROM tax_rules WHERE {standard} AND rate = 22;"
+        ),
+        None => String::new(),
+    };
+    let end_sql = end
+        .as_ref()
+        .map_or("NULL".to_owned(), |end| format!("'{end}'"));
+    shop.sql(&format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         UPDATE tax_rules SET valid_period = tstzrange(lower(valid_period), '{start}', '[)')
+         WHERE {standard} AND rate = 20 AND upper_inf(valid_period);
+         INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code, rate, name,
+                                valid_period)
+         SELECT product_tax_class_id, customer_tax_class_id, 'FR', 22, 'TVA de test',
+                tstzrange('{start}', {end_sql}, '[)')
+         FROM tax_rules WHERE {standard} AND rate = 20;
+         {after}
+         COMMIT;"
+    ))
+    .await;
+    shop.at_day(20).await;
+    shop.price(product, "50").await;
+    shop.at_day(22).await;
+    shop.price(product, "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let rule = shop.create(&threshold_code(&shop, "121", 33, 48)).await.id;
+    let (_, class, _) = rule_state(&shop, rule).await;
+    shop.at_day(34).await;
+    shop.project().await;
+    let pair = shop.basket(&[(product, 2)], Some("SEUIL20")).await;
+    (class, merchandise(&pair.cart))
+}
+
+/// P14I-040: a higher rate that starts after the campaign never makes the offer announced.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_rate_after_the_campaign_keeps_it_conditional(owner: PgPool) {
+    assert_eq!(
+        threshold_under_a_rate_period(owner, 60, None).await,
+        ("conditional".to_owned(), dec("192"))
+    );
+}
+
+/// P14I-040: a higher rate that ended before the campaign neither.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_rate_before_the_campaign_keeps_it_conditional(owner: PgPool) {
+    assert_eq!(
+        threshold_under_a_rate_period(owner, 10, Some(33)).await,
+        ("conditional".to_owned(), dec("192"))
+    );
+}
+
+/// P14I-040: a rate that starts exactly when the campaign ends never meets it.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_rate_from_the_campaign_end_keeps_it_conditional(owner: PgPool) {
+    assert_eq!(
+        threshold_under_a_rate_period(owner, 48, None).await,
+        ("conditional".to_owned(), dec("192"))
+    );
+}
+
+/// P14I-040: a higher rate during the campaign lets one unit reach the minimum: announced.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_rate_during_the_campaign_makes_it_announced(owner: PgPool) {
+    let (class, _) = threshold_under_a_rate_period(owner, 40, Some(45)).await;
+    assert_eq!(class, "announced");
+}

@@ -878,9 +878,12 @@ BEGIN
     WHERE ch.id = p_rule.channel_id;
     minimum := round(COALESCE((p_rule.conditions ->> 'min_subtotal')::numeric, 0), units);
     IF minimum <= power(10::numeric, -units) THEN RETURN 'announced'; END IF;
-    -- One unit reaches the minimum at an instant of the campaign when it has a base price there
-    -- and neither a base price nor a catalogue promotion below the minimum: the effective unit price
-    -- the cart applies, rounded like it. The highest rate of the country stands for the tax.
+    -- One unit reaches the minimum at an instant of the campaign when, under a tax rate in force at
+    -- that instant, it has a base price there and neither a base price nor a catalogue promotion
+    -- below the minimum: the effective unit price the cart applies, rounded like it. Each rate of
+    -- the product class in the country counts only during its own period, and no rate applies
+    -- where none is in force (review P14I-040): a rate that never meets the campaign never makes a
+    -- unit reach the minimum.
     IF EXISTS (
         SELECT 1
         FROM product_channels pc
@@ -888,9 +891,15 @@ BEGIN
         JOIN products p ON p.id = pc.product_id
         JOIN LATERAL cart_offer_product_facts(pc.channel_id, ARRAY[pc.product_id]) f ON TRUE
         CROSS JOIN LATERAL (
-            SELECT COALESCE((SELECT max(tr.rate) FROM tax_rules tr
-                             WHERE tr.product_tax_class_id = p.tax_class_id
-                               AND tr.country_code = ch.default_country), 0) AS rate) t
+            SELECT tr.rate, tstzmultirange(tr.valid_period) AS during
+            FROM tax_rules tr
+            WHERE tr.product_tax_class_id = p.tax_class_id AND tr.country_code = ch.default_country
+            UNION ALL
+            SELECT 0, tstzmultirange(tstzrange(NULL, NULL))
+                      - COALESCE((SELECT range_agg(tr.valid_period) FROM tax_rules tr
+                                  WHERE tr.product_tax_class_id = p.tax_class_id
+                                    AND tr.country_code = ch.default_country),
+                                 '{}'::tstzmultirange)) t
         CROSS JOIN LATERAL (
             SELECT range_agg(pp.valid_period) AS priced,
                    range_agg(pp.valid_period) FILTER (WHERE round(catalog_amount_on_tax_basis(
@@ -909,7 +918,7 @@ BEGIN
                         ch.default_tax_included, t.rate), units) < minimum) q
         WHERE pc.channel_id = p_rule.channel_id
           AND cart_offer_rule_covers(p_rule.conditions, f.payload)
-          AND NOT isempty((b.priced * tstzmultirange(p_rule.valid_period))
+          AND NOT isempty((b.priced * t.during * tstzmultirange(p_rule.valid_period))
                           - COALESCE(b.low, '{}'::tstzmultirange)
                           - COALESCE(q.low, '{}'::tstzmultirange))
     ) THEN
