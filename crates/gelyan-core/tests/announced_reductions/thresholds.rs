@@ -553,11 +553,67 @@ async fn a24_publication_preview_decides_the_confirmation(owner: PgPool) {
         preview(Some(saved), deeper).await.needs_confirmation,
         "new terms"
     );
+
+    // P14I-042: a wider audience is confirmed like a wider scope, and told apart from it.
+    let mut guests = hoodie.clone();
+    guests.single_coupon_code = Some("INVITES20".to_owned());
+    guests.priority = 11;
+    guests.customer_group_ids = vec![shop.guest];
+    guests.conditions.destination_countries = vec!["FR".to_owned()];
+    let guests_saved = shop.create(&guests).await.id;
+    let mut others = guests.clone();
+    others.customer_group_ids.clone_from(&shop.groups);
+    let groups = preview(Some(guests_saved), others).await;
+    assert!(groups.needs_confirmation, "{groups:?}");
+    assert_eq!(groups.new_count, 0);
+    let mut added: Vec<uuid::Uuid> = shop
+        .groups
+        .iter()
+        .copied()
+        .filter(|group| *group != shop.guest)
+        .collect();
+    added.sort_unstable();
+    assert!(!added.is_empty());
+    assert_eq!(groups.added_group_ids, added);
+    assert!(groups.added_countries.is_empty() && !groups.opens_all_countries);
+    let mut belgium = guests.clone();
+    belgium
+        .conditions
+        .destination_countries
+        .push("BE".to_owned());
+    let country = preview(Some(guests_saved), belgium).await;
+    assert!(country.needs_confirmation, "{country:?}");
+    assert_eq!(country.added_countries, ["BE"]);
+    assert!(country.added_group_ids.is_empty() && !country.opens_all_countries);
+    let mut anywhere = guests.clone();
+    anywhere.conditions.destination_countries.clear();
+    let lifted = preview(Some(guests_saved), anywhere).await;
+    assert!(lifted.needs_confirmation, "{lifted:?}");
+    assert!(lifted.opens_all_countries);
+    assert!(lifted.added_countries.is_empty());
+    // Reaching fewer people, or renaming, needs no confirmation.
+    let mut narrower = hoodie.clone();
+    narrower.customer_group_ids = vec![shop.guest];
+    let fewer = preview(Some(saved), narrower).await;
+    assert!(!fewer.needs_confirmation, "{fewer:?}");
+    assert!(fewer.added_group_ids.is_empty());
+    let mut renamed = guests.clone();
+    renamed.name = "Invités".to_owned();
+    let same = preview(Some(guests_saved), renamed).await;
+    assert!(!same.needs_confirmation, "{same:?}");
+
     let writes: i64 = sqlx::query_scalar("SELECT count(*) FROM sales_rules")
         .fetch_one(&shop.owner)
         .await
         .expect("rules");
-    assert_eq!(writes, 1, "a preview writes nothing");
+    assert_eq!(writes, 2, "a preview writes nothing");
+    let audiences: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sales_rule_customer_groups WHERE rule_id = $1")
+            .bind(guests_saved)
+            .fetch_one(&shop.owner)
+            .await
+            .expect("groups");
+    assert_eq!(audiences, 1, "a preview never widens the saved audience");
 }
 
 /// P14I-040: 100 € before tax, 120 € at 20 %, with a low of 50 € before tax on days 20 to 22. A

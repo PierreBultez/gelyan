@@ -11,6 +11,10 @@ import type { AdminExcludedProductDto } from './adminExcludedProductDto';
  * What saving the draft would publish, computed by the server before any write.
  */
 export interface AdminPublicationPreviewDto {
+  /** Customer groups the draft reaches that the saved announced campaign does not reach yet. */
+  added_customer_group_ids: string[];
+  /** ISO 3166-1 alpha-2 destination countries the draft adds to those of the saved campaign. */
+  added_destination_countries: string[];
   /** Products the announced reduction reaches. Zero for any other offer or an inactive draft. */
   affected_count: number;
   /** `"announced"`, `"conditional"`, `"personal"`, `"basket"`, or `"shipping"`. */
@@ -20,9 +24,14 @@ export interface AdminPublicationPreviewDto {
   excluded_count: number;
   /**
      * `true` when the merchant must confirm the scope before saving: first publication, new
-     * announcement, new commercial terms or a wider scope.
+     * announcement, new commercial terms, a wider scope or a wider audience.
      */
   needs_confirmation: boolean;
   /** Products the draft reaches that the saved announced campaign does not reach yet. */
   new_count: number;
+  /**
+     * `true` when the saved campaign was limited to some destination countries and the draft
+     * lifts the limit, reaching every other country.
+     */
+  opens_all_destination_countries: boolean;
 }

@@ -688,6 +688,8 @@ struct ReferenceRow {
     current: bool,
     suspended: bool,
     reason: Option<String>,
+    diverged: bool,
+    waiting: bool,
     launched_at: Option<OffsetDateTime>,
     window_start: Option<OffsetDateTime>,
     reference_amount: Option<Decimal>,
@@ -735,8 +737,20 @@ pub async fn list_rule_references(
         .map(|q| format!("%{}%", crate::orders::escape_ilike_pattern(q)));
     let rows: Vec<ReferenceRow> = sqlx::query_as(
         "WITH keys AS (
-             SELECT p.market_id, p.product_id, p.customer_group_id, p.state -> 'rules' -> $2 AS c
+             -- Each key is read with the freshness the cart applies to it (review P14I-044): a
+             -- passed boundary, a change it has not applied yet or a partition being redrawn
+             -- leave it waiting; a divergence or a blocked channel leave it blocked.
+             SELECT p.market_id, p.product_id, p.customer_group_id, p.state -> 'rules' -> $2 AS c,
+                    p.blocked OR ch.health = 'blocked' AS diverged,
+                    COALESCE(p.next_boundary <= cart_offer_clock(), FALSE)
+                    OR ch.partition_revision < ch.partition_dirty_revision
+                    OR EXISTS (SELECT 1 FROM cart_offer_change_scopes s
+                               WHERE s.channel_id = p.channel_id
+                                 AND s.revision > COALESCE(p.applied_revision, ch.swept_revision)
+                                 AND (s.product_id = ANY (p.witness_ids || ARRAY[p.product_id, $6])
+                                      OR $7 = ANY (p.witness_ids))) AS waiting
              FROM sales_rules r JOIN cart_offer_progress p ON p.channel_id = r.channel_id
+             JOIN cart_offer_channels ch ON ch.channel_id = r.channel_id
              WHERE r.id = $1 AND r.is_active AND p.state -> 'rules' ? $2
                AND (p.state -> 'rules' -> $2 ->> 'generation')::bigint = r.offer_generation
                AND NOT COALESCE((p.state ->> 'done')::boolean, FALSE)),
@@ -744,13 +758,14 @@ pub async fn list_rule_references(
              SELECT market_id, product_id, customer_group_id, (c -> 'launch' ->> 'id')::uuid AS launch_id,
                     COALESCE((c ->> 'suspended')::boolean, FALSE) AS suspended, c ->> 'reason' AS reason,
                     (c ->> 'offered')::numeric AS offered,
-                    to_timestamp((c ->> 'retry')::numeric / 1000000) AS next_check_at
+                    to_timestamp((c ->> 'retry')::numeric / 1000000) AS next_check_at,
+                    diverged, waiting
              FROM keys WHERE jsonb_typeof(c -> 'launch') = 'object' OR c ->> 'reason' IS NOT NULL),
          lines AS (
              SELECT c.*, TRUE AS current FROM current c
              UNION ALL
              SELECT l.market_id, l.product_id, l.customer_group_id, l.id, FALSE, NULL,
-                    NULL, NULL, FALSE
+                    NULL, NULL, FALSE, FALSE, FALSE
              FROM cart_offer_launches l
              WHERE l.rule_id = $1
                AND NOT EXISTS (SELECT 1 FROM current c WHERE c.launch_id = l.id)
@@ -761,6 +776,7 @@ pub async fn list_rule_references(
                  WHERE pt.product_id IN (pr.id, pr.parent_id) AND s.channel_id = m.channel_id
                  ORDER BY pt.product_id = pr.id DESC, s.is_default DESC LIMIT 1) AS product_name,
                 g.name AS group_name, m.destinations, x.current, x.suspended, x.reason,
+                x.diverged, x.waiting,
                 l.launched_at, l.window_start, l.reference_amount,
                 COALESCE(x.offered, (SELECT min(i.unit_amount) FROM cart_offer_interval_launches il
                                      JOIN cart_offer_intervals i ON i.id = il.interval_id
@@ -789,6 +805,8 @@ pub async fn list_rule_references(
     .bind(pattern)
     .bind(per_page)
     .bind(offset)
+    .bind(Uuid::nil())
+    .bind(ANY_PRODUCT)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
@@ -806,10 +824,19 @@ pub async fn list_rule_references(
             (money, display)
         };
         let (reference, reference_display) = money(row.reference_amount);
-        let (offered, offered_display) = money(row.offered_amount);
+        // A current price of a key that waits or diverges is not offered: the launch stays as
+        // evidence, the price comes back once the key is up to date (review P14I-044).
+        let unsettled = row.current && (row.waiting || row.diverged);
+        let (offered, offered_display) = if unsettled {
+            (None, None)
+        } else {
+            money(row.offered_amount)
+        };
         let reason = row.reason.as_deref().map(parse_block).transpose()?;
         let status = match (row.current, row.launched_at, row.suspended, reason) {
             (false, _, _, _) => PublicationStatus::Ended,
+            _ if row.diverged => PublicationStatus::Blocked,
+            _ if row.waiting => PublicationStatus::Warming,
             (true, Some(_), false, _) => PublicationStatus::Ready,
             (true, _, _, Some(OfferBlock::Quota)) => PublicationStatus::Exhausted,
             (true, _, _, Some(OfferBlock::Coverage)) => PublicationStatus::Warming,

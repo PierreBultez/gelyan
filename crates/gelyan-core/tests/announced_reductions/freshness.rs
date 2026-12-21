@@ -1,7 +1,7 @@
 //! Every reader waits for a history brought up to now (review of PR #76, lot 4).
 
 use gelyan_core::compute_omnibus_reference_for_locale;
-use gelyan_core::offers::{PublicationStatus, rule_publications};
+use gelyan_core::offers::{PublicationStatus, list_rule_references, rule_publications};
 use gelyan_core::promotions::{
     ProgressiveStepInput, RuleActionType, SimulationInput, SimulationLineInput, simulate_cart_rules,
 };
@@ -72,6 +72,13 @@ async fn a24_simulation_waits_for_a_late_history(owner: PgPool) {
     assert_eq!(caught_up.lines[0].row_total_incl_tax.amount, dec("72"));
 }
 
+async fn simulated(shop: &Shop, product: Uuid) -> Option<PublicationStatus> {
+    simulate(shop, product)
+        .await
+        .offer
+        .map(|offer| offer.status)
+}
+
 /// An automatic −20 % from day 35, then −30 % from day 40.
 async fn stepped_sale(shop: &Shop) -> Uuid {
     let mut sale = shop.draft("Soldes", 10, None, RuleActionType::Percent, "20");
@@ -125,6 +132,114 @@ async fn a24_a_passed_step_waits_without_blocking_ordinary_orders(owner: PgPool)
     shop.project().await;
     assert_eq!(status(&shop).await, PublicationStatus::Ready);
     assert_eq!(shop.pays(product, None).await, dec("70"));
+}
+
+/// P14I-044: the header, the references page, the simulation and the cart agree before a step,
+/// once it passed unprojected, after the catch-up, and on a blocked key. The launch stays as
+/// evidence while its price waits.
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_every_reader_waits_for_a_passed_step(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(35).await;
+    let sale = stepped_sale(&shop).await;
+    shop.project().await;
+    let read = |shop: &Shop| {
+        let app = shop.app.clone();
+        async move {
+            let header = rule_publications(&app, &[sale]).await.expect("publication")[&sale].status;
+            let page = list_rule_references(&app, sale, None, 1, 25)
+                .await
+                .expect("references");
+            let current: Vec<_> = page
+                .items
+                .iter()
+                .filter(|row| row.status != PublicationStatus::Ended)
+                .map(|row| {
+                    (
+                        row.status,
+                        row.offered_display.clone(),
+                        row.reference_display.clone(),
+                    )
+                })
+                .collect();
+            (header, current)
+        }
+    };
+    let (header, rows) = read(&shop).await;
+    assert_eq!(header, PublicationStatus::Ready);
+    assert!(!rows.is_empty());
+    for (status, offered, _) in &rows {
+        assert_eq!(*status, PublicationStatus::Ready);
+        assert!(offered.is_some());
+    }
+    // Every group and destination is listed; the public price including tax is one of them.
+    let public = |rows: &[(PublicationStatus, Option<String>, Option<String>)], offered: &str| {
+        rows.iter().any(|(_, o, r)| {
+            o.as_deref() == Some(offered) && r.as_deref() == Some("100,00\u{202f}€")
+        })
+    };
+    assert!(public(&rows, "80,00\u{202f}€"), "{rows:?}");
+    assert_eq!(
+        simulated(&shop, product).await,
+        Some(PublicationStatus::Ready)
+    );
+    assert_eq!(shop.pays(product, None).await, dec("80"));
+
+    shop.at_day(41).await;
+    let (header, rows) = read(&shop).await;
+    assert_eq!(header, PublicationStatus::Warming);
+    for (status, offered, reference) in &rows {
+        assert_eq!(*status, PublicationStatus::Warming, "never ready at 80 €");
+        assert_eq!(*offered, None, "no price offered while the key waits");
+        assert!(reference.is_some(), "the launch stays");
+    }
+    assert_eq!(
+        simulated(&shop, product).await,
+        Some(PublicationStatus::Warming)
+    );
+    assert_eq!(shop.pays(product, None).await, dec("100"));
+
+    shop.project().await;
+    let (header, rows) = read(&shop).await;
+    assert_eq!(header, PublicationStatus::Ready);
+    for (status, offered, _) in &rows {
+        assert_eq!(*status, PublicationStatus::Ready);
+        assert!(offered.is_some());
+    }
+    assert!(public(&rows, "70,00\u{202f}€"), "{rows:?}");
+    assert_eq!(
+        simulated(&shop, product).await,
+        Some(PublicationStatus::Ready)
+    );
+    assert_eq!(shop.pays(product, None).await, dec("70"));
+
+    shop.sql(&format!(
+        "UPDATE cart_offer_progress SET blocked = TRUE
+         WHERE product_id = '{product}' AND customer_group_id = '{}'",
+        shop.guest
+    ))
+    .await;
+    let (header, rows) = read(&shop).await;
+    assert_eq!(header, PublicationStatus::Blocked);
+    let guests: Vec<_> = list_rule_references(&shop.app, sale, None, 1, 25)
+        .await
+        .expect("references")
+        .items
+        .into_iter()
+        .filter(|row| row.status != PublicationStatus::Ended)
+        .collect();
+    assert!(
+        rows.iter()
+            .any(|(status, _, _)| *status == PublicationStatus::Blocked)
+    );
+    for row in guests
+        .iter()
+        .filter(|row| row.status == PublicationStatus::Blocked)
+    {
+        assert_eq!(row.offered_display, None, "{row:?}");
+    }
+    assert_eq!(shop.pays(product, None).await, dec("100"));
 }
 
 /// P14I-013: a key blocked after a divergence hides the catalogue comparison until it is

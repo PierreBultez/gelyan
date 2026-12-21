@@ -442,12 +442,19 @@ function frenchCount(count: number, one: string, many: string): string {
   return `${new Intl.NumberFormat('fr-FR').format(count)} ${count > 1 ? many : one}`;
 }
 
+const COUNTRY_NAMES = new Intl.DisplayNames(['fr-FR'], { type: 'region', fallback: 'code' });
+
 /**
  * Confirmation text built from the scope the server computed for the current draft (reviews
  * P14I-008, P14I-015): how many products receive a frozen reference, which ones are left out and
- * why, and how many the change adds to a running campaign.
+ * why, how many the change adds to a running campaign, and which customer groups and destination
+ * countries it adds, each told apart (review P14I-042). `groupName` names a customer group.
  */
-export function announcedScopeConfirmation(preview: AdminPublicationPreviewDto, isNew: boolean): string {
+export function announcedScopeConfirmation(
+  preview: AdminPublicationPreviewDto,
+  isNew: boolean,
+  groupName: (id: string) => string = () => 'groupe inconnu',
+): string {
   const parts = [ANNOUNCED_SCOPE_CONFIRMATION];
   parts.push(
     `Portée : ${frenchCount(preview.affected_count, 'produit concerné', 'produits concernés')}` +
@@ -460,6 +467,22 @@ export function announcedScopeConfirmation(preview: AdminPublicationPreviewDto, 
       `Cette modification étend la campagne à ${frenchCount(preview.new_count, 'nouveau produit', 'nouveaux produits')}.`,
     );
   }
+  const groups = preview.added_customer_group_ids ?? [];
+  if (!isNew && groups.length > 0) {
+    parts.push(
+      `Nouveaux groupes de clients : ${groups.map(groupName).join(', ')}. La réduction leur est annoncée avec leur propre prix de référence.`,
+    );
+  }
+  const countries = preview.added_destination_countries ?? [];
+  if (!isNew && preview.opens_all_destination_countries) {
+    parts.push(
+      'Nouvelles destinations : la limite par pays de livraison est levée, la réduction est annoncée pour tous les autres pays.',
+    );
+  } else if (!isNew && countries.length > 0) {
+    parts.push(
+      `Nouvelles destinations : ${countries.map((code) => COUNTRY_NAMES.of(code) ?? code).join(', ')}.`,
+    );
+  }
   if (preview.excluded.length > 0) {
     const listed = preview.excluded
       .map((product) => `${product.sku} (${EXCLUSION_REASON_LABELS[product.reason] ?? 'exclu'})`)
@@ -469,6 +492,13 @@ export function announcedScopeConfirmation(preview: AdminPublicationPreviewDto, 
   }
   return parts.join('\n\n');
 }
+
+/** Most scope checks of one save while the draft keeps changing (review P14I-043). */
+const MAX_SCOPE_CHECKS = 3;
+
+/** Shown when the draft changed during every scope check of one save. */
+export const DRAFT_KEPT_CHANGING =
+  'La règle a été modifiée pendant la vérification de sa portée. Relisez-la puis enregistrez à nouveau : rien n’a été publié.';
 
 /** Shown while a minimum subtotal leaves the classification to the server. */
 export const THRESHOLD_CLASSIFICATION_PENDING =
@@ -1134,34 +1164,54 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       this.saveError.set(personalProblem);
       return;
     }
+    // The draft as it stands now: the preview, the confirmation and the write all use this one
+    // snapshot (review P14I-043).
+    let draft = this.buildPayload(null);
     if (this.mayAnnounce()) {
       // Nothing is written before the merchant confirmed the scope the server computed for this
-      // exact draft.
-      this.saving.set(true);
-      this.saveError.set(null);
-      let preview: AdminPublicationPreviewDto;
-      try {
-        preview = await firstValueFrom(
-          this.api.previewAdminSalesRulePublication({
-            sales_rule_id: this.ruleId() ?? undefined,
-            rule: this.buildPayload(null),
-          }),
-        );
-      } catch (err) {
-        this.saveError.set(
-          translateAdminApiError(err, 'La portée de la réduction n’a pas pu être vérifiée. Réessayez.'),
-        );
+      // exact draft. A draft edited while it was being checked or confirmed is checked again.
+      for (let attempt = 0; ; attempt++) {
+        if (attempt === MAX_SCOPE_CHECKS) {
+          this.saveError.set(DRAFT_KEPT_CHANGING);
+          return;
+        }
+        this.saving.set(true);
+        this.saveError.set(null);
+        let preview: AdminPublicationPreviewDto;
+        try {
+          preview = await firstValueFrom(
+            this.api.previewAdminSalesRulePublication({
+              sales_rule_id: this.ruleId() ?? undefined,
+              rule: draft,
+            }),
+          );
+        } catch (err) {
+          this.saveError.set(
+            translateAdminApiError(err, 'La portée de la réduction n’a pas pu être vérifiée. Réessayez.'),
+          );
+          this.saving.set(false);
+          return;
+        }
         this.saving.set(false);
-        return;
-      }
-      this.saving.set(false);
-      if (preview.needs_confirmation) {
-        const confirmed = await this.confirm.confirm({
-          title: 'Publier une réduction annoncée ?',
-          message: announcedScopeConfirmation(preview, this.isNew()),
-          confirmLabel: 'Publier la réduction',
-        });
-        if (!confirmed) return;
+        if (!this.isSameDraft(draft)) {
+          draft = this.buildPayload(null);
+          continue;
+        }
+        if (preview.needs_confirmation) {
+          const confirmed = await this.confirm.confirm({
+            title: 'Publier une réduction annoncée ?',
+            message: announcedScopeConfirmation(preview, this.isNew(), (id) =>
+              this.customerGroupName(id),
+            ),
+            confirmLabel: 'Publier la réduction',
+          });
+          if (!confirmed) return;
+          if (!this.isSameDraft(draft)) {
+            draft = this.buildPayload(null);
+            continue;
+          }
+        }
+        break;
       }
     }
 
@@ -1173,7 +1223,10 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     this.serverFieldErrors.set({});
 
     try {
-      const payload = this.buildPayload(this.expectedUpdatedAt());
+      const payload: UpsertAdminSalesRuleRequestDto = {
+        ...draft,
+        expected_updated_at: this.expectedUpdatedAt() ?? undefined,
+      };
       if (this.isNew()) {
         const created = await firstValueFrom(this.api.createAdminSalesRule(payload));
         this.ruleId.set(created.id);
@@ -1498,6 +1551,15 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     } finally {
       this.simLoading.set(false);
     }
+  }
+
+  /** The form still holds exactly `draft`. */
+  private isSameDraft(draft: UpsertAdminSalesRuleRequestDto): boolean {
+    return JSON.stringify(this.buildPayload(null)) === JSON.stringify(draft);
+  }
+
+  private customerGroupName(id: string): string {
+    return this.customerGroups().find((group) => group.id === id)?.name ?? 'groupe inconnu';
   }
 
   private buildPayload(expectedUpdatedAt: string | null): UpsertAdminSalesRuleRequestDto {

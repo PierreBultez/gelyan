@@ -758,6 +758,30 @@ describe('Announced scope confirmation text (P14I-008, P14I-015)', () => {
     expect(announcedScopeConfirmation(announcedPreview() as never, true)).not.toContain('étend');
   });
 
+  it('tells added customer groups and destinations apart from new products (P14I-042)', () => {
+    const names: Record<string, string> = { g1: 'Professionnels', g2: 'Membres' };
+    const message = announcedScopeConfirmation(
+      announcedPreview({
+        affected_count: 1,
+        new_count: 0,
+        added_customer_group_ids: ['g1', 'g2'],
+        added_destination_countries: ['BE', 'DE'],
+      }) as never,
+      false,
+      (id) => names[id] ?? 'groupe inconnu',
+    );
+    expect(message).not.toContain('nouveau produit');
+    expect(message).toContain('Nouveaux groupes de clients : Professionnels, Membres.');
+    expect(message).toContain('Nouvelles destinations : Belgique, Allemagne.');
+    expect(message).not.toContain('BE');
+    const lifted = announcedScopeConfirmation(
+      announcedPreview({ new_count: 0, opens_all_destination_countries: true }) as never,
+      false,
+    );
+    expect(lifted).toContain('la limite par pays de livraison est levée');
+    expect(lifted).not.toContain('groupes de clients');
+  });
+
   it('never calls a minimum subtotal conditional on its own', () => {
     const base = { announcement: 'public' as const, actionType: 'percent' as const, minQty: '' };
     const notice = evaluateAnnouncedNotice({ ...base, minSubtotal: '0.02' });
@@ -835,6 +859,66 @@ describe('Announced scope confirmation before saving (P14I-008, P14I-015)', () =
     );
     await saving;
     expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('checks again a threshold edited while the scope was being checked (P14I-043)', async () => {
+    const confirm = vi.fn(async () => false);
+    const { http, fixture, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '150' }));
+    fixture.detectChanges();
+    const saving = comp.save();
+    await microtasks();
+    const first = http.expectOne({ method: 'POST', url: PREVIEW_URL });
+    expect(first.request.body.rule.conditions.min_subtotal).toBe('150');
+    // The merchant types 0,02 € while the answer for 150 € is on its way.
+    const el = fixture.nativeElement as HTMLElement;
+    const field = el.querySelector<HTMLInputElement>('[data-testid="cond-min-subtotal"]')!;
+    field.value = '0.02';
+    field.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    first.flush(
+      announcedPreview({ classification: 'conditional', affected_count: 0, new_count: 0, needs_confirmation: false }),
+    );
+    await microtasks();
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    const second = http.expectOne({ method: 'POST', url: PREVIEW_URL });
+    expect(second.request.body.rule.conditions.min_subtotal).toBe('0.02');
+    second.flush(announcedPreview({ affected_count: 1, new_count: 1 }));
+    await saving;
+    expect(confirm).toHaveBeenCalledTimes(1);
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+  });
+
+  it('writes the draft that was confirmed, never one edited during the dialog (P14I-043)', async () => {
+    let edit: () => void = () => undefined;
+    const confirm = vi.fn(async () => {
+      edit();
+      return true;
+    });
+    const { http, fixture, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '0.02' }));
+    edit = () => {
+      edit = () => undefined;
+      comp.model.update((m) => ({ ...m, minSubtotal: '0.03' }));
+    };
+    const saving = comp.save();
+    await microtasks();
+    http.expectOne({ method: 'POST', url: PREVIEW_URL }).flush(announcedPreview({ affected_count: 1 }));
+    await microtasks();
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    const again = http.expectOne({ method: 'POST', url: PREVIEW_URL });
+    expect(again.request.body.rule.conditions.min_subtotal).toBe('0.03');
+    again.flush(announcedPreview({ affected_count: 1 }));
+    await microtasks();
+    fixture.detectChanges();
+    const write = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    expect(write.request.body.conditions.min_subtotal).toBe('0.03');
+    expect(confirm).toHaveBeenCalledTimes(2);
+    write.flush(
+      { type: 'urn:gelyan:error:validation_failed', title: 'Unprocessable Entity', status: 422, errors: {} },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await saving;
   });
 
   it('writes nothing when the scope cannot be checked', async () => {

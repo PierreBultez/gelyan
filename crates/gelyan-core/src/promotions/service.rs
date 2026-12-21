@@ -3602,7 +3602,16 @@ pub struct PublicationPreview {
     pub scope: DraftScope,
     /// Products the draft reaches that the saved announced campaign does not reach yet.
     pub new_count: i64,
-    /// First publication, new announcement, new terms (a new generation) or a wider scope.
+    /// Customer groups the draft reaches that the saved announced campaign does not reach yet
+    /// (review P14I-042), sorted.
+    pub added_group_ids: Vec<Uuid>,
+    /// Destination countries the draft adds to those of the saved announced campaign, sorted.
+    pub added_countries: Vec<String>,
+    /// The saved campaign was limited to some destination countries and the draft lifts the
+    /// limit: every other country is added.
+    pub opens_all_countries: bool,
+    /// First publication, new announcement, new terms (a new generation), a wider scope or a
+    /// wider audience.
     pub needs_confirmation: bool,
 }
 
@@ -3640,14 +3649,20 @@ pub async fn preview_sales_rule_publication(
             classification,
             scope: DraftScope::default(),
             new_count: 0,
+            added_group_ids: Vec::new(),
+            added_countries: Vec::new(),
+            opens_all_countries: false,
             needs_confirmation: false,
         });
     }
     let scope = draft_scope(&mut tx, draft.channel_id, &conditions).await?;
-    let saved: Option<(bool, String, Value)> = match saved_rule_id {
+    let saved: Option<(bool, String, Value, Vec<Uuid>)> = match saved_rule_id {
         Some(rule_id) => sqlx::query_as(
-            "SELECT is_active, offer_class, conditions FROM sales_rules
-             WHERE id = $1 AND channel_id = $2",
+            "SELECT r.is_active, r.offer_class, r.conditions,
+                    ARRAY(SELECT g.customer_group_id FROM sales_rule_customer_groups g
+                          WHERE g.rule_id = r.id ORDER BY g.customer_group_id)
+             FROM sales_rules r
+             WHERE r.id = $1 AND r.channel_id = $2",
         )
         .bind(rule_id)
         .bind(draft.channel_id)
@@ -3660,8 +3675,15 @@ pub async fn preview_sales_rule_publication(
         Some(rule_id) => running_with_same_terms(&mut tx, rule_id, &draft).await?,
         None => None,
     };
+    let mut audience = AddedAudience::default();
     let (new_count, announced_before) = match &saved {
-        Some((true, saved_class, saved_conditions)) if saved_class == "announced" => {
+        Some((true, saved_class, saved_conditions, saved_groups)) if saved_class == "announced" => {
+            audience = AddedAudience::between(
+                saved_groups,
+                saved_conditions,
+                &draft.customer_group_ids,
+                &draft.conditions.destination_countries,
+            );
             let widened: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM cart_offer_facts f
                  WHERE f.channel_id = $1 AND f.kind = 'product' AND f.to_revision IS NULL
@@ -3680,12 +3702,74 @@ pub async fn preview_sales_rule_publication(
         _ => (scope.affected_count + scope.excluded_count, false),
     };
     tx.rollback().await.map_err(db_err)?;
+    let wider_audience = audience.is_wider();
     Ok(PublicationPreview {
         classification,
         scope,
         new_count,
-        needs_confirmation: !announced_before || running.is_none() || new_count > 0,
+        added_group_ids: audience.groups,
+        added_countries: audience.countries,
+        opens_all_countries: audience.all_countries,
+        needs_confirmation: !announced_before
+            || running.is_none()
+            || new_count > 0
+            || wider_audience,
     })
+}
+
+/// Who the draft reaches that the saved announced campaign does not reach yet (review P14I-042):
+/// new customer groups, new destination countries, or every country once a limit is lifted.
+#[derive(Debug, Default)]
+struct AddedAudience {
+    groups: Vec<Uuid>,
+    countries: Vec<String>,
+    all_countries: bool,
+}
+
+impl AddedAudience {
+    fn between(
+        saved_groups: &[Uuid],
+        saved_conditions: &Value,
+        groups: &[Uuid],
+        countries: &[String],
+    ) -> Self {
+        let mut added_groups: Vec<Uuid> = groups
+            .iter()
+            .filter(|group| !saved_groups.contains(group))
+            .copied()
+            .collect();
+        added_groups.sort_unstable();
+        added_groups.dedup();
+        // No list means every country, before and after.
+        let saved_countries: Vec<&str> = saved_conditions
+            .get("destination_countries")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let (added_countries, all_countries) = if saved_countries.is_empty() {
+            (Vec::new(), false)
+        } else if countries.is_empty() {
+            (Vec::new(), true)
+        } else {
+            let mut added: Vec<String> = countries
+                .iter()
+                .filter(|country| !saved_countries.contains(&country.as_str()))
+                .cloned()
+                .collect();
+            added.sort_unstable();
+            added.dedup();
+            (added, false)
+        };
+        Self {
+            groups: added_groups,
+            countries: added_countries,
+            all_countries,
+        }
+    }
+
+    fn is_wider(&self) -> bool {
+        !self.groups.is_empty() || !self.countries.is_empty() || self.all_countries
+    }
 }
 
 /// The saved rule and its generation when it is active with the same commercial terms as the

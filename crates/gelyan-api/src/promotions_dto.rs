@@ -1212,8 +1212,15 @@ pub struct AdminPublicationPreviewDto {
     pub excluded: Vec<AdminExcludedProductDto>,
     /// Products the draft reaches that the saved announced campaign does not reach yet.
     pub new_count: i64,
+    /// Customer groups the draft reaches that the saved announced campaign does not reach yet.
+    pub added_customer_group_ids: Vec<Uuid>,
+    /// ISO 3166-1 alpha-2 destination countries the draft adds to those of the saved campaign.
+    pub added_destination_countries: Vec<String>,
+    /// `true` when the saved campaign was limited to some destination countries and the draft
+    /// lifts the limit, reaching every other country.
+    pub opens_all_destination_countries: bool,
     /// `true` when the merchant must confirm the scope before saving: first publication, new
-    /// announcement, new commercial terms or a wider scope.
+    /// announcement, new commercial terms, a wider scope or a wider audience.
     pub needs_confirmation: bool,
 }
 
@@ -1234,6 +1241,9 @@ impl From<gelyan_core::promotions::PublicationPreview> for AdminPublicationPrevi
                 })
                 .collect(),
             new_count: v.new_count,
+            added_customer_group_ids: v.added_group_ids,
+            added_destination_countries: v.added_countries,
+            opens_all_destination_countries: v.opens_all_countries,
             needs_confirmation: v.needs_confirmation,
         }
     }
