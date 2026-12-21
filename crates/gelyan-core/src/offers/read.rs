@@ -11,7 +11,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::db_err;
-use super::evaluate::{ANY_PRODUCT, Campaign, OfferBlock, Proof, Recorded, prove};
+use super::evaluate::{
+    ANY_PRODUCT, Campaign, OfferBlock, Proof, Recorded, RecordedRow, prove, recorded_by_product,
+};
 use super::facts::{destination_tokens, internal};
 use super::partition::load_markets;
 use super::project::{Pin, RECORDED_DAYS, stale_products};
@@ -511,9 +513,10 @@ pub(crate) async fn provisional_references(
         .iter()
         .flat_map(|market| market.history.iter().copied())
         .collect();
-    let rows: Vec<(Uuid, Uuid, Uuid, i64, Option<i64>, Decimal)> = sqlx::query_as(
+    let rows: Vec<RecordedRow> = sqlx::query_as(
         "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
-                cart_offer_us(upper(validity)), unit_amount
+                cart_offer_us(upper(validity)), unit_amount,
+                        witness_kind <> 'uncertain'
          FROM cart_offer_intervals
          WHERE product_id = ANY ($1) AND market_id = ANY ($2)
            AND validity && tstzrange(cart_offer_clock() - make_interval(days => $3), NULL)",
@@ -524,16 +527,7 @@ pub(crate) async fn provisional_references(
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
-    let mut recorded: BTreeMap<Uuid, Vec<Recorded>> = BTreeMap::new();
-    for (product, id, market, from, to, amount) in rows {
-        recorded.entry(product).or_default().push(Recorded {
-            id,
-            market,
-            from,
-            to,
-            amount,
-        });
-    }
+    let recorded = recorded_by_product(rows);
 
     // A history not yet brought up to now cannot tell the minimum: the simulation waits instead
     // of quoting the published intervals (review P14I-007).

@@ -836,7 +836,7 @@ async fn a21_a_group_added_apart_from_the_service_is_refused(owner: PgPool) {
     input.customer_group_ids = vec![shop.guest];
     let rule = shop.create(&input).await.id;
     assert_eq!(rule_state(&shop, rule).await.1, "conditional");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+    shop.sql(
         "BEGIN;
          SELECT cart_offer_take_guard(NULL);
          INSERT INTO tax_classes (code, name, class_type)
@@ -851,10 +851,8 @@ async fn a21_a_group_added_apart_from_the_service_is_refused(owner: PgPool) {
          WHERE g.code = 'guest' AND tr.country_code = 'FR' AND tr.rate = 20
            AND tr.product_tax_class_id = (SELECT id FROM tax_classes WHERE code = 'product_standard');
          COMMIT;"
-    )))
-    .execute(&shop.owner)
-    .await
-    .expect("another class");
+    )
+    .await;
     assert_eq!(
         rule_state(&shop, rule).await.1,
         "conditional",

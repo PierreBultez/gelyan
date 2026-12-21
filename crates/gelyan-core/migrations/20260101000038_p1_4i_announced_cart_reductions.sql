@@ -246,7 +246,10 @@ CREATE TABLE cart_offer_intervals (
                           NOT isempty(validity) AND NOT lower_inf(validity) AND lower_inc(validity)
                           AND (upper_inf(validity) OR NOT upper_inc(validity))),
     unit_amount       NUMERIC(19, 4) NOT NULL CHECK (unit_amount >= 0),
-    witness_kind      TEXT NOT NULL CHECK (witness_kind IN ('published', 'route', 'companion')),
+    -- 'uncertain': a catalogue price a payment or delivery module could not confirm as orderable.
+    -- It never proves a reference (review P14I-047).
+    witness_kind      TEXT NOT NULL CHECK (witness_kind IN ('published', 'route', 'companion',
+                                                            'uncertain')),
     witness_key       TEXT NOT NULL,
     input_revision    BIGINT NOT NULL,
     UNIQUE (id, market_id, product_id, customer_group_id),
@@ -1615,6 +1618,7 @@ BEGIN
                         SELECT min(i.unit_amount) FROM cart_offer_intervals i
                         WHERE i.product_id = l.product_id AND i.market_id = ANY (m.history_market_ids)
                           AND i.validity && tstzrange(l.window_start, l.launched_at, '[)'))
+                  OR src.witness_kind = 'uncertain'
                   OR src.unit_amount <> l.reference_amount OR src.product_id <> l.product_id
                   OR NOT src.market_id = ANY (m.history_market_ids)
                   OR NOT src.validity && tstzrange(l.window_start, l.launched_at, '[)')))

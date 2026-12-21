@@ -92,6 +92,63 @@ impl ShippingCarrier for FlatCarrier {
     }
 }
 
+/// Delivers for 5 € from a 20 € subtotal. Below it, a carrier following the `ShippingCarrier`
+/// contract that cannot tell from the record (`unknown`), or that certainly delivers nothing
+/// (review P14I-047).
+pub struct SmallOrderCarrier {
+    pub unknown: bool,
+}
+
+impl SmallOrderCarrier {
+    fn quote(req: &ShippingRateRequest) -> Option<Vec<ShippingRateQuote>> {
+        Some(if req.subtotal_incl_tax >= Decimal::from(20) {
+            FlatCarrier(Decimal::from(5)).quote(req)
+        } else {
+            Vec::new()
+        })
+    }
+}
+
+#[async_trait]
+impl ShippingCarrier for SmallOrderCarrier {
+    fn code(&self) -> &'static str {
+        "small_test"
+    }
+
+    fn title(&self) -> &'static str {
+        "Livraison"
+    }
+
+    async fn quote_rates(
+        &self,
+        req: &ShippingRateRequest,
+    ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+        Ok(Self::quote(req).unwrap_or_default())
+    }
+
+    fn quote_rates_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        req: &ShippingRateRequest,
+    ) -> Option<Vec<ShippingRateQuote>> {
+        if self.unknown && req.subtotal_incl_tax < Decimal::from(20) {
+            return None;
+        }
+        Self::quote(req)
+    }
+
+    fn destination_key_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _country_code: &str,
+        _is_eu_vat_territory: bool,
+    ) -> String {
+        "everywhere".to_owned()
+    }
+}
+
 /// Delivers only inside the EU VAT territory, like a carrier limited to an EU zone.
 pub struct EuOnlyCarrier(pub Decimal);
 

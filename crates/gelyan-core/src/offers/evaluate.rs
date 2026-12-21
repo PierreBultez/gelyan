@@ -141,6 +141,8 @@ pub(super) struct Checkpoint {
     pub applied: i64,
     pub through: i64,
     pub state: KeyState,
+    /// Companions the last evaluation examined (review P14I-048): their boundaries wake the key.
+    pub witnesses: BTreeSet<Uuid>,
 }
 
 /// A past or running public price of the product.
@@ -151,6 +153,30 @@ pub(super) struct Recorded {
     pub from: i64,
     pub to: Option<i64>,
     pub amount: Decimal,
+    /// `false` for a catalogue price a module could not confirm as orderable (review P14I-047).
+    pub proven: bool,
+}
+
+/// Witness of a catalogue price a payment or delivery module could not confirm as orderable.
+pub(super) const UNCERTAIN: &str = "uncertain";
+
+/// A stored price as read: `(product, id, market, from, to, amount, proven)`.
+pub(super) type RecordedRow = (Uuid, Uuid, Uuid, i64, Option<i64>, Decimal, bool);
+
+/// Stored prices grouped by product.
+pub(super) fn recorded_by_product(rows: Vec<RecordedRow>) -> BTreeMap<Uuid, Vec<Recorded>> {
+    let mut recorded: BTreeMap<Uuid, Vec<Recorded>> = BTreeMap::new();
+    for (product, id, market, from, to, amount, proven) in rows {
+        recorded.entry(product).or_default().push(Recorded {
+            id,
+            market,
+            from,
+            to,
+            amount,
+            proven,
+        });
+    }
+    recorded
 }
 
 /// Microseconds written as an RFC 3339 instant.
@@ -504,12 +530,13 @@ pub(super) fn evaluate_product(
         cursor = edge;
     }
 
-    let boundary = evaluator.next_scheduled(env.now, env.head);
     let mut output = Output::default();
     for mut item in work {
         if item.inert {
             continue;
         }
+        let examined = evaluator.examined(&item.witnesses);
+        let boundary = evaluator.next_scheduled(env.now, env.head, &examined);
         let key = KeyRef {
             market_id: item.market,
             product_id: product,
@@ -568,7 +595,7 @@ fn plan_work(env: &Environment<'_>, product: Uuid, checkpoints: Vec<Checkpoint>)
                 fresh: false,
                 inert: c.state.done || c.applied > env.head || c.through >= env.now,
                 state: c.state,
-                witnesses: BTreeSet::new(),
+                witnesses: c.witnesses,
                 output: Output::default(),
             };
             ((c.market, c.group), item)
@@ -663,8 +690,14 @@ impl<'a> Evaluator<'a> {
                 let retries = w.state.rules.values().filter_map(|c| c.retry);
                 retries.chain(ends).chain(w.fresh.then_some(w.start))
             });
+        let witnesses: BTreeSet<Uuid> = work
+            .iter()
+            .filter(|w| !w.inert && !w.state.done)
+            .flat_map(|w| w.witnesses.iter().copied())
+            .collect();
+        let examined = self.examined(&witnesses);
         let scheduled = match self.revision_at(cursor) {
-            Some(revision) => self.next_scheduled(cursor, revision),
+            Some(revision) => self.next_scheduled(cursor, revision, &examined),
             None => None,
         };
         Ok(keys
@@ -674,31 +707,49 @@ impl<'a> Evaluator<'a> {
             .min())
     }
 
-    /// Next start or end already written in the facts of `revision`.
-    fn next_scheduled(&self, after: i64, revision: i64) -> Option<i64> {
+    /// The companions free lines examined, or every candidate while one found none.
+    fn examined(&self, witnesses: &BTreeSet<Uuid>) -> Vec<Uuid> {
+        if witnesses.contains(&ANY_PRODUCT) {
+            self.env.companions.to_vec()
+        } else {
+            witnesses.iter().copied().collect()
+        }
+    }
+
+    /// Next start or end already written in the facts of `revision`: of the evaluated product and
+    /// of the companions its free lines examined, whose prices, taxes and rules decide whether a
+    /// basket with a paid companion exists (review P14I-048). While no companion proved a basket,
+    /// `companions` holds every candidate.
+    fn next_scheduled(&self, after: i64, revision: i64, companions: &[Uuid]) -> Option<i64> {
         let history = self.env.history;
         let product = history.products.get(&self.product)?.at(revision)?;
-        let prices = std::iter::once(product)
-            .chain(
-                self.env
-                    .companions
-                    .iter()
-                    .filter_map(|id| history.products.get(id)?.at(revision)),
-            )
-            .flat_map(|p| p.prices.iter().chain(&p.promotions))
+        let involved: Vec<(Uuid, &ProductFact)> = std::iter::once((self.product, product))
+            .chain(companions.iter().filter_map(|id| {
+                let companion = history.products.get(id)?.at(revision)?;
+                Some((*id, companion))
+            }))
+            .collect();
+        let prices = involved
+            .iter()
+            .flat_map(|(_, p)| p.prices.iter().chain(&p.promotions))
             .flat_map(|price| price.period().edges());
+        let classes: BTreeSet<Uuid> = involved.iter().map(|(_, p)| p.tax_class).collect();
         let taxes = history
             .tax
             .at(revision)
             .into_iter()
             .flatten()
-            .filter(|rule| rule.product == product.tax_class)
+            .filter(|rule| classes.contains(&rule.product))
             .flat_map(|rule| rule.period().edges());
         let rules = history
             .rules
             .values()
             .filter_map(|versions| versions.at(revision))
-            .filter(|rule| rule_covers(rule, self.product, product))
+            .filter(|rule| {
+                involved
+                    .iter()
+                    .any(|(id, fact)| rule_covers(rule, *id, fact))
+            })
             .flat_map(RuleFact::edges);
         prices
             .chain(taxes)
@@ -819,19 +870,25 @@ impl<'a> Evaluator<'a> {
 
         // A price nobody can buy is not a practised price: while the last units are gone or held
         // by an order (review P14I-003), or while no payment method or carrier could take the
-        // order (review P14I-041), the history keeps its coverage but records no amount. A module
-        // that cannot tell keeps the amount: an unproven low price can only lower a reference.
-        // Back-orders count as available.
+        // order (review P14I-041), the history keeps its coverage but records no amount. When a
+        // module cannot tell, the amount is recorded as uncertain (review P14I-047): it never
+        // proves a reference, and while it is lower than the proven minimum of a window, that
+        // minimum is unknown and no reduction is announced. Back-orders count as available.
         let mut desired = Vec::new();
         let orderable = self.orderable(moment, product, price, token)?;
         if product.stock == Availability::Available && orderable != Some(false) {
+            let kind = if orderable == Some(true) {
+                "published"
+            } else {
+                UNCERTAIN
+            };
             desired.push((
                 PathKind::Catalogue,
                 stable_id(&[&"path", &"catalogue"]),
                 price.amount,
                 Vec::new(),
                 Witness {
-                    kind: "published".to_owned(),
+                    kind: kind.to_owned(),
                     key: String::new(),
                 },
             ));
@@ -1363,10 +1420,14 @@ impl<'a> Evaluator<'a> {
             // reach zero may touch it, and every other automatic rule that reaches it is evaluated
             // with the pair (review P14I-001). Those rules are the ones in force at this instant,
             // read from the history: a rule recorded later never removes a companion from an
-            // earlier instant (review P14I-039).
+            // earlier instant (review P14I-039). A path holds one code at most (decision 20): the
+            // rules of another code can never apply in it and are left out (review P14I-049).
             let companion_line = unit_line(*id, companion, other);
-            let reaching =
-                self.rules_reaching(moment, *id, companion, &companion_line, item.group)?;
+            let reaching: Vec<(&RuleFact, PromotionRuleInput)> = self
+                .rules_reaching(moment, *id, companion, &companion_line, item.group)?
+                .into_iter()
+                .filter(|(rule, input)| rule.is_automatic() || coupon == Some(input.rule_id))
+                .collect();
             if reaching
                 .iter()
                 .any(|(rule, _)| rule.is_announced() && rule.may_free())
@@ -1659,6 +1720,7 @@ impl<'a> Evaluator<'a> {
                 from: moment.at,
                 to: None,
                 amount,
+                proven: witness.kind != UNCERTAIN,
             });
             item.output.intervals.push(NewInterval {
                 key,
@@ -1737,11 +1799,31 @@ pub(super) fn prove(
     }
     let lowest = past
         .iter()
-        .filter(|r| r.to.is_none_or(|to| to > start))
+        .filter(|r| r.proven && r.to.is_none_or(|to| to > start))
         .min_by_key(|r| (r.amount, r.from, r.id));
     let Some(lowest) = lowest else {
         return Ok(missing(OfferBlock::Coverage, None));
     };
+    // A lower price nobody could confirm as orderable leaves the minimum unknown (review
+    // P14I-047): the reference waits until that price leaves the window, or for ever while it
+    // lasts. A higher one changes nothing.
+    let unproven = past
+        .iter()
+        .filter(|r| !r.proven && r.amount < lowest.amount && r.to.is_none_or(|to| to > start))
+        .map(|r| r.to)
+        .try_fold(None, |last: Option<i64>, to| {
+            to.map(|to| Some(last.map_or(to, |last| last.max(to))))
+        });
+    match unproven {
+        None => return Ok(missing(OfferBlock::Coverage, None)),
+        Some(Some(until)) => {
+            return Ok(missing(
+                OfferBlock::Coverage,
+                Some(window_clears(until, timezone)?),
+            ));
+        }
+        Some(None) => {}
+    }
     if lowest.amount <= Decimal::ZERO {
         // A free unit cannot be reduced again before it leaves the window.
         let free_until = past
@@ -1923,6 +2005,7 @@ mod tests {
             from: at(from),
             to: to.map(at),
             amount,
+            proven: true,
         }
     }
 
@@ -1932,6 +2015,64 @@ mod tests {
             Proof::Found { reference, .. } => Some(reference),
             Proof::Missing { .. } => None,
         }
+    }
+
+    /// P14I-047: a price nobody could confirm as orderable never proves a reference. Lower than the
+    /// proven minimum, it leaves the minimum unknown until it leaves the window; higher, it changes
+    /// nothing.
+    #[test]
+    fn a7_an_unproven_price_never_proves_a_reference() {
+        let since = datetime!(2026-01-01 00:00 UTC);
+        let now = datetime!(2026-03-10 12:00 UTC);
+        let unproven = |from, to, amount| Recorded {
+            proven: false,
+            ..recorded(from, to, amount)
+        };
+        let lower = vec![
+            recorded(
+                since,
+                Some(datetime!(2026-02-20 00:00 UTC)),
+                Decimal::from(100),
+            ),
+            unproven(
+                datetime!(2026-02-20 00:00 UTC),
+                Some(datetime!(2026-02-25 00:00 UTC)),
+                Decimal::from(10),
+            ),
+            recorded(datetime!(2026-02-25 00:00 UTC), None, Decimal::from(100)),
+        ];
+        let rows: Vec<&Recorded> = lower.iter().collect();
+        match prove(&rows, at(now), Some(at(since)), PARIS).expect("proof") {
+            Proof::Missing { reason, retry } => {
+                assert_eq!(reason, OfferBlock::Coverage);
+                let retry = retry.expect("the dip leaves the window");
+                assert!(
+                    window_start(retry, PARIS).expect("window")
+                        >= at(datetime!(2026-02-25 00:00 UTC))
+                );
+            }
+            Proof::Found { reference, .. } => panic!("proved {reference}"),
+        }
+        assert_eq!(
+            reference(&lower, datetime!(2026-03-28 12:00 UTC), since),
+            Some(Decimal::from(100))
+        );
+        let higher = vec![
+            recorded(since, None, Decimal::from(100)),
+            unproven(datetime!(2026-02-20 00:00 UTC), None, Decimal::from(120)),
+        ];
+        assert_eq!(reference(&higher, now, since), Some(Decimal::from(100)));
+        let open = vec![
+            recorded(
+                since,
+                Some(datetime!(2026-03-01 00:00 UTC)),
+                Decimal::from(100),
+            ),
+            unproven(datetime!(2026-03-01 00:00 UTC), None, Decimal::from(10)),
+        ];
+        assert_eq!(reference(&open, now, since), None);
+        let alone = vec![unproven(since, None, Decimal::from(10))];
+        assert_eq!(reference(&alone, now, since), None);
     }
 
     /// A23: the window keeps the local time across the spring and autumn clock changes.

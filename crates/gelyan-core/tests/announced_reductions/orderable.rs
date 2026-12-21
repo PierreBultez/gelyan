@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::support::{EuOnlyCarrier, Shop, dec, merchandise};
+use crate::support::{EuOnlyCarrier, FlatCarrier, Shop, SmallOrderCarrier, dec, merchandise};
 
 fn only(skus: &[&str]) -> RuleConditions {
     RuleConditions {
@@ -40,7 +40,7 @@ async fn two_products(owner: PgPool) -> (Shop, Uuid, Uuid) {
 }
 
 /// P14I-001: a companion that is itself free never proves that a free line can be paid, and no
-/// zero enters the history; once both offers end, the next campaign starts from 100 €.
+/// zero enters the history of PULL; once both offers end, the next campaign starts from 100 €.
 #[sqlx::test(migrations = "./migrations")]
 async fn a18_a_free_companion_never_proves_a_payment(owner: PgPool) {
     let (shop, pull, gants) = two_products(owner).await;
@@ -72,7 +72,9 @@ async fn a18_a_free_companion_never_proves_a_payment(owner: PgPool) {
         pair.cart.grand_total
     );
     assert_eq!(free_intervals(&shop, pull).await, 0);
-    assert_eq!(free_intervals(&shop, gants).await, 0);
+    // The automatic path of GANTS holds no code: PULL is paid there, so GANTS at zero is a price
+    // somebody can really pay (decision 20, review P14I-049).
+    assert!(free_intervals(&shop, gants).await > 0);
 
     shop.deactivate(code).await;
     shop.deactivate(automatic).await;
@@ -526,4 +528,223 @@ async fn a18_free_unit_projected_on_its_day(owner: PgPool) {
         free_unit_before_a_later_code(owner, true).await,
         (Vec::new(), dec("100"))
     );
+}
+
+/// P14I-047: PULL falls to 10 € on days 10 to 15, where the only carrier delivers from 20 €. Below
+/// that it cannot tell from the record when `unknown`, and certainly delivers nothing otherwise;
+/// `flat` adds a carrier that delivers every order. A -20 % code starts on day 32. Returns its
+/// references and the price of PULL with it on day 32, then on day 47, once the dip has left the
+/// 30 days.
+async fn dip_below_a_carrier_minimum(
+    owner: PgPool,
+    unknown: bool,
+    flat: bool,
+) -> [(Vec<Decimal>, Decimal); 2] {
+    let mut carriers: Vec<Arc<dyn ShippingCarrier>> = vec![Arc::new(SmallOrderCarrier { unknown })];
+    if flat {
+        carriers.push(Arc::new(FlatCarrier(dec("5"))));
+    }
+    let shop = Shop::open_with_carriers(owner, carriers).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(10).await;
+    shop.price(product, "10").await;
+    shop.project().await;
+    shop.at_day(15).await;
+    shop.price(product, "100").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    let first = (
+        shop.references(rule, product).await,
+        shop.pays(product, Some("NOEL20")).await,
+    );
+    shop.at_day(47).await;
+    shop.project().await;
+    let second = (
+        shop.references(rule, product).await,
+        shop.pays(product, Some("NOEL20")).await,
+    );
+    [first, second]
+}
+
+/// P14I-047: a dip nobody could confirm as orderable leaves the minimum unknown: no reduction is
+/// announced while it lies in the 30 days, never 8 €; once it has left them, 100 € and 80 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a7_an_unconfirmed_dip_suspends_the_reference(owner: PgPool) {
+    assert_eq!(
+        dip_below_a_carrier_minimum(owner, true, false).await,
+        [(Vec::new(), dec("100")), (vec![dec("100")], dec("80"))]
+    );
+}
+
+/// P14I-047: a carrier that certainly delivers during the dip proves it, whatever the other says.
+#[sqlx::test(migrations = "./migrations")]
+async fn a7_a_confirmed_route_proves_the_dip(owner: PgPool) {
+    assert_eq!(
+        dip_below_a_carrier_minimum(owner, true, true).await,
+        [(vec![dec("10")], dec("8")), (vec![dec("10")], dec("8"))]
+    );
+}
+
+/// P14I-047: a carrier that certainly delivers nothing during the dip leaves it out.
+#[sqlx::test(migrations = "./migrations")]
+async fn a7_a_certain_refusal_leaves_the_dip_out(owner: PgPool) {
+    assert_eq!(
+        dip_below_a_carrier_minimum(owner, false, false).await,
+        [(vec![dec("100")], dec("80")), (vec![dec("100")], dec("80"))]
+    );
+}
+
+async fn launch_days(shop: &Shop, rule: Uuid, product: Uuid) -> Vec<i64> {
+    let started: time::OffsetDateTime = shop.started;
+    let launched: Vec<time::OffsetDateTime> = sqlx::query_scalar(
+        "SELECT DISTINCT launched_at FROM cart_offer_launches
+         WHERE rule_id = $1 AND product_id = $2 AND inherited_from IS NULL ORDER BY 1",
+    )
+    .bind(rule)
+    .bind(product)
+    .fetch_all(&shop.owner)
+    .await
+    .expect("launches");
+    launched
+        .into_iter()
+        .map(|at| (at - started).whole_days())
+        .collect()
+}
+
+/// P14I-048: GANTS is free by an automatic rule until day 33, PULL by a code until day 36. Once the
+/// GANTS rule ends, GANTS proves that the free PULL can be paid: the offer starts on day 33 without
+/// any write or pass in between, and blocks the next announcement of PULL.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_the_end_of_a_companion_rule_wakes_the_free_line(owner: PgPool) {
+    let (shop, pull, gants) = two_products(owner).await;
+    let mut automatic = shop.draft("Gants offerts", 11, None, RuleActionType::Percent, "100");
+    automatic.conditions = only(&["GANTS"]);
+    automatic.valid_to = Some(shop.day(33));
+    shop.create(&automatic).await;
+    let mut code = shop.draft(
+        "Pull offert",
+        10,
+        Some("OFFERT"),
+        RuleActionType::Percent,
+        "100",
+    );
+    code.conditions = only(&["PULL"]);
+    code.valid_to = Some(shop.day(36));
+    let code = shop.create(&code).await.id;
+    shop.project().await;
+    assert_eq!(launch_days(&shop, code, pull).await, Vec::<i64>::new());
+    shop.at_day(34).await;
+    shop.project().await;
+    assert_eq!(launch_days(&shop, code, pull).await, vec![33]);
+    let pair = shop.basket(&[(pull, 1), (gants, 1)], Some("OFFERT")).await;
+    assert_eq!(merchandise(&pair.cart), dec("100"));
+    shop.at_day(38).await;
+    let mut next = shop.draft(
+        "Pull -10",
+        30,
+        Some("PULL10"),
+        RuleActionType::Percent,
+        "10",
+    );
+    next.conditions = only(&["PULL"]);
+    let next = shop.create(&next).await.id;
+    shop.project().await;
+    assert_eq!(shop.references(next, pull).await, Vec::<Decimal>::new());
+    assert_eq!(shop.pays(pull, Some("PULL10")).await, dec("100"));
+}
+
+/// P14I-048: the reverse. PULL is free by a code from day 32 with GANTS paid; an automatic rule
+/// makes GANTS free from day 34. From then on no paid companion exists: the free price of PULL ends
+/// on day 34, without any write or pass in between.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_the_start_of_a_companion_rule_ends_the_free_line(owner: PgPool) {
+    let (shop, pull, _) = two_products(owner).await;
+    let mut code = shop.draft(
+        "Pull offert",
+        10,
+        Some("OFFERT"),
+        RuleActionType::Percent,
+        "100",
+    );
+    code.conditions = only(&["PULL"]);
+    shop.create(&code).await;
+    let mut automatic = shop.draft("Gants offerts", 11, None, RuleActionType::Percent, "100");
+    automatic.conditions = only(&["GANTS"]);
+    automatic.valid_from = shop.day(34);
+    shop.create(&automatic).await;
+    shop.project().await;
+    assert!(free_intervals(&shop, pull).await > 0);
+    shop.at_day(35).await;
+    shop.project().await;
+    let ends: Vec<Option<time::OffsetDateTime>> = sqlx::query_scalar(
+        "SELECT upper(validity) FROM cart_offer_intervals WHERE product_id = $1 AND unit_amount = 0",
+    )
+    .bind(pull)
+    .fetch_all(&shop.owner)
+    .await
+    .expect("free intervals");
+    let days: Vec<Option<i64>> = ends
+        .into_iter()
+        .map(|end| end.map(|end| (end - shop.started).whole_days()))
+        .collect();
+    assert!(!days.is_empty());
+    assert!(days.iter().all(|day| *day == Some(34)), "{days:?}");
+}
+
+/// P14I-049: a code AUTRE takes 1 € off GANTS, NOEL20 makes PULL free, over the same days. A path
+/// holds one code: with NOEL20 alone GANTS stays at 100 € and proves the basket, 100 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_another_code_never_hides_the_companion(owner: PgPool) {
+    let (shop, pull, gants) = two_products(owner).await;
+    let mut other = shop.draft(
+        "Autre",
+        20,
+        Some("AUTRE"),
+        RuleActionType::FixedPerItem,
+        "1",
+    );
+    other.conditions = only(&["GANTS"]);
+    shop.create(&other).await;
+    let mut code = shop.draft(
+        "Pull offert",
+        10,
+        Some("NOEL20"),
+        RuleActionType::Percent,
+        "100",
+    );
+    code.conditions = only(&["PULL"]);
+    let code = shop.create(&code).await.id;
+    shop.project().await;
+    let pair = shop.basket(&[(pull, 1), (gants, 1)], Some("NOEL20")).await;
+    assert_eq!(merchandise(&pair.cart), dec("100"));
+    shop.at_day(34).await;
+    shop.project().await;
+    let pair = shop.basket(&[(pull, 1), (gants, 1)], Some("NOEL20")).await;
+    assert_eq!(merchandise(&pair.cart), dec("100"));
+    assert_eq!(launch_days(&shop, code, pull).await, vec![32]);
+}
+
+/// P14I-049: an automatic rule at 100 % on GANTS applies in every path: GANTS never proves a
+/// payment, and no zero enters the history of PULL.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_an_automatic_free_companion_still_proves_nothing(owner: PgPool) {
+    let (shop, pull, _) = two_products(owner).await;
+    let mut automatic = shop.draft("Gants offerts", 20, None, RuleActionType::Percent, "100");
+    automatic.conditions = only(&["GANTS"]);
+    shop.create(&automatic).await;
+    let mut code = shop.draft(
+        "Pull offert",
+        10,
+        Some("NOEL20"),
+        RuleActionType::Percent,
+        "100",
+    );
+    code.conditions = only(&["PULL"]);
+    shop.create(&code).await;
+    shop.project().await;
+    shop.at_day(34).await;
+    shop.project().await;
+    assert_eq!(free_intervals(&shop, pull).await, 0);
 }

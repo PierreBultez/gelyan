@@ -15,7 +15,8 @@ use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::evaluate::{
-    ANY_PRODUCT, Checkpoint, Environment, KeyState, Output, Recorded, evaluate_product,
+    ANY_PRODUCT, Checkpoint, Environment, KeyState, Output, Recorded, RecordedRow,
+    evaluate_product, recorded_by_product,
 };
 use super::facts::{History, internal};
 use super::partition::{Market, load_markets, plan};
@@ -371,9 +372,11 @@ impl OfferEngine {
         companion_limit: i64,
     ) -> Result<Batch, GelyanError> {
         let markets = load_markets(conn, channel_id).await?;
-        let rows: Vec<(Uuid, Uuid, Uuid, i64, i64, Value)> = sqlx::query_as(
+        // `(product, market, group, applied revision, evaluated through, state, witnesses)`.
+        type ProgressRow = (Uuid, Uuid, Uuid, i64, i64, Value, Vec<Uuid>);
+        let rows: Vec<ProgressRow> = sqlx::query_as(
             "SELECT product_id, market_id, customer_group_id, applied_revision,
-                    cart_offer_us(evaluated_through), state
+                    cart_offer_us(evaluated_through), state, witness_ids
              FROM cart_offer_progress WHERE channel_id = $1 AND product_id = ANY ($2)",
         )
         .bind(channel_id)
@@ -385,7 +388,7 @@ impl OfferEngine {
         let mut known: BTreeSet<(Uuid, Uuid, Uuid)> = BTreeSet::new();
         let mut floor = pin.head;
         let mut since = pin.now;
-        for (product, market, group, applied, through, state) in rows {
+        for (product, market, group, applied, through, state, witnesses) in rows {
             let state: KeyState = serde_json::from_value(state)
                 .map_err(|err| internal(format!("unreadable price history state: {err}")))?;
             known.insert((product, market, group));
@@ -399,6 +402,7 @@ impl OfferEngine {
                 applied,
                 through,
                 state,
+                witnesses: witnesses.into_iter().collect(),
             });
         }
         for market in markets.values() {
@@ -450,30 +454,21 @@ impl OfferEngine {
         let wanted: Vec<Uuid> = wanted.into_iter().collect();
         let history = History::load(conn, channel_id, floor, pin.head, &wanted).await?;
 
-        let rows: Vec<(Uuid, Uuid, Uuid, i64, Option<i64>, rust_decimal::Decimal)> =
-            sqlx::query_as(
-                "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
-                        cart_offer_us(upper(validity)), unit_amount
+        let rows: Vec<RecordedRow> = sqlx::query_as(
+            "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
+                        cart_offer_us(upper(validity)), unit_amount,
+                        witness_kind <> 'uncertain'
                  FROM cart_offer_intervals
                  WHERE product_id = ANY ($1) AND market_id = ANY ($2)
                    AND validity && tstzrange(to_timestamp($3::numeric / 1000000), NULL)",
-            )
-            .bind(products)
-            .bind(markets.keys().copied().collect::<Vec<_>>())
-            .bind(since - i64::from(RECORDED_DAYS) * DAY_US)
-            .fetch_all(&mut *conn)
-            .await
-            .map_err(db_err)?;
-        let mut recorded: BTreeMap<Uuid, Vec<Recorded>> = BTreeMap::new();
-        for (product, id, market, from, to, amount) in rows {
-            recorded.entry(product).or_default().push(Recorded {
-                id,
-                market,
-                from,
-                to,
-                amount,
-            });
-        }
+        )
+        .bind(products)
+        .bind(markets.keys().copied().collect::<Vec<_>>())
+        .bind(since - i64::from(RECORDED_DAYS) * DAY_US)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let recorded = recorded_by_product(rows);
         Ok(Batch {
             history,
             markets,
