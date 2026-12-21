@@ -14,7 +14,8 @@ import {
 
 /**
  * Sprint P1.4e — Cart Price Rules & Coupon Codes (P5 + Admin Marketing + axe 375 / 1280 px):
- * - Admin Marketing › Règles panier: create single-code rules, verify announced-reduction notice,
+ * - Admin Marketing › Règles panier: create single-code rules, verify the announced-reduction notice
+ *   and its refusal while the history is shorter than 30 days (P1.4i), a personal generated rule,
  *   guest-email weak-check warning, inline priority conflict error (`409`), read-only Simulation
  *   panel, batch code generation & CSV export, and used-rule delete protection (deactivate only);
  * - Storefront (P5): apply, replace (incl. `not_applicable` French reason with missing amount),
@@ -86,14 +87,28 @@ adminTest(
     await page.getByTestId('action-value-input').fill('10');
     await page.getByTestId('single-coupon-code-input').fill(CODE_WELCOME);
 
-    // A public -10 % without threshold is an announced reduction, deferred to P1.4i: the form warns
-    // and refuses to save it.
+    // A public -10 % without threshold is an announced reduction (P1.4i): the form explains the
+    // 30-day reference and asks before publishing. This fresh shop has less than 30 days of
+    // recorded prices, so the database refuses it on the start date.
     await expect(page.getByTestId('announced-qualification-callout')).toContainText(
-      'Réduction annoncée : pas encore disponible',
+      'Réduction annoncée : prix de référence sur 30 jours',
     );
     await page.getByTestId('save-sales-rule-btn').click();
-    await expect(page.getByTestId('rule-save-error')).toContainText('ne sont pas encore disponibles');
+    await expect(page.getByRole('dialog')).toContainText('Publier une réduction annoncée ?');
+    await page.getByRole('button', { name: 'Publier la réduction' }).click();
+    await expect(page.getByText(/Historique incomplet/).first()).toBeVisible();
+    // The form moves the focus to the field to correct, the start date, before anything else.
+    await expect(page.locator('.mat-form-field-invalid input').first()).toBeFocused();
     await expect(page).toHaveURL(/\/admin\/marketing\/sales-rules\/new$/);
+
+    // Submitting the same draft again asks the server again (the history may be complete by now).
+    const retried = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && r.url().endsWith('/api/admin/v1/marketing/sales-rules'),
+    );
+    await page.getByTestId('save-sales-rule-btn').click();
+    await page.getByRole('button', { name: 'Publier la réduction' }).click();
+    expect((await retried).status()).toBe(422);
+    await expect(page.getByText(/Historique incomplet/).first()).toBeVisible();
 
     // A whole-cart amount is not an announced per-item reduction.
     await page.getByTestId('action-type-select').click();
@@ -160,9 +175,15 @@ adminTest(
     await page.getByTestId('action-value-input').fill('5');
     await page.getByTestId('coupon-mode-select').click();
     await page.getByRole('option', { name: 'Codes générés' }).click();
+    // Personal is an explicit choice for generated codes, with its reason and attestation.
+    await page.getByTestId('rule-announcement-select').click();
+    await page.getByRole('option', { name: 'Personnelle (geste individuel)' }).click();
     await expect(page.getByTestId('announced-qualification-callout')).toContainText(
       'Offre personnelle',
     );
+    await page.getByTestId('rule-personal-reason-select').click();
+    await page.getByRole('option', { name: 'Anniversaire du client' }).click();
+    await page.getByTestId('rule-individual-distribution-checkbox').getByRole('checkbox').check();
     await page.getByTestId('save-sales-rule-btn').click();
     await expect(page.getByTestId('rule-save-success')).toContainText('créée');
     const genRuleId = page.url().split('/').pop()!;
