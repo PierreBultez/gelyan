@@ -220,6 +220,10 @@ async fn a26_a_sliced_pass_resumes_after_its_last_batch(owner: PgPool) {
         .fetch_one(&shop.owner)
         .await
         .expect("keys");
-    assert_eq!(published, usize::try_from(total).expect("count"), "each key once");
+    assert_eq!(
+        published,
+        usize::try_from(total).expect("count"),
+        "each key once"
+    );
     assert_eq!(shop.project().await.products, 0, "nothing left");
 }
