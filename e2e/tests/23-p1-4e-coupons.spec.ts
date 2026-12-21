@@ -147,7 +147,12 @@ adminTest(
     await page.getByTestId('rule-label-input').fill('Remise -25 € dès 500 €');
     await page.getByTestId('rule-priority-input').fill('410'); // Same active priority -> 409!
     await page.getByTestId('cond-min-subtotal').fill('500');
+    // A minimum subtotal is decided by the server against the products' prices (P14I-015): the
+    // editor never calls it conditional on its own.
     await expect(page.getByTestId('announced-qualification-callout')).toContainText(
+      'vous demandera de confirmer la portée',
+    );
+    await expect(page.getByTestId('announced-qualification-callout')).not.toContainText(
       'Offre conditionnelle',
     );
     await page.getByTestId('action-type-select').click();
