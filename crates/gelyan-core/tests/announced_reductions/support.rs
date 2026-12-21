@@ -411,6 +411,7 @@ impl Shop {
             single_coupon_code: code.map(str::to_owned),
             single_coupon_usage_limit: None,
             expected_updated_at: None,
+            publication_token: None,
         }
     }
 

@@ -877,3 +877,133 @@ async fn a21_a_group_added_apart_from_the_service_is_refused(owner: PgPool) {
         (true, "conditional".to_owned(), None)
     );
 }
+
+async fn rule_count(shop: &Shop) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM sales_rules")
+        .fetch_one(&shop.owner)
+        .await
+        .expect("rules")
+}
+
+fn publication_changed(err: &GelyanError) -> bool {
+    matches!(err, GelyanError::Conflict { code, .. } if code == "sales_rule_publication_changed")
+}
+
+/// P14I-050: the merchant previews a -20 % code from 150 € on a 100 € product: conditional, nothing
+/// to confirm. Another transaction raises the price to 160 € before the write. The write recomputes
+/// the preview under the channel guard: the code would now be announced, which the merchant never
+/// confirmed, so nothing is published until a new preview is confirmed.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_catalogue_change_after_the_preview_needs_a_new_confirmation(owner: PgPool) {
+    use gelyan_core::promotions::{OfferClass, create_sales_rule, preview_sales_rule_publication};
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut input = threshold_code(&shop, "150", 0, 48);
+    input.valid_from = "2020-01-01T00:00:00Z".to_owned();
+    let seen = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(seen.classification, OfferClass::Conditional);
+    assert!(!seen.needs_confirmation);
+    shop.price(product, "160").await;
+    input.publication_token = Some(seen.confirmation_token.clone());
+    let before = rule_count(&shop).await;
+    let refused = create_sales_rule(&shop.app, &input, &shop.carriers).await;
+    assert!(
+        refused.as_ref().is_err_and(publication_changed),
+        "{refused:?}"
+    );
+    assert_eq!(rule_count(&shop).await, before, "nothing published");
+
+    let again = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview again");
+    assert_eq!(again.classification, OfferClass::Announced);
+    assert!(again.needs_confirmation);
+    input.publication_token = Some(again.confirmation_token);
+    let rule = shop.create(&input).await.id;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (true, "announced".to_owned(), None)
+    );
+}
+
+/// P14I-050, control: a catalogue revision that changes nothing the merchant confirms keeps the
+/// confirmation valid.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_revision_outside_the_confirmed_scope_keeps_the_confirmation(owner: PgPool) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open(owner).await;
+    shop.product("PULL", "100").await;
+    let other = shop.product("GANTS", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut input = shop.draft(
+        "Pull -20",
+        10,
+        Some("PULL20"),
+        RuleActionType::Percent,
+        "20",
+    );
+    input.conditions = RuleConditions {
+        include_skus: vec!["PULL".to_owned()],
+        ..RuleConditions::default()
+    };
+    let seen = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview");
+    assert!(seen.needs_confirmation);
+    shop.price(other, "90").await;
+    input.publication_token = Some(seen.confirmation_token);
+    let rule = shop.create(&input).await.id;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (true, "announced".to_owned(), None)
+    );
+}
+
+/// P14I-050: an announced campaign on PULL is widened to GANTS; the merchant confirms the preview.
+/// Before the write a third product joins the category the draft targets: the scope differs from
+/// the one confirmed, so the update is refused and the saved campaign is unchanged.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_wider_scope_after_the_confirmation_is_refused(owner: PgPool) {
+    use gelyan_core::promotions::{
+        get_sales_rule, preview_sales_rule_publication, update_sales_rule,
+    };
+    let shop = Shop::open(owner).await;
+    shop.product("PULL", "100").await;
+    shop.product("GANTS", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut input = shop.draft("Hiver", 10, Some("HIVER20"), RuleActionType::Percent, "20");
+    input.conditions = RuleConditions {
+        include_skus: vec!["PULL".to_owned()],
+        ..RuleConditions::default()
+    };
+    let rule = shop.create(&input).await.id;
+    let mut wider = input.clone();
+    wider.conditions.include_skus = vec!["PULL".to_owned(), "GANTS".to_owned(), "GILET".to_owned()];
+    wider.expected_updated_at = Some(
+        get_sales_rule(&shop.app, rule)
+            .await
+            .expect("rule")
+            .updated_at,
+    );
+    let seen = preview_sales_rule_publication(&shop.app, Some(rule), &wider, &shop.carriers)
+        .await
+        .expect("preview");
+    assert!(seen.needs_confirmation);
+    assert_eq!(seen.new_count, 1, "{seen:?}");
+    shop.product("GILET", "100").await;
+    shop.project().await;
+    wider.publication_token = Some(seen.confirmation_token);
+    let refused = update_sales_rule(&shop.app, rule, &wider, &shop.carriers).await;
+    assert!(
+        refused.as_ref().is_err_and(publication_changed),
+        "{refused:?}"
+    );
+    let saved = get_sales_rule(&shop.app, rule).await.expect("rule");
+    assert_eq!(saved.conditions.include_skus, vec!["PULL".to_owned()]);
+}

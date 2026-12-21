@@ -19,6 +19,8 @@ export interface AdminPublicationPreviewDto {
   affected_count: number;
   /** `"announced"`, `"conditional"`, `"personal"`, `"basket"`, or `"shipping"`. */
   classification: string;
+  /** Digest of this preview, sent back as `publication_token` by the write it was shown for. */
+  confirmation_token: string;
   /** First excluded products, by SKU. */
   excluded: AdminExcludedProductDto[];
   excluded_count: number;

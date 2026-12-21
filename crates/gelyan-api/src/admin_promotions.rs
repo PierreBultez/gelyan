@@ -221,7 +221,7 @@ pub async fn list_sales_rules_handler(
         (status = 201, description = "Created cart price rule", body = AdminSalesRuleDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing CSRF header or insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Active priority conflict (`sales_rule_priority_conflict`) or duplicate coupon code", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Active priority conflict (`sales_rule_priority_conflict`), duplicate coupon code, or a publication that changed since its preview (`sales_rule_publication_changed`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -317,7 +317,7 @@ pub async fn list_sales_rule_references_handler(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing CSRF header or insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Rule not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, or immutable channel/code change", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, immutable channel/code change, or a publication that changed since its preview (`sales_rule_publication_changed`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]

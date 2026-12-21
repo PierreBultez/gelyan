@@ -409,6 +409,7 @@ fn base_rule_input(
         single_coupon_code: None,
         single_coupon_usage_limit: None,
         expected_updated_at: None,
+        publication_token: None,
     }
 }
 

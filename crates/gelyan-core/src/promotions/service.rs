@@ -13,6 +13,7 @@ use gelyan_types::{
 };
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -2226,6 +2227,7 @@ async fn insert_sales_rule(
     let mut tx = pool.begin().await.map_err(db_err)?;
     crate::offers::guard_channel_tx(&mut tx, input.channel_id).await?;
     let v = validate_upsert_input_tx(&mut tx, input, shipping_carriers).await?;
+    check_publication_token_tx(&mut tx, None, &v, input.publication_token.as_deref()).await?;
 
     let label_json = serde_json::to_value(&v.label_i18n).map_err(ser_err)?;
     let methods_json = serde_json::to_value(&v.free_shipping_methods).map_err(ser_err)?;
@@ -2419,6 +2421,14 @@ async fn replace_sales_rule(
             message: "cannot change coupon_mode of a rule already used by orders".to_owned(),
         });
     }
+
+    check_publication_token_tx(
+        &mut tx,
+        Some(rule_id),
+        &v,
+        input.publication_token.as_deref(),
+    )
+    .await?;
 
     // The groups come first: the rule row is classified for the groups it reaches (review P14I-046).
     sqlx::query("DELETE FROM sales_rule_customer_groups WHERE rule_id = $1")
@@ -2880,13 +2890,16 @@ async fn keep_unedited_period_bounds_tx(
     input: &UpsertSalesRuleInput,
     v: &mut ValidatedRulePayload,
 ) -> Result<(), GelyanError> {
-    let (stored_from, stored_to): (OffsetDateTime, Option<OffsetDateTime>) = sqlx::query_as(
+    let stored: Option<(OffsetDateTime, Option<OffsetDateTime>)> = sqlx::query_as(
         "SELECT lower(valid_period), upper(valid_period) FROM sales_rules WHERE id = $1",
     )
     .bind(rule_id)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)?;
+    let Some((stored_from, stored_to)) = stored else {
+        return Ok(());
+    };
     let unchanged = |sent: &str, stored: OffsetDateTime| {
         format_local_datetime_in_timezone(stored, &v.channel_timezone)
             .is_ok_and(|shown| shown == sent.trim().replace(' ', "T"))
@@ -3622,6 +3635,48 @@ pub struct PublicationPreview {
     /// First publication, new announcement, new terms (a new generation), a wider scope or a
     /// wider audience.
     pub needs_confirmation: bool,
+    /// Digest of everything above (review P14I-050). The write compares it under the channel
+    /// guard: a publication that needs a confirmation the merchant did not give for this exact
+    /// preview is refused.
+    pub confirmation_token: String,
+}
+
+impl PublicationPreview {
+    fn new(
+        classification: OfferClass,
+        scope: DraftScope,
+        new_count: i64,
+        audience: AddedAudience,
+        needs_confirmation: bool,
+    ) -> Self {
+        let excluded: Vec<(Uuid, &str)> = scope
+            .excluded
+            .iter()
+            .map(|product| (product.product_id, product.reason.as_str()))
+            .collect();
+        let canonical = json!([
+            classification.as_str(),
+            scope.affected_count,
+            scope.excluded_count,
+            excluded,
+            new_count,
+            audience.groups,
+            audience.countries,
+            audience.all_countries,
+            needs_confirmation,
+        ]);
+        let confirmation_token = hex::encode(Sha256::digest(canonical.to_string().as_bytes()));
+        Self {
+            classification,
+            scope,
+            new_count,
+            added_group_ids: audience.groups,
+            added_countries: audience.countries,
+            opens_all_countries: audience.all_countries,
+            needs_confirmation,
+            confirmation_token,
+        }
+    }
 }
 
 /// Preview the publication of a draft, strictly read-only.
@@ -3636,7 +3691,23 @@ pub async fn preview_sales_rule_publication(
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-    let draft = validate_upsert_input_tx(&mut tx, input, shipping_carriers).await?;
+    let mut draft = validate_upsert_input_tx(&mut tx, input, shipping_carriers).await?;
+    // The same bounds as the write will keep: the preview and the write compare one draft.
+    if let Some(rule_id) = saved_rule_id {
+        keep_unedited_period_bounds_tx(&mut tx, rule_id, input, &mut draft).await?;
+    }
+    let preview = publication_preview_tx(&mut tx, saved_rule_id, &draft).await?;
+    tx.rollback().await.map_err(db_err)?;
+    Ok(preview)
+}
+
+/// What publishing `draft` would do, read in `tx`: by the preview, and again by the write under
+/// the channel guard (review P14I-050).
+async fn publication_preview_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    saved_rule_id: Option<Uuid>,
+    draft: &ValidatedRulePayload,
+) -> Result<PublicationPreview, GelyanError> {
     let conditions = serde_json::to_value(&draft.conditions).map_err(ser_err)?;
     let class: String = sqlx::query_scalar(
         "SELECT cart_offer_classify(jsonb_populate_record(NULL::sales_rules, jsonb_build_object(
@@ -3650,22 +3721,20 @@ pub async fn preview_sales_rule_publication(
     .bind(draft.valid_from)
     .bind(draft.valid_to)
     .bind(&draft.customer_group_ids)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
     let classification = OfferClass::parse(&class)?;
     if classification != OfferClass::Announced || !draft.is_active {
-        return Ok(PublicationPreview {
+        return Ok(PublicationPreview::new(
             classification,
-            scope: DraftScope::default(),
-            new_count: 0,
-            added_group_ids: Vec::new(),
-            added_countries: Vec::new(),
-            opens_all_countries: false,
-            needs_confirmation: false,
-        });
+            DraftScope::default(),
+            0,
+            AddedAudience::default(),
+            false,
+        ));
     }
-    let scope = draft_scope(&mut tx, draft.channel_id, &conditions).await?;
+    let scope = draft_scope(tx, draft.channel_id, &conditions).await?;
     let saved: Option<(bool, String, Value, Vec<Uuid>)> = match saved_rule_id {
         Some(rule_id) => sqlx::query_as(
             "SELECT r.is_active, r.offer_class, r.conditions,
@@ -3676,13 +3745,13 @@ pub async fn preview_sales_rule_publication(
         )
         .bind(rule_id)
         .bind(draft.channel_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?,
         None => None,
     };
     let running = match saved_rule_id {
-        Some(rule_id) => running_with_same_terms(&mut tx, rule_id, &draft).await?,
+        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
         None => None,
     };
     let mut audience = AddedAudience::default();
@@ -3704,27 +3773,46 @@ pub async fn preview_sales_rule_publication(
             .bind(draft.channel_id)
             .bind(&conditions)
             .bind(saved_conditions)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(db_err)?;
             (widened, true)
         }
         _ => (scope.affected_count + scope.excluded_count, false),
     };
-    tx.rollback().await.map_err(db_err)?;
-    let wider_audience = audience.is_wider();
-    Ok(PublicationPreview {
+    let needs_confirmation =
+        !announced_before || running.is_none() || new_count > 0 || audience.is_wider();
+    Ok(PublicationPreview::new(
         classification,
         scope,
         new_count,
-        added_group_ids: audience.groups,
-        added_countries: audience.countries,
-        opens_all_countries: audience.all_countries,
-        needs_confirmation: !announced_before
-            || running.is_none()
-            || new_count > 0
-            || wider_audience,
-    })
+        audience,
+        needs_confirmation,
+    ))
+}
+
+/// The write publishes what the merchant confirmed (review P14I-050): under the channel guard, the
+/// preview is computed again; when it needs a confirmation, the token the merchant saw must be its
+/// own. A revision of the catalogue that changes nothing the merchant confirms keeps the token.
+async fn check_publication_token_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    saved_rule_id: Option<Uuid>,
+    draft: &ValidatedRulePayload,
+    seen: Option<&str>,
+) -> Result<(), GelyanError> {
+    let Some(seen) = seen else {
+        return Ok(());
+    };
+    let preview = publication_preview_tx(tx, saved_rule_id, draft).await?;
+    if preview.needs_confirmation && preview.confirmation_token != seen {
+        return Err(GelyanError::Conflict {
+            code: "sales_rule_publication_changed".to_owned(),
+            message: "what this rule would publish changed since it was previewed; preview and \
+                      confirm it again"
+                .to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Who the draft reaches that the saved announced campaign does not reach yet (review P14I-042):

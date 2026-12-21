@@ -891,6 +891,11 @@ pub struct UpsertSalesRuleInput {
     pub single_coupon_usage_limit: Option<i32>,
     /// Optional optimistic concurrency token checked on `update_sales_rule`.
     pub expected_updated_at: Option<OffsetDateTime>,
+    /// `confirmation_token` of the publication preview the merchant saw (review P14I-050). When
+    /// given, the write recomputes the preview under the channel guard and is refused with
+    /// `sales_rule_publication_changed` if it needs a confirmation the merchant did not give for
+    /// that exact classification, scope and audience. `None`: no preview was shown.
+    pub publication_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -840,6 +840,12 @@ pub struct UpsertAdminSalesRuleRequestDto {
     #[serde(default)]
     #[schema(format = DateTime)]
     pub expected_updated_at: Option<String>,
+    /// `confirmation_token` of the publication preview shown to the merchant. When given, the
+    /// write recomputes the preview under the channel guard and answers `409
+    /// sales_rule_publication_changed` if it needs a confirmation that was not given for that
+    /// exact classification, scope and audience.
+    #[serde(default)]
+    pub publication_token: Option<String>,
 }
 
 impl TryFrom<UpsertAdminSalesRuleRequestDto> for UpsertSalesRuleInput {
@@ -912,6 +918,7 @@ impl TryFrom<UpsertAdminSalesRuleRequestDto> for UpsertSalesRuleInput {
             single_coupon_code: v.single_coupon_code,
             single_coupon_usage_limit: v.single_coupon_usage_limit,
             expected_updated_at,
+            publication_token: v.publication_token,
         })
     }
 }
@@ -1222,6 +1229,8 @@ pub struct AdminPublicationPreviewDto {
     /// `true` when the merchant must confirm the scope before saving: first publication, new
     /// announcement, new commercial terms, a wider scope or a wider audience.
     pub needs_confirmation: bool,
+    /// Digest of this preview, sent back as `publication_token` by the write it was shown for.
+    pub confirmation_token: String,
 }
 
 impl From<gelyan_core::promotions::PublicationPreview> for AdminPublicationPreviewDto {
@@ -1245,6 +1254,7 @@ impl From<gelyan_core::promotions::PublicationPreview> for AdminPublicationPrevi
             added_destination_countries: v.added_countries,
             opens_all_destination_countries: v.opens_all_countries,
             needs_confirmation: v.needs_confirmation,
+            confirmation_token: v.confirmation_token,
         }
     }
 }

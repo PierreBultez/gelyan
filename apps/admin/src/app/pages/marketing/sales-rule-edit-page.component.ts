@@ -43,6 +43,7 @@ import { AdminAuthService } from '../../core/admin-auth.service';
 import { ADMIN_TIME_ZONE, formatAdminDateTime } from '../../core/admin-dates';
 import { normalizeAdminDecimal } from '../../core/admin-decimal';
 import { adminFieldError, adminProblemCode, translateAdminApiError } from '../../core/admin-error';
+import { adminCountryName } from '../../core/admin-countries';
 import { AdminScopeService } from '../../core/admin-scope.service';
 import {
   COUPON_FORMAT_LABELS,
@@ -442,8 +443,6 @@ function frenchCount(count: number, one: string, many: string): string {
   return `${new Intl.NumberFormat('fr-FR').format(count)} ${count > 1 ? many : one}`;
 }
 
-const COUNTRY_NAMES = new Intl.DisplayNames(['fr-FR'], { type: 'region', fallback: 'code' });
-
 /**
  * Confirmation text built from the scope the server computed for the current draft (reviews
  * P14I-008, P14I-015): how many products receive a frozen reference, which ones are left out and
@@ -480,7 +479,7 @@ export function announcedScopeConfirmation(
     );
   } else if (!isNew && countries.length > 0) {
     parts.push(
-      `Nouvelles destinations : ${countries.map((code) => COUNTRY_NAMES.of(code) ?? code).join(', ')}.`,
+      `Nouvelles destinations : ${countries.map(adminCountryName).join(', ')}.`,
     );
   }
   if (preview.excluded.length > 0) {
@@ -499,6 +498,13 @@ const MAX_SCOPE_CHECKS = 3;
 /** Shown when the draft changed during every scope check of one save. */
 export const DRAFT_KEPT_CHANGING =
   'La règle a été modifiée pendant la vérification de sa portée. Relisez-la puis enregistrez à nouveau : rien n’a été publié.';
+
+/** Shown when what the rule would publish kept changing on the server during one save. */
+export const PUBLICATION_KEPT_CHANGING =
+  'Ce que cette règle publierait a changé pendant l’enregistrement (prix ou catalogue modifiés entre-temps). Relisez-la puis enregistrez à nouveau : rien n’a été publié.';
+
+/** Shown when a field became invalid while the scope was being checked or confirmed. */
+export const FIELDS_TO_FIX = 'Corrigez les champs signalés avant d’enregistrer.';
 
 /** Shown while a minimum subtotal leaves the classification to the server. */
 export const THRESHOLD_CLASSIFICATION_PENDING =
@@ -1151,30 +1157,22 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
 
   protected async save(): Promise<void> {
     if (!this.auth.canManageMarketingRules() || this.saving()) return;
-    if (this.ruleForm().invalid()) {
-      this.saveError.set('Corrigez les champs signalés avant d’enregistrer.');
-      return;
-    }
-    if (this.model().customerGroupIds.length === 0) {
-      this.saveError.set('Sélectionnez au moins un groupe de clients.');
-      return;
-    }
-    const personalProblem = this.personalProblem();
-    if (personalProblem) {
-      this.saveError.set(personalProblem);
-      return;
-    }
+    if (!this.draftIsValid()) return;
     // The draft as it stands now: the preview, the confirmation and the write all use this one
     // snapshot (review P14I-043).
     let draft = this.buildPayload(null);
-    if (this.mayAnnounce()) {
-      // Nothing is written before the merchant confirmed the scope the server computed for this
-      // exact draft. A draft edited while it was being checked or confirmed is checked again.
-      for (let attempt = 0; ; attempt++) {
-        if (attempt === MAX_SCOPE_CHECKS) {
-          this.saveError.set(DRAFT_KEPT_CHANGING);
-          return;
-        }
+    let serverChanged = false;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt === MAX_SCOPE_CHECKS) {
+        this.saveError.set(serverChanged ? PUBLICATION_KEPT_CHANGING : DRAFT_KEPT_CHANGING);
+        return;
+      }
+      // The preview the merchant saw, which the server checks again under its guard (P14I-050).
+      let token: string | undefined;
+      if (this.mayAnnounce()) {
+        // Nothing is written before the merchant confirmed the scope the server computed for this
+        // exact draft. A draft edited while it was being checked or confirmed is checked again,
+        // and every field is validated again after each wait (review P14I-051).
         this.saving.set(true);
         this.saveError.set(null);
         let preview: AdminPublicationPreviewDto;
@@ -1193,8 +1191,10 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
           return;
         }
         this.saving.set(false);
+        if (!this.draftIsValid()) return;
         if (!this.isSameDraft(draft)) {
           draft = this.buildPayload(null);
+          serverChanged = false;
           continue;
         }
         if (preview.needs_confirmation) {
@@ -1206,15 +1206,67 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
             confirmLabel: 'Publier la réduction',
           });
           if (!confirmed) return;
+          if (!this.draftIsValid()) return;
           if (!this.isSameDraft(draft)) {
             draft = this.buildPayload(null);
+            serverChanged = false;
             continue;
           }
         }
-        break;
+        token = preview.confirmation_token;
       }
+      if ((await this.write(draft, token)) !== 'publication_changed') return;
+      // What the rule would publish changed on the server since the preview: preview and confirm
+      // again what the form holds now.
+      if (!this.draftIsValid()) return;
+      draft = this.buildPayload(null);
+      serverChanged = true;
     }
+  }
 
+  /**
+   * Every check of the form before a draft is previewed or written: a field made invalid while a
+   * response or the confirmation was awaited stops the save, with the field signalled.
+   */
+  private draftIsValid(): boolean {
+    if (this.ruleForm().invalid()) {
+      this.saveError.set(FIELDS_TO_FIX);
+      this.markInvalidFields();
+      return false;
+    }
+    if (this.model().customerGroupIds.length === 0) {
+      this.saveError.set('Sélectionnez au moins un groupe de clients.');
+      return false;
+    }
+    const personalProblem = this.personalProblem();
+    if (personalProblem) {
+      this.saveError.set(personalProblem);
+      return false;
+    }
+    return true;
+  }
+
+  private markInvalidFields(): void {
+    const fields = this.ruleForm as unknown as Record<
+      string,
+      (() => { invalid(): boolean; markAsTouched(): void }) | undefined
+    >;
+    for (const key of Object.keys(this.model())) {
+      const field = fields[key];
+      if (typeof field === 'function' && field().invalid()) field().markAsTouched();
+    }
+    setTimeout(() =>
+      this.doc
+        .querySelector<HTMLElement>('.mat-form-field-invalid input, .mat-form-field-invalid textarea')
+        ?.focus(),
+    );
+  }
+
+  /** Create or update the rule with `draft`; `'publication_changed'` asks for a new preview. */
+  private async write(
+    draft: UpsertAdminSalesRuleRequestDto,
+    token: string | undefined,
+  ): Promise<'done' | 'publication_changed'> {
     this.saving.set(true);
     this.saveError.set(null);
     this.saveSuccess.set(null);
@@ -1226,6 +1278,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       const payload: UpsertAdminSalesRuleRequestDto = {
         ...draft,
         expected_updated_at: this.expectedUpdatedAt() ?? undefined,
+        publication_token: token,
       };
       if (this.isNew()) {
         const created = await firstValueFrom(this.api.createAdminSalesRule(payload));
@@ -1267,6 +1320,8 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       } else if (code === 'sales_rule_changed') {
         this.editConflict.set(true);
         this.saveError.set(translateAdminApiError(err, 'Conflit d’édition détecté.'));
+      } else if (code === 'sales_rule_publication_changed') {
+        return 'publication_changed';
       } else {
         const serverErrors = err instanceof HttpErrorResponse ? err.error?.errors : null;
         const byField = mapServerFieldErrors(serverErrors);
@@ -1294,7 +1349,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
             const field = (this.ruleForm as unknown as Record<string, () => { markAsTouched(): void }>)[f];
             field?.().markAsTouched();
           }
-          this.saveError.set('Corrigez les champs signalés avant d’enregistrer.');
+          this.saveError.set(FIELDS_TO_FIX);
           setTimeout(() =>
             this.doc
               .querySelector<HTMLElement>('.mat-form-field-invalid input, .mat-form-field-invalid textarea')
@@ -1309,6 +1364,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     } finally {
       this.saving.set(false);
     }
+    return 'done';
   }
 
   protected async deactivateRule(): Promise<void> {

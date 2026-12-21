@@ -8525,7 +8525,7 @@
             }
           },
           "409": {
-            "description": "Active priority conflict (`sales_rule_priority_conflict`) or duplicate coupon code",
+            "description": "Active priority conflict (`sales_rule_priority_conflict`), duplicate coupon code, or a publication that changed since its preview (`sales_rule_publication_changed`)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -9308,7 +9308,7 @@
             }
           },
           "409": {
-            "description": "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, or immutable channel/code change",
+            "description": "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, immutable channel/code change, or a publication that changed since its preview (`sales_rule_publication_changed`)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -33659,7 +33659,8 @@
           "added_customer_group_ids",
           "added_destination_countries",
           "opens_all_destination_countries",
-          "needs_confirmation"
+          "needs_confirmation",
+          "confirmation_token"
         ],
         "properties": {
           "added_customer_group_ids": {
@@ -33685,6 +33686,10 @@
           "classification": {
             "type": "string",
             "description": "`\"announced\"`, `\"conditional\"`, `\"personal\"`, `\"basket\"`, or `\"shipping\"`."
+          },
+          "confirmation_token": {
+            "type": "string",
+            "description": "Digest of this preview, sent back as `publication_token` by the write it was shown for."
           },
           "excluded": {
             "type": "array",
@@ -45856,6 +45861,13 @@
               "$ref": "#/components/schemas/UpsertAdminProgressiveStepDto"
             },
             "description": "Adjacent steps filling the whole period, with a benefit that only grows. Empty for a\nconstant reduction."
+          },
+          "publication_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`confirmation_token` of the publication preview shown to the merchant. When given, the\nwrite recomputes the preview under the channel guard and answers `409\nsales_rule_publication_changed` if it needs a confirmation that was not given for that\nexact classification, scope and audience."
           },
           "single_coupon_code": {
             "type": [

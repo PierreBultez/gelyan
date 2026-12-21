@@ -51,6 +51,14 @@ export interface UpsertAdminSalesRuleRequestDto {
      * constant reduction.
      */
   progressive_steps?: UpsertAdminProgressiveStepDto[];
+  /**
+     * `confirmation_token` of the publication preview shown to the merchant. When given, the
+     * write recomputes the preview under the channel guard and answers `409
+     * sales_rule_publication_changed` if it needs a confirmation that was not given for that
+     * exact classification, scope and audience.
+     * @nullable
+     */
+  publication_token?: string | null;
   /** @nullable */
   single_coupon_code?: string | null;
   /** @nullable */

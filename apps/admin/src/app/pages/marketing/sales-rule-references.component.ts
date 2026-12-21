@@ -5,6 +5,7 @@ import { MatPaginatorModule, type PageEvent } from '@angular/material/paginator'
 import { listAdminSalesRuleReferencesResource } from '@gelyan/sdk-angular';
 
 import { formatAdminDateTime } from '../../core/admin-dates';
+import { adminCountryName } from '../../core/admin-countries';
 import {
   offerBlockLabel,
   priceSourceLabel,
@@ -163,13 +164,10 @@ export class SalesRuleReferencesComponent {
 
   /** Country names in French; `FR!` is the part of France under other VAT rules (DOM). */
   protected destinationLabel(destinations: readonly string[]): string {
-    const names = new Intl.DisplayNames(['fr-FR'], { type: 'region' });
     return destinations
       .map((code) => {
         const special = code.endsWith('!');
-        const country = code.replace('!', '');
-        // `XI` (Northern Ireland, EU VAT rules for goods) is not an ISO 3166 region for `Intl`.
-        const name = country === 'XI' ? 'Irlande du Nord' : (names.of(country) ?? country);
+        const name = adminCountryName(code.replace('!', ''));
         return special ? `${name} (territoires à TVA particulière)` : name;
       })
       .join(', ');

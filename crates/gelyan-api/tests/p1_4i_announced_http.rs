@@ -191,20 +191,54 @@ async fn p1_4i_announced_reduction_http_contract(owner: PgPool) {
         refused.body
     );
 
+    let draft = json!({
+        "channel_id": channel, "name": "Noël", "label_i18n": {"fr-FR": "Code NOEL20 (−20 %)"},
+        "is_active": true, "valid_from_local": "2020-01-01T00:00:00Z",
+        "coupon_mode": "single_code", "announcement": "public", "priority": 10,
+        "stop_further_rules": false, "action_type": "percent", "action_value": "20",
+        "applies_to_shipping": false, "free_shipping_methods": [], "conditions": {},
+        "customer_group_ids": groups, "single_coupon_code": "NOEL20"
+    });
+    let preview = send(
+        &app,
+        Method::POST,
+        "/api/admin/v1/marketing/sales-rules/publication-preview",
+        Some(&admin),
+        None,
+        Some(json!({ "rule": draft })),
+    )
+    .await;
+    assert_eq!(preview.status, StatusCode::OK, "{}", preview.body);
+    assert_eq!(preview.body["needs_confirmation"], true);
+    let token = preview.body["confirmation_token"]
+        .as_str()
+        .expect("confirmation token")
+        .to_owned();
+
+    // A confirmation given for another preview publishes nothing (review P14I-050).
+    let mut stale = draft.clone();
+    stale["publication_token"] = json!("0".repeat(64));
+    let refused = send(
+        &app,
+        Method::POST,
+        "/api/admin/v1/marketing/sales-rules",
+        Some(&admin),
+        None,
+        Some(stale),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.code(), "sales_rule_publication_changed");
+
+    let mut confirmed = draft;
+    confirmed["publication_token"] = json!(token);
     let created = send(
         &app,
         Method::POST,
         "/api/admin/v1/marketing/sales-rules",
         Some(&admin),
         None,
-        Some(json!({
-            "channel_id": channel, "name": "Noël", "label_i18n": {"fr-FR": "Code NOEL20 (−20 %)"},
-            "is_active": true, "valid_from_local": "2020-01-01T00:00:00Z",
-            "coupon_mode": "single_code", "announcement": "public", "priority": 10,
-            "stop_further_rules": false, "action_type": "percent", "action_value": "20",
-            "applies_to_shipping": false, "free_shipping_methods": [], "conditions": {},
-            "customer_group_ids": groups, "single_coupon_code": "NOEL20"
-        })),
+        Some(confirmed),
     )
     .await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);

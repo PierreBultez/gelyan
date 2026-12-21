@@ -22,6 +22,8 @@ import {
   salesRuleStatusLabel,
 } from '../../core/admin-status-labels';
 import {
+  FIELDS_TO_FIX,
+  PUBLICATION_KEPT_CHANGING,
   SalesRuleEditPageComponent,
   THRESHOLD_CLASSIFICATION_PENDING,
   announcedScopeConfirmation,
@@ -53,6 +55,7 @@ function announcedPreview(overrides: Record<string, unknown> = {}) {
     excluded: [],
     new_count: 37,
     needs_confirmation: true,
+    confirmation_token: 'jeton-a',
     ...overrides,
   };
 }
@@ -765,15 +768,17 @@ describe('Announced scope confirmation text (P14I-008, P14I-015)', () => {
         affected_count: 1,
         new_count: 0,
         added_customer_group_ids: ['g1', 'g2'],
-        added_destination_countries: ['BE', 'DE'],
+        added_destination_countries: ['BE', 'DE', 'XI'],
       }) as never,
       false,
       (id) => names[id] ?? 'groupe inconnu',
     );
     expect(message).not.toContain('nouveau produit');
     expect(message).toContain('Nouveaux groupes de clients : Professionnels, Membres.');
-    expect(message).toContain('Nouvelles destinations : Belgique, Allemagne.');
+    // Northern Ireland is named like in the references tab, never by its code (P14I-053).
+    expect(message).toContain('Nouvelles destinations : Belgique, Allemagne, Irlande du Nord.');
     expect(message).not.toContain('BE');
+    expect(message).not.toContain('XI');
     const lifted = announcedScopeConfirmation(
       announcedPreview({ new_count: 0, opens_all_destination_countries: true }) as never,
       false,
@@ -921,6 +926,151 @@ describe('Announced scope confirmation before saving (P14I-008, P14I-015)', () =
     await saving;
   });
 
+  it('sends the token of the confirmed preview with the write (P14I-050)', async () => {
+    const confirm = vi.fn(async () => true);
+    const { http, fixture, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '0.02' }));
+    const saving = comp.save();
+    await microtasks();
+    http
+      .expectOne({ method: 'POST', url: PREVIEW_URL })
+      .flush(announcedPreview({ affected_count: 1, confirmation_token: 'jeton-vu' }));
+    await microtasks();
+    fixture.detectChanges();
+    const write = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    expect(write.request.body.publication_token).toBe('jeton-vu');
+    write.flush(
+      { type: 'urn:gelyan:error:validation_failed', title: 'Unprocessable Entity', status: 422, errors: {} },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await saving;
+  });
+
+  it('previews and asks again when the publication changed on the server (P14I-050)', async () => {
+    const confirm = vi.fn(async () => true);
+    const { http, fixture, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '150' }));
+    const saving = comp.save();
+    await microtasks();
+    // Conditional for 150 €: nothing to confirm, written with the token of that preview.
+    http.expectOne({ method: 'POST', url: PREVIEW_URL }).flush(
+      announcedPreview({
+        classification: 'conditional',
+        affected_count: 0,
+        new_count: 0,
+        needs_confirmation: false,
+        confirmation_token: 'jeton-conditionnel',
+      }),
+    );
+    await microtasks();
+    fixture.detectChanges();
+    const first = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    expect(first.request.body.publication_token).toBe('jeton-conditionnel');
+    // A price rose meanwhile: the server would now announce it and refuses the write.
+    first.flush(
+      {
+        type: 'urn:gelyan:error:sales_rule_publication_changed',
+        title: 'Conflict',
+        status: 409,
+        code: 'sales_rule_publication_changed',
+      },
+      { status: 409, statusText: 'Conflict' },
+    );
+    await microtasks(10);
+    expect(confirm).not.toHaveBeenCalled();
+    http
+      .expectOne({ method: 'POST', url: PREVIEW_URL })
+      .flush(announcedPreview({ affected_count: 1, confirmation_token: 'jeton-annonce' }));
+    await microtasks();
+    fixture.detectChanges();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const second = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    expect(second.request.body.publication_token).toBe('jeton-annonce');
+    second.flush(
+      { type: 'urn:gelyan:error:validation_failed', title: 'Unprocessable Entity', status: 422, errors: {} },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await saving;
+  });
+
+  it('stops after the publication kept changing on the server (P14I-050)', async () => {
+    const confirm = vi.fn(async () => true);
+    const { http, fixture, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '0.02' }));
+    const saving = comp.save();
+    for (let round = 0; round < 3; round++) {
+      await microtasks(10);
+      http.expectOne({ method: 'POST', url: PREVIEW_URL }).flush(announcedPreview({ affected_count: 1 }));
+      await microtasks(10);
+      fixture.detectChanges();
+      http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' }).flush(
+        { type: 'urn:gelyan:error:sales_rule_publication_changed', title: 'Conflict', status: 409 },
+        { status: 409, statusText: 'Conflict' },
+      );
+    }
+    await saving;
+    fixture.detectChanges();
+    http.expectNone({ method: 'POST', url: PREVIEW_URL });
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain(
+      PUBLICATION_KEPT_CHANGING,
+    );
+  });
+
+  it('writes nothing when a field becomes invalid while the scope is checked (P14I-051)', async () => {
+    const confirm = vi.fn(async () => true);
+    const { http, fixture, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '150' }));
+    fixture.detectChanges();
+    const saving = comp.save();
+    await microtasks();
+    const first = http.expectOne({ method: 'POST', url: PREVIEW_URL });
+    expect(first.request.body.rule.conditions.min_subtotal).toBe('150');
+    const el = fixture.nativeElement as HTMLElement;
+    const field = el.querySelector<HTMLInputElement>('[data-testid="cond-min-subtotal"]')!;
+    field.value = '150xx';
+    field.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    first.flush(
+      announcedPreview({ classification: 'conditional', affected_count: 0, new_count: 0, needs_confirmation: false }),
+    );
+    await saving;
+    fixture.detectChanges();
+    http.expectNone({ method: 'POST', url: PREVIEW_URL });
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain(FIELDS_TO_FIX);
+    expect(el.textContent).toContain(minSubtotalError('150xx')!);
+  });
+
+  it('writes nothing when a field becomes invalid during the confirmation (P14I-051)', async () => {
+    let edit: () => void = () => undefined;
+    const confirm = vi.fn(async () => {
+      edit();
+      return true;
+    });
+    const { http, fixture, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '0.02' }));
+    fixture.detectChanges();
+    edit = () => {
+      const el = fixture.nativeElement as HTMLElement;
+      const field = el.querySelector<HTMLInputElement>('[data-testid="cond-min-subtotal"]')!;
+      field.value = '0.02xx';
+      field.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+    const saving = comp.save();
+    await microtasks();
+    http.expectOne({ method: 'POST', url: PREVIEW_URL }).flush(announcedPreview({ affected_count: 1 }));
+    await saving;
+    fixture.detectChanges();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    http.expectNone({ method: 'POST', url: PREVIEW_URL });
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain(FIELDS_TO_FIX);
+  });
+
   it('writes nothing when the scope cannot be checked', async () => {
     const confirm = vi.fn(async () => true);
     const { http, fixture, comp } = await openDraft(confirm);
@@ -998,5 +1148,40 @@ describe('References tab follows the publication (P14I-016)', () => {
     fixture.componentRef.setInput('revision', 'ready|37|37');
     fixture.detectChanges();
     http.expectNone((req) => req.url === url);
+  });
+
+  it('names Northern Ireland, never by its code (P14I-053)', async () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    const http = TestBed.inject(HttpTestingController);
+    const url = '/api/admin/v1/marketing/sales-rules/rule-1/references';
+    const fixture = TestBed.createComponent(SalesRuleReferencesComponent);
+    fixture.componentRef.setInput('ruleId', 'rule-1');
+    fixture.componentRef.setInput('revision', 'ready|1|1');
+    fixture.detectChanges();
+    http.expectOne((req) => req.url === url).flush({
+      items: [
+        {
+          product_id: 'p-1',
+          product_name: 'Hoodie',
+          sku: 'KPG-HOODIE-001',
+          customer_group_id: GROUP_GUEST_ID,
+          customer_group_name: 'Invités',
+          destinations: ['BE', 'DE', 'XI'],
+          status: 'ready',
+          reference_unit_price_display: '89,90 €',
+          offered_unit_price_display: '71,92 €',
+        },
+      ],
+      total: 1,
+      page: 1,
+      per_page: 25,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="rule-reference-row"]',
+    )?.textContent;
+    expect(text).toContain('Belgique, Allemagne, Irlande du Nord');
+    expect(text).not.toContain('XI');
   });
 });
