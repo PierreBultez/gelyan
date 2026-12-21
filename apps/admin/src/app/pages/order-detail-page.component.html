@@ -266,6 +266,13 @@
                             </div>
                           }
                           <div class="font-mono text-xs text-text-muted">{{ item.sku }}</div>
+                          @for (reduction of item.cart_reductions ?? []; track reduction.sales_rule_id) {
+                            <div class="mt-0.5 text-xs" data-testid="order-item-cart-reduction">
+                              {{ reduction.label }} · Prix de référence (30 jours) par article :
+                              {{ reduction.reference_unit_price_display }} · −{{ reduction.discount_amount_display }}
+                              ({{ reduction.resulting_line_amount_display }})
+                            </div>
+                          }
                         </div>
                       </div>
                     </td>

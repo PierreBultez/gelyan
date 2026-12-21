@@ -48,6 +48,8 @@ import {
   COUPON_MODE_LABELS,
   RULE_ACTION_LABELS,
   RULE_ANNOUNCEMENT_LABELS,
+  PERSONAL_REASON_LABELS,
+  type AdminPersonalReason,
   type AdminCouponFormat,
   type AdminCouponMode,
   type AdminRuleActionType,
@@ -56,12 +58,17 @@ import {
   couponFormatLabel,
   customerGroupLabel,
   salesRuleStatusLabel,
+  offerBlockLabel,
+  publicationStatusLabel,
+  reviewReasonLabel,
+  ruleClassificationLabel,
 } from '../../core/admin-status-labels';
 import { ConfirmActionService } from '../../core/confirm-action.service';
 import type { HasUnsavedChanges } from '../../core/unsaved-changes.guard';
 import { AdminAlertComponent } from '../../ui/admin-alert.component';
 import { AdminIconComponent } from '../../ui/admin-icon.component';
 import { AdminStatusBadgeComponent } from '../../ui/admin-status-badge.component';
+import { SalesRuleReferencesComponent } from './sales-rule-references.component';
 
 interface FlatCategoryOption {
   readonly id: string;
@@ -78,6 +85,10 @@ export interface SalesRuleFormModel {
   customerGroupIds: string[];
   couponMode: AdminCouponMode;
   announcement: AdminRuleAnnouncement;
+  /** Why a personal offer is individual (decision 3); empty for a public offer. */
+  personalReason: '' | AdminPersonalReason;
+  individualDistributionConfirmed: boolean;
+  progressiveSteps: ProgressiveStepDraft[];
   priority: string;
   stopFurtherRules: boolean;
   actionType: AdminRuleActionType;
@@ -99,6 +110,13 @@ export interface SalesRuleFormModel {
   usesPerGuestEmail: string;
   singleCouponCode: string;
   singleCouponUsageLimit: string;
+}
+
+/** One declared step of a progressive reduction, in the channel's local time. */
+export interface ProgressiveStepDraft {
+  startsLocal: string;
+  endsLocal: string;
+  value: string;
 }
 
 interface BatchGenerateModel {
@@ -171,6 +189,9 @@ function defaultFormModel(channelId = ''): SalesRuleFormModel {
     customerGroupIds: [],
     couponMode: 'single_code',
     announcement: 'public',
+    personalReason: '',
+    individualDistributionConfirmed: false,
+    progressiveSteps: [],
     priority: '10',
     stopFurtherRules: false,
     actionType: 'percent',
@@ -275,7 +296,8 @@ export const SERVER_FIELD_TO_MODEL: Readonly<Record<string, keyof SalesRuleFormM
 
 /** A server field message shown as is when written in French, else a French fallback. */
 export function frenchServerFieldMessage(message: string): string {
-  return /[àâçéèêëîïôûùü’]/i.test(message)
+  // Accents are not enough: « Indiquez pourquoi cette offre est personnelle. » has none.
+  return /[àâçéèêëîïôûùü’]/i.test(message) || /\b(cette|chaque|une|des|les|est|sont|pour)\b/i.test(message)
     ? message
     : 'Valeur refusée par le serveur : vérifiez ce champ.';
 }
@@ -292,6 +314,29 @@ export function mapServerFieldErrors(
     out[field] = frenchServerFieldMessage(messages[0]);
   }
   return out;
+}
+
+/** Server refusals of the offer's scope, which are not plain form fields. */
+const SCOPE_ERROR_FIELDS = [
+  'announcement',
+  'personal_reason',
+  'individual_distribution_confirmed',
+  'progressive_steps',
+] as const;
+
+/** First French refusal of the announcement, personal reason or steps, if any. */
+export function firstScopeError(errors: unknown): string | null {
+  if (!errors || typeof errors !== 'object') return null;
+  const byKey = errors as Record<string, unknown>;
+  for (const key of Object.keys(byKey)) {
+    const root = key.split(/[.[]/)[0];
+    if (!(SCOPE_ERROR_FIELDS as readonly string[]).includes(root)) continue;
+    const messages = byKey[key];
+    if (Array.isArray(messages) && typeof messages[0] === 'string') {
+      return frenchServerFieldMessage(messages[0]);
+    }
+  }
+  return null;
 }
 
 /**
@@ -375,15 +420,19 @@ function formatFreeShippingMethods(list: readonly AdminFreeShippingMethodDto[]):
 }
 
 /**
- * Why an announced reduction cannot be saved yet: its 30-day prior price (Art. L112-1-1) is
- * deferred to P1.4i, and the server refuses the rule (`docs/specs/cart-price-rules-and-coupons.md §4`).
+ * What publishing an announced reduction does (`docs/specs/cart-announced-reductions.md`
+ * decisions 1, 2 and 24). Product decision of Gelyan, not a legal certification.
  */
-export const ANNOUNCED_REDUCTION_UNAVAILABLE =
-  'Les réductions annoncées au public (pourcentage ou montant par article, sans seuil) ne sont pas encore disponibles pour les règles panier : leur prix de référence sur 30 jours n’est pas encore géré. Utilisez une promotion catalogue sur le produit, ajoutez un seuil (montant ou quantité minimum), ou choisissez une offre personnelle (codes générés envoyés à des clients choisis).';
+export const ANNOUNCED_REDUCTION_EXPLANATION =
+  'Réduction annoncée : chaque produit concerné reçoit un prix de référence figé, le prix le plus bas proposé au public pendant les 30 jours précédant le lancement, par groupe de clients et zone de livraison. La remise s’applique sur ce prix de référence et il reste figé pendant toute la campagne. Un produit sans 30 jours complets d’historique attend (« Historique incomplet ») et le client voit alors son prix courant.';
+
+/** What publishing such a rule does, asked before the first publication (decision 24). */
+export const ANNOUNCED_SCOPE_CONFIRMATION =
+  'Les produits concernés recevront un prix de référence figé, le plus bas des 30 derniers jours, affiché dans le panier, avant le paiement et sur la commande. Les produits sans historique complet attendront. Vous pourrez consulter les prix de référence produit par produit dans l’onglet « Prix de référence ».';
 
 /**
- * Pure French Omnibus announced-reduction qualification preview matching the server's exact rule
- * (`docs/specs/cart-price-rules-and-coupons.md §4`).
+ * Pure classification preview matching the server's rule (decisions 1–3 of
+ * `docs/specs/cart-announced-reductions.md`).
  */
 export function evaluateAnnouncedNotice(input: {
   announcement: AdminRuleAnnouncement;
@@ -399,7 +448,7 @@ export function evaluateAnnouncedNotice(input: {
     return {
       isAnnounced: false,
       explanation:
-        'Offre personnelle : à réserver aux codes réellement remis à des clients choisis. Elle est calculée sur le prix affiché ; une offre en réalité ouverte à tous reste une réduction annoncée.',
+        'Offre personnelle : réservée aux codes générés à usage unique, remis un par un à des clients choisis. Elle est calculée sur le prix courant. Envoyer des codes uniques en masse reste une offre publique, et Gelyan ne peut pas vérifier une distribution faite hors de la boutique.',
     };
   }
   if (input.actionType !== 'percent' && input.actionType !== 'fixed_per_item') {
@@ -424,7 +473,7 @@ export function evaluateAnnouncedNotice(input: {
   }
   return {
     isAnnounced: true,
-    explanation: ANNOUNCED_REDUCTION_UNAVAILABLE,
+    explanation: ANNOUNCED_REDUCTION_EXPLANATION,
   };
 }
 
@@ -444,6 +493,7 @@ export function evaluateAnnouncedNotice(input: {
     AdminAlertComponent,
     AdminIconComponent,
     AdminStatusBadgeComponent,
+    SalesRuleReferencesComponent,
   ],
   templateUrl: './sales-rule-edit-page.component.html',
 })
@@ -514,6 +564,15 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     { value: 'public', label: RULE_ANNOUNCEMENT_LABELS.public },
     { value: 'personal', label: RULE_ANNOUNCEMENT_LABELS.personal },
   ];
+  protected readonly personalReasonOptions: readonly { value: AdminPersonalReason; label: string }[] = [
+    { value: 'birthday', label: PERSONAL_REASON_LABELS.birthday },
+    { value: 'after_purchase', label: PERSONAL_REASON_LABELS.after_purchase },
+    { value: 'individual_goodwill', label: PERSONAL_REASON_LABELS.individual_goodwill },
+  ];
+  protected readonly publicationBadge = publicationStatusLabel;
+  protected readonly classificationBadge = ruleClassificationLabel;
+  protected readonly blockLabel = offerBlockLabel;
+  protected readonly reviewLabel = reviewReasonLabel;
   protected readonly actionOptions: readonly { value: AdminRuleActionType; label: string }[] = [
     { value: 'percent', label: RULE_ACTION_LABELS.percent },
     { value: 'fixed_per_item', label: RULE_ACTION_LABELS.fixed_per_item },
@@ -534,9 +593,13 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   protected readonly saveSuccess = signal<string | null>(null);
   protected readonly priorityConflictError = signal<string | null>(null);
   protected readonly editConflict = signal(false);
-  /** Server `422` field messages, each shown until its field is edited (review P14E-024). */
+  /**
+   * Server `422` field messages, each shown until its field is edited (review P14E-024). A refusal
+   * that only applies to announced reductions (incomplete history) also goes once the draft is no
+   * longer announced.
+   */
   private readonly serverFieldErrors = signal<
-    Partial<Record<keyof SalesRuleFormModel, { message: string; value: string }>>
+    Partial<Record<keyof SalesRuleFormModel, { message: string; value: string; announcedOnly: boolean }>>
   >({});
 
   protected readonly ruleForm = form(
@@ -640,15 +703,38 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
           : this.serverErrorFor('excludeAttrOptionsText', value());
       });
     },
-    { submission: { action: () => this.save() } },
+    {
+      submission: {
+        action: () => this.save(),
+        onInvalid: () => this.resubmitAfterServerRefusal(),
+      },
+    },
   );
+
+  /**
+   * A refusal from the server stays on its field until the field changes, yet the server may accept
+   * the same value later (the 30-day history completes, a conflicting rule is deactivated). When it
+   * is the only thing blocking, a new submission asks the server again instead of doing nothing.
+   */
+  private resubmitAfterServerRefusal(): void {
+    const refused = this.serverFieldErrors();
+    if (Object.keys(refused).length === 0) return;
+    this.serverFieldErrors.set({});
+    if (this.ruleForm().valid()) {
+      void this.save();
+    } else {
+      this.serverFieldErrors.set(refused);
+    }
+  }
 
   private serverErrorFor(
     field: keyof SalesRuleFormModel,
     value: unknown,
   ): { kind: string; message: string } | null {
     const entry = this.serverFieldErrors()[field];
-    return entry && entry.value === String(value ?? '') ? { kind: 'server', message: entry.message } : null;
+    if (!entry || entry.value !== String(value ?? '')) return null;
+    if (entry.announcedOnly && !this.announcedNotice().isAnnounced) return null;
+    return { kind: 'server', message: entry.message };
   }
 
   /** VAT basis hint of the selected channel; neutral while it is unknown (review P14E-026). */
@@ -871,6 +957,22 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     this.destroyRef.onDestroy(() => {
       if (pollTimer) clearInterval(pollTimer);
     });
+
+    // Refresh the publication every 3 seconds while its references are being prepared. The form
+    // is hydrated only when `updated_at` changes, so a reload never overwrites the merchant's edits.
+    let publicationTimer: ReturnType<typeof setInterval> | null = null;
+    effect(() => {
+      const warming = this.ruleDetail()?.publication.status === 'warming';
+      if (warming && !publicationTimer) {
+        publicationTimer = setInterval(() => this.ruleResource.reload(), 3000);
+      } else if (!warming && publicationTimer) {
+        clearInterval(publicationTimer);
+        publicationTimer = null;
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      if (publicationTimer) clearInterval(publicationTimer);
+    });
   }
 
   unsavedChangesCount(): number {
@@ -878,9 +980,62 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   }
 
   protected onCouponModeChange(mode: AdminCouponMode): void {
-    const defaultAnnouncement: AdminRuleAnnouncement =
-      mode === 'generated' ? 'personal' : 'public';
-    this.model.update((m) => ({ ...m, couponMode: mode, announcement: defaultAnnouncement }));
+    // Decision 3: the scope is an explicit choice, public by default, and only generated codes
+    // can be personal.
+    this.model.update((m) => ({
+      ...m,
+      couponMode: mode,
+      announcement: mode === 'generated' ? m.announcement : 'public',
+    }));
+  }
+
+  /** Client-side reminder of the server's personal-offer checks (decision 3). */
+  protected readonly personalProblem = computed<string | null>(() => {
+    const m = this.model();
+    if (m.announcement !== 'personal') return null;
+    if (m.couponMode !== 'generated') {
+      return 'Une offre personnelle exige des codes générés, chacun à usage unique.';
+    }
+    if (!m.personalReason) return 'Indiquez pourquoi cette offre est personnelle.';
+    if (!m.individualDistributionConfirmed) {
+      return 'Confirmez que chaque code est remis individuellement à un client choisi.';
+    }
+    return null;
+  });
+
+  /** First publication of an announced reduction, or a new announcement of a saved rule. */
+  protected readonly needsScopeConfirmation = computed(() => {
+    if (!this.announcedNotice().isAnnounced || !this.model().isActive) return false;
+    const saved = this.ruleDetail();
+    return !saved || saved.classification !== 'announced' || !saved.is_active;
+  });
+
+  protected addProgressiveStep(): void {
+    this.model.update((m) => {
+      const last = m.progressiveSteps.at(-1);
+      const startsLocal = last?.endsLocal ?? m.validFromLocal;
+      return {
+        ...m,
+        progressiveSteps: [
+          ...m.progressiveSteps,
+          { startsLocal, endsLocal: m.progressiveSteps.length === 0 ? '' : m.validToLocal, value: '' },
+        ],
+      };
+    });
+  }
+
+  protected updateProgressiveStep(index: number, patch: Partial<ProgressiveStepDraft>): void {
+    this.model.update((m) => ({
+      ...m,
+      progressiveSteps: m.progressiveSteps.map((step, i) => (i === index ? { ...step, ...patch } : step)),
+    }));
+  }
+
+  protected removeProgressiveStep(index: number): void {
+    this.model.update((m) => ({
+      ...m,
+      progressiveSteps: m.progressiveSteps.filter((_, i) => i !== index),
+    }));
   }
 
   protected onPriorityInput(): void {
@@ -907,9 +1062,18 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       this.saveError.set('Sélectionnez au moins un groupe de clients.');
       return;
     }
-    if (this.announcedNotice().isAnnounced) {
-      this.saveError.set(ANNOUNCED_REDUCTION_UNAVAILABLE);
+    const personalProblem = this.personalProblem();
+    if (personalProblem) {
+      this.saveError.set(personalProblem);
       return;
+    }
+    if (this.needsScopeConfirmation()) {
+      const confirmed = await this.confirm.confirm({
+        title: 'Publier une réduction annoncée ?',
+        message: ANNOUNCED_SCOPE_CONFIRMATION,
+        confirmLabel: 'Publier la réduction',
+      });
+      if (!confirmed) return;
     }
 
     this.saving.set(true);
@@ -967,14 +1131,21 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
         const fields = Object.keys(byField) as (keyof SalesRuleFormModel)[];
         // The announcement scope is a select, not a validated field: its refusal (announced
         // reduction, automatic rule declared personal) is shown as the save error.
-        const announcementError = (serverErrors as Record<string, unknown> | null)?.['announcement'];
-        if (fields.length === 0 && Array.isArray(announcementError) && typeof announcementError[0] === 'string') {
-          this.saveError.set(announcementError[0]);
+        const scopeError = firstScopeError(serverErrors);
+        if (fields.length === 0 && scopeError) {
+          this.saveError.set(scopeError);
         } else if (fields.length > 0) {
           const current = this.model();
           this.serverFieldErrors.set(
             Object.fromEntries(
-              fields.map((f) => [f, { message: byField[f]!, value: String(current[f] ?? '') }]),
+              fields.map((f) => [
+                f,
+                {
+                  message: byField[f]!,
+                  value: String(current[f] ?? ''),
+                  announcedOnly: byField[f]!.startsWith('Historique incomplet'),
+                },
+              ]),
             ),
           );
           for (const f of fields) {
@@ -1184,7 +1355,9 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       case 'destination':
         return `Code ${status.code} non applicable pour cette destination.`;
       case 'pending_destination':
-        return `Code ${status.code} en attente de destination.`;
+        return `Code ${status.code} en attente du pays de livraison.`;
+      case 'reference_pending':
+        return `Code ${status.code} en attente : son prix de référence sur 30 jours n’est pas encore établi.`;
       case 'not_combinable':
         return `Code ${status.code} non applicable : une règle prioritaire arrête les règles suivantes.`;
       default:
@@ -1256,6 +1429,15 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       customer_group_ids: m.customerGroupIds,
       coupon_mode: m.couponMode,
       announcement: m.announcement,
+      personal_reason: m.announcement === 'personal' && m.personalReason ? m.personalReason : undefined,
+      individual_distribution_confirmed:
+        m.announcement === 'personal' && m.individualDistributionConfirmed,
+      progressive_steps: m.progressiveSteps.map((step) => ({
+        starts_at: step.startsLocal.trim(),
+        ends_at: step.endsLocal.trim(),
+        action_value:
+          normalizeAdminDecimal(step.value, { maxFractionDigits: 4 }) ?? step.value.trim(),
+      })),
       priority: parseStrictInt(m.priority) ?? 0,
       stop_further_rules: m.stopFurtherRules,
       action_type: m.actionType,
@@ -1302,6 +1484,13 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       customerGroupIds: [...d.customer_group_ids],
       couponMode: d.coupon_mode as AdminCouponMode,
       announcement: d.announcement as AdminRuleAnnouncement,
+      personalReason: (d.personal_reason ?? '') as '' | AdminPersonalReason,
+      individualDistributionConfirmed: d.individual_distribution_confirmed,
+      progressiveSteps: d.progressive_steps.map((step) => ({
+        startsLocal: step.starts_at_local,
+        endsLocal: step.ends_at_local,
+        value: step.action_value,
+      })),
       priority: String(d.priority),
       stopFurtherRules: d.stop_further_rules,
       actionType: d.action_type as AdminRuleActionType,

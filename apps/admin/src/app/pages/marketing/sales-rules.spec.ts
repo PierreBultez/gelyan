@@ -1,11 +1,12 @@
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 
 import { AdminAuthService } from '../../core/admin-auth.service';
 import { adminFieldError } from '../../core/admin-error';
 import { AdminScopeService } from '../../core/admin-scope.service';
+import { ConfirmActionService } from '../../core/confirm-action.service';
 import {
   COUPON_BATCH_STATUS_LABELS,
   COUPON_FORMAT_LABELS,
@@ -25,6 +26,7 @@ import {
   defaultStartLocal,
   evaluateAnnouncedNotice,
   exceedsOneMinorUnit,
+  firstScopeError,
   isAtMostHundred,
   isPositiveDecimal,
   findInvalidAttributeOptionLine,
@@ -229,6 +231,17 @@ describe('Marketing — independent review fixes (P14E)', () => {
     expect(exceedsOneMinorUnit('150', 2)).toBe(true);
   });
 
+  it('P1.4i: shows the first refusal of the scope fields as the save error', () => {
+    expect(firstScopeError(null)).toBeNull();
+    expect(firstScopeError({ name: ['Nom requis'] })).toBeNull();
+    expect(
+      firstScopeError({ 'progressive_steps[1].action_value': ['La remise augmente à chaque palier.'] }),
+    ).toBe('La remise augmente à chaque palier.');
+    expect(firstScopeError({ personal_reason: ['Indiquez pourquoi cette offre est personnelle.'] })).toContain(
+      'personnelle',
+    );
+  });
+
   it('P14E-004: a minimum of one item keeps a public reduction announced', () => {
     const base = { announcement: 'public' as const, actionType: 'percent' as const, minSubtotal: '' };
     expect(evaluateAnnouncedNotice({ ...base, minQty: '1' }).isAnnounced).toBe(true);
@@ -273,7 +286,8 @@ describe('SalesRulesListPageComponent (P1.4e)', () => {
           valid_from: '2026-01-01T00:00:00Z',
           coupon_mode: 'single_code',
           announcement: 'personal',
-          is_announced_reduction: false,
+          classification: 'conditional',
+          publication: { status: 'inactive', affected_count: 0, ready_count: 0, reasons: [] },
           priority: 10,
           stop_further_rules: false,
           action_type: 'percent',
@@ -298,7 +312,8 @@ describe('SalesRulesListPageComponent (P1.4e)', () => {
           valid_from: '2026-06-01T00:00:00Z',
           coupon_mode: 'automatic',
           announcement: 'public',
-          is_announced_reduction: false,
+          classification: 'conditional',
+          publication: { status: 'inactive', affected_count: 0, ready_count: 0, reasons: [] },
           priority: 20,
           stop_further_rules: false,
           action_type: 'fixed_cart',
@@ -337,6 +352,8 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
   });
 
   it('displays priority conflict inline on the priority field and shows guest-email weak-check notice', async () => {
+    let confirmAnswer = false;
+    const confirmScope = vi.fn(async () => confirmAnswer);
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]),
@@ -344,6 +361,7 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
         provideHttpClientTesting(),
         { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
         { provide: AdminScopeService, useValue: mockScope() },
+        { provide: ConfirmActionService, useValue: { confirm: confirmScope } },
       ],
     });
     const http = TestBed.inject(HttpTestingController);
@@ -392,20 +410,27 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
     comp.model.update((m) => ({ ...m, couponMode: 'single_code' }));
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="announced-qualification-callout"]')?.textContent).toContain(
-      'Réduction annoncée : pas encore disponible',
+      'Réduction annoncée : prix de référence sur 30 jours',
     );
 
-    // Announced reductions are deferred to P1.4i: the form refuses to send one.
+    // P1.4i: an announced reduction is published only once its scope is confirmed.
+    await comp.save();
+    fixture.detectChanges();
+    expect(confirmScope).toHaveBeenCalledTimes(1);
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+
+    // A shared code cannot be personal: refused before any request.
+    comp.model.update((m) => ({ ...m, announcement: 'personal' }));
     await comp.save();
     fixture.detectChanges();
     http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
-    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain(
-      'ne sont pas encore disponibles',
-    );
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain('codes générés');
 
-    comp.model.update((m) => ({ ...m, announcement: 'personal' }));
+    comp.model.update((m) => ({ ...m, announcement: 'public' }));
+    confirmAnswer = true;
     fixture.detectChanges();
     const savePromise = comp.save();
+    await Promise.resolve();
     fixture.detectChanges();
     const postReq = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
     postReq.flush(
@@ -423,6 +448,187 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
     expect(el.querySelector('[data-testid="rule-priority-input"]')?.getAttribute('aria-invalid')).toBe('true');
     expect(el.querySelector('[data-testid="rule-priority-conflict-error"]')?.textContent).toContain('priorité');
     expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain('priorité');
+  });
+
+  it('P1.4i: refreshes the publication while its references are prepared, without touching the form', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: 'rule-1' }) } } },
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+        { provide: ConfirmActionService, useValue: { confirm: vi.fn(async () => true) } },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const detail = (status: string, ready: number) => ({
+      id: 'rule-1',
+      name: 'Noël',
+      label_i18n: { 'fr-FR': 'Noël -20 %' },
+      announced_qualification: { is_announced: true, reason_code: 'announced', explanation_fr: 'Réduction annoncée' },
+      announcement: 'public',
+      classification: 'announced',
+      action_type: 'percent',
+      action_value: '20',
+      action_value_display: '20 %',
+      applies_to_shipping: false,
+      channel_id: CHANNEL_ID,
+      channel_code: 'fr_channel',
+      channel_name: 'Canal France',
+      channel_tax_included: true,
+      channel_timezone: 'Europe/Paris',
+      conditions: {},
+      coupon_mode: 'single_code',
+      single_coupon_code: 'NOEL20',
+      currency_code: 'EUR',
+      currency_minor_units: 2,
+      customer_group_ids: [GROUP_GUEST_ID],
+      free_shipping_methods: [],
+      has_orders: false,
+      individual_distribution_confirmed: false,
+      is_active: true,
+      priority: 100,
+      progressive_steps: [],
+      publication: { status, affected_count: 37, ready_count: ready, reasons: [] },
+      review_previous_active: false,
+      status: 'active',
+      stop_further_rules: false,
+      uses_count: 0,
+      valid_from: '2026-12-21T08:30:00Z',
+      valid_from_local: '2026-12-21T09:30',
+      created_at: '2026-12-21T08:30:00Z',
+      updated_at: '2026-12-21T08:30:00Z',
+    });
+    const fixture = TestBed.createComponent(SalesRuleEditPageComponent);
+    let publication = detail('warming', 0);
+    let detailReads = 0;
+    // Answers every request the page makes; no `whenStable`, which would wait for the polling.
+    const settle = async () => {
+      for (let round = 0; round < 5; round++) {
+        fixture.detectChanges();
+        for (const req of http.match(() => true)) {
+          const url = req.request.url;
+          if (url === '/api/admin/v1/marketing/sales-rules/rule-1') {
+            detailReads++;
+            req.flush(publication);
+          } else if (url === '/api/admin/v1/customer-groups') {
+            req.flush({ items: [{ id: GROUP_GUEST_ID, code: 'guest', name: 'Guest' }] });
+          } else if (url === '/api/admin/v1/categories/tree') {
+            req.flush({ roots: [] });
+          } else {
+            req.flush({ items: [], total: 0, page: 1, per_page: 25 });
+          }
+        }
+        await Promise.resolve();
+      }
+      fixture.detectChanges();
+    };
+    await settle();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(detailReads).toBe(1);
+    expect(el.querySelector('[data-testid=rule-publication]')?.textContent).toContain('en préparation');
+
+    const comp = fixture.componentInstance as unknown as {
+      model: { update: (fn: (m: Record<string, unknown>) => Record<string, unknown>) => void };
+    };
+    comp.model.update((m) => ({ ...m, name: 'Noël (brouillon en cours)' }));
+    publication = detail('ready', 37);
+    vi.advanceTimersByTime(3000);
+    await settle();
+    expect(detailReads).toBe(2);
+    expect(el.querySelector('[data-testid=rule-publication-counts]')?.textContent).toContain('37 produit(s)');
+    expect(el.querySelector<HTMLInputElement>('[data-testid=rule-name-input]')?.value).toBe('Noël (brouillon en cours)');
+
+    vi.advanceTimersByTime(9000);
+    await settle();
+    expect(detailReads).toBe(2);
+    vi.useRealTimers();
+  });
+
+  it('P1.4i: an incomplete history refusal leaves the start date once the draft is no longer announced', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+        { provide: ConfirmActionService, useValue: { confirm: vi.fn(async () => true) } },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SalesRuleEditPageComponent);
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/customer-groups').flush({
+      items: [{ id: GROUP_GUEST_ID, code: 'guest', name: 'Guest' }],
+    });
+    http.expectOne((r) => r.url === '/api/admin/v1/categories/tree').flush({ roots: [] });
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/products')
+      .flush({ items: [], total: 0, page: 1, per_page: 100 });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance as unknown as {
+      model: { update: (fn: (m: Record<string, unknown>) => Record<string, unknown>) => void };
+      save: () => Promise<void>;
+    };
+    comp.model.update((m) => ({ ...m, name: 'Noël', labelFr: 'Noël -20 %', singleCouponCode: 'NOEL20' }));
+    fixture.detectChanges();
+
+    const savePromise = comp.save();
+    await Promise.resolve();
+    fixture.detectChanges();
+    http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' }).flush(
+      {
+        type: 'urn:gelyan:error:validation_failed',
+        title: 'Unprocessable Entity',
+        status: 422,
+        errors: {
+          valid_from: ['Historique incomplet : 30 jours complets de prix enregistrés doivent précéder le lancement.'],
+        },
+      },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await savePromise;
+    fixture.detectChanges();
+    vi.runAllTimers();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const start = el.querySelector<HTMLInputElement>('[data-testid="rule-valid-from"]');
+    expect(start?.getAttribute('aria-invalid')).toBe('true');
+    expect(start?.closest('mat-form-field')?.textContent).toContain('Historique incomplet');
+
+    // Submitting the same draft again asks the server again: the history may be complete by now.
+    el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await Promise.resolve();
+    fixture.detectChanges();
+    http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' }).flush(
+      {
+        type: 'urn:gelyan:error:validation_failed',
+        title: 'Unprocessable Entity',
+        status: 422,
+        errors: {
+          valid_from: ['Historique incomplet : 30 jours complets de prix enregistrés doivent précéder le lancement.'],
+        },
+      },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    fixture.detectChanges();
+    vi.runAllTimers();
+    expect(start?.getAttribute('aria-invalid')).toBe('true');
+
+    // A whole-cart amount is not announced: the refusal no longer applies to the same start date.
+    comp.model.update((m) => ({ ...m, actionType: 'fixed_cart' }));
+    fixture.detectChanges();
+    expect(start?.getAttribute('aria-invalid')).toBe('false');
+    expect(start?.closest('mat-form-field')?.textContent).not.toContain('Historique incomplet');
+    vi.useRealTimers();
   });
 
   it('P14E-046: shows a refused carrier under its field, focuses it, and clears it once edited', async () => {
