@@ -1143,10 +1143,26 @@ async fn a14_the_barrier_waits_for_its_own_requester(owner: PgPool) {
         .expect("task");
     far_decoy.close().await.expect("close far decoy");
     far_holder.close().await.expect("close far holder");
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE {other} WITH (FORCE)"
-    )))
-    .execute(&shop.owner)
-    .await
-    .expect("drop other database");
+    drop_database(&shop.owner, &other).await;
+}
+
+/// Drop a database this test created. `WITH (FORCE)` refuses when a short-lived backend of
+/// another role is connected (PostgreSQL logged « permission denied to terminate process »
+/// once); the drop is retried a few times, then the error is reported.
+async fn drop_database(owner: &PgPool, name: &str) {
+    let mut last = None;
+    for _ in 0..10 {
+        match sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+        )))
+        .execute(owner)
+        .await
+        {
+            Ok(_) => return,
+            Err(error) => last = Some(error),
+        }
+        // A retry pause for cleanup only, not an ordering proof.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("drop database {name}: {last:?}");
 }
