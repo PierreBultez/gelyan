@@ -33,6 +33,19 @@ function isCatalog(pathname: string): boolean {
   return pathname === '/' || pathname === '/recherche' || pathname.startsWith('/p/') || pathname.startsWith('/c/');
 }
 
+/**
+ * A catalogue page that shows a prior price beside a promotion: the price history can withdraw
+ * that comparison at any time and no shared cache is told, so the page is revalidated on every
+ * use, still public and without cookies; the `ETag` keeps it a cheap 304 (review P14I-031).
+ */
+export const COMPARISON_HTML_CACHE_CONTROL = 'public, no-cache';
+
+/** `cacheControl`, or {@link COMPARISON_HTML_CACHE_CONTROL} for a cacheable page showing a comparison. */
+export function cacheControlForHtml(cacheControl: string, html: string): string {
+  const cacheable = cacheControl.startsWith('public') && !cacheControl.includes('no-cache');
+  return cacheable && html.includes('data-testid="omnibus-ref"') ? COMPARISON_HTML_CACHE_CONTROL : cacheControl;
+}
+
 /** Short public cache of a degraded listing (SQL fallback while search is down). */
 export const DEGRADED_LISTING_HTML_CACHE_CONTROL = 'public, max-age=15';
 

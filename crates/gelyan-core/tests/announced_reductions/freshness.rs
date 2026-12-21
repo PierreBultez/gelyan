@@ -1,0 +1,182 @@
+//! Every reader waits for a history brought up to now (review of PR #76, lot 4).
+
+use gelyan_core::compute_omnibus_reference_for_locale;
+use gelyan_core::offers::{PublicationStatus, rule_publications};
+use gelyan_core::promotions::{
+    ProgressiveStepInput, RuleActionType, SimulationInput, SimulationLineInput, simulate_cart_rules,
+};
+use gelyan_types::CurrencyCode;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::support::{Shop, dec, merchandise};
+
+async fn simulate(shop: &Shop, product: Uuid) -> gelyan_core::promotions::SimulationResult {
+    let draft = shop.draft("Brouillon", 20, None, RuleActionType::Percent, "10");
+    simulate_cart_rules(
+        &shop.app,
+        &SimulationInput {
+            channel_id: shop.channel,
+            customer_group_id: Some(shop.guest),
+            // Monaco: French VAT and no postcode zones, so one destination.
+            destination_country: Some("MC".to_owned()),
+            shipping_carrier_code: None,
+            shipping_method_code: None,
+            shipping_amount: None,
+            coupon_code: None,
+            items: vec![SimulationLineInput {
+                product_id: product,
+                qty: dec("1"),
+            }],
+            draft_rule_id: None,
+            draft_rule: Some(draft),
+        },
+        &shop.carriers,
+    )
+    .await
+    .expect("simulation")
+}
+
+/// P14I-007: a simulation on a history that is behind waits, writes nothing, and quotes the
+/// lowest price once the projector caught up.
+#[sqlx::test(migrations = "./migrations")]
+async fn a24_simulation_waits_for_a_late_history(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    shop.at_day(34).await;
+    shop.deactivate(rule).await;
+    shop.at_day(35).await;
+    let launches = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM cart_offer_launches")
+            .fetch_one(&shop.owner)
+            .await
+            .expect("launches")
+    };
+    let written = launches().await;
+    let late = simulate(&shop, product).await;
+    let offer = late.offer.expect("offer");
+    assert_eq!(offer.status, PublicationStatus::Warming, "{offer:?}");
+    assert_eq!(late.lines[0].row_total_incl_tax.amount, dec("100"));
+    assert_eq!(launches().await, written, "a simulation writes nothing");
+
+    shop.project().await;
+    let caught_up = simulate(&shop, product).await;
+    assert_eq!(
+        caught_up.offer.expect("offer").status,
+        PublicationStatus::Ready
+    );
+    assert_eq!(caught_up.lines[0].row_total_incl_tax.amount, dec("72"));
+}
+
+/// An automatic −20 % from day 35, then −30 % from day 40.
+async fn stepped_sale(shop: &Shop) -> Uuid {
+    let mut sale = shop.draft("Soldes", 10, None, RuleActionType::Percent, "20");
+    sale.valid_from = shop.day(35);
+    sale.valid_to = Some(shop.day(50));
+    sale.progressive_steps = vec![
+        ProgressiveStepInput {
+            starts_at: shop.day(35),
+            ends_at: shop.day(40),
+            action_value: dec("20"),
+        },
+        ProgressiveStepInput {
+            starts_at: shop.day(40),
+            ends_at: shop.day(50),
+            action_value: dec("30"),
+        },
+    ];
+    shop.create(&sale).await.id
+}
+
+/// P14I-010, P14I-011: once a step passes unprojected, the publication is being prepared again,
+/// and the shopper can still order at the ordinary price the cart shows; the reduction comes back
+/// with the projector, under a new quote.
+#[sqlx::test(migrations = "./migrations")]
+async fn a24_a_passed_step_waits_without_blocking_ordinary_orders(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(35).await;
+    let sale = stepped_sale(&shop).await;
+    shop.project().await;
+    let status = |shop: &Shop| {
+        let app = shop.app.clone();
+        async move { rule_publications(&app, &[sale]).await.expect("publication")[&sale].status }
+    };
+    assert_eq!(status(&shop).await, PublicationStatus::Ready);
+    let early = shop.ship(&shop.basket(&[(product, 1)], None).await).await;
+    assert_eq!(merchandise(&early.cart), dec("80"));
+
+    shop.at_day(41).await;
+    assert_eq!(status(&shop).await, PublicationStatus::Warming);
+    let refused = shop.place(&shop.checkout(&early)).await;
+    assert!(refused.is_err(), "the old quote is refused");
+    let paused = shop.ship(&shop.basket(&[(product, 1)], None).await).await;
+    assert_eq!(merchandise(&paused.cart), dec("100"));
+    let placed = shop
+        .place(&shop.checkout(&paused))
+        .await
+        .expect("an ordinary order is never held");
+    assert_eq!(placed.grand_total.amount, dec("105"));
+
+    shop.project().await;
+    assert_eq!(status(&shop).await, PublicationStatus::Ready);
+    assert_eq!(shop.pays(product, None).await, dec("70"));
+}
+
+/// P14I-013: a key blocked after a divergence hides the catalogue comparison until it is
+/// reconciled.
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_a_blocked_key_hides_the_catalogue_comparison(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    shop.at_day(39).await;
+    shop.deactivate(rule).await;
+    shop.at_day(45).await;
+    shop.sale(product, "70", 45, 60).await;
+    shop.project().await;
+    let comparison = || async {
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT cart_offer_clock()")
+            .fetch_one(&shop.owner)
+            .await
+            .expect("clock");
+        compute_omnibus_reference_for_locale(
+            &shop.app,
+            product,
+            shop.channel,
+            "EUR".parse::<CurrencyCode>().expect("currency"),
+            now,
+            "fr-FR",
+        )
+        .await
+        .expect("reference")
+        .expect("priced")
+    };
+    assert_eq!(
+        comparison().await.reference_price.map(|m| m.amount),
+        Some(dec("80"))
+    );
+    shop.sql(&format!(
+        "UPDATE cart_offer_progress SET blocked = TRUE
+         WHERE product_id = '{product}' AND customer_group_id = '{}'",
+        shop.guest
+    ))
+    .await;
+    let blocked = comparison().await;
+    assert!(blocked.reference_price.is_none(), "{blocked:?}");
+    assert!(!blocked.show_discount_badge, "{blocked:?}");
+    shop.sql(&format!(
+        "UPDATE cart_offer_progress SET blocked = FALSE WHERE product_id = '{product}'"
+    ))
+    .await;
+    assert_eq!(
+        comparison().await.reference_price.map(|m| m.amount),
+        Some(dec("80"))
+    );
+}

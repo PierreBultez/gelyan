@@ -62,6 +62,7 @@ import type {
   AdminProductPromotionDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminPublicationPreviewDto,
   AdminRuleReferenceListResponseDto,
   AdminSalesRuleCouponListResponseDto,
   AdminSalesRuleDetailDto,
@@ -199,6 +200,7 @@ import type {
   PickupPointSearchResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
+  PreviewAdminSalesRulePublicationRequestDto,
   PrivacyAccessDto,
   PrivacyAcknowledgementDto,
   PrivacyAssistedVerificationDto,
@@ -5613,6 +5615,93 @@ export const createAdminSalesRule = async (upsertAdminSalesRuleRequestDto: Upser
 
   const data: createAdminSalesRuleResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as createAdminSalesRuleResponse
+}
+
+
+
+export type previewAdminSalesRulePublicationResponse200 = {
+  data: AdminPublicationPreviewDto
+  status: 200
+}
+
+export type previewAdminSalesRulePublicationResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type previewAdminSalesRulePublicationResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type previewAdminSalesRulePublicationResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type previewAdminSalesRulePublicationResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type previewAdminSalesRulePublicationResponse413 = {
+  data: ProblemDetails
+  status: 413
+}
+
+export type previewAdminSalesRulePublicationResponse415 = {
+  data: ProblemDetails
+  status: 415
+}
+
+export type previewAdminSalesRulePublicationResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type previewAdminSalesRulePublicationResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type previewAdminSalesRulePublicationResponseSuccess = (previewAdminSalesRulePublicationResponse200) & {
+  headers: Headers;
+};
+export type previewAdminSalesRulePublicationResponseError = (previewAdminSalesRulePublicationResponse400 | previewAdminSalesRulePublicationResponse401 | previewAdminSalesRulePublicationResponse403 | previewAdminSalesRulePublicationResponse404 | previewAdminSalesRulePublicationResponse413 | previewAdminSalesRulePublicationResponse415 | previewAdminSalesRulePublicationResponse422 | previewAdminSalesRulePublicationResponse429) & {
+  headers: Headers;
+};
+
+export type previewAdminSalesRulePublicationResponse = (previewAdminSalesRulePublicationResponseSuccess | previewAdminSalesRulePublicationResponseError)
+
+export const getPreviewAdminSalesRulePublicationUrl = () => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/publication-preview`
+}
+
+/**
+ * @summary Preview what saving a draft rule would publish (strictly read-only): its real classification,
+the products an announced reduction reaches and leaves out, and whether the scope must be
+confirmed first.
+ */
+export const previewAdminSalesRulePublication = async (previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: RequestInit): Promise<previewAdminSalesRulePublicationResponse> => {
+
+  const res = await fetch(getPreviewAdminSalesRulePublicationUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(previewAdminSalesRulePublicationRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: previewAdminSalesRulePublicationResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as previewAdminSalesRulePublicationResponse
 }
 
 

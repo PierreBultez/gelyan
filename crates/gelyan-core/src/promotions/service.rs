@@ -3549,52 +3549,8 @@ async fn simulate_offer_tx(
     )
     .await?;
     // A saved campaign with the same terms keeps the reference prices it froze.
-    let running: Option<(Uuid, i64)> = match saved_rule_id {
-        Some(rule_id) => sqlx::query_as(
-            "SELECT r.id, r.offer_generation FROM sales_rules r
-             WHERE r.id = $1 AND r.is_active AND r.action_type = $2 AND r.action_value = $3
-               AND r.max_discounted_units IS NOT DISTINCT FROM $4 AND r.applies_to_shipping = $5
-               AND r.coupon_mode = $6 AND r.announcement = $7
-               AND ($8::text IS NULL OR EXISTS (
-                    SELECT 1 FROM sales_rule_coupons c
-                    WHERE c.rule_id = r.id AND c.code_normalized = $8))
-               AND ARRAY(SELECT s.action_value FROM cart_offer_steps s
-                         WHERE s.campaign_id = r.id AND s.generation = r.offer_generation
-                         ORDER BY s.ordinal) = $9::numeric[]
-               AND ARRAY(SELECT s.ends_at FROM cart_offer_steps s
-                         WHERE s.campaign_id = r.id AND s.generation = r.offer_generation
-                         ORDER BY s.ordinal) = $10::timestamptz[]",
-        )
-        .bind(rule_id)
-        .bind(draft.action_type.as_str())
-        .bind(draft.action_value)
-        .bind(draft.max_discounted_units)
-        .bind(draft.applies_to_shipping)
-        .bind(draft.coupon_mode.as_str())
-        .bind(draft.announcement.as_str())
-        .bind(
-            draft
-                .single_coupon
-                .as_ref()
-                .map(|(_, normalized, _)| normalized),
-        )
-        .bind(
-            draft
-                .progressive_steps
-                .iter()
-                .map(|step| step.action_value)
-                .collect::<Vec<_>>(),
-        )
-        .bind(
-            draft
-                .progressive_steps
-                .iter()
-                .map(|step| step.ends_at)
-                .collect::<Vec<_>>(),
-        )
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db_err)?,
+    let running = match saved_rule_id {
+        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
         None => None,
     };
     let mut frozen = 0_usize;
@@ -3620,9 +3576,13 @@ async fn simulate_offer_tx(
     let proven = references
         .values()
         .any(|reference| matches!(reference, LineReference::Frozen { .. }));
+    // A product whose history is behind leaves the minimum unknown: the draft waits.
+    let waiting = references
+        .values()
+        .any(|reference| matches!(reference, LineReference::Pending));
     let offer = SimulatedOffer {
         classification,
-        status: scheduled.unwrap_or(if proven {
+        status: scheduled.unwrap_or(if proven && !waiting {
             PublicationStatus::Ready
         } else {
             PublicationStatus::Warming
@@ -3631,6 +3591,155 @@ async fn simulate_offer_tx(
         scope,
     };
     Ok((offer, references))
+}
+
+/// What publishing a draft would do, computed by the server before any write (reviews P14I-008,
+/// P14I-015): the real classification, the products reached and left out, and whether the
+/// merchant must confirm the scope of an announced reduction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicationPreview {
+    pub classification: OfferClass,
+    pub scope: DraftScope,
+    /// Products the draft reaches that the saved announced campaign does not reach yet.
+    pub new_count: i64,
+    /// First publication, new announcement, new terms (a new generation) or a wider scope.
+    pub needs_confirmation: bool,
+}
+
+/// Preview the publication of a draft, strictly read-only.
+pub async fn preview_sales_rule_publication(
+    pool: &PgPool,
+    saved_rule_id: Option<Uuid>,
+    input: &UpsertSalesRuleInput,
+    shipping_carriers: &[Arc<dyn ShippingCarrier>],
+) -> Result<PublicationPreview, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let draft = validate_upsert_input_tx(&mut tx, input, shipping_carriers).await?;
+    let conditions = serde_json::to_value(&draft.conditions).map_err(ser_err)?;
+    let class: String = sqlx::query_scalar(
+        "SELECT cart_offer_classify(jsonb_populate_record(NULL::sales_rules, jsonb_build_object(
+             'channel_id', $1, 'action_type', $2, 'announcement', $3, 'conditions', $4::jsonb,
+             'valid_period', tstzrange($5, $6, '[)'))))",
+    )
+    .bind(draft.channel_id)
+    .bind(draft.action_type.as_str())
+    .bind(draft.announcement.as_str())
+    .bind(&conditions)
+    .bind(draft.valid_from)
+    .bind(draft.valid_to)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let classification = OfferClass::parse(&class)?;
+    if classification != OfferClass::Announced || !draft.is_active {
+        return Ok(PublicationPreview {
+            classification,
+            scope: DraftScope::default(),
+            new_count: 0,
+            needs_confirmation: false,
+        });
+    }
+    let scope = draft_scope(&mut tx, draft.channel_id, &conditions).await?;
+    let saved: Option<(bool, String, Value)> = match saved_rule_id {
+        Some(rule_id) => sqlx::query_as(
+            "SELECT is_active, offer_class, conditions FROM sales_rules
+             WHERE id = $1 AND channel_id = $2",
+        )
+        .bind(rule_id)
+        .bind(draft.channel_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?,
+        None => None,
+    };
+    let running = match saved_rule_id {
+        Some(rule_id) => running_with_same_terms(&mut tx, rule_id, &draft).await?,
+        None => None,
+    };
+    let (new_count, announced_before) = match &saved {
+        Some((true, saved_class, saved_conditions)) if saved_class == "announced" => {
+            let widened: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM cart_offer_facts f
+                 WHERE f.channel_id = $1 AND f.kind = 'product' AND f.to_revision IS NULL
+                   AND f.payload -> 'stores' <> '[]'::jsonb AND f.payload -> 'prices' <> '[]'::jsonb
+                   AND cart_offer_rule_covers($2, f.payload)
+                   AND NOT cart_offer_rule_covers($3, f.payload)",
+            )
+            .bind(draft.channel_id)
+            .bind(&conditions)
+            .bind(saved_conditions)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+            (widened, true)
+        }
+        _ => (scope.affected_count + scope.excluded_count, false),
+    };
+    tx.rollback().await.map_err(db_err)?;
+    Ok(PublicationPreview {
+        classification,
+        scope,
+        new_count,
+        needs_confirmation: !announced_before || running.is_none() || new_count > 0,
+    })
+}
+
+/// The saved rule and its generation when it is active with the same commercial terms as the
+/// draft: publishing keeps its frozen references and its generation.
+async fn running_with_same_terms(
+    tx: &mut Transaction<'_, Postgres>,
+    rule_id: Uuid,
+    draft: &ValidatedRulePayload,
+) -> Result<Option<(Uuid, i64)>, GelyanError> {
+    sqlx::query_as(
+        "SELECT r.id, r.offer_generation FROM sales_rules r
+             WHERE r.id = $1 AND r.is_active AND r.action_type = $2 AND r.action_value = $3
+               AND r.max_discounted_units IS NOT DISTINCT FROM $4 AND r.applies_to_shipping = $5
+               AND r.coupon_mode = $6 AND r.announcement = $7
+               AND ($8::text IS NULL OR EXISTS (
+                    SELECT 1 FROM sales_rule_coupons c
+                    WHERE c.rule_id = r.id AND c.code_normalized = $8))
+               AND ARRAY(SELECT s.action_value FROM cart_offer_steps s
+                         WHERE s.campaign_id = r.id AND s.generation = r.offer_generation
+                         ORDER BY s.ordinal) = $9::numeric[]
+               AND ARRAY(SELECT s.ends_at FROM cart_offer_steps s
+                         WHERE s.campaign_id = r.id AND s.generation = r.offer_generation
+                         ORDER BY s.ordinal) = $10::timestamptz[]",
+    )
+    .bind(rule_id)
+    .bind(draft.action_type.as_str())
+    .bind(draft.action_value)
+    .bind(draft.max_discounted_units)
+    .bind(draft.applies_to_shipping)
+    .bind(draft.coupon_mode.as_str())
+    .bind(draft.announcement.as_str())
+    .bind(
+        draft
+            .single_coupon
+            .as_ref()
+            .map(|(_, normalized, _)| normalized),
+    )
+    .bind(
+        draft
+            .progressive_steps
+            .iter()
+            .map(|step| step.action_value)
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        draft
+            .progressive_steps
+            .iter()
+            .map(|step| step.ends_at)
+            .collect::<Vec<_>>(),
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)
 }
 
 /// Placeholder that stands for "one valid generated code" in a draft simulation without a code.

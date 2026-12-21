@@ -105,14 +105,15 @@ use crate::promotions_dto::{
     AdminAnnouncedQualificationDto, AdminAttributeOptionConditionDto, AdminCouponBatchDto,
     AdminCouponBatchListResponseDto, AdminCustomerGroupDto, AdminCustomerGroupListResponseDto,
     AdminExcludedProductDto, AdminFreeShippingMethodDto, AdminProgressiveStepDto,
-    AdminRuleConditionsDto, AdminRulePublicationDto, AdminRuleReferenceDto,
-    AdminRuleReferenceListResponseDto, AdminSalesRuleCouponDto,
+    AdminPublicationPreviewDto, AdminRuleConditionsDto, AdminRulePublicationDto,
+    AdminRuleReferenceDto, AdminRuleReferenceListResponseDto, AdminSalesRuleCouponDto,
     AdminSalesRuleCouponListResponseDto, AdminSalesRuleDetailDto, AdminSalesRuleListResponseDto,
     AdminSalesRuleSummaryDto, AdminSimulatedOfferDto, AdminSimulationItemInputDto,
     AdminSimulationLineDto, AdminSimulationResultDto, AppliedRuleDto, ApplyCartCouponRequestDto,
     CartCouponStatusDto, CartReductionDto, CouponNotApplicableReasonDto,
-    GenerateAdminCouponsRequestDto, SimulateAdminCartRulesRequestDto,
-    UpsertAdminProgressiveStepDto, UpsertAdminSalesRuleRequestDto,
+    GenerateAdminCouponsRequestDto, PreviewAdminSalesRulePublicationRequestDto,
+    SimulateAdminCartRulesRequestDto, UpsertAdminProgressiveStepDto,
+    UpsertAdminSalesRuleRequestDto,
 };
 use crate::storefront;
 
@@ -620,6 +621,7 @@ impl utoipa::Modify for AdminHttpContract {
         admin_promotions::get_sales_rule_coupon_batch_handler,
         admin_promotions::export_sales_rule_coupon_batch_csv,
         admin_promotions::post_simulate_sales_rules,
+        admin_promotions::post_preview_sales_rule_publication,
     ),
     components(
         schemas(
@@ -938,6 +940,8 @@ impl utoipa::Modify for AdminHttpContract {
             AdminRuleReferenceListResponseDto,
             AdminExcludedProductDto,
             AdminSimulatedOfferDto,
+            PreviewAdminSalesRulePublicationRequestDto,
+            AdminPublicationPreviewDto,
             AdminCustomerGroupDto,
             AdminCustomerGroupListResponseDto,
             AdminAttributeOptionConditionDto,

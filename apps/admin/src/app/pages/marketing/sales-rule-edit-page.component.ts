@@ -24,6 +24,7 @@ import {
   type AdminCategoryTreeNodeDto,
   type AdminCouponBatchDto,
   type AdminFreeShippingMethodDto,
+  type AdminPublicationPreviewDto,
   type AdminSalesRuleDetailDto,
   type AdminSimulationResultDto,
   type CartCouponStatusDto,
@@ -430,6 +431,48 @@ export const ANNOUNCED_REDUCTION_EXPLANATION =
 export const ANNOUNCED_SCOPE_CONFIRMATION =
   'Les produits concernés recevront un prix de référence figé, le plus bas des 30 derniers jours, affiché dans le panier, avant le paiement et sur la commande. Les produits sans historique complet attendront. Vous pourrez consulter les prix de référence produit par produit dans l’onglet « Prix de référence ».';
 
+/** Why a product is left out of an announced reduction, in merchant words. */
+const EXCLUSION_REASON_LABELS: Record<string, string> = {
+  perishable: 'denrée périssable, toujours vendue à son prix courant',
+  coverage: 'moins de 30 jours d’historique de prix',
+};
+
+function frenchCount(count: number, one: string, many: string): string {
+  return `${new Intl.NumberFormat('fr-FR').format(count)} ${count > 1 ? many : one}`;
+}
+
+/**
+ * Confirmation text built from the scope the server computed for the current draft (reviews
+ * P14I-008, P14I-015): how many products receive a frozen reference, which ones are left out and
+ * why, and how many the change adds to a running campaign.
+ */
+export function announcedScopeConfirmation(preview: AdminPublicationPreviewDto, isNew: boolean): string {
+  const parts = [ANNOUNCED_SCOPE_CONFIRMATION];
+  parts.push(
+    `Portée : ${frenchCount(preview.affected_count, 'produit concerné', 'produits concernés')}` +
+      (preview.excluded_count > 0
+        ? `, ${frenchCount(preview.excluded_count, 'produit exclu', 'produits exclus')}.`
+        : '.'),
+  );
+  if (!isNew && preview.new_count > 0) {
+    parts.push(
+      `Cette modification étend la campagne à ${frenchCount(preview.new_count, 'nouveau produit', 'nouveaux produits')}.`,
+    );
+  }
+  if (preview.excluded.length > 0) {
+    const listed = preview.excluded
+      .map((product) => `${product.sku} (${EXCLUSION_REASON_LABELS[product.reason] ?? 'exclu'})`)
+      .join(', ');
+    const more = preview.excluded_count - preview.excluded.length;
+    parts.push(`Exclus : ${listed}${more > 0 ? ` et ${frenchCount(more, 'autre', 'autres')}` : ''}.`);
+  }
+  return parts.join('\n\n');
+}
+
+/** Shown while a minimum subtotal leaves the classification to the server. */
+export const THRESHOLD_CLASSIFICATION_PENDING =
+  'Sous-total minimum : si un seul article atteint ce minimum, l’offre devient une réduction annoncée calculée sur le prix de référence des 30 derniers jours. Gelyan vérifie les produits concernés et vous demandera de confirmer la portée avant d’enregistrer.';
+
 /**
  * Pure classification preview matching the server's rule (decisions 1–3 of
  * `docs/specs/cart-announced-reductions.md`).
@@ -464,12 +507,16 @@ export function evaluateAnnouncedNotice(input: {
   const minQty = parseStrictInt(input.minQty);
   const restrictiveSubtotal = minSub !== null && exceedsOneMinorUnit(minSub, input.minorUnits ?? 2);
   const restrictiveQty = typeof minQty === 'number' && minQty > 1;
-  if (restrictiveSubtotal || restrictiveQty) {
+  if (restrictiveQty) {
     return {
       isAnnounced: false,
       explanation:
-        'Offre conditionnelle (sous-total ou quantité minimum) : elle ne relève pas du prix de référence sur 30 jours et s’applique sur le prix courant.',
+        'Offre conditionnelle (quantité minimum) : elle ne relève pas du prix de référence sur 30 jours et s’applique sur le prix courant.',
     };
+  }
+  if (restrictiveSubtotal) {
+    // Only the server knows whether one unit reaches the minimum (review P14I-008).
+    return { isAnnounced: false, explanation: THRESHOLD_CLASSIFICATION_PENDING };
   }
   return {
     isAnnounced: true,
@@ -1003,11 +1050,17 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     return null;
   });
 
-  /** First publication of an announced reduction, or a new announcement of a saved rule. */
-  protected readonly needsScopeConfirmation = computed(() => {
-    if (!this.announcedNotice().isAnnounced || !this.model().isActive) return false;
-    const saved = this.ruleDetail();
-    return !saved || saved.classification !== 'announced' || !saved.is_active;
+  /**
+   * Whether the draft may publish an announced reduction: then the server decides, from the
+   * products it really reaches, whether the scope must be confirmed (reviews P14I-008, P14I-015).
+   */
+  protected readonly mayAnnounce = computed(() => {
+    const m = this.model();
+    return (
+      m.isActive &&
+      (m.actionType === 'percent' || m.actionType === 'fixed_per_item') &&
+      (m.announcement === 'public' || m.couponMode === 'automatic')
+    );
   });
 
   protected addProgressiveStep(): void {
@@ -1067,13 +1120,35 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       this.saveError.set(personalProblem);
       return;
     }
-    if (this.needsScopeConfirmation()) {
-      const confirmed = await this.confirm.confirm({
-        title: 'Publier une réduction annoncée ?',
-        message: ANNOUNCED_SCOPE_CONFIRMATION,
-        confirmLabel: 'Publier la réduction',
-      });
-      if (!confirmed) return;
+    if (this.mayAnnounce()) {
+      // Nothing is written before the merchant confirmed the scope the server computed for this
+      // exact draft.
+      this.saving.set(true);
+      this.saveError.set(null);
+      let preview: AdminPublicationPreviewDto;
+      try {
+        preview = await firstValueFrom(
+          this.api.previewAdminSalesRulePublication({
+            sales_rule_id: this.ruleId() ?? undefined,
+            rule: this.buildPayload(null),
+          }),
+        );
+      } catch (err) {
+        this.saveError.set(
+          translateAdminApiError(err, 'La portée de la réduction n’a pas pu être vérifiée. Réessayez.'),
+        );
+        this.saving.set(false);
+        return;
+      }
+      this.saving.set(false);
+      if (preview.needs_confirmation) {
+        const confirmed = await this.confirm.confirm({
+          title: 'Publier une réduction annoncée ?',
+          message: announcedScopeConfirmation(preview, this.isNew()),
+          confirmLabel: 'Publier la réduction',
+        });
+        if (!confirmed) return;
+      }
     }
 
     this.saving.set(true);

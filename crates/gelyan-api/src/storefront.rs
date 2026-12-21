@@ -108,6 +108,28 @@ const PUBLIC_SSR_CACHE_CONTROL: &str = "public, max-age=60";
 /// Responses carrying the current terms version or terms text must be revalidated so a freshly
 /// published version is never hidden behind a previous public cache entry.
 const TERMS_SENSITIVE_CACHE_CONTROL: &str = "no-cache";
+/// A catalogue comparison (a prior price beside a promotion) can be withdrawn by the price
+/// history at any time, and no shared cache is told: a payload that shows one is revalidated on
+/// every use, still public and without cookies (review P14I-031). The `ETag` keeps it a cheap 304.
+pub(crate) const COMPARISON_CACHE_CONTROL: &str = "public, no-cache";
+/// Field present, set, only in a payload that shows a catalogue comparison.
+const COMPARISON_MARK: &[u8] = b"\"show_discount_badge\":true";
+
+/// `cache_control`, or [`COMPARISON_CACHE_CONTROL`] when the serialized payload shows a comparison.
+pub(crate) fn cache_control_for(body: &[u8], cache_control: &'static str) -> &'static str {
+    // Already revalidated on every use: nothing to add.
+    if cache_control.contains("no-cache") || cache_control.contains("no-store") {
+        return cache_control;
+    }
+    if body
+        .windows(COMPARISON_MARK.len())
+        .any(|window| window == COMPARISON_MARK)
+    {
+        COMPARISON_CACHE_CONTROL
+    } else {
+        cache_control
+    }
+}
 
 /// Strong entity tag for a serialized JSON body: `"<sha256-hex>"` (`m23`). Deterministic for
 /// identical bytes, so every API node and every revalidation of the same payload agree.
@@ -165,6 +187,7 @@ pub(crate) fn public_cacheable_json_with<T: serde::Serialize>(
             message: format!("failed to serialize cacheable storefront payload: {err}"),
         })
     })?;
+    let cache_control = cache_control_for(&body, cache_control);
     let etag = json_entity_tag(&body);
     let etag_value = HeaderValue::from_str(&etag).map_err(|err| {
         ApiError::from(GelyanError::Internal {
@@ -1312,4 +1335,29 @@ pub async fn post_order_payment_attempt(
         .map_err(|err| ApiError::from(err).with_instance(instance))?;
 
     Ok((StatusCode::CREATED, Json(output.into())))
+}
+
+#[cfg(test)]
+mod comparison_cache_tests {
+    use super::{COMPARISON_CACHE_CONTROL, PUBLIC_SSR_CACHE_CONTROL, cache_control_for};
+
+    /// Review P14I-031: a payload showing a comparison is revalidated on every use, still public.
+    #[test]
+    fn a_shown_comparison_is_always_revalidated() {
+        let shown =
+            br#"{"omnibus":{"reference_price_display":"80,00 EUR","show_discount_badge":true}}"#;
+        let hidden = br#"{"omnibus":{"reference_price_display":null,"show_discount_badge":false}}"#;
+        assert_eq!(
+            cache_control_for(shown, PUBLIC_SSR_CACHE_CONTROL),
+            COMPARISON_CACHE_CONTROL
+        );
+        assert_eq!(
+            cache_control_for(hidden, PUBLIC_SSR_CACHE_CONTROL),
+            PUBLIC_SSR_CACHE_CONTROL
+        );
+        assert_eq!(cache_control_for(shown, "no-cache"), "no-cache");
+        assert!(COMPARISON_CACHE_CONTROL.starts_with("public"));
+        assert!(!COMPARISON_CACHE_CONTROL.contains("no-store"));
+        assert!(!COMPARISON_CACHE_CONTROL.contains("private"));
+    }
 }

@@ -1088,6 +1088,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             post(admin_promotions::post_simulate_sales_rules),
         )
         .route(
+            "/marketing/sales-rules/publication-preview",
+            post(admin_promotions::post_preview_sales_rule_publication),
+        )
+        .route(
             "/marketing/sales-rules/{id}",
             get(admin_promotions::get_sales_rule_handler)
                 .put(admin_promotions::put_sales_rule)

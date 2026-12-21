@@ -14,7 +14,7 @@ use gelyan_core::promotions::{
     SimulationInput, UpsertSalesRuleInput, create_sales_rule, deactivate_sales_rule,
     delete_sales_rule, enqueue_coupon_batch, export_coupon_batch_csv, get_coupon_batch,
     get_sales_rule, list_customer_groups, list_rule_coupon_batches, list_rule_coupons,
-    list_sales_rules, simulate_cart_rules, update_sales_rule,
+    list_sales_rules, preview_sales_rule_publication, simulate_cart_rules, update_sales_rule,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use serde::Deserialize;
@@ -24,9 +24,10 @@ use uuid::Uuid;
 use crate::error::{AdminJson, AdminPath, AdminQuery};
 use crate::promotions_dto::{
     AdminCouponBatchDto, AdminCouponBatchListResponseDto, AdminCustomerGroupListResponseDto,
-    AdminRuleReferenceListResponseDto, AdminSalesRuleCouponListResponseDto,
-    AdminSalesRuleDetailDto, AdminSalesRuleListResponseDto, AdminSimulationResultDto,
-    GenerateAdminCouponsRequestDto, SimulateAdminCartRulesRequestDto,
+    AdminPublicationPreviewDto, AdminRuleReferenceListResponseDto,
+    AdminSalesRuleCouponListResponseDto, AdminSalesRuleDetailDto, AdminSalesRuleListResponseDto,
+    AdminSimulationResultDto, GenerateAdminCouponsRequestDto,
+    PreviewAdminSalesRulePublicationRequestDto, SimulateAdminCartRulesRequestDto,
     UpsertAdminSalesRuleRequestDto,
 };
 use crate::security::AuthenticatedAdmin;
@@ -587,6 +588,39 @@ pub async fn export_sales_rule_coupon_batch_csv(
     headers.insert(header::CONTENT_DISPOSITION, disp_val);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+/// Preview what saving a draft rule would publish (strictly read-only): its real classification,
+/// the products an announced reduction reaches and leaves out, and whether the scope must be
+/// confirmed first.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/marketing/sales-rules/publication-preview",
+    operation_id = "previewAdminSalesRulePublication",
+    tag = "admin",
+    request_body = PreviewAdminSalesRulePublicationRequestDto,
+    responses(
+        (status = 200, description = "Classification, scope and confirmation needed", body = AdminPublicationPreviewDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing CSRF header or insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Channel not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid draft rule", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_preview_sales_rule_publication(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminJson(body): AdminJson<PreviewAdminSalesRulePublicationRequestDto>,
+) -> Result<Json<AdminPublicationPreviewDto>, ApiError> {
+    let instance = "/api/admin/v1/marketing/sales-rules/publication-preview";
+    require_marketing_role(&auth, instance)?;
+    let input = UpsertSalesRuleInput::try_from(body.rule)
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    let carriers = state.registry.shipping_carriers_vec();
+    let preview = preview_sales_rule_publication(&state.db, body.sales_rule_id, &input, &carriers)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    Ok(Json(preview.into()))
 }
 
 /// Simulate cart price rules on a sample basket using the real server calculation engine (strictly read-only).

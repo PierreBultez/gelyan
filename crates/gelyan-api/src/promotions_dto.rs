@@ -1191,6 +1191,54 @@ pub struct AdminExcludedProductDto {
     pub reason: String,
 }
 
+/// A draft to preview before it is saved.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PreviewAdminSalesRulePublicationRequestDto {
+    /// The saved rule the draft replaces, if any.
+    #[serde(default)]
+    pub sales_rule_id: Option<Uuid>,
+    pub rule: UpsertAdminSalesRuleRequestDto,
+}
+
+/// What saving the draft would publish, computed by the server before any write.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminPublicationPreviewDto {
+    /// `"announced"`, `"conditional"`, `"personal"`, `"basket"`, or `"shipping"`.
+    pub classification: String,
+    /// Products the announced reduction reaches. Zero for any other offer or an inactive draft.
+    pub affected_count: i64,
+    pub excluded_count: i64,
+    /// First excluded products, by SKU.
+    pub excluded: Vec<AdminExcludedProductDto>,
+    /// Products the draft reaches that the saved announced campaign does not reach yet.
+    pub new_count: i64,
+    /// `true` when the merchant must confirm the scope before saving: first publication, new
+    /// announcement, new commercial terms or a wider scope.
+    pub needs_confirmation: bool,
+}
+
+impl From<gelyan_core::promotions::PublicationPreview> for AdminPublicationPreviewDto {
+    fn from(v: gelyan_core::promotions::PublicationPreview) -> Self {
+        Self {
+            classification: v.classification.as_str().to_owned(),
+            affected_count: v.scope.affected_count,
+            excluded_count: v.scope.excluded_count,
+            excluded: v
+                .scope
+                .excluded
+                .into_iter()
+                .map(|product| AdminExcludedProductDto {
+                    product_id: product.product_id,
+                    sku: product.sku,
+                    reason: product.reason,
+                })
+                .collect(),
+            new_count: v.new_count,
+            needs_confirmation: v.needs_confirmation,
+        }
+    }
+}
+
 /// How the simulated draft would be published.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AdminSimulatedOfferDto {

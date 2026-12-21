@@ -23,6 +23,8 @@ import {
 } from '../../core/admin-status-labels';
 import {
   SalesRuleEditPageComponent,
+  THRESHOLD_CLASSIFICATION_PENDING,
+  announcedScopeConfirmation,
   defaultStartLocal,
   evaluateAnnouncedNotice,
   exceedsOneMinorUnit,
@@ -38,6 +40,25 @@ import {
 import { SalesRulesListPageComponent } from './sales-rules-list-page.component';
 
 const CHANNEL_ID = '01950000-0000-7000-8000-000000000001';
+
+const PREVIEW_URL = '/api/admin/v1/marketing/sales-rules/publication-preview';
+
+/** Scope the server computes for an announced draft before it is saved (reviews P14I-008/015). */
+function announcedPreview(overrides: Record<string, unknown> = {}) {
+  return {
+    classification: 'announced',
+    affected_count: 37,
+    excluded_count: 0,
+    excluded: [],
+    new_count: 37,
+    needs_confirmation: true,
+    ...overrides,
+  };
+}
+
+async function microtasks(rounds = 5): Promise<void> {
+  for (let i = 0; i < rounds; i++) await Promise.resolve();
+}
 const GROUP_GUEST_ID = '01950000-0000-7000-8000-000000000010';
 const PROD_ID = '01950000-0000-7000-8000-000000000020';
 
@@ -413,10 +434,19 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
       'Réduction annoncée : prix de référence sur 30 jours',
     );
 
-    // P1.4i: an announced reduction is published only once its scope is confirmed.
-    await comp.save();
+    // P1.4i: an announced reduction is published only once the scope the server computed for this
+    // draft is confirmed.
+    const declined = comp.save();
+    await microtasks();
+    const preview = http.expectOne({ method: 'POST', url: PREVIEW_URL });
+    expect(preview.request.body.rule.single_coupon_code).toBe('CONFLIT10');
+    preview.flush(announcedPreview());
+    await declined;
     fixture.detectChanges();
     expect(confirmScope).toHaveBeenCalledTimes(1);
+    expect(confirmScope.mock.calls[0]).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('37 produits concernés') }),
+    ]);
     http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
 
     // A shared code cannot be personal: refused before any request.
@@ -430,7 +460,9 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
     confirmAnswer = true;
     fixture.detectChanges();
     const savePromise = comp.save();
-    await Promise.resolve();
+    await microtasks();
+    http.expectOne({ method: 'POST', url: PREVIEW_URL }).flush(announcedPreview());
+    await microtasks();
     fixture.detectChanges();
     const postReq = http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
     postReq.flush(
@@ -581,7 +613,9 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
     fixture.detectChanges();
 
     const savePromise = comp.save();
-    await Promise.resolve();
+    await microtasks();
+    http.expectOne({ method: 'POST', url: PREVIEW_URL }).flush(announcedPreview());
+    await microtasks();
     fixture.detectChanges();
     http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' }).flush(
       {
@@ -605,7 +639,9 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
 
     // Submitting the same draft again asks the server again: the history may be complete by now.
     el.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-    await Promise.resolve();
+    await microtasks();
+    http.expectOne({ method: 'POST', url: PREVIEW_URL }).flush(announcedPreview());
+    await microtasks();
     fixture.detectChanges();
     http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' }).flush(
       {
@@ -696,5 +732,123 @@ describe('SalesRuleEditPageComponent (P1.4e)', () => {
     fixture.detectChanges();
     expect(textarea?.closest('mat-form-field')?.textContent).not.toContain('Transporteur inconnu');
     vi.useRealTimers();
+  });
+});
+
+describe('Announced scope confirmation text (P14I-008, P14I-015)', () => {
+  it('builds the confirmation from the scope the server computed', () => {
+    const message = announcedScopeConfirmation(
+      announcedPreview({
+        affected_count: 1,
+        excluded_count: 3,
+        new_count: 2,
+        excluded: [
+          { product_id: 'p1', sku: 'FRAISES', reason: 'perishable' },
+          { product_id: 'p2', sku: 'NEUF', reason: 'coverage' },
+        ],
+      }) as never,
+      false,
+    );
+    expect(message).toContain('1 produit concerné, 3 produits exclus.');
+    expect(message).toContain('étend la campagne à 2 nouveaux produits');
+    expect(message).toContain('FRAISES (denrée périssable, toujours vendue à son prix courant)');
+    expect(message).toContain('NEUF (moins de 30 jours d’historique de prix) et 1 autre.');
+    expect(message).not.toContain('perishable');
+    expect(announcedScopeConfirmation(announcedPreview() as never, true)).not.toContain('étend');
+  });
+
+  it('never calls a minimum subtotal conditional on its own', () => {
+    const base = { announcement: 'public' as const, actionType: 'percent' as const, minQty: '' };
+    const notice = evaluateAnnouncedNotice({ ...base, minSubtotal: '0.02' });
+    expect(notice.explanation).toBe(THRESHOLD_CLASSIFICATION_PENDING);
+    expect(notice.explanation).not.toContain('prix courant.');
+  });
+
+});
+
+describe('Announced scope confirmation before saving (P14I-008, P14I-015)', () => {
+  afterEach(() => {
+    TestBed.inject(HttpTestingController).verify();
+  });
+
+  async function openDraft(confirm: ReturnType<typeof vi.fn>) {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+        { provide: ConfirmActionService, useValue: { confirm } },
+      ],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(SalesRuleEditPageComponent);
+    fixture.detectChanges();
+    http.expectOne('/api/admin/v1/customer-groups').flush({
+      items: [{ id: GROUP_GUEST_ID, code: 'guest', name: 'Guest' }],
+    });
+    http.expectOne((r) => r.url === '/api/admin/v1/categories/tree').flush({ roots: [] });
+    http
+      .expectOne((r) => r.url === '/api/admin/v1/products')
+      .flush({ items: [], total: 0, page: 1, per_page: 100 });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const comp = fixture.componentInstance as unknown as {
+      model: { update: (fn: (m: Record<string, unknown>) => Record<string, unknown>) => void };
+      save: () => Promise<void>;
+    };
+    comp.model.update((m) => ({ ...m, name: 'Seuil', labelFr: 'Seuil -20 %', singleCouponCode: 'SEUIL20' }));
+    fixture.detectChanges();
+    return { http, fixture, comp };
+  }
+
+  it('asks for the scope of a 0,02 € threshold the server classifies as announced', async () => {
+    const confirm = vi.fn(async () => false);
+    const { http, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '0.02' }));
+    const saving = comp.save();
+    await microtasks();
+    const preview = http.expectOne({ method: 'POST', url: PREVIEW_URL });
+    expect(preview.request.body.rule.conditions.min_subtotal).toBe('0.02');
+    preview.flush(announcedPreview({ affected_count: 1, new_count: 1 }));
+    await saving;
+    expect(confirm).toHaveBeenCalledTimes(1);
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+  });
+
+  it('saves a 150 € threshold the server classifies as conditional without asking', async () => {
+    const confirm = vi.fn(async () => true);
+    const { http, fixture, comp } = await openDraft(confirm);
+    comp.model.update((m) => ({ ...m, minSubtotal: '150' }));
+    const saving = comp.save();
+    await microtasks();
+    http
+      .expectOne({ method: 'POST', url: PREVIEW_URL })
+      .flush(announcedPreview({ classification: 'conditional', affected_count: 0, new_count: 0, needs_confirmation: false }));
+    await microtasks();
+    fixture.detectChanges();
+    http.expectOne({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' }).flush(
+      { type: 'urn:gelyan:error:validation_failed', title: 'Unprocessable Entity', status: 422, errors: {} },
+      { status: 422, statusText: 'Unprocessable Entity' },
+    );
+    await saving;
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the scope cannot be checked', async () => {
+    const confirm = vi.fn(async () => true);
+    const { http, fixture, comp } = await openDraft(confirm);
+    const saving = comp.save();
+    await microtasks();
+    http
+      .expectOne({ method: 'POST', url: PREVIEW_URL })
+      .flush({ type: 'urn:gelyan:error:internal', title: 'Error', status: 500 }, { status: 500, statusText: 'Error' });
+    await saving;
+    fixture.detectChanges();
+    expect(confirm).not.toHaveBeenCalled();
+    http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain('portée');
   });
 });

@@ -70,6 +70,7 @@ struct RuleHead {
     ended: bool,
     health: String,
     behind: bool,
+    diverged: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -97,7 +98,13 @@ pub async fn rule_publications(
                 COALESCE(upper(r.valid_period) <= cart_offer_clock(), FALSE) AS ended,
                 o.health,
                 o.swept_revision < o.head_revision
-                    OR o.partition_revision < o.partition_dirty_revision AS behind
+                    OR o.partition_revision < o.partition_dirty_revision
+                    OR EXISTS (SELECT 1 FROM cart_offer_progress p
+                               WHERE p.channel_id = r.channel_id AND NOT p.blocked
+                                 AND p.next_boundary <= cart_offer_clock()) AS behind,
+                EXISTS (SELECT 1 FROM cart_offer_progress p
+                        WHERE p.channel_id = r.channel_id AND p.blocked
+                          AND p.state -> 'rules' ? r.id::text) AS diverged
          FROM sales_rules r JOIN cart_offer_channels o ON o.channel_id = r.channel_id
          WHERE r.id = ANY ($1)",
     )
@@ -182,11 +189,12 @@ pub async fn rule_publications(
                 .copied()
                 .filter(|reason| *reason != OfferBlock::Destination)
                 .collect();
-            if head.health == "blocked" {
+            if head.health == "blocked" || head.diverged {
                 PublicationStatus::Blocked
             } else if head.behind {
-                // The projector has not caught up with the channel: its counts so far are
-                // provisional and must not read as a finished publication.
+                // The projector has not caught up with the channel, its changes or the passing
+                // of time (a step, an end, a window): its counts so far are provisional and must
+                // not read as a finished publication (review P14I-010).
                 PublicationStatus::Warming
             } else if publication.affected_count > 0
                 && publication.ready_count == publication.affected_count
@@ -348,11 +356,15 @@ pub(crate) async fn cart_references(
 
     let mut found: BTreeMap<Uuid, Vec<KeyRead>> = BTreeMap::new();
     for key in keys {
-        references.valid_until = references
-            .valid_until
-            .into_iter()
-            .chain(key.next_boundary)
-            .min();
+        // A paused key is served at the ordinary price, and said so: its passed boundary must not
+        // also refuse that new quote at checkout (review P14I-011).
+        if !key.paused {
+            references.valid_until = references
+                .valid_until
+                .into_iter()
+                .chain(key.next_boundary)
+                .min();
+        }
         let read = match key.rules {
             _ if key.paused => KeyRead::Paused,
             Some(rules) if !key.stale => KeyRead::Current(
@@ -523,9 +535,19 @@ pub(crate) async fn provisional_references(
         });
     }
 
+    // A history not yet brought up to now cannot tell the minimum: the simulation waits instead
+    // of quoting the published intervals (review P14I-007).
+    let late: BTreeSet<Uuid> = stale_products(&mut *conn, channel_id, products)
+        .await?
+        .into_iter()
+        .collect();
     let mut references = BTreeMap::new();
     for product in products {
         if perishable.contains(product) {
+            continue;
+        }
+        if late.contains(product) {
+            references.insert(*product, LineReference::Pending);
             continue;
         }
         let mut states = Vec::with_capacity(targets.len());

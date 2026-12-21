@@ -491,3 +491,71 @@ async fn a18_free_step_is_checked_like_the_first_value(owner: PgPool) {
             .expect("intervals");
     assert_eq!(free, 0, "no free price was ever recorded");
 }
+
+/// P14I-008, P14I-015: the server tells, before any write, what saving a draft publishes and
+/// whether its scope must be confirmed.
+#[sqlx::test(migrations = "./migrations")]
+async fn a24_publication_preview_decides_the_confirmation(owner: PgPool) {
+    use gelyan_core::promotions::{OfferClass, preview_sales_rule_publication};
+    let (shop, _, _) = shop_at_day_32(owner).await;
+    shop.product("GILET", "100").await;
+    shop.project().await;
+    let preview = |rule: Option<uuid::Uuid>,
+                   input: gelyan_core::promotions::UpsertSalesRuleInput| {
+        let app = shop.app.clone();
+        let carriers = shop.carriers.clone();
+        async move {
+            preview_sales_rule_publication(&app, rule, &input, &carriers)
+                .await
+                .expect("preview")
+        }
+    };
+    let mut tiny = shop.draft("Seuil", 10, Some("SEUIL"), RuleActionType::Percent, "20");
+    tiny.conditions = RuleConditions {
+        min_subtotal: Some(dec("0.02")),
+        ..RuleConditions::default()
+    };
+    let announced = preview(None, tiny.clone()).await;
+    assert_eq!(announced.classification, OfferClass::Announced);
+    assert!(announced.needs_confirmation);
+    assert!(announced.scope.affected_count > 0, "{announced:?}");
+    let mut high = tiny.clone();
+    high.conditions.min_subtotal = Some(dec("150"));
+    let conditional = preview(None, high).await;
+    assert_eq!(conditional.classification, OfferClass::Conditional);
+    assert!(!conditional.needs_confirmation);
+
+    let mut hoodie = shop.draft(
+        "Hoodie",
+        10,
+        Some("HOODIE20"),
+        RuleActionType::Percent,
+        "20",
+    );
+    hoodie.conditions = RuleConditions {
+        include_skus: vec!["HOODIE".to_owned()],
+        ..RuleConditions::default()
+    };
+    let saved = shop.create(&hoodie).await.id;
+    let mut renamed = hoodie.clone();
+    renamed.name = "Hoodie d’hiver".to_owned();
+    let editorial = preview(Some(saved), renamed).await;
+    assert!(!editorial.needs_confirmation, "{editorial:?}");
+    assert_eq!(editorial.new_count, 0);
+    let mut wider = hoodie.clone();
+    wider.conditions.include_skus.push("GILET".to_owned());
+    let extended = preview(Some(saved), wider).await;
+    assert!(extended.needs_confirmation);
+    assert_eq!(extended.new_count, 1);
+    let mut deeper = hoodie.clone();
+    deeper.action_value = dec("30");
+    assert!(
+        preview(Some(saved), deeper).await.needs_confirmation,
+        "new terms"
+    );
+    let writes: i64 = sqlx::query_scalar("SELECT count(*) FROM sales_rules")
+        .fetch_one(&shop.owner)
+        .await
+        .expect("rules");
+    assert_eq!(writes, 1, "a preview writes nothing");
+}

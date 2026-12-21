@@ -80,6 +80,7 @@ import type {
   AdminProductPromotionDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminPublicationPreviewDto,
   AdminRuleReferenceListResponseDto,
   AdminSalesRuleCouponListResponseDto,
   AdminSalesRuleDetailDto,
@@ -217,6 +218,7 @@ import type {
   PickupPointSearchResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
+  PreviewAdminSalesRulePublicationRequestDto,
   PrivacyAccessDto,
   PrivacyAcknowledgementDto,
   PrivacyAssistedVerificationDto,
@@ -3332,6 +3334,45 @@ in the body so that a customer address never appears in a URL.
     return this.http.post<TData>(
       `/api/admin/v1/marketing/sales-rules`,
       upsertAdminSalesRuleRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Preview what saving a draft rule would publish (strictly read-only): its real classification,
+the products an announced reduction reaches and leaves out, and whether the scope must be
+confirmed first.
+ */
+ previewAdminSalesRulePublication<TData = AdminPublicationPreviewDto>(previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ previewAdminSalesRulePublication<TData = AdminPublicationPreviewDto>(previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ previewAdminSalesRulePublication<TData = AdminPublicationPreviewDto>(previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  previewAdminSalesRulePublication<TData = AdminPublicationPreviewDto>(
+    previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/publication-preview`,
+      previewAdminSalesRulePublicationRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/publication-preview`,
+      previewAdminSalesRulePublicationRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/publication-preview`,
+      previewAdminSalesRulePublicationRequestDto,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -9968,6 +10009,7 @@ export type CloseAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDe
 export type RetryAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
 export type ListAdminSalesRulesClientResult = NonNullable<AdminSalesRuleListResponseDto>
 export type CreateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
+export type PreviewAdminSalesRulePublicationClientResult = NonNullable<AdminPublicationPreviewDto>
 export type SimulateAdminSalesRulesClientResult = NonNullable<AdminSimulationResultDto>
 export type GetAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
 export type UpdateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>

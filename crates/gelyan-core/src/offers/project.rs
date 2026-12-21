@@ -664,7 +664,8 @@ impl OfferEngine {
     }
 }
 
-/// Products, among those given, whose reference prices are not known up to now.
+/// Products, among those given, whose reference prices are not known up to now: a key missing,
+/// due, blocked after a divergence, or behind a recorded change (review P14I-013).
 pub(super) async fn stale_products(
     conn: &mut PgConnection,
     channel_id: Uuid,
@@ -682,7 +683,7 @@ pub(super) async fn stale_products(
                     LEFT JOIN cart_offer_progress p ON p.market_id = m.id
                          AND p.product_id = w.product_id
                     WHERE m.channel_id = $1 AND m.closed_revision IS NULL
-                      AND (p.product_id IS NULL OR p.next_boundary <= t.clock
+                      AND (p.product_id IS NULL OR p.blocked OR p.next_boundary <= t.clock
                            OR EXISTS (
                                SELECT 1 FROM cart_offer_change_scopes s
                                WHERE s.channel_id = $1 AND s.revision > p.applied_revision
