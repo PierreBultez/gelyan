@@ -35,6 +35,7 @@ import { SeoService } from '../core/seo.service';
 import { MediatorComponent } from '../ui/mediator.component';
 import { StoreContextService } from '../core/store-context.service';
 import { AlertComponent } from '../ui/alert.component';
+import { CartReductionsComponent } from '../ui/cart-reductions.component';
 import { ButtonComponent } from '../ui/button.component';
 import { FieldComponent, describedBy } from '../ui/field.component';
 import { IconComponent, type IconName } from '../ui/icon.component';
@@ -199,6 +200,7 @@ const NOTHING_LEFT =
 @Component({
   selector: 'gelyan-checkout-page',
   imports: [
+    CartReductionsComponent,
     FormRoot,
     FormField,
     RouterLink,
@@ -588,6 +590,7 @@ const NOTHING_LEFT =
                             }
                           </span>
                         }
+                        <kp-cart-reductions [reductions]="item.cart_reductions" />
                       </span>
                       <span>{{ item.row_total_incl_tax_display }}</span>
                     </li>
@@ -1507,6 +1510,8 @@ export class CheckoutPageComponent implements OnInit {
           terms_accepted: true,
           terms_version: termsVersion,
           expected_grand_total: { amount: cart.grand_total.amount, currency: cart.currency_code },
+          // Decision 25: the order must match the quote the shopper saw, reference prices included.
+          pricing_revision: cart.pricing_revision,
           save_address: !isPickup && !!this.account.customer() && !this.pickedAddress() && this.saveAddress(),
         },
         {

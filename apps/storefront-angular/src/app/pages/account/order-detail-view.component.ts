@@ -10,6 +10,7 @@ import {
   shipmentStatusLabel,
 } from '../../core/account-text';
 import { formatDateFr } from '../../core/format';
+import { CartReductionsComponent } from '../../ui/cart-reductions.component';
 
 /**
  * One order, as the customer area and guest tracking show it (spec §5–§6). Statuses go through
@@ -17,6 +18,7 @@ import { formatDateFr } from '../../core/format';
  */
 @Component({
   selector: 'gelyan-order-detail-view',
+  imports: [CartReductionsComponent],
   template: `
     @let o = order();
     <div class="kp-stack gap-6">
@@ -46,6 +48,7 @@ import { formatDateFr } from '../../core/format';
                   </span>
                 }
                 <span class="kp-sm">Quantité : {{ qty(line.qty) }}</span>
+                <kp-cart-reductions [reductions]="line.cart_reductions" />
               </span>
               <span>{{ line.row_total_incl_tax_display }}</span>
             </li>
