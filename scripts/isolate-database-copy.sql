@@ -18,6 +18,11 @@ BEGIN
                WHERE datname = current_database() AND usename IN ('gelyan_app', 'gelyan_privacy')) THEN
         RAISE EXCEPTION 'a Gelyan process uses this database: stop it, or check that this is the copy';
     END IF;
+    -- From P1.4i on, a transaction takes the price-history guard of every channel before its first
+    -- write, since it changes settings the history records. Older copies have no such guard.
+    IF to_regprocedure('cart_offer_take_guard(uuid[])') IS NOT NULL THEN
+        PERFORM cart_offer_take_guard(NULL);
+    END IF;
 END;
 $$;
 
