@@ -128,3 +128,88 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    ```
 
    ✅ Prints `DROP DATABASE`.
+
+## Retest after the independent review
+
+**Fix:** the 37 findings of the independent review (P14I-001 to P14I-037), lots 1 to 9. Migration 38 itself was changed (it is not merged yet), so start from a fresh database. Impacted here: the scope confirmation before a save, the publication and references tab, the catalogue comparison in public caches, the checkout reductions (discounted units, announcement, refused revision), and the projector's load. Run everything from the repository root.
+
+1. **Announced reductions suite on a fresh database (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_retest;"
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions
+   ```
+
+   ✅ `test result: ok. 80 passed; 0 failed; 5 ignored`. The new tests are in `orderable.rs` (orderable carts only), `freshness.rs` (late or blocked history, sliced passes), `cart.rs` (`a5_catalogue_*`: batched and bounded comparison reads), `concurrency.rs` (`a14_the_barrier_waits_for_its_own_requester`) and `thresholds.rs` (`a24_publication_preview_decides_the_confirmation`).
+
+2. **Start the disposable stack and move the clock (terminals 1 and 2).** Run step 1 of the walkthrough, then step 3 (clock 32 days ahead).
+
+   ✅ As in those steps: the log contains `price history projector started`, then `CREATE FUNCTION`.
+
+3. **The catalogue comparison is revalidated by public caches (terminal 2).**
+
+   ```bash
+   curl -s -o /dev/null -D - http://127.0.0.1:4200/p/hoodie-essentiel-kopang | grep -i '^cache-control'
+   ```
+
+   ```bash
+   curl -s -o /dev/null -D - http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir | grep -i '^cache-control'
+   ```
+
+   ```bash
+   curl -s -o /dev/null -D - "http://127.0.0.1:8090/api/store/v1/resolve?path=hoodie-essentiel-kopang" | grep -i '^cache-control'
+   ```
+
+   ✅ The configurable hoodie (its *Noir / M* variant shows a prior price) answers `cache-control: public, no-cache` on both the page and the API. The plain *Noir* hoodie, with no comparison, keeps `cache-control: public, max-age=60, s-maxage=300, stale-while-revalidate=600`. Both carry an `ETag`.
+
+4. **The server decides the scope before anything is saved (browser).** Sign in to the Admin as in step 2 of the walkthrough, open `http://127.0.0.1:8090/admin/marketing/sales-rules/new` and fill in name and label `Noël -20 %`, priority `100`, *Pourcentage* `20`, code `NOEL20`. Click **Créer la règle**. Read the dialog, click **Annuler**, then click **Créer la règle** again and **Publier la réduction**.
+
+   ✅
+   - The dialog *Publier une réduction annoncée ?* reads *Portée : 30 produits concernés, 7 produits exclus.* and lists the 7 SKUs (`KPG-HOODIE-CFG-NOIR-XL`, the four `KPG-HOODIE-CFG-SABLE-*`, `KP-PULL-EPAIS-NOIR`, `KP-PULL-MARIN-GRISGRANIT-L`), each *(indisponible à la commande pour l’instant)*.
+   - After **Annuler**, the page stays on `/new` and no `Noël -20 %` rule exists yet in **Règles panier**.
+   - After **Publier la réduction**, the rule page shows *Partiellement prête*, *30 produit(s) avec un prix de référence figé sur 37 concerné(s)* and *Panier impossible à commander*, without reloading. Its **Prix de référence** tab lists 25 rows on the first page with frozen references; it reads its rows again by itself whenever the publication moves on, keeping the search.
+
+5. **Checkout: discounted units and a polite announcement (browser).** Add `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir` to the cart, apply `NOEL20` in the cart, open **Passer la commande** and type `35000` in **Code postal**.
+
+   ✅
+   - Under the hoodie line: *Noël -20 %* `−17,98 €`, **Articles remisés** `1 sur 1`, *Prix de référence (30 jours) par article* `89,90 €`, *Montant de la ligne après cette remise* `71,92 €`.
+   - The focus stays in the postcode field. A screen reader hears once *Remises appliquées : Noël -20 % −17,98 €. Nouveau total : 71,92 €.* (to check without one, run `document.querySelector('[data-testid=checkout-reduction-announcement]').textContent` in the browser console).
+
+6. **Behaviours the seed cannot show, checked by their unit tests (terminal 2).** A virtual cart refused with `cart_changed`, a reduction that stops applying, the references tab reloading on a publication change, and the SSR cache rule.
+
+   ```bash
+   npx ng test storefront-angular --watch=false --include apps/storefront-angular/src/app/pages/checkout-announced.spec.ts --include apps/storefront-angular/src/app/ui/cart-reductions.spec.ts --include apps/storefront-angular/src/ssr-cache.spec.ts
+   ```
+
+   ```bash
+   npx ng test admin --watch=false --include apps/admin/src/app/pages/marketing/sales-rules.spec.ts
+   ```
+
+   ✅ `13 passed` then `23 passed`.
+
+7. **Projector under load (terminal 2, optional, about one minute).** Stop the stack first.
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test --release -p gelyan-core --test announced_reductions bench::bench_a26 -- --ignored --nocapture --test-threads=1
+   ```
+
+   ✅ `BENCH a26 replay … holds_over_50ms=0`, `BENCH a26 maintenance … due_orders=12 expired=12 … reserved_left=0` with an expiry delay under one second, both series with `orders=60` and `effective_edits=40`, and `test result: ok. 1 passed`.
+
+8. **Automated gate (terminal 2).** With the migrator `DATABASE_URL` set, as in [Development setup](../development-setup.md#parallel-sqlx-tests-and-postgresql-lock-capacity). On a PostgreSQL with the default `max_locks_per_transaction = 64`, six test threads keep the parallel migrations within the shared lock table.
+
+   ```bash
+   RUST_TEST_THREADS=6 ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,145 passed, 0 failed, 14 ignored benchmarks; Vitest storefront 298, Admin 465; Playwright + axe 152; Factur-X all PASS).
+
+9. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the test database.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i_retest WITH (FORCE);"
+   ```
+
+   ✅ Prints `DROP DATABASE`.
