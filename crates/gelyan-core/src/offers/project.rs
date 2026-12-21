@@ -335,6 +335,7 @@ impl OfferEngine {
         channel_id: Uuid,
         pin: Pin,
         products: &[Uuid],
+        companion_limit: i64,
     ) -> Result<Batch, GelyanError> {
         let markets = load_markets(conn, channel_id).await?;
         let rows: Vec<(Uuid, Uuid, Uuid, i64, i64, Value)> = sqlx::query_as(
@@ -380,9 +381,11 @@ impl OfferEngine {
         }
 
         // Candidates for the paid companion of a free line, among products a shopper can really
-        // buy over the batch's revisions: published in a store, in stock, priced, deliverable, and
-        // reached by no announced rule that can make them free (their own references are not
-        // read). The free rules that need one include a step at 100 % (reviews P14I-012, P14I-030).
+        // buy over the batch's revisions: published in a store, in stock, priced, deliverable. The
+        // free rules that need one include a step at 100 % (reviews P14I-012, P14I-030). Whether a
+        // rule could make a candidate free, and whether it has a price, is decided at each instant
+        // by the evaluator (review P14I-039); the first `limit` in key order are read, and
+        // [`Self::prepare_products`] reads more while a free line found no companion (P14I-012).
         let companions: Vec<Uuid> = sqlx::query_scalar(
             "SELECT entity_key::uuid FROM (
                  SELECT DISTINCT f.entity_key FROM cart_offer_facts f
@@ -392,18 +395,6 @@ impl OfferEngine {
                    AND f.payload -> 'stores' <> '[]'::jsonb
                    AND (f.payload ->> 'type' IN ('virtual', 'downloadable', 'configurable')
                         OR COALESCE((f.payload ->> 'weight')::bigint, 0) > 0)
-                   AND NOT EXISTS (SELECT 1 FROM cart_offer_facts a
-                                   WHERE a.channel_id = $1 AND a.kind = 'rule'
-                                     AND a.from_revision <= $2
-                                     AND (a.to_revision IS NULL OR a.to_revision > $3)
-                                     AND a.payload ->> 'class' = 'announced'
-                                     AND (a.payload ->> 'action' IN ('fixed_per_item', 'fixed_cart')
-                                          OR (a.payload ->> 'action' = 'percent'
-                                              AND ((a.payload ->> 'value')::numeric >= 100
-                                                   OR EXISTS (SELECT 1 FROM jsonb_array_elements(
-                                                                  COALESCE(a.payload -> 'steps', '[]')) st
-                                                              WHERE (st ->> 'value')::numeric >= 100))))
-                                     AND cart_offer_rule_covers(a.payload -> 'conditions', f.payload))
                    AND EXISTS (SELECT 1 FROM cart_offer_facts r
                                WHERE r.channel_id = $1 AND r.kind = 'rule'
                                  AND (r.to_revision IS NULL OR r.to_revision > $3)
@@ -418,7 +409,7 @@ impl OfferEngine {
         .bind(channel_id)
         .bind(pin.head)
         .bind(floor)
-        .bind(MAX_COMPANIONS)
+        .bind(companion_limit)
         .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
@@ -515,17 +506,30 @@ impl OfferEngine {
         let Some(pin) = Pin::take(conn, channel_id).await? else {
             return Ok(None);
         };
-        // One snapshot for the checkpoints, the facts and the recorded prices.
-        let mut tx = conn
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .await
-            .map_err(db_err)?;
-        let batch = self.load_batch(&mut tx, channel_id, pin, products).await?;
-        tx.commit().await.map_err(db_err)?;
-        if batch.markets.is_empty() {
-            return Ok(None);
-        }
-        let output = self.evaluate_batch(channel_id, pin, batch, products)?;
+        // A free line looks for a paid companion among the first candidates in key order, then
+        // among twice as many while none was found and more exist: the first that proves the
+        // basket at an instant is the same whatever the number read (review P14I-012).
+        let mut limit = MAX_COMPANIONS;
+        let output = loop {
+            // One snapshot for the checkpoints, the facts and the recorded prices.
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .await
+                .map_err(db_err)?;
+            let batch = self
+                .load_batch(&mut tx, channel_id, pin, products, limit)
+                .await?;
+            tx.commit().await.map_err(db_err)?;
+            if batch.markets.is_empty() {
+                return Ok(None);
+            }
+            let exhausted = i64::try_from(batch.companions.len()).unwrap_or(i64::MAX) < limit;
+            let output = self.evaluate_batch(channel_id, pin, batch, products)?;
+            if exhausted || !output.lacks_companion() {
+                break output;
+            }
+            limit = limit.saturating_mul(2);
+        };
         let wanted = output.key_count();
         if wanted == 0 {
             return Ok(None);

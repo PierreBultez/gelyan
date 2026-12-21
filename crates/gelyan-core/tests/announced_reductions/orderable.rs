@@ -44,6 +44,12 @@ async fn two_products(owner: PgPool) -> (Shop, Uuid, Uuid) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a18_a_free_companion_never_proves_a_payment(owner: PgPool) {
     let (shop, pull, gants) = two_products(owner).await;
+    // Both offers start at the same instant: no paid companion ever exists. Each instant is
+    // judged with the rules in force then (P14I-039).
+    let mut automatic = shop.draft("Gants offerts", 11, None, RuleActionType::Percent, "100");
+    automatic.conditions = only(&["GANTS"]);
+    automatic.valid_from = shop.day(33);
+    let automatic = shop.create(&automatic).await.id;
     let mut code = shop.draft(
         "Pull offert",
         10,
@@ -52,10 +58,9 @@ async fn a18_a_free_companion_never_proves_a_payment(owner: PgPool) {
         "100",
     );
     code.conditions = only(&["PULL"]);
+    code.valid_from = shop.day(33);
     let code = shop.create(&code).await.id;
-    let mut automatic = shop.draft("Gants offerts", 11, None, RuleActionType::Percent, "100");
-    automatic.conditions = only(&["GANTS"]);
-    let automatic = shop.create(&automatic).await.id;
+    shop.at_day(33).await;
     shop.project().await;
 
     let pair = shop
@@ -71,7 +76,7 @@ async fn a18_a_free_companion_never_proves_a_payment(owner: PgPool) {
 
     shop.deactivate(code).await;
     shop.deactivate(automatic).await;
-    shop.at_day(33).await;
+    shop.at_day(34).await;
     let mut next = shop.draft("Hiver", 12, Some("HIVER10"), RuleActionType::Percent, "10");
     next.conditions = only(&["PULL"]);
     let next = shop.create(&next).await.id;
@@ -395,5 +400,130 @@ async fn a7_another_payment_method_keeps_the_dip(owner: PgPool) {
     assert_eq!(
         dip_without_bank_transfer(owner, true).await,
         (vec![dec("10")], dec("8"))
+    );
+}
+
+/// P14I-012: 21 products priced only from day 50 are no companion on day 32, whether they come
+/// before or after the payable one in key order. Returns what the pair costs with the free code.
+async fn companion_behind_future_prices(owner: PgPool, companion_first: bool) -> Decimal {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let pull = shop.product("PULL", "100").await;
+    let mut gants = None;
+    if companion_first {
+        gants = Some(shop.product("GANTS", "100").await);
+    }
+    for n in 0..21 {
+        let later = shop.product(&format!("FUTUR{n}"), "100").await;
+        shop.sql(&format!(
+            "UPDATE product_prices SET valid_period = tstzrange('{}', NULL)
+             WHERE product_id = '{later}'",
+            shop.day(50)
+        ))
+        .await;
+    }
+    let gants = match gants {
+        Some(gants) => gants,
+        None => shop.product("GANTS", "100").await,
+    };
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut code = shop.draft(
+        "Pull offert",
+        10,
+        Some("NOEL20"),
+        RuleActionType::Percent,
+        "100",
+    );
+    code.conditions = only(&["PULL"]);
+    shop.create(&code).await;
+    shop.project().await;
+    let pair = shop.basket(&[(pull, 1), (gants, 1)], Some("NOEL20")).await;
+    merchandise(&pair.cart)
+}
+
+/// P14I-012: the companion comes after 21 products without a price at that instant.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_products_priced_later_never_hide_the_companion(owner: PgPool) {
+    assert_eq!(
+        companion_behind_future_prices(owner, false).await,
+        dec("100")
+    );
+}
+
+/// P14I-012: the same with the companion first in key order.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_companion_first_in_key_order(owner: PgPool) {
+    assert_eq!(
+        companion_behind_future_prices(owner, true).await,
+        dec("100")
+    );
+}
+
+/// P14I-039: PULL was free on day 32 with GANTS paid; a 1 EUR code on GANTS recorded on day 34
+/// never erases that. `early` projects day 32 before anything else. Returns the references of a
+/// -10 % code created on day 35 and what PULL costs with it.
+async fn free_unit_before_a_later_code(owner: PgPool, early: bool) -> (Vec<Decimal>, Decimal) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let pull = shop.product("PULL", "100").await;
+    shop.product("GANTS", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut free = shop.draft(
+        "Pull offert",
+        10,
+        Some("OFFERT"),
+        RuleActionType::Percent,
+        "100",
+    );
+    free.conditions = only(&["PULL"]);
+    let free = shop.create(&free).await.id;
+    if early {
+        shop.project().await;
+    }
+    shop.at_day(33).await;
+    shop.deactivate(free).await;
+    shop.at_day(34).await;
+    let mut euro = shop.draft(
+        "Un euro",
+        20,
+        Some("UNEURO"),
+        RuleActionType::FixedPerItem,
+        "1",
+    );
+    euro.conditions = only(&["GANTS"]);
+    shop.create(&euro).await;
+    shop.at_day(35).await;
+    shop.project().await;
+    let mut next = shop.draft(
+        "Pull -10",
+        30,
+        Some("PULL10"),
+        RuleActionType::Percent,
+        "10",
+    );
+    next.conditions = only(&["PULL"]);
+    let next = shop.create(&next).await.id;
+    shop.project().await;
+    (
+        shop.references(next, pull).await,
+        shop.pays(pull, Some("PULL10")).await,
+    )
+}
+
+/// P14I-039: the free unit of day 32 blocks the next announcement whatever the passes.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_later_code_never_erases_a_free_unit(owner: PgPool) {
+    assert_eq!(
+        free_unit_before_a_later_code(owner, false).await,
+        (Vec::new(), dec("100"))
+    );
+}
+
+/// P14I-039: the same history with a pass on day 32.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_free_unit_projected_on_its_day(owner: PgPool) {
+    assert_eq!(
+        free_unit_before_a_later_code(owner, true).await,
+        (Vec::new(), dec("100"))
     );
 }

@@ -241,6 +241,9 @@ pub(super) struct Output {
     intervals: Vec<NewInterval>,
     launches: Vec<NewLaunch>,
     links: Vec<Link>,
+    /// At some evaluated instant, a free line found no paid companion among the candidates read.
+    #[serde(skip)]
+    lacking: bool,
 }
 
 impl Output {
@@ -248,7 +251,14 @@ impl Output {
         self.keys.len()
     }
 
+    /// At some evaluated instant, a free line found no paid companion among the candidates read
+    /// (review P14I-012): not only at the last one.
+    pub fn lacks_companion(&self) -> bool {
+        self.lacking
+    }
+
     pub fn append(&mut self, mut other: Self) {
+        self.lacking |= other.lacking;
         self.keys.append(&mut other.keys);
         self.closes.append(&mut other.closes);
         self.intervals.append(&mut other.intervals);
@@ -1304,16 +1314,12 @@ impl<'a> Evaluator<'a> {
             // The companion proves a payable basket only if nothing the pair does not show can
             // make it free: its own references are not read here, so no announced rule that can
             // reach zero may touch it, and every other automatic rule that reaches it is evaluated
-            // with the pair (review P14I-001).
+            // with the pair (review P14I-001). Those rules are the ones in force at this instant,
+            // read from the history: a rule recorded later never removes a companion from an
+            // earlier instant (review P14I-039).
             let companion_line = unit_line(*id, companion, other);
-            let reaching: Vec<&(&RuleFact, PromotionRuleInput)> = moment
-                .rules
-                .iter()
-                .filter(|(rule, _)| {
-                    rule.groups.contains(&item.group)
-                        && line_matches_conditions(&companion_line, &rule.conditions)
-                })
-                .collect();
+            let reaching =
+                self.rules_reaching(moment, *id, companion, &companion_line, item.group)?;
             if reaching
                 .iter()
                 .any(|(rule, _)| rule.is_announced() && rule.may_free())
@@ -1322,11 +1328,11 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let extra: Vec<PromotionRuleInput> = reaching
-                .iter()
+                .into_iter()
                 .filter(|(rule, input)| {
                     rule.is_automatic() && !basket.rules.iter().any(|r| r.rule_id == input.rule_id)
                 })
-                .map(|(_, input)| input.clone())
+                .map(|(_, input)| input)
                 .collect();
             let delivered = needs_delivery(product) || needs_delivery(companion);
             let weight = [product, companion]
@@ -1361,6 +1367,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         item.witnesses.insert(ANY_PRODUCT);
+        item.output.lacking = true;
         Ok(test)
     }
 
@@ -1398,6 +1405,34 @@ impl<'a> Evaluator<'a> {
         } else {
             Some(false)
         })
+    }
+
+    /// Rules in force at `moment` that reach the line of product `id` for `group`, selected the
+    /// way [`Self::moment`] selects the rules of the evaluated product.
+    fn rules_reaching(
+        &self,
+        moment: &Moment<'_>,
+        id: Uuid,
+        product: &ProductFact,
+        line: &PromotionLineInput,
+        group: Uuid,
+    ) -> Result<Vec<(&'a RuleFact, PromotionRuleInput)>, GelyanError> {
+        let mut rules = Vec::new();
+        for (rule_id, versions) in &self.env.history.rules {
+            let Some(rule) = versions.at(moment.revision) else {
+                continue;
+            };
+            let relevant = rule.period().contains(moment.at)
+                && (rule.is_announced() && !product.perishable
+                    || !rule.is_announced() && rule.is_automatic())
+                && rule.groups.contains(&group)
+                && rule_covers(rule, id, product)
+                && line_matches_conditions(line, &rule.conditions);
+            if relevant {
+                rules.push((rule, rule_input(*rule_id, rule, moment.at)?));
+            }
+        }
+        Ok(rules)
     }
 
     /// Delivery and payment routes of a basket under the recorded settings.
