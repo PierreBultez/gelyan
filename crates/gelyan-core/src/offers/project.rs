@@ -1,0 +1,697 @@
+//! Projection of the price history: keeps markets, public prices and launches up to date.
+//!
+//! The durable change stream is authoritative. Work is computed outside any lock from immutable
+//! facts and published by compare-and-swap, so a late or concurrent projector can only repeat or
+//! skip a step, never rewrite one.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gelyan_ext::{GelyanRegistry, PaymentProvider, ShippingCarrier};
+use gelyan_types::GelyanError;
+use serde_json::Value;
+use sqlx::{Connection, PgConnection, PgPool};
+use uuid::Uuid;
+
+use super::evaluate::{
+    ANY_PRODUCT, Checkpoint, Environment, KeyState, Output, Recorded, evaluate_product,
+};
+use super::facts::{History, internal};
+use super::partition::{Market, load_markets, plan};
+use super::{db_err, share_channel};
+
+/// Most keys (SKU, market and group) published by one guarded transaction (decision 26): about
+/// 20 ms of guard hold on the reference hardware, under the 50 ms budget of A26.
+const MAX_KEYS_PER_BATCH: usize = 100;
+/// Products tried as the paid companion of a free line.
+const MAX_COMPANIONS: i64 = 20;
+/// Days of intervals read before an edge: the window, and the gap that may precede it.
+pub(super) const RECORDED_DAYS: i32 = 62;
+const DAY_US: i64 = 86_400_000_000;
+
+/// Delivery and payment modules the history is evaluated with.
+#[derive(Clone)]
+pub struct OfferEngine {
+    carriers: Vec<Arc<dyn ShippingCarrier>>,
+    payments: Vec<Arc<dyn PaymentProvider>>,
+}
+
+impl std::fmt::Debug for OfferEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OfferEngine")
+            .field("carriers", &self.carriers.len())
+            .field("payments", &self.payments.len())
+            .finish()
+    }
+}
+
+/// Evaluated keys of one batch, not yet published.
+#[derive(Debug, Clone)]
+pub struct PreparedOutput {
+    channel_id: Uuid,
+    wanted: usize,
+    output: serde_json::Value,
+}
+
+impl PreparedOutput {
+    /// Second half of a pass, under the channel guard. Returns the published and the skipped keys:
+    /// a key another projector moved first is skipped, never written twice.
+    pub async fn publish(&self, conn: &mut PgConnection) -> Result<(usize, usize), GelyanError> {
+        let outcome = self.publish_timed(conn).await?;
+        Ok((outcome.published, outcome.skipped))
+    }
+
+    /// [`Self::publish`], with the wait for the channel guard and the time it was held.
+    pub async fn publish_timed(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<PublishOutcome, GelyanError> {
+        let mut tx = conn.begin().await.map_err(db_err)?;
+        let waiting = Instant::now();
+        sqlx::query("SELECT cart_offer_take_guard(ARRAY[$1]::uuid[])")
+            .bind(self.channel_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        let guard_wait = waiting.elapsed();
+        let held = Instant::now();
+        let accepted: Vec<String> = sqlx::query_scalar("SELECT cart_offer_publish_keys($1, $2)")
+            .bind(self.channel_id)
+            .bind(&self.output)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(PublishOutcome {
+            published: accepted.len(),
+            skipped: self.wanted - accepted.len(),
+            guard_wait,
+            guard_hold: held.elapsed(),
+        })
+    }
+}
+
+/// What one guarded publication did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PublishOutcome {
+    pub published: usize,
+    /// Keys another projector moved first.
+    pub skipped: usize,
+    pub guard_wait: Duration,
+    /// From taking the channel guard to the commit.
+    pub guard_hold: Duration,
+}
+
+/// What one pass over a channel did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProjectionReport {
+    pub products: usize,
+    pub published_keys: usize,
+    /// Keys another projector moved first.
+    pub stale_keys: usize,
+    pub batches: usize,
+    /// Longest batch, from reading its inputs to publishing it.
+    pub slowest_batch: Duration,
+    /// Total wait for the channel guard, held by carts, orders and Admin edits.
+    pub guard_wait: Duration,
+    /// Longest time the projector held the channel guard, from taking it to the commit: what a
+    /// cart, a checkout or an Admin edit can wait for it.
+    pub longest_guard_hold: Duration,
+    /// The channel was entirely up to date at the end.
+    pub complete: bool,
+}
+
+/// Health of the price history of a channel, for monitoring.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct ProjectionLag {
+    pub channel_id: Uuid,
+    pub health: String,
+    pub pending_revisions: i64,
+    pub oldest_pending_seconds: i64,
+    pub overdue_boundaries: i64,
+    pub blocked_keys: i64,
+}
+
+/// State of the channel pinned under its guard.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Pin {
+    pub head: i64,
+    pub now: i64,
+    pub trusted_since: i64,
+    pub healthy: bool,
+    pub swept: i64,
+}
+
+impl Pin {
+    /// Read the head and the clock while no writer can commit. Any later change is stamped after
+    /// `now`, so nothing can appear in the period an evaluation seals.
+    pub async fn take(
+        conn: &mut PgConnection,
+        channel_id: Uuid,
+    ) -> Result<Option<Self>, GelyanError> {
+        let mut tx = conn.begin().await.map_err(db_err)?;
+        share_channel(&mut tx, channel_id).await?;
+        let pin = Self::read(&mut tx, channel_id).await?;
+        tx.commit().await.map_err(db_err)?;
+        Ok(pin)
+    }
+
+    /// Same as [`Self::take`], for a transaction that already holds the guard.
+    pub async fn read(
+        conn: &mut PgConnection,
+        channel_id: Uuid,
+    ) -> Result<Option<Self>, GelyanError> {
+        let row: Option<(i64, i64, i64, String, i64)> = sqlx::query_as(
+            "SELECT head_revision,
+                    GREATEST(cart_offer_us(last_effective_at), cart_offer_us(cart_offer_clock()) - 1),
+                    cart_offer_us(trusted_since), health, swept_revision
+             FROM cart_offer_channels WHERE channel_id = $1",
+        )
+        .bind(channel_id)
+        .fetch_optional(conn)
+        .await
+        .map_err(db_err)?;
+        Ok(row.map(|(head, now, trusted_since, health, swept)| Self {
+            head,
+            now,
+            trusted_since,
+            healthy: health != "blocked",
+            swept,
+        }))
+    }
+}
+
+/// Everything read for one batch of products.
+pub(super) struct Batch {
+    history: History,
+    markets: BTreeMap<Uuid, Market>,
+    companions: Vec<Uuid>,
+    checkpoints: BTreeMap<Uuid, Vec<Checkpoint>>,
+    recorded: BTreeMap<Uuid, Vec<Recorded>>,
+}
+
+impl OfferEngine {
+    #[must_use]
+    pub fn new(registry: &GelyanRegistry) -> Self {
+        Self::from_parts(
+            registry.shipping_carriers_vec(),
+            registry.payment_providers().cloned().collect(),
+        )
+    }
+
+    #[must_use]
+    pub fn from_parts(
+        carriers: Vec<Arc<dyn ShippingCarrier>>,
+        payments: Vec<Arc<dyn PaymentProvider>>,
+    ) -> Self {
+        Self { carriers, payments }
+    }
+
+    /// Apply the partition revisions not applied yet, in order.
+    pub(super) async fn sync_markets(
+        &self,
+        conn: &mut PgConnection,
+        channel_id: Uuid,
+    ) -> Result<(), GelyanError> {
+        loop {
+            let next: Option<(i64, i64)> = sqlx::query_as(
+                "SELECT ch.partition_revision, min(c.revision)
+                 FROM cart_offer_channels ch
+                 JOIN cart_offer_changes c ON c.channel_id = ch.channel_id AND c.touches_partition
+                      AND c.revision > ch.partition_revision
+                 WHERE ch.channel_id = $1 AND ch.partition_dirty_revision > ch.partition_revision
+                 GROUP BY ch.partition_revision",
+            )
+            .bind(channel_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_err)?;
+            let Some((expected, revision)) = next else {
+                return Ok(());
+            };
+            let history = History::load(conn, channel_id, revision, revision, &[]).await?;
+            let markets = load_markets(conn, channel_id).await?;
+            let change = plan(&history, &markets, &self.carriers, channel_id, revision)?;
+            // FALSE means another projector applied it: the loop reads the new position.
+            sqlx::query("SELECT cart_offer_publish_markets($1, $2, $3, $4)")
+                .bind(channel_id)
+                .bind(expected)
+                .bind(revision)
+                .bind(serde_json::to_value(&change).map_err(|err| internal(err.to_string()))?)
+                .execute(&mut *conn)
+                .await
+                .map_err(db_err)?;
+        }
+    }
+
+    pub(super) async fn load_batch(
+        &self,
+        conn: &mut PgConnection,
+        channel_id: Uuid,
+        pin: Pin,
+        products: &[Uuid],
+    ) -> Result<Batch, GelyanError> {
+        let markets = load_markets(conn, channel_id).await?;
+        let rows: Vec<(Uuid, Uuid, Uuid, i64, i64, Value)> = sqlx::query_as(
+            "SELECT product_id, market_id, customer_group_id, applied_revision,
+                    cart_offer_us(evaluated_through), state
+             FROM cart_offer_progress WHERE channel_id = $1 AND product_id = ANY ($2)",
+        )
+        .bind(channel_id)
+        .bind(products)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let mut checkpoints: BTreeMap<Uuid, Vec<Checkpoint>> = BTreeMap::new();
+        let mut known: BTreeSet<(Uuid, Uuid, Uuid)> = BTreeSet::new();
+        let mut floor = pin.head;
+        let mut since = pin.now;
+        for (product, market, group, applied, through, state) in rows {
+            let state: KeyState = serde_json::from_value(state)
+                .map_err(|err| internal(format!("unreadable price history state: {err}")))?;
+            known.insert((product, market, group));
+            if !state.done {
+                floor = floor.min(applied);
+                since = since.min(through);
+            }
+            checkpoints.entry(product).or_default().push(Checkpoint {
+                market,
+                group,
+                applied,
+                through,
+                state,
+            });
+        }
+        for market in markets.values() {
+            let missing = market.groups().into_iter().any(|group| {
+                products
+                    .iter()
+                    .any(|product| !known.contains(&(*product, market.id, group)))
+            });
+            if missing {
+                floor = floor.min(market.opened_revision);
+                since = since.min(market.from);
+            }
+        }
+
+        let companions: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT entity_key::uuid FROM (
+                 SELECT DISTINCT entity_key FROM cart_offer_facts
+                 WHERE channel_id = $1 AND kind = 'product' AND from_revision <= $2
+                   AND (to_revision IS NULL OR to_revision > $3)
+                   AND payload ->> 'stock' = 'available' AND payload -> 'prices' <> '[]'::jsonb
+                   AND EXISTS (SELECT 1 FROM cart_offer_facts r
+                               WHERE r.channel_id = $1 AND r.kind = 'rule'
+                                 AND (r.to_revision IS NULL OR r.to_revision > $3)
+                                 AND r.payload ->> 'class' = 'announced'
+                                 AND (r.payload ->> 'action' = 'fixed_per_item'
+                                      OR (r.payload ->> 'value')::numeric >= 100))
+                 ORDER BY entity_key LIMIT $4) p",
+        )
+        .bind(channel_id)
+        .bind(pin.head)
+        .bind(floor)
+        .bind(MAX_COMPANIONS)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let wanted: BTreeSet<Uuid> = products.iter().chain(&companions).copied().collect();
+        let wanted: Vec<Uuid> = wanted.into_iter().collect();
+        let history = History::load(conn, channel_id, floor, pin.head, &wanted).await?;
+
+        let rows: Vec<(Uuid, Uuid, Uuid, i64, Option<i64>, rust_decimal::Decimal)> =
+            sqlx::query_as(
+                "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
+                        cart_offer_us(upper(validity)), unit_amount
+                 FROM cart_offer_intervals
+                 WHERE product_id = ANY ($1) AND market_id = ANY ($2)
+                   AND validity && tstzrange(to_timestamp($3::numeric / 1000000), NULL)",
+            )
+            .bind(products)
+            .bind(markets.keys().copied().collect::<Vec<_>>())
+            .bind(since - i64::from(RECORDED_DAYS) * DAY_US)
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(db_err)?;
+        let mut recorded: BTreeMap<Uuid, Vec<Recorded>> = BTreeMap::new();
+        for (product, id, market, from, to, amount) in rows {
+            recorded.entry(product).or_default().push(Recorded {
+                id,
+                market,
+                from,
+                to,
+                amount,
+            });
+        }
+        Ok(Batch {
+            history,
+            markets,
+            companions,
+            checkpoints,
+            recorded,
+        })
+    }
+
+    pub(super) fn evaluate_batch(
+        &self,
+        channel_id: Uuid,
+        pin: Pin,
+        mut batch: Batch,
+        products: &[Uuid],
+    ) -> Result<Output, GelyanError> {
+        let env = Environment {
+            channel_id,
+            history: &batch.history,
+            markets: &batch.markets,
+            carriers: &self.carriers,
+            payments: &self.payments,
+            trusted_since: pin.trusted_since,
+            healthy: pin.healthy,
+            head: pin.head,
+            now: pin.now,
+            companions: &batch.companions,
+        };
+        let mut output = Output::default();
+        for product in products {
+            output.append(evaluate_product(
+                &env,
+                *product,
+                batch.checkpoints.remove(product).unwrap_or_default(),
+                batch.recorded.remove(product).unwrap_or_default(),
+            )?);
+        }
+        Ok(output)
+    }
+
+    /// Evaluate and publish the given products; `None` when nothing was left to publish.
+    async fn project_products(
+        &self,
+        conn: &mut PgConnection,
+        channel_id: Uuid,
+        products: &[Uuid],
+    ) -> Result<Option<PublishOutcome>, GelyanError> {
+        match self.prepare_products(conn, channel_id, products).await? {
+            Some(prepared) => prepared.publish_timed(conn).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// First half of a pass: read one snapshot and evaluate it, without any lock held. Anything
+    /// committed afterwards is only seen by the next pass; [`PreparedOutput::publish`] refuses an
+    /// output another projector already superseded.
+    pub async fn prepare_products(
+        &self,
+        conn: &mut PgConnection,
+        channel_id: Uuid,
+        products: &[Uuid],
+    ) -> Result<Option<PreparedOutput>, GelyanError> {
+        let Some(pin) = Pin::take(conn, channel_id).await? else {
+            return Ok(None);
+        };
+        // One snapshot for the checkpoints, the facts and the recorded prices.
+        let mut tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await
+            .map_err(db_err)?;
+        let batch = self.load_batch(&mut tx, channel_id, pin, products).await?;
+        tx.commit().await.map_err(db_err)?;
+        if batch.markets.is_empty() {
+            return Ok(None);
+        }
+        let output = self.evaluate_batch(channel_id, pin, batch, products)?;
+        let wanted = output.key_count();
+        if wanted == 0 {
+            return Ok(None);
+        }
+        Ok(Some(PreparedOutput {
+            channel_id,
+            wanted,
+            output: serde_json::to_value(&output).map_err(|err| internal(err.to_string()))?,
+        }))
+    }
+
+    /// Bring a few products up to date before reading their reference prices.
+    pub async fn catch_up_products(
+        &self,
+        pool: &PgPool,
+        channel_id: Uuid,
+        products: &[Uuid],
+    ) -> Result<(), GelyanError> {
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        self.sync_markets(&mut conn, channel_id).await?;
+        self.project_products(&mut conn, channel_id, products)
+            .await?;
+        Ok(())
+    }
+
+    /// Bring the cart of a shopper up to date before it is priced, within `budget`.
+    ///
+    /// Only a head start for the projector: whatever is left after the budget, or after an error,
+    /// is shown as pending by the cart itself.
+    pub async fn catch_up_cart(
+        &self,
+        pool: &PgPool,
+        cart_token: Option<&str>,
+        added_product: Option<Uuid>,
+        budget: Duration,
+    ) {
+        let work = async {
+            let token_hash = cart_token.map(crate::cart::hash_opaque_token);
+            let targets: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
+                "WITH cart AS (SELECT id, channel_id FROM carts WHERE guest_token_hash = $1)
+                 SELECT ch.channel_id, p.products
+                 FROM cart_offer_channels ch
+                 CROSS JOIN LATERAL (
+                     SELECT array_agg(DISTINCT product_id ORDER BY product_id) AS products FROM (
+                         SELECT i.product_id FROM cart JOIN cart_items i ON i.cart_id = cart.id
+                         WHERE cart.channel_id = ch.channel_id
+                         UNION ALL
+                         SELECT pc.product_id FROM product_channels pc
+                         WHERE pc.channel_id = ch.channel_id AND pc.product_id = $2
+                           AND ch.channel_id = COALESCE((SELECT channel_id FROM cart), ch.channel_id)
+                     ) listed) p
+                 WHERE ch.announced_since IS NOT NULL AND p.products IS NOT NULL",
+            )
+            .bind(token_hash)
+            .bind(added_product)
+            .fetch_all(pool)
+            .await
+            .map_err(db_err)?;
+            for (channel_id, products) in targets {
+                let mut conn = pool.acquire().await.map_err(db_err)?;
+                let late = stale_products(&mut conn, channel_id, &products).await?;
+                drop(conn);
+                if !late.is_empty() {
+                    self.catch_up_products(pool, channel_id, &late).await?;
+                }
+            }
+            Ok::<(), GelyanError>(())
+        };
+        match tokio::time::timeout(budget, work).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => tracing::warn!(error = %err, "cart price history catch-up failed"),
+            Err(_) => tracing::debug!("cart price history catch-up left to the projector"),
+        }
+    }
+
+    /// Process everything the channel has pending.
+    pub async fn project_channel(
+        &self,
+        pool: &PgPool,
+        channel_id: Uuid,
+    ) -> Result<ProjectionReport, GelyanError> {
+        let mut report = ProjectionReport::default();
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        self.sync_markets(&mut conn, channel_id).await?;
+        let waiting = Instant::now();
+        let Some(pin) = Pin::take(&mut conn, channel_id).await? else {
+            return Ok(report);
+        };
+        report.guard_wait = waiting.elapsed();
+        let products: Vec<Uuid> = sqlx::query_scalar(
+            "WITH changed AS (
+                 SELECT DISTINCT product_id FROM cart_offer_change_scopes
+                 WHERE channel_id = $1 AND revision > $2 AND revision <= $3),
+             everything AS (
+                 SELECT EXISTS (SELECT 1 FROM changed WHERE product_id = $4)
+                     OR EXISTS (SELECT 1 FROM cart_offer_markets WHERE channel_id = $1
+                                AND (partition_version > $2 OR closed_revision > $2)) AS yes)
+             SELECT product_id FROM changed WHERE product_id <> $4
+             UNION
+             SELECT product_id FROM cart_offer_progress
+             WHERE channel_id = $1 AND next_boundary <= cart_offer_clock() AND NOT blocked
+             UNION
+             SELECT product_id FROM cart_offer_progress
+             WHERE channel_id = $1 AND witness_ids <> '{}' AND EXISTS (SELECT 1 FROM changed)
+               AND ($5 = ANY (witness_ids)
+                    OR witness_ids && ARRAY(SELECT product_id FROM changed))
+             UNION
+             SELECT entity_key::uuid FROM cart_offer_facts
+             WHERE channel_id = $1 AND kind = 'product' AND (SELECT yes FROM everything)
+             ORDER BY 1",
+        )
+        .bind(channel_id)
+        .bind(pin.swept)
+        .bind(pin.head)
+        .bind(Uuid::nil())
+        .bind(ANY_PRODUCT)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        report.products = products.len();
+
+        // Keys of one product: one per market and group it may be sold to.
+        let keys_per_product: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT (mm.market_id, mm.customer_group_id))
+             FROM cart_offer_market_members mm
+             JOIN cart_offer_markets m ON m.id = mm.market_id AND m.channel_id = mm.channel_id
+             WHERE m.channel_id = $1 AND (m.closed_revision IS NULL OR m.closed_revision > $2)",
+        )
+        .bind(channel_id)
+        .bind(pin.swept)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let per_batch = MAX_KEYS_PER_BATCH / usize::try_from(keys_per_product.max(1)).unwrap_or(1);
+        for chunk in products.chunks(per_batch.max(1)) {
+            let started = Instant::now();
+            let outcome = self.project_products(&mut conn, channel_id, chunk).await?;
+            report.slowest_batch = report.slowest_batch.max(started.elapsed());
+            if let Some(outcome) = outcome {
+                report.longest_guard_hold = report.longest_guard_hold.max(outcome.guard_hold);
+                report.guard_wait += outcome.guard_wait;
+                report.published_keys += outcome.published;
+                report.stale_keys += outcome.skipped;
+            }
+            report.batches += 1;
+            tokio::task::yield_now().await;
+        }
+        if report.stale_keys == 0 && pin.head > pin.swept {
+            report.complete = sqlx::query_scalar("SELECT cart_offer_mark_swept($1, $2, $3)")
+                .bind(channel_id)
+                .bind(pin.swept)
+                .bind(pin.head)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(db_err)?;
+        } else {
+            report.complete = report.stale_keys == 0;
+        }
+        Ok(report)
+    }
+
+    /// Process every channel that has work, in order. Returns `None` when nothing was pending.
+    pub async fn project_pending(
+        &self,
+        pool: &PgPool,
+    ) -> Result<Option<ProjectionReport>, GelyanError> {
+        let channels = pending_channels(pool).await?;
+        let mut total: Option<ProjectionReport> = None;
+        for channel_id in channels {
+            let report = self.project_channel(pool, channel_id).await?;
+            let sum = total.get_or_insert(ProjectionReport {
+                complete: true,
+                ..ProjectionReport::default()
+            });
+            sum.products += report.products;
+            sum.published_keys += report.published_keys;
+            sum.stale_keys += report.stale_keys;
+            sum.batches += report.batches;
+            sum.slowest_batch = sum.slowest_batch.max(report.slowest_batch);
+            sum.guard_wait += report.guard_wait;
+            sum.longest_guard_hold = sum.longest_guard_hold.max(report.longest_guard_hold);
+            sum.complete &= report.complete;
+        }
+        Ok(total)
+    }
+}
+
+/// Products, among those given, whose reference prices are not known up to now.
+pub(super) async fn stale_products(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    products: &[Uuid],
+) -> Result<Vec<Uuid>, GelyanError> {
+    sqlx::query_scalar(
+        "SELECT w.product_id
+         FROM cart_offer_channels ch
+         CROSS JOIN LATERAL (SELECT cart_offer_clock() AS clock) t
+         CROSS JOIN unnest($2::uuid[]) AS w(product_id)
+         WHERE ch.channel_id = $1
+           AND (ch.partition_revision < ch.partition_dirty_revision
+                OR EXISTS (
+                    SELECT 1 FROM cart_offer_markets m
+                    LEFT JOIN cart_offer_progress p ON p.market_id = m.id
+                         AND p.product_id = w.product_id
+                    WHERE m.channel_id = $1 AND m.closed_revision IS NULL
+                      AND (p.product_id IS NULL OR p.next_boundary <= t.clock
+                           OR EXISTS (
+                               SELECT 1 FROM cart_offer_change_scopes s
+                               WHERE s.channel_id = $1 AND s.revision > p.applied_revision
+                                 AND (s.product_id = ANY (p.witness_ids || ARRAY[w.product_id, $3])
+                                      OR $4 = ANY (p.witness_ids))))))",
+    )
+    .bind(channel_id)
+    .bind(products)
+    .bind(Uuid::nil())
+    .bind(ANY_PRODUCT)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)
+}
+
+/// Channels with recorded changes or scheduled instants still to evaluate.
+pub async fn pending_channels(pool: &PgPool) -> Result<Vec<Uuid>, GelyanError> {
+    sqlx::query_scalar(
+        "SELECT channel_id FROM cart_offer_channels ch
+         WHERE swept_revision < head_revision
+            OR partition_revision < partition_dirty_revision
+            OR EXISTS (SELECT 1 FROM cart_offer_progress p
+                       WHERE p.channel_id = ch.channel_id AND p.next_boundary <= cart_offer_clock()
+                         AND NOT p.blocked)
+         ORDER BY channel_id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)
+}
+
+/// Time left before the next scheduled instant of any channel.
+pub async fn next_boundary(pool: &PgPool) -> Result<Option<Duration>, GelyanError> {
+    let millis: Option<i64> = sqlx::query_scalar(
+        "SELECT ceil(extract(epoch FROM min(due) - cart_offer_clock()) * 1000)::bigint
+         FROM cart_offer_channels ch, LATERAL (
+             SELECT next_boundary AS due FROM cart_offer_progress p
+             WHERE p.channel_id = ch.channel_id AND p.next_boundary > cart_offer_clock()
+               AND NOT p.blocked
+             ORDER BY p.next_boundary LIMIT 1) d",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(millis.map(|millis| Duration::from_millis(u64::try_from(millis).unwrap_or(0))))
+}
+
+/// Backlog of every channel. Anything older than a minute deserves an alert.
+pub async fn projection_lag(pool: &PgPool) -> Result<Vec<ProjectionLag>, GelyanError> {
+    sqlx::query_as(
+        "SELECT ch.channel_id, ch.health, ch.head_revision - ch.swept_revision AS pending_revisions,
+                GREATEST(
+                    COALESCE((SELECT floor(extract(epoch FROM cart_offer_clock() - c.effective_at))::bigint
+                              FROM cart_offer_changes c
+                              WHERE c.channel_id = ch.channel_id AND c.revision = ch.swept_revision + 1), 0),
+                    COALESCE((SELECT floor(extract(epoch FROM cart_offer_clock() - min(p.next_boundary)))::bigint
+                              FROM cart_offer_progress p
+                              WHERE p.channel_id = ch.channel_id AND NOT p.blocked
+                                AND p.next_boundary <= cart_offer_clock()), 0)) AS oldest_pending_seconds,
+                (SELECT count(*) FROM cart_offer_progress p
+                 WHERE p.channel_id = ch.channel_id AND p.next_boundary <= cart_offer_clock()) AS overdue_boundaries,
+                (SELECT count(*) FROM cart_offer_progress p
+                 WHERE p.channel_id = ch.channel_id AND p.blocked) AS blocked_keys
+         FROM cart_offer_channels ch ORDER BY ch.channel_id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)
+}

@@ -1,0 +1,1964 @@
+-- ============================================================================
+-- P1.4i: Announced cart reductions
+-- ============================================================================
+-- Authoritative specification: docs/specs/cart-announced-reductions.md (§4, §5).
+-- Design notes: docs/specs/cart-announced-reductions-implementation.md.
+--
+--   1. Merchant declarations on `sales_rules`, `customer_groups.price_access`.
+--   2. Commercial evidence: channels, changes, facts, markets, progress, launches, intervals, steps.
+--   3. Channel guard, taken before any affected row lock.
+--   4. Capture of every price input, finalized once per transaction just before commit.
+--   5. Validated projection routines: the application never writes evidence directly.
+--   6. `sales_rules` integrity: the P1.4e refusal becomes a classification with its own conditions.
+--
+-- Deploy with the previous application version stopped: it writes price inputs without the guard.
+-- ============================================================================
+
+-- ============================================================================
+-- 1. Merchant declarations
+-- ============================================================================
+
+-- Open groups can be reached by any consumer, so they share one prior price. `closed` needs proof.
+ALTER TABLE customer_groups
+    ADD COLUMN price_access TEXT NOT NULL DEFAULT 'open'
+        CHECK (price_access IN ('open', 'closed'));
+
+ALTER TABLE sales_rules
+    ADD COLUMN personal_reason TEXT NULL
+        CHECK (personal_reason IN ('birthday', 'after_purchase', 'individual_goodwill')),
+    ADD COLUMN individual_distribution_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN offer_generation BIGINT NOT NULL DEFAULT 1 CHECK (offer_generation > 0),
+    ADD COLUMN offer_class TEXT NOT NULL DEFAULT 'conditional'
+        CHECK (offer_class IN ('announced', 'conditional', 'personal', 'basket', 'shipping')),
+    ADD COLUMN review_reason TEXT NULL
+        CHECK (review_reason IN ('personal_shared_code', 'personal_unconfirmed',
+                                 'ambiguous_threshold', 'universal_free')),
+    ADD COLUMN review_previous_active BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Finds in one probe whether a code of the rule can still be used.
+CREATE INDEX idx_sales_rule_coupons_usable
+    ON sales_rule_coupons (rule_id)
+    WHERE usage_limit IS NULL OR times_used < usage_limit;
+
+-- ============================================================================
+-- 2. Commercial evidence
+-- ============================================================================
+
+-- The database clock, read in one place. Only the owner of the schema can replace it.
+CREATE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ
+LANGUAGE sql VOLATILE
+SET search_path = pg_catalog, pg_temp
+AS $$ SELECT clock_timestamp() $$;
+
+CREATE FUNCTION cart_offer_us(at TIMESTAMPTZ) RETURNS BIGINT
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, pg_temp
+AS $$ SELECT (extract(epoch FROM at) * 1000000)::bigint $$;
+
+-- First instant preceded by 30 complete local days of recording.
+CREATE FUNCTION cart_offer_coverage_at(trusted_since TIMESTAMPTZ, zone TEXT) RETURNS TIMESTAMPTZ
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT (CASE WHEN d.local_start = d.day THEN d.day ELSE d.day + interval '1 day' END
+            + interval '30 days') AT TIME ZONE zone
+    FROM (SELECT trusted_since AT TIME ZONE zone AS local_start,
+                 date_trunc('day', trusted_since AT TIME ZONE zone) AS day) d
+$$;
+
+CREATE TABLE cart_offer_channels (
+    channel_id               UUID PRIMARY KEY REFERENCES channels(id) ON DELETE RESTRICT,
+    head_revision            BIGINT NOT NULL DEFAULT 0 CHECK (head_revision >= 0),
+    last_effective_at        TIMESTAMPTZ NOT NULL,
+    trusted_since            TIMESTAMPTZ NOT NULL,
+    health                   TEXT NOT NULL DEFAULT 'warming'
+                             CHECK (health IN ('warming', 'ready', 'blocked')),
+    health_reason            TEXT NULL CHECK (char_length(health_reason) <= 200),
+    engine_version           INTEGER NOT NULL DEFAULT 1 CHECK (engine_version > 0),
+    partition_revision       BIGINT NOT NULL DEFAULT 0,
+    partition_dirty_revision BIGINT NOT NULL DEFAULT 0,
+    swept_revision           BIGINT NOT NULL DEFAULT 0,
+    announced_since          TIMESTAMPTZ NULL,
+    CHECK (trusted_since <= last_effective_at),
+    CHECK (partition_revision BETWEEN 0 AND head_revision),
+    CHECK (partition_dirty_revision BETWEEN 0 AND head_revision),
+    CHECK (swept_revision BETWEEN 0 AND head_revision)
+);
+
+CREATE TABLE cart_offer_changes (
+    channel_id        UUID NOT NULL REFERENCES cart_offer_channels(channel_id) ON DELETE RESTRICT,
+    revision          BIGINT NOT NULL CHECK (revision > 0),
+    writer            XID8 NOT NULL,
+    effective_at      TIMESTAMPTZ NOT NULL,
+    schema_version    INTEGER NOT NULL DEFAULT 1 CHECK (schema_version > 0),
+    engine_version    INTEGER NOT NULL CHECK (engine_version > 0),
+    touches_partition BOOLEAN NOT NULL,
+    deltas            JSONB NOT NULL
+                      CHECK (jsonb_typeof(deltas) = 'array' AND jsonb_array_length(deltas) > 0),
+    PRIMARY KEY (channel_id, revision),
+    UNIQUE (channel_id, writer),
+    UNIQUE (channel_id, effective_at)
+);
+
+-- The SKUs a revision can affect. The nil UUID stands for every SKU of the channel.
+CREATE TABLE cart_offer_change_scopes (
+    channel_id UUID NOT NULL,
+    product_id UUID NOT NULL,
+    revision   BIGINT NOT NULL,
+    PRIMARY KEY (channel_id, product_id, revision),
+    FOREIGN KEY (channel_id, revision) REFERENCES cart_offer_changes(channel_id, revision)
+);
+CREATE INDEX idx_cart_offer_change_scopes_revision
+    ON cart_offer_change_scopes (channel_id, revision);
+
+-- Immutable versions of the inputs of a public unit price. A change set points at the versions it
+-- closes and opens, which are its before and after values. No code, customer, address or order.
+CREATE TABLE cart_offer_facts (
+    channel_id    UUID NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('context', 'tax', 'config', 'product', 'rule')),
+    entity_key    TEXT NOT NULL CHECK (entity_key <> ''),
+    from_revision BIGINT NOT NULL,
+    to_revision   BIGINT NULL CHECK (to_revision > from_revision),
+    payload       JSONB NOT NULL,
+    PRIMARY KEY (channel_id, kind, entity_key, from_revision),
+    FOREIGN KEY (channel_id, from_revision) REFERENCES cart_offer_changes(channel_id, revision),
+    FOREIGN KEY (channel_id, to_revision) REFERENCES cart_offer_changes(channel_id, revision)
+);
+CREATE UNIQUE INDEX idx_cart_offer_facts_open
+    ON cart_offer_facts (channel_id, kind, entity_key) WHERE to_revision IS NULL;
+CREATE INDEX idx_cart_offer_facts_closed
+    ON cart_offer_facts (channel_id, kind, to_revision) WHERE to_revision IS NOT NULL;
+
+CREATE TABLE cart_offer_markets (
+    id                 UUID PRIMARY KEY,
+    channel_id         UUID NOT NULL REFERENCES cart_offer_channels(channel_id) ON DELETE RESTRICT,
+    legal_entity_id    UUID NOT NULL REFERENCES legal_entities(id) ON DELETE RESTRICT,
+    currency_code      CHAR(3) NOT NULL REFERENCES currencies(code) ON DELETE RESTRICT,
+    tax_included       BOOLEAN NOT NULL CHECK (tax_included),
+    audience           TEXT NOT NULL CHECK (audience ~ '^(open|closed:[0-9a-f-]{36})$'),
+    zone_key           TEXT NOT NULL,
+    destinations       TEXT[] NOT NULL CHECK (cardinality(destinations) > 0),
+    partition_version  BIGINT NOT NULL CHECK (partition_version > 0),
+    closed_revision    BIGINT NULL CHECK (closed_revision > partition_version),
+    valid_during       TSTZRANGE NOT NULL
+                       CHECK (NOT isempty(valid_during) AND NOT lower_inf(valid_during)),
+    predecessor_ids    UUID[] NOT NULL DEFAULT '{}',
+    history_market_ids UUID[] NOT NULL,
+    UNIQUE (id, channel_id),
+    FOREIGN KEY (channel_id, partition_version) REFERENCES cart_offer_changes(channel_id, revision),
+    CHECK (id = ANY (history_market_ids) AND predecessor_ids <@ history_market_ids),
+    CHECK ((closed_revision IS NULL) = upper_inf(valid_during))
+);
+CREATE INDEX idx_cart_offer_markets_active
+    ON cart_offer_markets (channel_id) WHERE closed_revision IS NULL;
+
+CREATE TABLE cart_offer_market_members (
+    market_id         UUID NOT NULL,
+    channel_id        UUID NOT NULL,
+    customer_group_id UUID NOT NULL,
+    destination       TEXT NOT NULL CHECK (destination ~ '^[A-Z]{2}!?$'),
+    valid_during      TSTZRANGE NOT NULL
+                      CHECK (NOT isempty(valid_during) AND NOT lower_inf(valid_during)),
+    FOREIGN KEY (market_id, channel_id) REFERENCES cart_offer_markets(id, channel_id),
+    EXCLUDE USING gist (channel_id WITH =, customer_group_id WITH =, destination WITH =,
+                        valid_during WITH &&)
+);
+CREATE UNIQUE INDEX idx_cart_offer_members_active
+    ON cart_offer_market_members (channel_id, customer_group_id, destination)
+    WHERE upper_inf(valid_during);
+CREATE INDEX idx_cart_offer_members_market ON cart_offer_market_members (market_id);
+
+CREATE TABLE cart_offer_progress (
+    market_id         UUID NOT NULL,
+    product_id        UUID NOT NULL,
+    customer_group_id UUID NOT NULL,
+    channel_id        UUID NOT NULL,
+    applied_revision  BIGINT NOT NULL,
+    evaluated_through TIMESTAMPTZ NOT NULL,
+    next_boundary     TIMESTAMPTZ NULL CHECK (next_boundary > evaluated_through),
+    witness_ids       UUID[] NOT NULL DEFAULT '{}',
+    state_version     INTEGER NOT NULL DEFAULT 1 CHECK (state_version > 0),
+    state             JSONB NOT NULL CHECK (jsonb_typeof(state) = 'object'),
+    blocked           BOOLEAN NOT NULL DEFAULT FALSE,
+    prior_revision    BIGINT NULL,
+    prior_through     TIMESTAMPTZ NULL,
+    output_digest     TEXT NOT NULL,
+    PRIMARY KEY (market_id, product_id, customer_group_id),
+    FOREIGN KEY (market_id, channel_id) REFERENCES cart_offer_markets(id, channel_id),
+    FOREIGN KEY (channel_id, applied_revision) REFERENCES cart_offer_changes(channel_id, revision)
+);
+CREATE INDEX idx_cart_offer_progress_due
+    ON cart_offer_progress (channel_id, next_boundary) WHERE next_boundary IS NOT NULL;
+CREATE INDEX idx_cart_offer_progress_lag ON cart_offer_progress (channel_id, applied_revision);
+CREATE INDEX idx_cart_offer_progress_product ON cart_offer_progress (channel_id, product_id);
+CREATE INDEX idx_cart_offer_progress_witness ON cart_offer_progress (channel_id) WHERE witness_ids <> '{}';
+
+CREATE TABLE cart_offer_intervals (
+    id                UUID PRIMARY KEY,
+    market_id         UUID NOT NULL,
+    channel_id        UUID NOT NULL,
+    product_id        UUID NOT NULL,
+    customer_group_id UUID NOT NULL,
+    path_id           UUID NOT NULL,
+    path_kind         TEXT NOT NULL CHECK (path_kind IN ('catalogue', 'automatic', 'code')),
+    validity          TSTZRANGE NOT NULL CHECK (
+                          NOT isempty(validity) AND NOT lower_inf(validity) AND lower_inc(validity)
+                          AND (upper_inf(validity) OR NOT upper_inc(validity))),
+    unit_amount       NUMERIC(19, 4) NOT NULL CHECK (unit_amount >= 0),
+    witness_kind      TEXT NOT NULL CHECK (witness_kind IN ('published', 'route', 'companion')),
+    witness_key       TEXT NOT NULL,
+    input_revision    BIGINT NOT NULL,
+    UNIQUE (id, market_id, product_id, customer_group_id),
+    FOREIGN KEY (market_id, channel_id) REFERENCES cart_offer_markets(id, channel_id),
+    FOREIGN KEY (channel_id, input_revision) REFERENCES cart_offer_changes(channel_id, revision),
+    EXCLUDE USING gist (market_id WITH =, product_id WITH =, customer_group_id WITH =,
+                        path_id WITH =, validity WITH &&)
+);
+CREATE UNIQUE INDEX idx_cart_offer_intervals_open
+    ON cart_offer_intervals (market_id, product_id, customer_group_id, path_id)
+    WHERE upper_inf(validity);
+CREATE INDEX idx_cart_offer_intervals_window
+    ON cart_offer_intervals USING gist (product_id, market_id, validity);
+
+CREATE TABLE cart_offer_launches (
+    id                UUID PRIMARY KEY,
+    market_id         UUID NOT NULL,
+    channel_id        UUID NOT NULL,
+    product_id        UUID NOT NULL,
+    customer_group_id UUID NOT NULL,
+    rule_id           UUID NOT NULL,
+    generation        BIGINT NOT NULL CHECK (generation > 0),
+    ordinal           INTEGER NOT NULL CHECK (ordinal > 0),
+    launched_at       TIMESTAMPTZ NOT NULL,
+    window_start      TIMESTAMPTZ NOT NULL,
+    reference_amount  NUMERIC(19, 4) NOT NULL CHECK (reference_amount > 0),
+    source_interval   UUID NOT NULL REFERENCES cart_offer_intervals(id),
+    input_revision    BIGINT NOT NULL,
+    engine_version    INTEGER NOT NULL CHECK (engine_version > 0),
+    inherited_from    UUID NULL REFERENCES cart_offer_launches(id),
+    UNIQUE (market_id, product_id, customer_group_id, rule_id, generation, ordinal),
+    UNIQUE (id, market_id, product_id, customer_group_id),
+    CHECK (window_start < launched_at),
+    FOREIGN KEY (market_id, channel_id) REFERENCES cart_offer_markets(id, channel_id),
+    FOREIGN KEY (channel_id, input_revision) REFERENCES cart_offer_changes(channel_id, revision)
+);
+CREATE INDEX idx_cart_offer_launches_rule ON cart_offer_launches (rule_id, launched_at DESC, id);
+
+CREATE TABLE cart_offer_interval_launches (
+    interval_id       UUID NOT NULL,
+    position          INTEGER NOT NULL CHECK (position >= 0),
+    launch_id         UUID NOT NULL,
+    market_id         UUID NOT NULL,
+    product_id        UUID NOT NULL,
+    customer_group_id UUID NOT NULL,
+    PRIMARY KEY (interval_id, position),
+    UNIQUE (interval_id, launch_id),
+    FOREIGN KEY (interval_id, market_id, product_id, customer_group_id)
+        REFERENCES cart_offer_intervals(id, market_id, product_id, customer_group_id),
+    FOREIGN KEY (launch_id, market_id, product_id, customer_group_id)
+        REFERENCES cart_offer_launches(id, market_id, product_id, customer_group_id)
+);
+CREATE INDEX idx_cart_offer_interval_launches_launch ON cart_offer_interval_launches (launch_id);
+
+-- A progressive sequence belongs to one campaign generation and never changes afterwards.
+CREATE TABLE cart_offer_steps (
+    campaign_id  UUID NOT NULL,
+    generation   BIGINT NOT NULL CHECK (generation > 0),
+    ordinal      INTEGER NOT NULL CHECK (ordinal > 0),
+    starts_at    TIMESTAMPTZ NOT NULL,
+    ends_at      TIMESTAMPTZ NOT NULL,
+    action_value NUMERIC(19, 4) NOT NULL CHECK (action_value > 0),
+    PRIMARY KEY (campaign_id, generation, ordinal),
+    CHECK (starts_at < ends_at AND isfinite(starts_at) AND isfinite(ends_at))
+);
+
+-- Transaction-local work, empty outside a running transaction.
+CREATE UNLOGGED TABLE cart_offer_guards (
+    writer     XID8 NOT NULL,
+    channel_id UUID NOT NULL,
+    PRIMARY KEY (writer, channel_id)
+);
+CREATE UNLOGGED TABLE cart_offer_dirty (
+    writer     XID8 NOT NULL,
+    channel_id UUID NOT NULL,
+    kind       TEXT NOT NULL,
+    entity_key TEXT NOT NULL,
+    payload    JSONB NULL,
+    PRIMARY KEY (writer, channel_id, kind, entity_key)
+);
+
+-- ----------------------------------------------------------------------------
+-- Immutability, whoever writes
+-- ----------------------------------------------------------------------------
+
+CREATE FUNCTION cart_offer_evidence_guard() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        -- Nested tests: one expression would need every column it names in each of the tables.
+        IF TG_TABLE_NAME = 'cart_offer_facts' THEN
+            IF OLD.to_revision IS NULL AND NEW.to_revision IS NOT NULL
+               AND to_jsonb(NEW) - 'to_revision' = to_jsonb(OLD) - 'to_revision' THEN
+                RETURN NEW;
+            END IF;
+        ELSIF TG_TABLE_NAME = 'cart_offer_intervals' THEN
+            IF upper_inf(OLD.validity) AND NOT upper_inf(NEW.validity)
+               AND lower(NEW.validity) = lower(OLD.validity)
+               AND to_jsonb(NEW) - 'validity' = to_jsonb(OLD) - 'validity' THEN
+                RETURN NEW;
+            END IF;
+        ELSIF TG_TABLE_NAME IN ('cart_offer_markets', 'cart_offer_market_members') THEN
+            IF upper_inf(OLD.valid_during) AND NOT upper_inf(NEW.valid_during)
+               AND lower(NEW.valid_during) = lower(OLD.valid_during)
+               AND to_jsonb(NEW) - 'valid_during' - 'closed_revision'
+                   = to_jsonb(OLD) - 'valid_during' - 'closed_revision' THEN
+                RETURN NEW;
+            END IF;
+        END IF;
+    END IF;
+    RAISE EXCEPTION 'cart_offer_evidence_immutable: % on % is not allowed', TG_OP, TG_TABLE_NAME
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_offer_evidence_immutable';
+END;
+$$;
+
+CREATE FUNCTION cart_offer_channel_monotone() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF NEW.channel_id <> OLD.channel_id
+       OR NEW.head_revision NOT IN (OLD.head_revision, OLD.head_revision + 1)
+       OR NEW.last_effective_at < OLD.last_effective_at
+       OR (NEW.head_revision > OLD.head_revision) <> (NEW.last_effective_at > OLD.last_effective_at)
+       OR NEW.trusted_since < OLD.trusted_since
+       OR NEW.engine_version < OLD.engine_version
+       OR NEW.partition_revision < OLD.partition_revision
+       OR NEW.partition_dirty_revision < OLD.partition_dirty_revision
+       OR NEW.swept_revision < OLD.swept_revision THEN
+        RAISE EXCEPTION 'cart_offer_channel_monotone: channel % cannot move backwards', OLD.channel_id
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_offer_channel_monotone';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION cart_offer_change_order() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    previous TIMESTAMPTZ;
+BEGIN
+    SELECT effective_at INTO previous FROM cart_offer_changes
+    WHERE channel_id = NEW.channel_id AND revision = NEW.revision - 1;
+    IF (NEW.revision > 1 AND previous IS NULL) OR previous >= NEW.effective_at THEN
+        RAISE EXCEPTION 'cart_offer_change_order: revision % is not the next one', NEW.revision
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_offer_change_order';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION cart_offer_refuse_truncate() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    RAISE EXCEPTION 'cart_offer_truncate: % feeds price evidence and cannot be truncated', TG_TABLE_NAME
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_offer_truncate';
+END;
+$$;
+
+DO $$
+DECLARE
+    t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['cart_offer_changes', 'cart_offer_change_scopes', 'cart_offer_facts',
+                             'cart_offer_markets', 'cart_offer_market_members',
+                             'cart_offer_intervals', 'cart_offer_launches',
+                             'cart_offer_interval_launches', 'cart_offer_steps'] LOOP
+        EXECUTE format('CREATE TRIGGER evidence_immutable BEFORE UPDATE OR DELETE ON %I
+                        FOR EACH ROW EXECUTE FUNCTION cart_offer_evidence_guard()', t);
+        EXECUTE format('CREATE TRIGGER evidence_truncate BEFORE TRUNCATE ON %I
+                        FOR EACH STATEMENT EXECUTE FUNCTION cart_offer_refuse_truncate()', t);
+    END LOOP;
+END $$;
+CREATE TRIGGER channel_monotone BEFORE UPDATE ON cart_offer_channels
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_channel_monotone();
+CREATE TRIGGER change_order BEFORE INSERT ON cart_offer_changes
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_change_order();
+
+-- ============================================================================
+-- 3. Channel guard
+-- ============================================================================
+
+-- Takes the topology lock, then the channel rows in ascending order. NULL means every channel.
+-- Refused once the transaction holds a transaction id, because it may then hold row locks.
+CREATE FUNCTION cart_offer_take_guard(p_channels UUID[]) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF pg_current_xact_id_if_assigned() IS NOT NULL THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM cart_offer_channels c
+            WHERE (p_channels IS NULL OR c.channel_id = ANY (p_channels))
+              AND NOT EXISTS (SELECT 1 FROM cart_offer_guards g
+                              WHERE g.writer = pg_current_xact_id() AND g.channel_id = c.channel_id)
+        ) AND EXISTS (SELECT 1 FROM cart_offer_guards WHERE writer = pg_current_xact_id()) THEN
+            RETURN;
+        END IF;
+        RAISE EXCEPTION 'cart_offer_guard_order: the channel guard must be taken before any row lock or write'
+            USING ERRCODE = 'object_not_in_prerequisite_state', CONSTRAINT = 'cart_offer_guard_order';
+    END IF;
+    IF p_channels IS NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended('gelyan:cart-offer-topology', 0));
+    ELSE
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended('gelyan:cart-offer-topology', 0));
+    END IF;
+    PERFORM 1 FROM cart_offer_channels
+    WHERE p_channels IS NULL OR channel_id = ANY (p_channels)
+    ORDER BY channel_id FOR UPDATE;
+    INSERT INTO cart_offer_guards (writer, channel_id)
+    SELECT pg_current_xact_id(), channel_id FROM cart_offer_channels
+    WHERE p_channels IS NULL OR channel_id = ANY (p_channels);
+END;
+$$;
+
+-- Guard of every channel selling one of the products, plus the given ones. Channel assignments
+-- cannot move meanwhile: changing them needs the exclusive topology lock.
+CREATE FUNCTION cart_offer_guard_products(p_products UUID[], p_channels UUID[]) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    targets UUID[];
+BEGIN
+    IF pg_current_xact_id_if_assigned() IS NULL THEN
+        PERFORM pg_advisory_xact_lock_shared(hashtextextended('gelyan:cart-offer-topology', 0));
+    END IF;
+    SELECT COALESCE(array_agg(DISTINCT c), '{}') INTO targets FROM (
+        SELECT unnest(p_channels) AS c
+        UNION ALL
+        SELECT channel_id FROM product_channels WHERE product_id = ANY (p_products)
+    ) s WHERE c IS NOT NULL;
+    IF cardinality(targets) > 0 THEN
+        PERFORM cart_offer_take_guard(targets);
+    END IF;
+END;
+$$;
+
+-- Guard for one order, found from the record being processed. Owner rights let it resolve an archived
+-- order before the archive access is opened. It discloses nothing. Order lines never change.
+CREATE FUNCTION cart_offer_guard_order(p_kind TEXT, p_target UUID) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    target UUID := CASE p_kind
+        WHEN 'order' THEN p_target
+        WHEN 'shipment' THEN (SELECT order_id FROM shipments WHERE id = p_target)
+        WHEN 'withdrawal' THEN (SELECT order_id FROM withdrawal_reviews WHERE withdrawal_id = p_target)
+    END;
+BEGIN
+    IF target IS NOT NULL THEN
+        PERFORM cart_offer_guard_products(
+            ARRAY(SELECT product_id FROM order_items WHERE order_id = target AND product_id IS NOT NULL),
+            ARRAY(SELECT channel_id FROM orders WHERE id = target));
+    END IF;
+END;
+$$;
+
+-- Reader side: price inputs of the channel cannot change until this transaction ends.
+CREATE FUNCTION cart_offer_share_channel(p_channel UUID) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF pg_current_xact_id_if_assigned() IS NOT NULL AND EXISTS (
+        SELECT 1 FROM cart_offer_guards
+        WHERE writer = pg_current_xact_id() AND channel_id = p_channel) THEN
+        RETURN;
+    END IF;
+    PERFORM 1 FROM cart_offer_channels WHERE channel_id = p_channel FOR SHARE;
+END;
+$$;
+
+-- Before any statement on a captured table. Takes the global guard itself only for a transaction
+-- that has neither written nor locked a row yet.
+CREATE FUNCTION cart_offer_require_guard() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF pg_current_xact_id_if_assigned() IS NULL THEN
+        PERFORM cart_offer_take_guard(NULL);
+    ELSIF NOT EXISTS (SELECT 1 FROM cart_offer_guards WHERE writer = pg_current_xact_id())
+          AND EXISTS (SELECT 1 FROM cart_offer_channels) THEN
+        RAISE EXCEPTION 'cart_offer_unguarded_write: % needs the channel guard first', TG_TABLE_NAME
+            USING ERRCODE = 'object_not_in_prerequisite_state',
+                  CONSTRAINT = 'cart_offer_unguarded_write';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION cart_offer_touch(p_channels UUID[], p_kind TEXT, p_key TEXT) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM unnest(p_channels) AS c
+        WHERE NOT EXISTS (SELECT 1 FROM cart_offer_guards g
+                          WHERE g.writer = pg_current_xact_id() AND g.channel_id = c)
+    ) THEN
+        RAISE EXCEPTION 'cart_offer_unguarded_write: an affected channel is not guarded (%)', p_kind
+            USING ERRCODE = 'object_not_in_prerequisite_state',
+                  CONSTRAINT = 'cart_offer_unguarded_write';
+    END IF;
+    INSERT INTO cart_offer_dirty (writer, channel_id, kind, entity_key)
+    SELECT pg_current_xact_id(), c, p_kind, p_key FROM unnest(p_channels) AS c
+    ON CONFLICT DO NOTHING;
+END;
+$$;
+
+CREATE FUNCTION cart_offer_touch_product(p_product UUID) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    item RECORD;
+BEGIN
+    FOR item IN
+        SELECT pc.product_id, array_agg(pc.channel_id) AS channels
+        FROM products p JOIN product_channels pc ON pc.product_id = p.id
+        WHERE p.id = p_product OR p.parent_id = p_product
+        GROUP BY pc.product_id
+    LOOP
+        PERFORM cart_offer_touch(item.channels, 'product', item.product_id::text);
+    END LOOP;
+END;
+$$;
+
+-- ============================================================================
+-- 4. Captured state
+-- ============================================================================
+
+-- Attribute values as the cart engine reads them: lower-case keys, lists of trimmed values.
+CREATE FUNCTION cart_offer_options(attributes JSONB) RETURNS JSONB
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT COALESCE(jsonb_object_agg(key, vals), '{}'::jsonb) FROM (
+        SELECT lower(btrim(e.key)) AS key,
+               CASE jsonb_typeof(e.value)
+                   WHEN 'array' THEN (
+                       SELECT jsonb_agg(btrim(v #>> '{}') ORDER BY n)
+                       FROM jsonb_array_elements(e.value) WITH ORDINALITY AS a(v, n)
+                       WHERE jsonb_typeof(v) = 'string' AND btrim(v #>> '{}') <> '')
+                   WHEN 'string' THEN CASE WHEN btrim(e.value #>> '{}') <> ''
+                                            AND char_length(e.value #>> '{}') <= 200
+                                           THEN jsonb_build_array(btrim(e.value #>> '{}')) END
+                   WHEN 'boolean' THEN jsonb_build_array(e.value #>> '{}')
+                   WHEN 'number' THEN jsonb_build_array(e.value #>> '{}')
+               END AS vals
+        FROM jsonb_each(CASE WHEN jsonb_typeof(attributes) = 'object' THEN attributes
+                             ELSE '{}'::jsonb END) AS e(key, value)
+    ) s WHERE vals IS NOT NULL
+$$;
+
+-- Stock of one unit: `available`, `reserved` (held by unpaid or unshipped orders) or `exhausted`.
+CREATE FUNCTION cart_offer_stock_state(manage BOOLEAN, backorder BOOLEAN, quantity NUMERIC,
+                                       reserved NUMERIC) RETURNS TEXT
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT CASE WHEN NOT manage OR backorder OR quantity - reserved >= 1 THEN 'available'
+                WHEN quantity >= 1 THEN 'reserved' ELSE 'exhausted' END
+$$;
+
+CREATE FUNCTION cart_offer_product_facts(p_channel UUID, p_products UUID[])
+RETURNS TABLE (product_id UUID, payload JSONB)
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT p.id, jsonb_build_object(
+        'sku', p.sku,
+        'type', p.product_type,
+        'tax_class', p.tax_class_id,
+        'weight', p.weight_grams,
+        'perishable', p.rapidly_perishable OR COALESCE(par.rapidly_perishable, false),
+        -- Stores where the SKU can be bought: null = every store of the channel.
+        'stores', CASE
+            WHEN NOT pc.is_enabled OR p.status <> 'active' THEN '[]'::jsonb
+            WHEN p.visibility <> 'not_visible' THEN 'null'::jsonb
+            WHEN par.status = 'active' AND par.visibility IN ('catalog_search', 'catalog', 'search')
+                 AND ppc.is_enabled THEN (
+                SELECT COALESCE(jsonb_agg(pt.store_id ORDER BY pt.store_id), '[]'::jsonb)
+                FROM product_translations pt JOIN stores s ON s.id = pt.store_id
+                WHERE pt.product_id = par.id AND s.channel_id = p_channel)
+            ELSE '[]'::jsonb END,
+        'stock', COALESCE((SELECT cart_offer_stock_state(i.manage_stock, i.allow_backorder,
+                                                         i.quantity, i.reserved_qty)
+                           FROM inventory_items i
+                           WHERE i.product_id = p.id AND i.source_code = 'default'), 'exhausted'),
+        'categories', (SELECT COALESCE(jsonb_agg(DISTINCT anc.id), '[]'::jsonb)
+                       FROM product_categories link
+                       JOIN categories leaf ON leaf.id = link.category_id
+                       JOIN categories anc ON anc.path @> leaf.path
+                       WHERE link.product_id IN (p.id, par.id)),
+        'options', cart_offer_options(COALESCE(par.attributes, '{}'::jsonb))
+                   || cart_offer_options(p.attributes),
+        'prices', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                       'from', cart_offer_us(lower(pp.valid_period)),
+                       'to', cart_offer_us(upper(pp.valid_period)),
+                       'amount', pp.price::text, 'incl', pp.tax_included)
+                       ORDER BY lower(pp.valid_period), pp.id), '[]'::jsonb)
+                   FROM product_prices pp
+                   WHERE pp.product_id = p.id AND pp.channel_id = p_channel
+                     AND pp.customer_group_id IS NULL AND pp.min_qty <= 1
+                     AND pp.currency_code = ch.base_currency
+                     AND (upper_inf(pp.valid_period) OR upper(pp.valid_period) > cart_offer_clock())),
+        'promotions', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                       'from', cart_offer_us(lower(pr.valid_period)),
+                       'to', cart_offer_us(upper(pr.valid_period)),
+                       'amount', pr.promotional_price::text, 'incl', pr.tax_included)
+                       ORDER BY lower(pr.valid_period), pr.id), '[]'::jsonb)
+                   FROM product_promotions pr
+                   WHERE pr.product_id = p.id AND pr.channel_id = p_channel
+                     AND pr.customer_group_id IS NULL
+                     AND pr.currency_code = ch.base_currency
+                     AND (upper_inf(pr.valid_period) OR upper(pr.valid_period) > cart_offer_clock()))
+    )
+    FROM products p
+    JOIN product_channels pc ON pc.product_id = p.id AND pc.channel_id = p_channel
+    JOIN channels ch ON ch.id = p_channel
+    LEFT JOIN products par ON par.id = p.parent_id
+    LEFT JOIN product_channels ppc ON ppc.product_id = par.id AND ppc.channel_id = p_channel
+    WHERE p.id = ANY (p_products) AND p.product_type <> 'configurable'
+$$;
+
+-- Whether product filters of a rule reach a captured product. `exclude_on_sale` depends on the
+-- price of the moment, so it is left to the engine.
+CREATE FUNCTION cart_offer_rule_covers(cond JSONB, product JSONB) RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT
+        (COALESCE(jsonb_array_length(cond -> 'include_category_ids'), 0) = 0 OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(cond -> 'include_category_ids') c
+            WHERE product -> 'categories' ? lower(c)))
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(COALESCE(cond -> 'exclude_category_ids', '[]')) c
+            WHERE product -> 'categories' ? lower(c))
+        AND (COALESCE(jsonb_array_length(cond -> 'include_skus'), 0) = 0 OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(cond -> 'include_skus') s
+            WHERE lower(s) = lower(product ->> 'sku')))
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(COALESCE(cond -> 'exclude_skus', '[]')) s
+            WHERE lower(s) = lower(product ->> 'sku'))
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(COALESCE(cond -> 'include_attribute_options', '[]')) f
+            WHERE NOT EXISTS (
+                SELECT 1 FROM jsonb_array_elements_text(f -> 'option_codes') o
+                JOIN jsonb_array_elements_text(COALESCE(
+                    product -> 'options' -> lower(btrim(f ->> 'attribute_code')), '[]')) v
+                  ON lower(v) = lower(o)))
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(COALESCE(cond -> 'exclude_attribute_options', '[]')) f
+            WHERE EXISTS (
+                SELECT 1 FROM jsonb_array_elements_text(f -> 'option_codes') o
+                JOIN jsonb_array_elements_text(COALESCE(
+                    product -> 'options' -> lower(btrim(f ->> 'attribute_code')), '[]')) v
+                  ON lower(v) = lower(o)))
+$$;
+
+-- `available`, `reserved` (the last use could come back), `exhausted` or `none` (no code yet).
+CREATE FUNCTION cart_offer_rule_availability(p_rule UUID, p_mode TEXT) RETURNS TEXT
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT CASE
+        WHEN p_mode = 'automatic' THEN 'available'
+        WHEN EXISTS (SELECT 1 FROM sales_rule_coupons
+                     WHERE rule_id = p_rule AND (usage_limit IS NULL OR times_used < usage_limit))
+            THEN 'available'
+        WHEN EXISTS (SELECT 1 FROM sales_rule_usages
+                     WHERE rule_id = p_rule AND status = 'reserved' AND coupon_id IS NOT NULL)
+            THEN 'reserved'
+        WHEN EXISTS (SELECT 1 FROM sales_rule_coupons WHERE rule_id = p_rule) THEN 'exhausted'
+        ELSE 'none' END
+$$;
+
+-- Active rules only: a draft, a deleted or an ended rule has no captured state.
+CREATE FUNCTION cart_offer_rule_fact(p_rule UUID) RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT jsonb_build_object(
+        'from', cart_offer_us(lower(r.valid_period)),
+        'to', cart_offer_us(upper(r.valid_period)),
+        'mode', r.coupon_mode, 'class', r.offer_class, 'announcement', r.announcement,
+        'priority', r.priority, 'created', cart_offer_us(r.created_at),
+        'stop', r.stop_further_rules,
+        'action', r.action_type, 'value', r.action_value::text,
+        'max_units', r.max_discounted_units, 'ship', r.applies_to_shipping,
+        'methods', r.free_shipping_methods, 'conditions', r.conditions,
+        'generation', r.offer_generation,
+        'groups', (SELECT COALESCE(jsonb_agg(g.customer_group_id ORDER BY g.customer_group_id), '[]')
+                   FROM sales_rule_customer_groups g WHERE g.rule_id = r.id),
+        'availability', cart_offer_rule_availability(r.id, r.coupon_mode),
+        'steps', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                      'from', cart_offer_us(s.starts_at), 'to', cart_offer_us(s.ends_at),
+                      'value', s.action_value::text) ORDER BY s.ordinal), '[]')
+                  FROM cart_offer_steps s
+                  WHERE s.campaign_id = r.id AND s.generation = r.offer_generation))
+    FROM sales_rules r
+    WHERE r.id = p_rule AND r.is_active
+      AND (upper_inf(r.valid_period) OR upper(r.valid_period) > cart_offer_clock())
+$$;
+
+-- Modules whose settings decide whether a basket can be delivered, paid or taxed.
+CREATE FUNCTION cart_offer_captures_config(p_module TEXT, p_path TEXT) RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+    SELECT (p_module = 'core' AND p_path LIKE 'tax.%')
+        OR (p_module ~ '(shipping|payment)' AND p_path NOT LIKE 'label.%')
+$$;
+
+-- Only plain commercial settings are copied. Any other value is recorded as present, never read.
+CREATE FUNCTION cart_offer_entity_fact(p_channel UUID, p_kind TEXT, p_key TEXT) RETURNS JSONB
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    result JSONB;
+BEGIN
+    IF p_kind = 'rule' THEN
+        RETURN cart_offer_rule_fact(p_key::uuid);
+    ELSIF p_kind = 'context' THEN
+        SELECT jsonb_build_object(
+            'active', ch.is_active, 'currency', btrim(ch.base_currency),
+            'minor_units', cur.minor_units, 'tax_included', ch.default_tax_included,
+            'country', btrim(ch.default_country), 'legal_entity', le.id,
+            'timezone', le.timezone, 'vat_exempt', le.is_vat_exempt,
+            'stores', (SELECT COALESCE(jsonb_agg(s.id ORDER BY s.id), '[]') FROM stores s
+                       WHERE s.channel_id = ch.id AND s.is_active),
+            'groups', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                           'id', g.id, 'access', g.price_access, 'tax_class', t.code)
+                           ORDER BY g.id), '[]')
+                       FROM customer_groups g JOIN tax_classes t ON t.id = g.tax_class_id),
+            'countries', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                              'code', c.code, 'eu_vat', c.is_eu_vat_territory,
+                              'eu_member', c.eu_member) ORDER BY c.code), '[]')
+                          FROM countries c WHERE c.is_active))
+        INTO result
+        FROM channels ch
+        JOIN currencies cur ON cur.code = ch.base_currency
+        JOIN legal_entities le ON le.id = ch.legal_entity_id
+        WHERE ch.id = p_channel;
+    ELSIF p_kind = 'tax' THEN
+        SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                   'product', tr.product_tax_class_id, 'customer', ctc.code,
+                   'country', btrim(tr.country_code), 'region', tr.region_code,
+                   'postcode', tr.postcode_pattern, 'rate', tr.rate::text,
+                   'priority', tr.priority, 'category', ptc.vat_category_code,
+                   'from', cart_offer_us(lower(tr.valid_period)),
+                   'to', cart_offer_us(upper(tr.valid_period)), 'id', tr.id) ORDER BY tr.id), '[]')
+        INTO result
+        FROM tax_rules tr
+        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id
+        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id
+        WHERE upper_inf(tr.valid_period) OR upper(tr.valid_period) > cart_offer_clock();
+    ELSIF p_kind = 'config' THEN
+        SELECT jsonb_agg(jsonb_build_object(
+                   'scope', cv.scope_type, 'scope_id', cv.scope_id, 'path', cv.path,
+                   'value', CASE WHEN NOT cv.is_secret AND cv.path ~
+                       '(enabled|price|amount|countr|weight|rows|bands|threshold|tax\.|days|seconds|method)'
+                       THEN cv.value_json END,
+                   'set', cv.is_secret OR (cv.value_json IS NOT NULL
+                          AND cv.value_json NOT IN ('null'::jsonb, '""'::jsonb)))
+                   ORDER BY cv.scope_type, cv.scope_id, cv.path)
+        INTO result
+        FROM config_values cv
+        WHERE cv.module_id = p_key AND cart_offer_captures_config(cv.module_id, cv.path)
+          AND (cv.scope_type = 'global'
+               OR (cv.scope_type = 'channel' AND cv.scope_id = p_channel)
+               OR (cv.scope_type = 'store'
+                   AND cv.scope_id IN (SELECT id FROM stores WHERE channel_id = p_channel)));
+    END IF;
+    RETURN result;
+END;
+$$;
+
+-- Class of an offer (decisions 2 to 4). A minimum subtotal makes it conditional only when one unit
+-- of every eligible product stays strictly below it during the whole campaign.
+CREATE FUNCTION cart_offer_classify(p_rule sales_rules) RETURNS TEXT
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    units   SMALLINT;
+    minimum NUMERIC;
+BEGIN
+    IF p_rule.action_type = 'fixed_cart' THEN RETURN 'basket'; END IF;
+    IF p_rule.action_type = 'free_shipping' THEN RETURN 'shipping'; END IF;
+    IF p_rule.announcement = 'personal' THEN RETURN 'personal'; END IF;
+    IF COALESCE((p_rule.conditions ->> 'min_qty')::numeric, 0) > 1 THEN RETURN 'conditional'; END IF;
+    SELECT cur.minor_units INTO units
+    FROM channels ch JOIN currencies cur ON cur.code = ch.base_currency
+    WHERE ch.id = p_rule.channel_id;
+    minimum := round(COALESCE((p_rule.conditions ->> 'min_subtotal')::numeric, 0), units);
+    IF minimum <= power(10::numeric, -units) THEN RETURN 'announced'; END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM product_channels pc
+        JOIN channels ch ON ch.id = pc.channel_id
+        JOIN LATERAL cart_offer_product_facts(pc.channel_id, ARRAY[pc.product_id]) f ON TRUE
+        JOIN products p ON p.id = pc.product_id
+        JOIN product_prices pp ON pp.product_id = p.id AND pp.channel_id = pc.channel_id
+        WHERE pc.channel_id = p_rule.channel_id
+          AND pp.customer_group_id IS NULL AND pp.min_qty <= 1
+          AND pp.currency_code = ch.base_currency
+          AND pp.valid_period && p_rule.valid_period
+          AND round(catalog_amount_on_tax_basis(pp.price, pp.tax_included, ch.default_tax_included,
+                  COALESCE((SELECT max(tr.rate) FROM tax_rules tr
+                            WHERE tr.product_tax_class_id = p.tax_class_id
+                              AND tr.country_code = ch.default_country), 0)), units) >= minimum
+          AND cart_offer_rule_covers(p_rule.conditions, f.payload)
+    ) THEN
+        RETURN 'announced';
+    END IF;
+    RETURN 'conditional';
+END;
+$$;
+
+-- SKUs a rule version reaches, or NULL when it can reach any of them.
+CREATE FUNCTION cart_offer_rule_scope(p_channel UUID, p_rule JSONB) RETURNS UUID[]
+LANGUAGE plpgsql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    cond JSONB := p_rule -> 'conditions';
+BEGIN
+    IF p_rule IS NULL THEN RETURN '{}'; END IF;
+    IF COALESCE(jsonb_array_length(cond -> 'include_skus'), 0)
+       + COALESCE(jsonb_array_length(cond -> 'include_category_ids'), 0) = 0 THEN
+        RETURN NULL;
+    END IF;
+    RETURN (SELECT COALESCE(array_agg(entity_key::uuid), '{}') FROM cart_offer_facts
+            WHERE channel_id = p_channel AND kind = 'product' AND to_revision IS NULL
+              AND cart_offer_rule_covers(cond, payload));
+END;
+$$;
+
+-- Runs once per transaction and guarded channel, just before commit: compares the captured entities
+-- with their last recorded version and appends one change set when something really changed.
+CREATE FUNCTION cart_offer_finalize() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    me       CONSTANT XID8 := NEW.writer;
+    target   CONSTANT UUID := NEW.channel_id;
+    nil      CONSTANT UUID := '00000000-0000-0000-0000-000000000000';
+    touched  UUID[];
+    ch       cart_offer_channels;
+    stamp    TIMESTAMPTZ;
+    waited   INTEGER := 0;
+    scope    UUID[];
+    wildcard BOOLEAN;
+    reaches  UUID[];
+    rec      RECORD;
+BEGIN
+    IF EXISTS (SELECT 1 FROM cart_offer_dirty WHERE writer = me AND channel_id = target) THEN
+        IF EXISTS (SELECT 1 FROM cart_offer_dirty
+                   WHERE writer = me AND channel_id = target AND kind = 'product' AND entity_key = '*') THEN
+            INSERT INTO cart_offer_dirty (writer, channel_id, kind, entity_key)
+            SELECT me, target, 'product', k FROM (
+                SELECT product_id::text AS k FROM product_channels WHERE channel_id = target
+                UNION
+                SELECT entity_key FROM cart_offer_facts
+                WHERE channel_id = target AND kind = 'product' AND to_revision IS NULL) s
+            ON CONFLICT DO NOTHING;
+            DELETE FROM cart_offer_dirty
+            WHERE writer = me AND channel_id = target AND kind = 'product' AND entity_key = '*';
+        END IF;
+        SELECT COALESCE(array_agg(entity_key::uuid), '{}') INTO touched FROM cart_offer_dirty
+        WHERE writer = me AND channel_id = target AND kind = 'product';
+
+        UPDATE cart_offer_dirty d SET payload = f.payload
+        FROM cart_offer_product_facts(target, touched) f
+        WHERE d.writer = me AND d.channel_id = target AND d.kind = 'product'
+          AND d.entity_key = f.product_id::text;
+
+        -- A price or scope change that lets one unit reach the threshold of a conditional offer
+        -- would silently turn it into an announced reduction: suspend it for review instead.
+        IF cardinality(touched) > 0 AND EXISTS (
+            SELECT 1 FROM sales_rules WHERE channel_id = target AND is_active
+              AND offer_class = 'conditional' AND conditions ? 'min_subtotal') THEN
+            FOR rec IN
+                SELECT r.id FROM sales_rules r
+                WHERE r.channel_id = target AND r.is_active AND r.offer_class = 'conditional'
+                  AND r.conditions ? 'min_subtotal'
+                  AND (upper_inf(r.valid_period) OR upper(r.valid_period) > cart_offer_clock())
+                  AND EXISTS (SELECT 1 FROM cart_offer_dirty d
+                              WHERE d.writer = me AND d.channel_id = target AND d.kind = 'product'
+                                AND d.payload IS NOT NULL
+                                AND cart_offer_rule_covers(r.conditions, d.payload))
+                  AND cart_offer_classify(r) = 'announced'
+                ORDER BY r.id
+            LOOP
+                UPDATE sales_rules
+                   SET is_active = FALSE, review_reason = 'ambiguous_threshold',
+                       review_previous_active = TRUE, updated_at = transaction_timestamp()
+                 WHERE id = rec.id;
+            END LOOP;
+        END IF;
+
+        UPDATE cart_offer_dirty SET payload = cart_offer_entity_fact(target, kind, entity_key)
+        WHERE writer = me AND channel_id = target AND kind <> 'product';
+
+        DELETE FROM cart_offer_dirty d
+        WHERE d.writer = me AND d.channel_id = target
+          AND d.payload IS NOT DISTINCT FROM (
+              SELECT f.payload FROM cart_offer_facts f
+              WHERE f.channel_id = target AND f.kind = d.kind AND f.entity_key = d.entity_key
+                AND f.to_revision IS NULL);
+
+        IF EXISTS (SELECT 1 FROM cart_offer_dirty WHERE writer = me AND channel_id = target) THEN
+            SELECT * INTO ch FROM cart_offer_channels WHERE channel_id = target FOR UPDATE;
+            stamp := cart_offer_clock();
+            IF stamp < ch.last_effective_at - interval '1 second' THEN
+                RAISE EXCEPTION 'cart_offer_clock_regression: the database clock moved backwards'
+                    USING ERRCODE = 'object_not_in_prerequisite_state',
+                          CONSTRAINT = 'cart_offer_clock_regression';
+            END IF;
+            WHILE stamp <= ch.last_effective_at LOOP
+                waited := waited + 1;
+                IF waited > 2000 THEN
+                    RAISE EXCEPTION 'cart_offer_clock_regression: the database clock does not advance'
+                        USING ERRCODE = 'object_not_in_prerequisite_state',
+                              CONSTRAINT = 'cart_offer_clock_regression';
+                END IF;
+                PERFORM pg_sleep(0.0005);
+                stamp := cart_offer_clock();
+            END LOOP;
+
+            INSERT INTO cart_offer_changes (channel_id, revision, writer, effective_at,
+                                            engine_version, touches_partition, deltas)
+            SELECT target, ch.head_revision + 1, me, stamp, ch.engine_version,
+                   bool_or(d.kind IN ('context', 'tax', 'config')
+                           OR (d.kind = 'rule' AND
+                               (d.payload -> 'conditions' -> 'destination_countries')
+                               IS DISTINCT FROM (f.payload -> 'conditions' -> 'destination_countries'))),
+                   jsonb_agg(jsonb_build_object('kind', d.kind, 'key', d.entity_key,
+                       'before', f.from_revision, 'after', d.payload IS NOT NULL)
+                       ORDER BY d.kind, d.entity_key)
+            FROM cart_offer_dirty d
+            LEFT JOIN cart_offer_facts f ON f.channel_id = target AND f.kind = d.kind
+                 AND f.entity_key = d.entity_key AND f.to_revision IS NULL
+            WHERE d.writer = me AND d.channel_id = target;
+
+            wildcard := EXISTS (SELECT 1 FROM cart_offer_dirty
+                                WHERE writer = me AND channel_id = target
+                                  AND kind IN ('context', 'tax', 'config'));
+            SELECT COALESCE(array_agg(entity_key::uuid), '{}') INTO scope FROM cart_offer_dirty
+            WHERE writer = me AND channel_id = target AND kind = 'product';
+
+            FOR rec IN
+                SELECT f.payload AS old_rule, d.payload AS new_rule
+                FROM cart_offer_dirty d
+                LEFT JOIN cart_offer_facts f ON f.channel_id = target AND f.kind = 'rule'
+                     AND f.entity_key = d.entity_key AND f.to_revision IS NULL
+                WHERE d.writer = me AND d.channel_id = target AND d.kind = 'rule' AND NOT wildcard
+            LOOP
+                reaches := cart_offer_rule_scope(target, rec.old_rule);
+                wildcard := wildcard OR reaches IS NULL;
+                scope := scope || COALESCE(reaches, '{}');
+            END LOOP;
+
+            UPDATE cart_offer_facts f SET to_revision = ch.head_revision + 1
+            FROM cart_offer_dirty d
+            WHERE d.writer = me AND d.channel_id = target AND f.channel_id = target
+              AND f.kind = d.kind AND f.entity_key = d.entity_key AND f.to_revision IS NULL;
+            INSERT INTO cart_offer_facts (channel_id, kind, entity_key, from_revision, payload)
+            SELECT target, kind, entity_key, ch.head_revision + 1, payload FROM cart_offer_dirty
+            WHERE writer = me AND channel_id = target AND payload IS NOT NULL;
+
+            -- Scope of the new rule versions, read against the products just recorded.
+            IF NOT wildcard THEN
+                FOR rec IN SELECT payload FROM cart_offer_dirty
+                           WHERE writer = me AND channel_id = target AND kind = 'rule' LOOP
+                    reaches := cart_offer_rule_scope(target, rec.payload);
+                    wildcard := wildcard OR reaches IS NULL;
+                    scope := scope || COALESCE(reaches, '{}');
+                END LOOP;
+            END IF;
+            INSERT INTO cart_offer_change_scopes (channel_id, product_id, revision)
+            SELECT target, p, ch.head_revision + 1
+            FROM (SELECT DISTINCT unnest(CASE WHEN wildcard THEN ARRAY[nil] ELSE scope END) AS p) s;
+
+            UPDATE cart_offer_channels c
+               SET head_revision = ch.head_revision + 1,
+                   last_effective_at = stamp,
+                   partition_dirty_revision = CASE WHEN chg.touches_partition
+                       THEN ch.head_revision + 1 ELSE c.partition_dirty_revision END,
+                   announced_since = COALESCE(c.announced_since, CASE WHEN EXISTS (
+                       SELECT 1 FROM cart_offer_dirty WHERE writer = me AND channel_id = target
+                         AND kind = 'rule' AND payload ->> 'class' = 'announced') THEN stamp END)
+            FROM cart_offer_changes chg
+            WHERE c.channel_id = target AND chg.channel_id = target
+              AND chg.revision = ch.head_revision + 1;
+            -- Only wakes the projector sooner: the stream itself is what it reads.
+            PERFORM pg_notify('gelyan_cart_offers', target::text);
+        END IF;
+        DELETE FROM cart_offer_dirty WHERE writer = me AND channel_id = target;
+    END IF;
+    DELETE FROM cart_offer_guards WHERE writer = me AND channel_id = target;
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER finalize_change_set AFTER INSERT ON cart_offer_guards
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cart_offer_finalize();
+
+-- ----------------------------------------------------------------------------
+-- Capture triggers
+-- ----------------------------------------------------------------------------
+
+CREATE FUNCTION cart_offer_all_channels() RETURNS UUID[]
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$ SELECT COALESCE(array_agg(channel_id), '{}') FROM cart_offer_channels $$;
+
+CREATE FUNCTION cart_offer_capture() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    o JSONB := CASE WHEN TG_OP <> 'INSERT' THEN to_jsonb(OLD) END;
+    n JSONB := CASE WHEN TG_OP <> 'DELETE' THEN to_jsonb(NEW) END;
+    r JSONB;
+    channels UUID[];
+BEGIN
+    CASE TG_TABLE_NAME
+    WHEN 'products' THEN
+        PERFORM cart_offer_touch_product((n ->> 'id')::uuid);
+    WHEN 'product_channels', 'product_prices', 'product_promotions' THEN
+        FOREACH r IN ARRAY array_remove(ARRAY[o, n], NULL) LOOP
+            IF TG_TABLE_NAME = 'product_channels' THEN
+                PERFORM cart_offer_touch(ARRAY[(r ->> 'channel_id')::uuid], 'product', r ->> 'product_id');
+                PERFORM cart_offer_touch_product((r ->> 'product_id')::uuid);
+            ELSIF r ->> 'customer_group_id' IS NULL
+                  AND COALESCE((r ->> 'min_qty')::numeric, 1) <= 1 THEN
+                PERFORM cart_offer_touch(ARRAY[(r ->> 'channel_id')::uuid], 'product', r ->> 'product_id');
+            END IF;
+        END LOOP;
+    WHEN 'product_categories', 'product_translations', 'inventory_items' THEN
+        FOREACH r IN ARRAY array_remove(ARRAY[o, n], NULL) LOOP
+            PERFORM cart_offer_touch_product((r ->> 'product_id')::uuid);
+        END LOOP;
+    WHEN 'categories' THEN
+        PERFORM cart_offer_touch(cart_offer_all_channels(), 'product', '*');
+    WHEN 'tax_rules', 'tax_classes' THEN
+        PERFORM cart_offer_touch(cart_offer_all_channels(), 'tax', '*');
+        IF TG_TABLE_NAME = 'tax_classes' THEN
+            PERFORM cart_offer_touch(cart_offer_all_channels(), 'context', '*');
+        END IF;
+    WHEN 'config_values' THEN
+        FOREACH r IN ARRAY array_remove(ARRAY[o, n], NULL) LOOP
+            CONTINUE WHEN NOT cart_offer_captures_config(r ->> 'module_id', r ->> 'path');
+            channels := CASE r ->> 'scope_type'
+                WHEN 'global' THEN cart_offer_all_channels()
+                WHEN 'channel' THEN ARRAY(SELECT channel_id FROM cart_offer_channels
+                                          WHERE channel_id = (r ->> 'scope_id')::uuid)
+                ELSE ARRAY(SELECT channel_id FROM stores WHERE id = (r ->> 'scope_id')::uuid) END;
+            PERFORM cart_offer_touch(channels, 'config', r ->> 'module_id');
+        END LOOP;
+    WHEN 'channels' THEN
+        IF TG_OP = 'INSERT' THEN
+            INSERT INTO cart_offer_channels (channel_id, last_effective_at, trusted_since)
+            SELECT NEW.id, at, at FROM (SELECT cart_offer_clock() AS at) c;
+            INSERT INTO cart_offer_guards (writer, channel_id) VALUES (pg_current_xact_id(), NEW.id);
+            PERFORM cart_offer_touch(ARRAY[NEW.id], 'tax', '*');
+            FOR r IN SELECT DISTINCT to_jsonb(module_id) FROM config_values
+                     WHERE cart_offer_captures_config(module_id, path) LOOP
+                PERFORM cart_offer_touch(ARRAY[NEW.id], 'config', r #>> '{}');
+            END LOOP;
+        ELSIF o -> 'base_currency' IS DISTINCT FROM n -> 'base_currency' THEN
+            PERFORM cart_offer_touch(ARRAY[NEW.id], 'product', '*');
+        END IF;
+        PERFORM cart_offer_touch(ARRAY[(n ->> 'id')::uuid], 'context', '*');
+    WHEN 'stores' THEN
+        FOREACH r IN ARRAY array_remove(ARRAY[o, n], NULL) LOOP
+            PERFORM cart_offer_touch(ARRAY[(r ->> 'channel_id')::uuid], 'context', '*');
+            IF TG_OP = 'UPDATE' AND o -> 'channel_id' IS DISTINCT FROM n -> 'channel_id' THEN
+                PERFORM cart_offer_touch(ARRAY[(r ->> 'channel_id')::uuid], 'product', '*');
+            END IF;
+        END LOOP;
+    WHEN 'sales_rules' THEN
+        r := COALESCE(n, o);
+        PERFORM cart_offer_touch(ARRAY[(r ->> 'channel_id')::uuid], 'rule', r ->> 'id');
+    WHEN 'sales_rule_customer_groups', 'sales_rule_usages', 'sales_rule_coupons' THEN
+        FOREACH r IN ARRAY array_remove(ARRAY[o, n], NULL) LOOP
+            -- A deleted parent rule is already captured by its own trigger.
+            SELECT ARRAY(SELECT channel_id FROM sales_rules WHERE id = (r ->> 'rule_id')::uuid)
+            INTO channels;
+            PERFORM cart_offer_touch(channels, 'rule', r ->> 'rule_id');
+        END LOOP;
+    ELSE
+        -- countries, currencies, legal_entities, customer_groups
+        PERFORM cart_offer_touch(cart_offer_all_channels(), 'context', '*');
+    END CASE;
+    RETURN NULL;
+END;
+$$;
+
+-- 100,000 codes are inserted or deleted in chunks: capture their rules once per statement.
+CREATE FUNCTION cart_offer_capture_coupons() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    rec RECORD;
+BEGIN
+    FOR rec IN SELECT DISTINCT rule_id, channel_id FROM changed_coupons LOOP
+        PERFORM cart_offer_touch(ARRAY[rec.channel_id], 'rule', rec.rule_id::text);
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER offer_capture_ins AFTER INSERT ON sales_rule_coupons
+    REFERENCING NEW TABLE AS changed_coupons
+    FOR EACH STATEMENT EXECUTE FUNCTION cart_offer_capture_coupons();
+CREATE TRIGGER offer_capture_del AFTER DELETE ON sales_rule_coupons
+    REFERENCING OLD TABLE AS changed_coupons
+    FOR EACH STATEMENT EXECUTE FUNCTION cart_offer_capture_coupons();
+CREATE TRIGGER offer_capture_upd AFTER UPDATE ON sales_rule_coupons FOR EACH ROW
+    WHEN (OLD.rule_id IS DISTINCT FROM NEW.rule_id
+          OR OLD.code_normalized IS DISTINCT FROM NEW.code_normalized
+          OR (OLD.usage_limit IS NULL OR OLD.times_used < OLD.usage_limit)
+             IS DISTINCT FROM (NEW.usage_limit IS NULL OR NEW.times_used < NEW.usage_limit))
+    EXECUTE FUNCTION cart_offer_capture();
+
+CREATE TRIGGER offer_capture AFTER UPDATE ON products FOR EACH ROW
+    WHEN ((OLD.sku, OLD.product_type, OLD.parent_id, OLD.tax_class_id, OLD.status, OLD.visibility,
+           OLD.weight_grams, OLD.attributes, OLD.rapidly_perishable)
+          IS DISTINCT FROM
+          (NEW.sku, NEW.product_type, NEW.parent_id, NEW.tax_class_id, NEW.status, NEW.visibility,
+           NEW.weight_grams, NEW.attributes, NEW.rapidly_perishable))
+    EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON product_channels
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR DELETE ON product_translations
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR DELETE OR UPDATE OF product_id, category_id ON product_categories
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER UPDATE ON categories FOR EACH ROW
+    WHEN (OLD.path IS DISTINCT FROM NEW.path) EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON product_prices
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON product_promotions
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR DELETE ON inventory_items
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture_upd AFTER UPDATE ON inventory_items FOR EACH ROW
+    WHEN (cart_offer_stock_state(OLD.manage_stock, OLD.allow_backorder, OLD.quantity, OLD.reserved_qty)
+          IS DISTINCT FROM
+          cart_offer_stock_state(NEW.manage_stock, NEW.allow_backorder, NEW.quantity, NEW.reserved_qty)
+          OR OLD.product_id IS DISTINCT FROM NEW.product_id
+          OR OLD.source_code IS DISTINCT FROM NEW.source_code)
+    EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OF is_active, base_currency, default_country,
+    default_tax_included, legal_entity_id ON channels
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR DELETE OR UPDATE OF is_active, channel_id ON stores
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER UPDATE OF timezone, is_vat_exempt ON legal_entities
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER UPDATE OF minor_units ON currencies
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON countries
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON customer_groups
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER UPDATE OF code, vat_category_code ON tax_classes
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON tax_rules
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON config_values
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON sales_rules
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR UPDATE OR DELETE ON sales_rule_customer_groups
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+CREATE TRIGGER offer_capture AFTER INSERT OR DELETE OR UPDATE OF status ON sales_rule_usages
+    FOR EACH ROW EXECUTE FUNCTION cart_offer_capture();
+
+DO $$
+DECLARE
+    item TEXT[];
+BEGIN
+    FOREACH item SLICE 1 IN ARRAY ARRAY[
+        ['products', 'INSERT OR DELETE OR UPDATE OF sku, product_type, parent_id, tax_class_id, status, visibility, weight_grams, attributes, rapidly_perishable, is_withdrawal_excluded, withdrawal_exclusion_reason'],
+        ['product_channels', 'INSERT OR UPDATE OR DELETE'],
+        ['product_translations', 'INSERT OR DELETE'],
+        ['product_categories', 'INSERT OR DELETE OR UPDATE OF product_id, category_id'],
+        ['categories', 'DELETE OR UPDATE OF parent_id, path'],
+        ['product_prices', 'INSERT OR UPDATE OR DELETE'],
+        ['product_promotions', 'INSERT OR UPDATE OR DELETE'],
+        ['inventory_items', 'INSERT OR UPDATE OR DELETE'],
+        ['channels', 'INSERT OR UPDATE OF is_active, base_currency, default_country, default_tax_included, legal_entity_id'],
+        ['stores', 'INSERT OR DELETE OR UPDATE OF is_active, channel_id'],
+        ['legal_entities', 'UPDATE OF timezone, is_vat_exempt'],
+        ['currencies', 'UPDATE OF minor_units'],
+        ['countries', 'INSERT OR UPDATE OR DELETE'],
+        ['customer_groups', 'INSERT OR UPDATE OR DELETE'],
+        ['tax_classes', 'UPDATE OF code, vat_category_code'],
+        ['tax_rules', 'INSERT OR UPDATE OR DELETE'],
+        ['config_values', 'INSERT OR UPDATE OR DELETE'],
+        ['sales_rules', 'INSERT OR UPDATE OR DELETE'],
+        ['sales_rule_customer_groups', 'INSERT OR UPDATE OR DELETE'],
+        ['sales_rule_coupon_batches', 'INSERT OR DELETE OR UPDATE OF usage_limit'],
+        ['sales_rule_coupons', 'INSERT OR UPDATE OR DELETE'],
+        ['sales_rule_usages', 'INSERT OR DELETE OR UPDATE OF status']
+    ] LOOP
+        EXECUTE format('CREATE TRIGGER aa_offer_guard BEFORE %s ON %I
+                        FOR EACH STATEMENT EXECUTE FUNCTION cart_offer_require_guard()', item[2], item[1]);
+        EXECUTE format('CREATE TRIGGER aa_offer_truncate BEFORE TRUNCATE ON %I
+                        FOR EACH STATEMENT EXECUTE FUNCTION cart_offer_refuse_truncate()', item[1]);
+    END LOOP;
+END $$;
+
+-- ============================================================================
+-- 5. Validated projection
+-- ============================================================================
+
+CREATE FUNCTION cart_offer_refuse_output(p_message TEXT) RETURNS VOID
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+    RAISE EXCEPTION 'cart_offer_invalid_projection: %', p_message
+        USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_offer_invalid_projection';
+END;
+$$;
+
+-- Applies one partition revision. Returns FALSE when another projector already did it.
+CREATE FUNCTION cart_offer_publish_markets(p_channel UUID, p_expected BIGINT, p_revision BIGINT,
+                                           p_output JSONB) RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    ch      cart_offer_channels;
+    stamp   TIMESTAMPTZ;
+    context JSONB;
+BEGIN
+    PERFORM cart_offer_take_guard(ARRAY[p_channel]);
+    SELECT * INTO ch FROM cart_offer_channels WHERE channel_id = p_channel;
+    IF ch.partition_revision <> p_expected THEN RETURN FALSE; END IF;
+    IF p_revision <= p_expected OR p_revision > ch.head_revision OR EXISTS (
+        SELECT 1 FROM cart_offer_changes WHERE channel_id = p_channel AND touches_partition
+          AND revision > p_expected AND revision < p_revision) THEN
+        PERFORM cart_offer_refuse_output('partition revisions must be applied in order');
+    END IF;
+    SELECT effective_at INTO stamp FROM cart_offer_changes
+    WHERE channel_id = p_channel AND revision = p_revision;
+    SELECT payload INTO context FROM cart_offer_facts
+    WHERE channel_id = p_channel AND kind = 'context' AND from_revision <= p_revision
+      AND (to_revision IS NULL OR to_revision > p_revision);
+
+    UPDATE cart_offer_market_members m SET valid_during = tstzrange(lower(m.valid_during), stamp, '[)')
+    FROM jsonb_to_recordset(p_output -> 'members_close')
+         AS x(market_id UUID, customer_group_id UUID, destination TEXT)
+    WHERE m.market_id = x.market_id AND m.channel_id = p_channel AND upper_inf(m.valid_during)
+      AND m.customer_group_id = x.customer_group_id AND m.destination = x.destination;
+    UPDATE cart_offer_market_members SET valid_during = tstzrange(lower(valid_during), stamp, '[)')
+    WHERE channel_id = p_channel AND upper_inf(valid_during)
+      AND market_id IN (SELECT value::uuid FROM jsonb_array_elements_text(p_output -> 'close'));
+    UPDATE cart_offer_markets SET valid_during = tstzrange(lower(valid_during), stamp, '[)'),
+                                  closed_revision = p_revision
+    WHERE channel_id = p_channel AND closed_revision IS NULL
+      AND id IN (SELECT value::uuid FROM jsonb_array_elements_text(p_output -> 'close'));
+
+    INSERT INTO cart_offer_markets (id, channel_id, legal_entity_id, currency_code, tax_included,
+                                    audience, zone_key, destinations, partition_version, valid_during,
+                                    predecessor_ids, history_market_ids)
+    SELECT x.id, p_channel, (context ->> 'legal_entity')::uuid, context ->> 'currency',
+           (context ->> 'tax_included')::boolean, x.audience, x.zone_key, x.destinations, p_revision,
+           tstzrange(stamp, NULL, '[)'), x.predecessor_ids, x.history_market_ids
+    FROM jsonb_to_recordset(p_output -> 'open') AS x(id UUID, audience TEXT, zone_key TEXT,
+         destinations TEXT[], predecessor_ids UUID[], history_market_ids UUID[]);
+    INSERT INTO cart_offer_market_members (market_id, channel_id, customer_group_id, destination,
+                                           valid_during)
+    SELECT x.market_id, p_channel, x.customer_group_id, x.destination, tstzrange(stamp, NULL, '[)')
+    FROM jsonb_to_recordset(p_output -> 'members_open')
+         AS x(market_id UUID, customer_group_id UUID, destination TEXT);
+
+    -- A new market inherits every market it replaces: renaming or splitting never erases a low.
+    IF EXISTS (
+        SELECT 1 FROM cart_offer_markets fresh
+        JOIN cart_offer_markets old ON old.channel_id = p_channel AND old.closed_revision = p_revision
+             AND old.destinations && fresh.destinations
+             AND (old.audience = fresh.audience OR old.audience = 'open' OR EXISTS (
+                  SELECT 1 FROM cart_offer_market_members a
+                  JOIN cart_offer_market_members b ON b.customer_group_id = a.customer_group_id
+                  WHERE a.market_id = fresh.id AND b.market_id = old.id AND upper(b.valid_during) = stamp))
+        WHERE fresh.channel_id = p_channel AND fresh.partition_version = p_revision
+          AND old.currency_code = fresh.currency_code
+          AND NOT old.history_market_ids <@ fresh.history_market_ids) THEN
+        PERFORM cart_offer_refuse_output('a market does not inherit the history it replaces');
+    END IF;
+    UPDATE cart_offer_channels SET partition_revision = p_revision WHERE channel_id = p_channel;
+    RETURN TRUE;
+END;
+$$;
+
+-- Publishes evaluated keys under the guard by compare-and-swap. Stale keys are skipped and left to
+-- a retry. Everything a caller could get wrong is checked again here, the reference included.
+-- Returns the accepted keys as `market:product:group`.
+CREATE FUNCTION cart_offer_publish_keys(p_channel UUID, p_output JSONB) RETURNS TEXT[]
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    ch       cart_offer_channels;
+    now_at   TIMESTAMPTZ;
+    coverage TIMESTAMPTZ;
+    accepted TEXT[];
+    units    SMALLINT;
+BEGIN
+    PERFORM cart_offer_take_guard(ARRAY[p_channel]);
+    SELECT * INTO ch FROM cart_offer_channels WHERE channel_id = p_channel;
+    now_at := cart_offer_clock();
+    SELECT cart_offer_coverage_at(ch.trusted_since, le.timezone), cur.minor_units
+      INTO coverage, units
+    FROM channels c JOIN legal_entities le ON le.id = c.legal_entity_id
+    JOIN currencies cur ON cur.code = c.base_currency
+    WHERE c.id = p_channel;
+
+    -- A second projector replaying the same step must reach the same result.
+    UPDATE cart_offer_progress p SET blocked = TRUE
+    FROM jsonb_to_recordset(p_output -> 'keys') AS k(market_id UUID, product_id UUID,
+         customer_group_id UUID, expected_revision BIGINT, expected_through TIMESTAMPTZ,
+         applied_revision BIGINT, evaluated_through TIMESTAMPTZ, digest TEXT)
+    WHERE p.market_id = k.market_id AND p.product_id = k.product_id
+      AND p.customer_group_id = k.customer_group_id AND p.channel_id = p_channel
+      AND p.prior_revision IS NOT DISTINCT FROM k.expected_revision
+      AND p.prior_through IS NOT DISTINCT FROM k.expected_through
+      AND p.applied_revision = k.applied_revision AND p.evaluated_through = k.evaluated_through
+      AND p.output_digest <> k.digest;
+
+    SELECT COALESCE(array_agg(k.market_id || ':' || k.product_id || ':' || k.customer_group_id), '{}')
+      INTO accepted
+    FROM jsonb_to_recordset(p_output -> 'keys') AS k(market_id UUID, product_id UUID,
+         customer_group_id UUID, expected_revision BIGINT, expected_through TIMESTAMPTZ)
+    LEFT JOIN cart_offer_progress p ON p.market_id = k.market_id AND p.product_id = k.product_id
+         AND p.customer_group_id = k.customer_group_id
+    WHERE COALESCE(NOT p.blocked, TRUE)
+      AND p.applied_revision IS NOT DISTINCT FROM k.expected_revision
+      AND p.evaluated_through IS NOT DISTINCT FROM k.expected_through;
+    IF cardinality(accepted) = 0 THEN RETURN accepted; END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM jsonb_to_recordset(p_output -> 'keys') AS k(market_id UUID, product_id UUID,
+             customer_group_id UUID, expected_revision BIGINT, expected_through TIMESTAMPTZ,
+             applied_revision BIGINT, evaluated_through TIMESTAMPTZ)
+        LEFT JOIN cart_offer_markets m ON m.id = k.market_id AND m.channel_id = p_channel
+        WHERE m.id IS NULL OR k.applied_revision > ch.head_revision
+           OR k.applied_revision < COALESCE(k.expected_revision, m.partition_version)
+           OR k.evaluated_through > now_at
+           OR k.evaluated_through < COALESCE(k.expected_through, lower(m.valid_during))
+           OR k.evaluated_through < (SELECT effective_at FROM cart_offer_changes
+                WHERE channel_id = p_channel AND revision = k.applied_revision)
+           OR EXISTS (SELECT 1 FROM cart_offer_changes c WHERE c.channel_id = p_channel
+                AND c.touches_partition AND c.revision > ch.partition_revision
+                AND c.revision <= k.applied_revision)
+    ) THEN
+        PERFORM cart_offer_refuse_output('a checkpoint is outside its allowed range');
+    END IF;
+
+    -- Nothing may start or end below the sealed frontier of its key, nor after its checkpoint.
+    IF EXISTS (
+        SELECT 1
+        FROM (SELECT market_id, product_id, customer_group_id, ends_at AS at
+              FROM jsonb_to_recordset(p_output -> 'closes') AS x(market_id UUID, product_id UUID,
+                   customer_group_id UUID, ends_at TIMESTAMPTZ)
+              UNION ALL
+              SELECT market_id, product_id, customer_group_id, starts_at
+              FROM jsonb_to_recordset(p_output -> 'intervals') AS x(market_id UUID, product_id UUID,
+                   customer_group_id UUID, starts_at TIMESTAMPTZ)
+              UNION ALL
+              SELECT market_id, product_id, customer_group_id, launched_at
+              FROM jsonb_to_recordset(p_output -> 'launches') AS x(market_id UUID, product_id UUID,
+                   customer_group_id UUID, launched_at TIMESTAMPTZ, inherited_from UUID)
+              WHERE inherited_from IS NULL) e
+        LEFT JOIN jsonb_to_recordset(p_output -> 'keys') AS k(market_id UUID, product_id UUID,
+             customer_group_id UUID, expected_through TIMESTAMPTZ, evaluated_through TIMESTAMPTZ)
+          USING (market_id, product_id, customer_group_id)
+        LEFT JOIN cart_offer_markets m ON m.id = e.market_id
+        WHERE k.market_id IS NULL OR e.at > k.evaluated_through
+           OR e.at < COALESCE(k.expected_through, lower(m.valid_during))
+    ) THEN
+        PERFORM cart_offer_refuse_output('an output lies outside the evaluated period');
+    END IF;
+
+    UPDATE cart_offer_intervals i SET validity = tstzrange(lower(i.validity), x.ends_at, '[)')
+    FROM jsonb_to_recordset(p_output -> 'closes') AS x(interval_id UUID, market_id UUID,
+         product_id UUID, customer_group_id UUID, ends_at TIMESTAMPTZ)
+    WHERE i.id = x.interval_id AND i.market_id = x.market_id AND i.product_id = x.product_id
+      AND i.customer_group_id = x.customer_group_id AND upper_inf(i.validity)
+      AND x.market_id || ':' || x.product_id || ':' || x.customer_group_id = ANY (accepted);
+
+    INSERT INTO cart_offer_intervals (id, market_id, channel_id, product_id, customer_group_id,
+                                      path_id, path_kind, validity, unit_amount, witness_kind,
+                                      witness_key, input_revision)
+    SELECT x.id, x.market_id, p_channel, x.product_id, x.customer_group_id, x.path_id, x.path_kind,
+           tstzrange(x.starts_at, x.ends_at, '[)'), x.unit_amount, x.witness_kind, x.witness_key,
+           x.input_revision
+    FROM jsonb_to_recordset(p_output -> 'intervals') AS x(id UUID, market_id UUID, product_id UUID,
+         customer_group_id UUID, path_id UUID, path_kind TEXT, starts_at TIMESTAMPTZ,
+         ends_at TIMESTAMPTZ, unit_amount NUMERIC, witness_kind TEXT, witness_key TEXT,
+         input_revision BIGINT)
+    WHERE x.market_id || ':' || x.product_id || ':' || x.customer_group_id = ANY (accepted);
+
+    INSERT INTO cart_offer_launches (id, market_id, channel_id, product_id, customer_group_id, rule_id,
+                                     generation, ordinal, launched_at, window_start, reference_amount,
+                                     source_interval, input_revision, engine_version, inherited_from)
+    SELECT x.id, x.market_id, p_channel, x.product_id, x.customer_group_id, x.rule_id, x.generation,
+           x.ordinal, x.launched_at, x.window_start, x.reference_amount, x.source_interval,
+           x.input_revision, ch.engine_version, x.inherited_from
+    FROM jsonb_to_recordset(p_output -> 'launches') AS x(id UUID, market_id UUID, product_id UUID,
+         customer_group_id UUID, rule_id UUID, generation BIGINT, ordinal INTEGER,
+         launched_at TIMESTAMPTZ, window_start TIMESTAMPTZ, reference_amount NUMERIC,
+         source_interval UUID, input_revision BIGINT, inherited_from UUID)
+    WHERE x.market_id || ':' || x.product_id || ':' || x.customer_group_id = ANY (accepted);
+
+    INSERT INTO cart_offer_interval_launches (interval_id, position, launch_id, market_id, product_id,
+                                              customer_group_id)
+    SELECT x.interval_id, x.position, x.launch_id, x.market_id, x.product_id, x.customer_group_id
+    FROM jsonb_to_recordset(p_output -> 'links') AS x(interval_id UUID, position INTEGER,
+         launch_id UUID, market_id UUID, product_id UUID, customer_group_id UUID)
+    WHERE x.market_id || ':' || x.product_id || ':' || x.customer_group_id = ANY (accepted);
+
+    IF EXISTS (
+        SELECT 1 FROM jsonb_to_recordset(p_output -> 'intervals') AS x(id UUID, unit_amount NUMERIC)
+        WHERE x.unit_amount <> round(x.unit_amount, units)) THEN
+        PERFORM cart_offer_refuse_output('an amount is finer than the currency');
+    END IF;
+
+    -- The reference is recomputed from the stored prices of the comparison market.
+    IF EXISTS (
+        SELECT 1
+        FROM jsonb_to_recordset(p_output -> 'launches') AS x(id UUID)
+        JOIN cart_offer_launches l ON l.id = x.id
+        JOIN cart_offer_markets m ON m.id = l.market_id
+        JOIN cart_offer_intervals src ON src.id = l.source_interval
+        WHERE (l.inherited_from IS NULL AND (
+                  ch.health = 'blocked'
+                  OR l.launched_at < coverage
+                  OR l.window_start NOT BETWEEN l.launched_at - interval '30 days 3 hours'
+                                            AND l.launched_at - interval '29 days 21 hours'
+                  OR l.reference_amount IS DISTINCT FROM (
+                        SELECT min(i.unit_amount) FROM cart_offer_intervals i
+                        WHERE i.product_id = l.product_id AND i.market_id = ANY (m.history_market_ids)
+                          AND i.validity && tstzrange(l.window_start, l.launched_at, '[)'))
+                  OR src.unit_amount <> l.reference_amount OR src.product_id <> l.product_id
+                  OR NOT src.market_id = ANY (m.history_market_ids)
+                  OR NOT src.validity && tstzrange(l.window_start, l.launched_at, '[)')))
+           OR (l.inherited_from IS NOT NULL AND NOT EXISTS (
+                  SELECT 1 FROM cart_offer_launches p
+                  WHERE p.id = l.inherited_from AND p.market_id = ANY (m.predecessor_ids)
+                    AND (p.product_id, p.customer_group_id, p.rule_id, p.generation, p.launched_at,
+                         p.window_start, p.reference_amount, p.source_interval)
+                      = (l.product_id, l.customer_group_id, l.rule_id, l.generation, l.launched_at,
+                         l.window_start, l.reference_amount, l.source_interval)))
+    ) THEN
+        PERFORM cart_offer_refuse_output('a reference price does not match the recorded prices');
+    END IF;
+
+    INSERT INTO cart_offer_progress (market_id, product_id, customer_group_id, channel_id,
+                                     applied_revision, evaluated_through, next_boundary, witness_ids,
+                                     state, prior_revision, prior_through, output_digest)
+    SELECT k.market_id, k.product_id, k.customer_group_id, p_channel, k.applied_revision,
+           k.evaluated_through, k.next_boundary, k.witness_ids, k.state, k.expected_revision,
+           k.expected_through, k.digest
+    FROM jsonb_to_recordset(p_output -> 'keys') AS k(market_id UUID, product_id UUID,
+         customer_group_id UUID, expected_revision BIGINT, expected_through TIMESTAMPTZ,
+         applied_revision BIGINT, evaluated_through TIMESTAMPTZ, next_boundary TIMESTAMPTZ,
+         witness_ids UUID[], state JSONB, digest TEXT)
+    WHERE k.market_id || ':' || k.product_id || ':' || k.customer_group_id = ANY (accepted)
+    ON CONFLICT (market_id, product_id, customer_group_id) DO UPDATE
+    SET applied_revision = EXCLUDED.applied_revision, evaluated_through = EXCLUDED.evaluated_through,
+        next_boundary = EXCLUDED.next_boundary, witness_ids = EXCLUDED.witness_ids,
+        state = EXCLUDED.state, prior_revision = EXCLUDED.prior_revision,
+        prior_through = EXCLUDED.prior_through, output_digest = EXCLUDED.output_digest;
+    RETURN accepted;
+END;
+$$;
+
+-- Work cursor of the projector. Reads never rely on it: every key carries its own checkpoint.
+CREATE FUNCTION cart_offer_mark_swept(p_channel UUID, p_expected BIGINT, p_revision BIGINT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    moved BIGINT;
+BEGIN
+    PERFORM cart_offer_take_guard(ARRAY[p_channel]);
+    UPDATE cart_offer_channels c
+       SET swept_revision = p_revision,
+           health = CASE WHEN c.health = 'warming' AND cart_offer_clock() >= (
+               SELECT cart_offer_coverage_at(c.trusted_since, le.timezone)
+               FROM channels ch JOIN legal_entities le ON le.id = ch.legal_entity_id
+               WHERE ch.id = c.channel_id) THEN 'ready' ELSE c.health END
+     WHERE c.channel_id = p_channel AND c.swept_revision = p_expected
+       AND p_revision BETWEEN p_expected AND c.head_revision;
+    GET DIAGNOSTICS moved = ROW_COUNT;
+    RETURN moved = 1;
+END;
+$$;
+
+-- The application may stop announcements at once. Only the migrator can start a new epoch.
+CREATE FUNCTION cart_offer_block_channel(p_channel UUID, p_reason TEXT) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    PERFORM cart_offer_take_guard(ARRAY[p_channel]);
+    UPDATE cart_offer_channels SET health = 'blocked', health_reason = left(p_reason, 200)
+    WHERE channel_id = p_channel;
+END;
+$$;
+
+CREATE FUNCTION cart_offer_restart_coverage(p_channel UUID) RETURNS VOID
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    PERFORM cart_offer_take_guard(ARRAY[p_channel]);
+    UPDATE cart_offer_channels
+       SET health = 'warming', health_reason = NULL,
+           trusted_since = GREATEST(trusted_since, last_effective_at)
+     WHERE channel_id = p_channel;
+    UPDATE cart_offer_progress SET blocked = FALSE WHERE channel_id = p_channel AND blocked;
+END;
+$$;
+
+-- Declares the progressive steps of a rule. Other steps mean another campaign generation.
+CREATE FUNCTION cart_offer_set_steps(p_rule UUID, p_steps JSONB) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    rule_generation BIGINT;
+    rule_channel    UUID;
+    same            BOOLEAN;
+    has_rows        BOOLEAN;
+BEGIN
+    SELECT offer_generation, channel_id INTO rule_generation, rule_channel
+    FROM sales_rules WHERE id = p_rule FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'cart_offer_steps: unknown rule' USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT NOT EXISTS (
+        (SELECT ordinal, starts_at, ends_at, action_value FROM cart_offer_steps
+         WHERE campaign_id = p_rule AND generation = rule_generation
+         EXCEPT
+         SELECT n::int, (v ->> 'starts_at')::timestamptz, (v ->> 'ends_at')::timestamptz,
+                (v ->> 'action_value')::numeric(19, 4)
+         FROM jsonb_array_elements(p_steps) WITH ORDINALITY AS s(v, n))
+        UNION ALL
+        (SELECT n::int, (v ->> 'starts_at')::timestamptz, (v ->> 'ends_at')::timestamptz,
+                (v ->> 'action_value')::numeric(19, 4)
+         FROM jsonb_array_elements(p_steps) WITH ORDINALITY AS s(v, n)
+         EXCEPT
+         SELECT ordinal, starts_at, ends_at, action_value FROM cart_offer_steps
+         WHERE campaign_id = p_rule AND generation = rule_generation)),
+        EXISTS (SELECT 1 FROM cart_offer_steps
+                WHERE campaign_id = p_rule AND generation = rule_generation)
+        OR EXISTS (SELECT 1 FROM cart_offer_launches
+                   WHERE rule_id = p_rule AND generation = rule_generation)
+      INTO same, has_rows;
+    IF same THEN RETURN; END IF;
+    IF has_rows THEN
+        rule_generation := rule_generation + 1;
+        UPDATE sales_rules SET offer_generation = rule_generation WHERE id = p_rule;
+    END IF;
+    INSERT INTO cart_offer_steps (campaign_id, generation, ordinal, starts_at, ends_at, action_value)
+    SELECT p_rule, rule_generation, n, (v ->> 'starts_at')::timestamptz,
+           (v ->> 'ends_at')::timestamptz, (v ->> 'action_value')::numeric
+    FROM jsonb_array_elements(p_steps) WITH ORDINALITY AS s(v, n);
+    PERFORM cart_offer_touch(ARRAY[rule_channel], 'rule', p_rule::text);
+END;
+$$;
+
+-- Steps must fill the rule period without a gap, with a benefit that only grows.
+CREATE FUNCTION cart_offer_verify_steps() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    rule sales_rules;
+BEGIN
+    IF TG_TABLE_NAME = 'sales_rules' THEN
+        SELECT * INTO rule FROM sales_rules WHERE id = NEW.id;
+    ELSE
+        SELECT * INTO rule FROM sales_rules WHERE id = NEW.campaign_id;
+        IF FOUND AND NEW.generation <> rule.offer_generation THEN RETURN NULL; END IF;
+    END IF;
+    IF rule.id IS NULL OR NOT EXISTS (
+        SELECT 1 FROM cart_offer_steps
+        WHERE campaign_id = rule.id AND generation = rule.offer_generation) THEN
+        RETURN NULL;
+    END IF;
+    IF rule.offer_class <> 'announced' OR EXISTS (
+        SELECT 1 FROM (
+            SELECT ordinal, starts_at, action_value,
+                   row_number() OVER w AS n, lag(ends_at) OVER w AS previous_end,
+                   lag(action_value) OVER w AS previous_value
+            FROM cart_offer_steps
+            WHERE campaign_id = rule.id AND generation = rule.offer_generation
+            WINDOW w AS (ORDER BY ordinal)) s
+        WHERE s.ordinal <> s.n
+           OR (s.n > 1 AND (s.starts_at <> s.previous_end OR s.action_value <= s.previous_value))
+           OR (s.n = 1 AND (s.starts_at <> lower(rule.valid_period)
+                            OR s.action_value <> rule.action_value))
+           OR (rule.action_type = 'percent' AND s.action_value > 100))
+       OR (SELECT max(ends_at) FROM cart_offer_steps
+           WHERE campaign_id = rule.id AND generation = rule.offer_generation)
+          IS DISTINCT FROM upper(rule.valid_period) THEN
+        RAISE EXCEPTION 'cart_offer_steps: progressive steps must fill the campaign period with a growing benefit'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'cart_offer_steps';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER verify_steps AFTER INSERT ON cart_offer_steps
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cart_offer_verify_steps();
+CREATE CONSTRAINT TRIGGER verify_steps AFTER UPDATE ON sales_rules
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cart_offer_verify_steps();
+
+-- ============================================================================
+-- 6. `sales_rules` integrity
+-- ============================================================================
+
+-- True when an active 100 % rule including shipping leaves no published product outside its reach:
+-- every basket it applies to would be free and impossible to order, with or without a code.
+CREATE FUNCTION cart_offer_universal_free(p_rule sales_rules) RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT p_rule.action_type = 'percent' AND p_rule.action_value >= 100 AND p_rule.applies_to_shipping
+       AND (
+            (COALESCE(jsonb_array_length(p_rule.conditions -> 'include_category_ids'), 0)
+             + COALESCE(jsonb_array_length(p_rule.conditions -> 'include_skus'), 0)
+             + COALESCE(jsonb_array_length(p_rule.conditions -> 'include_attribute_options'), 0)
+             + COALESCE(jsonb_array_length(p_rule.conditions -> 'exclude_category_ids'), 0)
+             + COALESCE(jsonb_array_length(p_rule.conditions -> 'exclude_skus'), 0)
+             + COALESCE(jsonb_array_length(p_rule.conditions -> 'exclude_attribute_options'), 0) = 0
+             AND NOT COALESCE((p_rule.conditions ->> 'exclude_on_sale')::boolean, false))
+            OR (NOT COALESCE((p_rule.conditions ->> 'exclude_on_sale')::boolean, false)
+                AND EXISTS (SELECT 1 FROM product_channels WHERE channel_id = p_rule.channel_id)
+                AND NOT EXISTS (
+                    SELECT 1 FROM product_channels pc
+                    JOIN LATERAL cart_offer_product_facts(pc.channel_id, ARRAY[pc.product_id]) f ON TRUE
+                    WHERE pc.channel_id = p_rule.channel_id AND f.payload -> 'stores' <> '[]'::jsonb
+                      AND NOT cart_offer_rule_covers(p_rule.conditions, f.payload))))
+$$;
+
+-- Existing rules the new policy cannot accept wait for a review, inactive. They are never turned
+-- into public campaigns, and orders already placed keep their frozen conditions.
+ALTER TABLE sales_rules DISABLE TRIGGER USER;
+ALTER TABLE sales_rule_coupons DISABLE TRIGGER USER;
+UPDATE sales_rules r
+   SET review_reason = CASE
+           WHEN r.announcement = 'personal' AND r.coupon_mode <> 'generated' THEN 'personal_shared_code'
+           WHEN r.announcement = 'personal' THEN 'personal_unconfirmed'
+           WHEN cart_offer_universal_free(r) THEN 'universal_free'
+           ELSE 'ambiguous_threshold' END,
+       review_previous_active = r.is_active,
+       is_active = FALSE,
+       updated_at = now()
+ WHERE r.announcement = 'personal'
+    OR cart_offer_universal_free(r)
+    OR cart_offer_classify(r) = 'announced'
+    OR COALESCE((r.conditions ->> 'min_subtotal')::numeric, 0) <> round(
+           COALESCE((r.conditions ->> 'min_subtotal')::numeric, 0),
+           (SELECT cur.minor_units::int FROM channels ch
+            JOIN currencies cur ON cur.code = ch.base_currency WHERE ch.id = r.channel_id));
+UPDATE sales_rules r SET offer_class = cart_offer_classify(r);
+ALTER TABLE sales_rules ENABLE TRIGGER USER;
+ALTER TABLE sales_rule_coupons ENABLE TRIGGER USER;
+
+-- Personal means generated, one use, given individually and declared as such (decision 3).
+ALTER TABLE sales_rules ADD CONSTRAINT chk_sales_rules_personal_is_individual CHECK (
+    (review_reason IS NOT NULL AND NOT is_active)
+    OR (announcement = 'personal' AND coupon_mode = 'generated'
+        AND personal_reason IS NOT NULL AND individual_distribution_confirmed)
+    OR (announcement = 'public' AND personal_reason IS NULL
+        AND NOT individual_distribution_confirmed)
+);
+
+CREATE OR REPLACE FUNCTION enforce_sales_rule_integrity() RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    units    SMALLINT;
+    ttc      BOOLEAN;
+    zone     TEXT;
+    minimum  NUMERIC;
+    ch       cart_offer_channels;
+    starting BOOLEAN;
+BEGIN
+    SELECT cur.minor_units, c.default_tax_included, le.timezone INTO units, ttc, zone
+    FROM channels c JOIN currencies cur ON cur.code = c.base_currency
+    JOIN legal_entities le ON le.id = c.legal_entity_id
+    WHERE c.id = NEW.channel_id;
+    units := COALESCE(units, 2);
+    minimum := COALESCE((NEW.conditions ->> 'min_subtotal')::numeric, 0);
+
+    IF minimum <> round(minimum, units)
+       AND (TG_OP = 'INSERT' OR NEW.is_active OR NEW.conditions IS DISTINCT FROM OLD.conditions) THEN
+        RAISE EXCEPTION 'chk_sales_rules_threshold_precision: the minimum subtotal is finer than the currency'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_threshold_precision',
+                  TABLE = 'sales_rules';
+    END IF;
+
+    -- The generation only moves with the commercial terms, one step at a time.
+    IF TG_OP = 'INSERT' THEN
+        NEW.offer_generation := 1;
+    ELSE
+        IF NEW.offer_generation NOT IN (OLD.offer_generation, OLD.offer_generation + 1) THEN
+            RAISE EXCEPTION 'chk_sales_rules_generation: the campaign generation is managed by the database'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_generation',
+                      TABLE = 'sales_rules';
+        END IF;
+        IF (NEW.action_type, NEW.action_value, NEW.max_discounted_units, NEW.applies_to_shipping,
+            NEW.coupon_mode, NEW.announcement)
+           IS DISTINCT FROM
+           (OLD.action_type, OLD.action_value, OLD.max_discounted_units, OLD.applies_to_shipping,
+            OLD.coupon_mode, OLD.announcement) THEN
+            NEW.offer_generation := OLD.offer_generation + 1;
+        END IF;
+        IF NEW.is_active THEN
+            NEW.review_reason := NULL;
+            NEW.review_previous_active := FALSE;
+        END IF;
+    END IF;
+
+    NEW.offer_class := cart_offer_classify(NEW);
+
+    IF NEW.is_active AND cart_offer_universal_free(NEW) THEN
+        RAISE EXCEPTION 'chk_sales_rules_universal_free_automatic: a 100 %% rule with shipping must leave something to pay'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_universal_free_automatic',
+                  TABLE = 'sales_rules';
+    END IF;
+
+    IF NEW.offer_class = 'announced' AND NEW.review_reason IS NULL THEN
+        IF NOT ttc THEN
+            RAISE EXCEPTION 'chk_sales_rules_announced_market: announced reductions need a channel with prices including tax'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_announced_market',
+                      TABLE = 'sales_rules';
+        END IF;
+        starting := TG_OP = 'INSERT' OR NOT OLD.is_active OR OLD.offer_class <> 'announced'
+                    OR lower(OLD.valid_period) <> lower(NEW.valid_period)
+                    OR OLD.offer_generation <> NEW.offer_generation;
+        IF NEW.is_active AND starting THEN
+            SELECT * INTO ch FROM cart_offer_channels WHERE channel_id = NEW.channel_id;
+            IF ch.health = 'blocked' OR GREATEST(lower(NEW.valid_period), cart_offer_clock())
+                                        < cart_offer_coverage_at(ch.trusted_since, zone) THEN
+                RAISE EXCEPTION 'chk_sales_rules_announced_coverage: the price history does not cover the 30 days before the start'
+                    USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_announced_coverage',
+                          TABLE = 'sales_rules';
+            END IF;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+-- A personal campaign only holds one-use codes, and replacing a shared code starts a new generation.
+CREATE FUNCTION enforce_sales_rule_code_integrity() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    rule sales_rules;
+BEGIN
+    SELECT * INTO rule FROM sales_rules WHERE id = NEW.rule_id;
+    IF rule.announcement = 'personal' AND rule.review_reason IS NULL
+       AND NEW.usage_limit IS DISTINCT FROM 1 THEN
+        RAISE EXCEPTION 'chk_sales_rule_codes_personal_single_use: personal codes can be used once'
+            USING ERRCODE = 'check_violation',
+                  CONSTRAINT = 'chk_sales_rule_codes_personal_single_use', TABLE = TG_TABLE_NAME;
+    END IF;
+    IF TG_TABLE_NAME = 'sales_rule_coupons' AND TG_OP = 'UPDATE' THEN
+        IF NEW.code_normalized IS DISTINCT FROM OLD.code_normalized THEN
+            UPDATE sales_rules SET offer_generation = offer_generation + 1 WHERE id = NEW.rule_id;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+CREATE TRIGGER personal_single_use BEFORE INSERT OR UPDATE OF usage_limit, code_normalized, rule_id
+    ON sales_rule_coupons FOR EACH ROW EXECUTE FUNCTION enforce_sales_rule_code_integrity();
+CREATE TRIGGER personal_single_use BEFORE INSERT OR UPDATE OF usage_limit, rule_id
+    ON sales_rule_coupon_batches FOR EACH ROW EXECUTE FUNCTION enforce_sales_rule_code_integrity();
+
+-- A campaign attested as personal cannot keep codes that can be used several times.
+CREATE FUNCTION enforce_personal_rule_codes() RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM sales_rule_coupons
+               WHERE rule_id = NEW.id AND usage_limit IS DISTINCT FROM 1)
+       OR EXISTS (SELECT 1 FROM sales_rule_coupon_batches
+                  WHERE rule_id = NEW.id AND usage_limit IS DISTINCT FROM 1) THEN
+        RAISE EXCEPTION 'chk_sales_rule_codes_personal_single_use: personal codes can be used once'
+            USING ERRCODE = 'check_violation',
+                  CONSTRAINT = 'chk_sales_rule_codes_personal_single_use', TABLE = 'sales_rules';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER personal_codes AFTER UPDATE OF announcement, review_reason, is_active ON sales_rules
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NEW.announcement = 'personal' AND NEW.review_reason IS NULL)
+    EXECUTE FUNCTION enforce_personal_rule_codes();
+
+-- ============================================================================
+-- 7. Privileges
+-- ============================================================================
+
+DO $$
+DECLARE
+    item TEXT;
+BEGIN
+    FOR item IN SELECT p.oid::regprocedure::text FROM pg_proc p
+                WHERE p.pronamespace = 'public'::regnamespace
+                  AND (p.proname LIKE 'cart\_offer\_%'
+                       OR p.proname IN ('enforce_sales_rule_code_integrity', 'enforce_personal_rule_codes'))
+    LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', item);
+    END LOOP;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_app') THEN
+        REVOKE ALL ON cart_offer_channels, cart_offer_changes, cart_offer_change_scopes,
+            cart_offer_facts, cart_offer_markets, cart_offer_market_members, cart_offer_progress,
+            cart_offer_intervals, cart_offer_launches, cart_offer_interval_launches, cart_offer_steps,
+            cart_offer_guards, cart_offer_dirty FROM gelyan_app;
+        GRANT SELECT ON cart_offer_channels, cart_offer_changes, cart_offer_change_scopes,
+            cart_offer_facts, cart_offer_markets, cart_offer_market_members, cart_offer_progress,
+            cart_offer_intervals, cart_offer_launches, cart_offer_interval_launches, cart_offer_steps
+            TO gelyan_app;
+        -- Read helpers and the rule trigger run with the caller's rights.
+        GRANT EXECUTE ON FUNCTION cart_offer_clock(), cart_offer_us(TIMESTAMPTZ),
+            cart_offer_coverage_at(TIMESTAMPTZ, TEXT), cart_offer_options(JSONB),
+            cart_offer_stock_state(BOOLEAN, BOOLEAN, NUMERIC, NUMERIC),
+            cart_offer_product_facts(UUID, UUID[]), cart_offer_rule_covers(JSONB, JSONB),
+            cart_offer_rule_availability(UUID, TEXT), cart_offer_classify(sales_rules),
+            cart_offer_universal_free(sales_rules) TO gelyan_app;
+        GRANT EXECUTE ON FUNCTION cart_offer_take_guard(UUID[]),
+            cart_offer_guard_products(UUID[], UUID[]), cart_offer_guard_order(TEXT, UUID),
+            cart_offer_share_channel(UUID),
+            cart_offer_publish_markets(UUID, BIGINT, BIGINT, JSONB),
+            cart_offer_publish_keys(UUID, JSONB), cart_offer_mark_swept(UUID, BIGINT, BIGINT),
+            cart_offer_block_channel(UUID, TEXT), cart_offer_set_steps(UUID, JSONB) TO gelyan_app;
+    END IF;
+    -- `gelyan_privacy` is a member of `gelyan_app` (P1.3c): it reads what the application reads
+    -- and, like it, can neither write nor erase commercial evidence. Who may consult the evidence
+    -- is decided by the Admin marketing permissions.
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_privacy') THEN
+        GRANT EXECUTE ON FUNCTION cart_offer_stock_state(BOOLEAN, BOOLEAN, NUMERIC, NUMERIC)
+            TO gelyan_privacy;
+    END IF;
+END $$;
+
+-- ============================================================================
+-- 7b. Privacy access export (format 2.6)
+-- ============================================================================
+-- What the customer saw on each line of an included order: label, prior price, quantity,
+-- reduction and resulting line amount. One array per item, in the item order of
+-- `privacy_subject_data`. No rule, launch or line identifiers.
+
+CREATE FUNCTION privacy_subject_cart_reductions(p_request_id UUID, p_actor UUID) RETURNS JSONB
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+    req privacy_requests%ROWTYPE;
+    result JSONB;
+BEGIN
+    SELECT * INTO req FROM privacy_requests WHERE id = p_request_id;
+    IF NOT FOUND OR req.status <> 'verified' OR NOT privacy_handler_can(p_actor, req.channel_id) THEN
+        RAISE EXCEPTION 'request unavailable' USING ERRCODE = '42501';
+    END IF;
+    IF EXISTS (SELECT 1 FROM privacy_request_records WHERE request_id = req.id AND decision = 'pending') THEN
+        RAISE EXCEPTION 'identity review is pending' USING ERRCODE = '55000';
+    END IF;
+    SELECT COALESCE(jsonb_object_agg(o.order_number, (
+               SELECT COALESCE(jsonb_agg((
+                   SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                              'label', rule.value ->> 'label',
+                              'currency', share.value #>> '{amount,currency}',
+                              'reference_unit_price', share.value #>> '{reference,unit_amount,amount}',
+                              'discounted_quantity', share.value #>> '{reference,discounted_quantity}',
+                              'discount_amount', share.value #>> '{amount,amount}',
+                              'resulting_line_amount',
+                                  share.value #>> '{reference,resulting_line_amount,amount}')
+                              ORDER BY rule.ordinality), '[]'::jsonb)
+                   FROM jsonb_array_elements(o.applied_rules_snapshot)
+                        WITH ORDINALITY AS rule(value, ordinality)
+                   CROSS JOIN LATERAL jsonb_array_elements(
+                        CASE WHEN jsonb_typeof(rule.value -> 'line_shares') = 'array'
+                             THEN rule.value -> 'line_shares' ELSE '[]'::jsonb END) AS share(value)
+                   WHERE share.value ->> 'item_id' = i.id::text
+                     AND jsonb_typeof(share.value -> 'reference') = 'object'
+               ) ORDER BY i.id), '[]'::jsonb)
+               FROM order_items i WHERE i.order_id = o.id)), '{}'::jsonb)
+      INTO result
+      FROM privacy_request_records r
+      JOIN orders o ON o.id = r.record_id
+     WHERE r.request_id = req.id
+       AND r.record_type = 'order'
+       AND r.decision = 'included'
+       AND o.anonymized_at IS NULL;
+    RETURN result;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION privacy_subject_cart_reductions(UUID, UUID) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gelyan_privacy') THEN
+        GRANT EXECUTE ON FUNCTION privacy_subject_cart_reductions(UUID, UUID) TO gelyan_privacy;
+    END IF;
+END $$;
+
+-- ============================================================================
+-- 8. Start of the trusted epoch
+-- ============================================================================
+-- Nothing before this instant is inferred from today's rows. The state of every existing channel is
+-- recorded as revision 1 when the migration commits.
+
+INSERT INTO cart_offer_channels (channel_id, last_effective_at, trusted_since)
+SELECT c.id, at, at FROM channels c, (SELECT cart_offer_clock() AS at) t;
+INSERT INTO cart_offer_guards (writer, channel_id)
+SELECT pg_current_xact_id(), channel_id FROM cart_offer_channels;
+INSERT INTO cart_offer_dirty (writer, channel_id, kind, entity_key)
+SELECT pg_current_xact_id(), c.channel_id, k.kind, k.entity_key
+FROM cart_offer_channels c, LATERAL (
+    SELECT 'context' AS kind, '*' AS entity_key
+    UNION ALL SELECT 'tax', '*'
+    UNION ALL SELECT 'product', '*'
+    UNION ALL SELECT 'rule', r.id::text FROM sales_rules r WHERE r.channel_id = c.channel_id
+    UNION ALL SELECT DISTINCT 'config', cv.module_id FROM config_values cv
+              WHERE cart_offer_captures_config(cv.module_id, cv.path)) k;

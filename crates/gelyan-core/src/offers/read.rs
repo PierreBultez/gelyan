@@ -1,0 +1,849 @@
+//! Read side of the price history: references of a cart, publication status and evidence of a rule.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use gelyan_types::{CurrencyCode, GelyanError, Money};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::db_err;
+use super::evaluate::{ANY_PRODUCT, Campaign, OfferBlock, Proof, Recorded, prove};
+use super::facts::{destination_token, internal};
+use super::partition::load_markets;
+use super::project::{Pin, RECORDED_DAYS, stale_products};
+use crate::pricing::PriceInterval;
+use crate::promotions::LineReference;
+
+/// Where a rule stands, whatever its requested activation (decision 24).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationStatus {
+    #[default]
+    Inactive,
+    Scheduled,
+    /// The price history does not cover 30 days yet, or is being brought up to date.
+    Warming,
+    /// Offered on some of the products it targets.
+    PartiallyReady,
+    Ready,
+    Blocked,
+    Exhausted,
+    Ended,
+}
+
+impl PublicationStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inactive => "inactive",
+            Self::Scheduled => "scheduled",
+            Self::Warming => "warming",
+            Self::PartiallyReady => "partially_ready",
+            Self::Ready => "ready",
+            Self::Blocked => "blocked",
+            Self::Exhausted => "exhausted",
+            Self::Ended => "ended",
+        }
+    }
+}
+
+/// Publication of one rule. Counts are products, and stay at zero for a rule that announces nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RulePublication {
+    pub status: PublicationStatus,
+    pub affected_count: i64,
+    pub ready_count: i64,
+    pub next_check_at: Option<OffsetDateTime>,
+    pub reasons: Vec<OfferBlock>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RuleHead {
+    id: Uuid,
+    is_active: bool,
+    offer_class: String,
+    started: bool,
+    ended: bool,
+    health: String,
+    behind: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct RuleCounts {
+    rule_id: Uuid,
+    affected: i64,
+    ready: i64,
+    any_live: bool,
+    next_check_at: Option<OffsetDateTime>,
+    reasons: Vec<String>,
+}
+
+fn parse_block(raw: &str) -> Result<OfferBlock, GelyanError> {
+    serde_json::from_value(Value::String(raw.to_owned())).map_err(|err| internal(err.to_string()))
+}
+
+/// Publication status of the given rules.
+pub async fn rule_publications(
+    pool: &PgPool,
+    rule_ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, RulePublication>, GelyanError> {
+    let heads: Vec<RuleHead> = sqlx::query_as(
+        "SELECT r.id, r.is_active, r.offer_class,
+                lower(r.valid_period) <= cart_offer_clock() AS started,
+                COALESCE(upper(r.valid_period) <= cart_offer_clock(), FALSE) AS ended,
+                o.health,
+                o.swept_revision < o.head_revision
+                    OR o.partition_revision < o.partition_dirty_revision AS behind
+         FROM sales_rules r JOIN cart_offer_channels o ON o.channel_id = r.channel_id
+         WHERE r.id = ANY ($1)",
+    )
+    .bind(rule_ids)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let running: Vec<String> = heads
+        .iter()
+        .filter(|r| r.is_active && r.started && !r.ended && r.offer_class == "announced")
+        .map(|r| r.id.to_string())
+        .collect();
+    let counts: HashMap<Uuid, RuleCounts> = if running.is_empty() {
+        HashMap::new()
+    } else {
+        // A campaign left without launch nor reason no longer reaches the product. A market the
+        // rule does not target is not one of its products either.
+        sqlx::query_as::<_, RuleCounts>(
+            "WITH offers AS (
+                 SELECT c.key::uuid AS rule_id, p.product_id,
+                        COALESCE(jsonb_typeof(c.value -> 'launch') = 'object', FALSE)
+                            AND NOT COALESCE((c.value ->> 'suspended')::boolean, FALSE) AS live,
+                        c.value ->> 'reason' AS reason,
+                        (c.value ->> 'retry')::numeric AS retry
+                 FROM sales_rules r
+                 JOIN cart_offer_progress p ON p.channel_id = r.channel_id
+                 CROSS JOIN LATERAL jsonb_each(p.state -> 'rules') AS c(key, value)
+                 WHERE r.id = ANY ($1::uuid[]) AND c.key = r.id::text
+                   AND (c.value ->> 'generation')::bigint = r.offer_generation
+                   AND NOT COALESCE((p.state ->> 'done')::boolean, FALSE)
+                   AND (jsonb_typeof(c.value -> 'launch') = 'object' OR c.value ->> 'reason' IS NOT NULL)),
+             products AS (
+                 SELECT rule_id, product_id, bool_and(live) AS ready, bool_or(live) AS any_live
+                 FROM offers WHERE live OR reason IS DISTINCT FROM 'destination'
+                 GROUP BY rule_id, product_id),
+             details AS (
+                 SELECT rule_id,
+                        to_timestamp(min(retry) FILTER (WHERE NOT live) / 1000000) AS next_check_at,
+                        COALESCE(array_agg(DISTINCT reason) FILTER (WHERE NOT live AND reason IS NOT NULL),
+                                 '{}') AS reasons
+                 FROM offers GROUP BY rule_id)
+             SELECT d.rule_id, count(p.product_id) AS affected,
+                    count(p.product_id) FILTER (WHERE p.ready) AS ready,
+                    COALESCE(bool_or(p.any_live), FALSE) AS any_live, d.next_check_at, d.reasons
+             FROM details d LEFT JOIN products p ON p.rule_id = d.rule_id
+             GROUP BY d.rule_id, d.next_check_at, d.reasons",
+        )
+        .bind(&running)
+        .fetch_all(pool)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .map(|row| (row.rule_id, row))
+        .collect()
+    };
+
+    let mut publications = BTreeMap::new();
+    for head in heads {
+        let mut publication = RulePublication::default();
+        publication.status = if !head.is_active {
+            PublicationStatus::Inactive
+        } else if head.ended {
+            PublicationStatus::Ended
+        } else if !head.started {
+            PublicationStatus::Scheduled
+        } else if head.offer_class != "announced" {
+            PublicationStatus::Ready
+        } else {
+            let counts = counts.get(&head.id);
+            if let Some(counts) = counts {
+                publication.affected_count = counts.affected;
+                publication.ready_count = counts.ready;
+                publication.next_check_at = counts.next_check_at;
+                for reason in &counts.reasons {
+                    publication.reasons.push(parse_block(reason)?);
+                }
+                publication.reasons.sort();
+            }
+            let blocked_by: BTreeSet<OfferBlock> = publication
+                .reasons
+                .iter()
+                .copied()
+                .filter(|reason| *reason != OfferBlock::Destination)
+                .collect();
+            if head.health == "blocked" {
+                PublicationStatus::Blocked
+            } else if head.behind {
+                // The projector has not caught up with the channel: its counts so far are
+                // provisional and must not read as a finished publication.
+                PublicationStatus::Warming
+            } else if publication.affected_count > 0
+                && publication.ready_count == publication.affected_count
+            {
+                PublicationStatus::Ready
+            } else if counts.is_some_and(|counts| counts.any_live) {
+                PublicationStatus::PartiallyReady
+            } else if blocked_by.contains(&OfferBlock::Coverage) {
+                PublicationStatus::Warming
+            } else if blocked_by.len() == 1 && blocked_by.contains(&OfferBlock::Quota) {
+                PublicationStatus::Exhausted
+            } else {
+                PublicationStatus::Blocked
+            }
+        };
+        publications.insert(head.id, publication);
+    }
+    Ok(publications)
+}
+
+/// Seconds after which a late history stops holding checkouts: the claim is paused instead.
+const MAX_LAG_SECONDS: i32 = 60;
+
+/// Price references of the announced rules a cart may use.
+#[derive(Debug, Default)]
+pub(crate) struct CartReferences {
+    by_line: BTreeMap<(Uuid, Uuid), LineReference>,
+    /// First scheduled instant that changes them.
+    pub valid_until: Option<OffsetDateTime>,
+}
+
+impl CartReferences {
+    pub fn of_product(&self, product: Uuid) -> BTreeMap<Uuid, LineReference> {
+        self.by_line
+            .range((product, Uuid::nil())..=(product, Uuid::max()))
+            .map(|((_, rule), reference)| (*rule, *reference))
+            .collect()
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct CartKey {
+    product_id: Uuid,
+    rules: Option<Value>,
+    next_boundary: Option<OffsetDateTime>,
+    stale: bool,
+    /// The history has been late for more than [`MAX_LAG_SECONDS`].
+    paused: bool,
+}
+
+enum KeyRead {
+    Current(BTreeMap<Uuid, Campaign>),
+    Late,
+    Paused,
+}
+
+/// Read the frozen references for a shopper. The caller holds the channel guard, shared or
+/// exclusive, so the answer stays true until its transaction ends or `valid_until`.
+///
+/// `destination` is `None` while the shopper has not given a delivery country.
+pub(crate) async fn cart_references(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    customer_group_id: Uuid,
+    destination: Option<(&str, &str)>,
+    products: &[Uuid],
+    rules: &[(Uuid, i64)],
+) -> Result<CartReferences, GelyanError> {
+    let mut references = CartReferences::default();
+    if rules.is_empty() || products.is_empty() {
+        return Ok(references);
+    }
+    let token = destination.map(|(country, postcode)| destination_token(country, postcode));
+    let channel: Option<(bool, bool, bool)> = sqlx::query_as(
+        "SELECT ch.health = 'blocked', ch.partition_revision < ch.partition_dirty_revision,
+                EXISTS (SELECT 1 FROM cart_offer_changes c
+                        WHERE c.channel_id = $1 AND c.revision = ch.partition_dirty_revision
+                          AND c.effective_at < cart_offer_clock() - make_interval(secs => $2))
+         FROM cart_offer_channels ch WHERE ch.channel_id = $1",
+    )
+    .bind(channel_id)
+    .bind(MAX_LAG_SECONDS)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let everywhere = match channel {
+        None | Some((true, _, _)) | Some((_, true, true)) => Some(LineReference::Blocked),
+        Some((_, true, false)) => Some(LineReference::Pending),
+        Some((false, false, _)) => None,
+    };
+    if let Some(reference) = everywhere {
+        for product in products {
+            for (rule, _) in rules {
+                references.by_line.insert((*product, *rule), reference);
+            }
+        }
+        return Ok(references);
+    }
+
+    let keys: Vec<CartKey> = sqlx::query_as(
+        "SELECT w.product_id, p.state -> 'rules' AS rules, p.next_boundary,
+                p.product_id IS NULL OR p.blocked OR late.due OR late.since IS NOT NULL AS stale,
+                COALESCE(p.blocked OR p.next_boundary < t.clock - make_interval(secs => $6), FALSE)
+                OR COALESCE(late.since < t.clock - make_interval(secs => $6), FALSE) AS paused
+         FROM cart_offer_channels ch
+         CROSS JOIN LATERAL (SELECT cart_offer_clock() AS clock) t
+         JOIN cart_offer_market_members m ON m.channel_id = ch.channel_id
+              AND m.customer_group_id = $2 AND upper_inf(m.valid_during)
+              AND ($3::text IS NULL OR m.destination = $3)
+         CROSS JOIN unnest($4::uuid[]) AS w(product_id)
+         LEFT JOIN cart_offer_progress p ON p.market_id = m.market_id
+              AND p.product_id = w.product_id AND p.customer_group_id = m.customer_group_id
+         CROSS JOIN LATERAL (
+             SELECT COALESCE(p.next_boundary <= t.clock, FALSE) AS due, min(c.effective_at) AS since
+             FROM cart_offer_change_scopes s
+             JOIN cart_offer_changes c ON c.channel_id = s.channel_id AND c.revision = s.revision
+             WHERE s.channel_id = $1
+               AND s.revision > COALESCE(p.applied_revision, ch.swept_revision)
+               AND (s.product_id = ANY (p.witness_ids || ARRAY[w.product_id, $5])
+                    OR $7 = ANY (p.witness_ids))) late
+         WHERE ch.channel_id = $1",
+    )
+    .bind(channel_id)
+    .bind(customer_group_id)
+    .bind(&token)
+    .bind(products)
+    .bind(Uuid::nil())
+    .bind(MAX_LAG_SECONDS)
+    .bind(ANY_PRODUCT)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+
+    let mut found: BTreeMap<Uuid, Vec<KeyRead>> = BTreeMap::new();
+    for key in keys {
+        references.valid_until = references
+            .valid_until
+            .into_iter()
+            .chain(key.next_boundary)
+            .min();
+        let read = match key.rules {
+            _ if key.paused => KeyRead::Paused,
+            Some(rules) if !key.stale => KeyRead::Current(
+                serde_json::from_value(rules).map_err(|err| internal(err.to_string()))?,
+            ),
+            _ => KeyRead::Late,
+        };
+        found.entry(key.product_id).or_default().push(read);
+    }
+    for product in products {
+        let keys = found.get(product).map(Vec::as_slice).unwrap_or_default();
+        for (rule, generation) in rules {
+            let states: Vec<Option<LineReference>> = keys
+                .iter()
+                .filter_map(|key| campaign_reference(key, *rule, *generation, token.is_none()))
+                .collect();
+            let reference = if keys.is_empty() || states.is_empty() {
+                // The destination is not served.
+                Some(LineReference::Blocked)
+            } else {
+                common_reference(&states)
+            };
+            if let Some(reference) = reference {
+                references.by_line.insert((*product, *rule), reference);
+            }
+        }
+    }
+    Ok(references)
+}
+
+/// State of one rule in one market. The outer `None` skips a market where nobody can be served,
+/// which only matters while the destination is unknown.
+fn campaign_reference(
+    key: &KeyRead,
+    rule: Uuid,
+    generation: i64,
+    any_destination: bool,
+) -> Option<Option<LineReference>> {
+    let campaigns = match key {
+        KeyRead::Current(campaigns) => campaigns,
+        KeyRead::Late => return Some(Some(LineReference::Pending)),
+        KeyRead::Paused => return Some(Some(LineReference::Blocked)),
+    };
+    let Some(campaign) = campaigns.get(&rule) else {
+        return Some(None);
+    };
+    if campaign.generation != generation {
+        return Some(Some(LineReference::Pending));
+    }
+    if let Some(launch) = campaign.live() {
+        return Some(Some(LineReference::Frozen {
+            launch_id: launch.id,
+            unit_amount: launch.reference,
+        }));
+    }
+    match campaign.reason {
+        Some(OfferBlock::NotPayable) if any_destination => None,
+        Some(OfferBlock::Destination) | None => Some(None),
+        Some(_) => Some(Some(LineReference::Blocked)),
+    }
+}
+
+/// Without a delivery country, a reference only counts when every possible destination agrees.
+fn common_reference(states: &[Option<LineReference>]) -> Option<LineReference> {
+    let first = states.first().copied().flatten();
+    let same = |state: &Option<LineReference>| match (state, &first) {
+        (
+            Some(LineReference::Frozen { unit_amount: a, .. }),
+            Some(LineReference::Frozen { unit_amount: b, .. }),
+        ) => a == b,
+        (a, b) => a == b,
+    };
+    if states.iter().all(same) {
+        first
+    } else if states.contains(&Some(LineReference::Pending)) {
+        Some(LineReference::Pending)
+    } else {
+        Some(LineReference::PendingDestination)
+    }
+}
+
+/// References a campaign launched now would freeze, for a simulation. Nothing is written.
+pub(crate) async fn provisional_references(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    customer_group_id: Uuid,
+    destination: Option<(&str, &str)>,
+    products: &[Uuid],
+) -> Result<BTreeMap<Uuid, LineReference>, GelyanError> {
+    let Some(pin) = Pin::read(&mut *conn, channel_id).await? else {
+        return Ok(BTreeMap::new());
+    };
+    let timezone: String = sqlx::query_scalar(
+        "SELECT le.timezone FROM channels ch JOIN legal_entities le ON le.id = ch.legal_entity_id
+         WHERE ch.id = $1",
+    )
+    .bind(channel_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let token = destination.map(|(country, postcode)| destination_token(country, postcode));
+    let markets = load_markets(&mut *conn, channel_id).await?;
+    let targets: Vec<_> = markets
+        .values()
+        .filter(|market| {
+            market.members.iter().any(|member| {
+                member.group == customer_group_id
+                    && member.to.is_none()
+                    && token
+                        .as_ref()
+                        .is_none_or(|token| *token == member.destination)
+            })
+        })
+        .collect();
+    let perishable: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM products p LEFT JOIN products par ON par.id = p.parent_id
+         WHERE p.id = ANY ($1)
+           AND (p.rapidly_perishable OR COALESCE(par.rapidly_perishable, FALSE))",
+    )
+    .bind(products)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let history: BTreeSet<Uuid> = targets
+        .iter()
+        .flat_map(|market| market.history.iter().copied())
+        .collect();
+    let rows: Vec<(Uuid, Uuid, Uuid, i64, Option<i64>, Decimal)> = sqlx::query_as(
+        "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
+                cart_offer_us(upper(validity)), unit_amount
+         FROM cart_offer_intervals
+         WHERE product_id = ANY ($1) AND market_id = ANY ($2)
+           AND validity && tstzrange(cart_offer_clock() - make_interval(days => $3), NULL)",
+    )
+    .bind(products)
+    .bind(history.into_iter().collect::<Vec<_>>())
+    .bind(RECORDED_DAYS)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let mut recorded: BTreeMap<Uuid, Vec<Recorded>> = BTreeMap::new();
+    for (product, id, market, from, to, amount) in rows {
+        recorded.entry(product).or_default().push(Recorded {
+            id,
+            market,
+            from,
+            to,
+            amount,
+        });
+    }
+
+    let mut references = BTreeMap::new();
+    for product in products {
+        if perishable.contains(product) {
+            continue;
+        }
+        let mut states = Vec::with_capacity(targets.len());
+        for market in &targets {
+            let past: Vec<&Recorded> = recorded
+                .get(product)
+                .into_iter()
+                .flatten()
+                .filter(|r| market.history.contains(&r.market))
+                .collect();
+            let proof = prove(
+                &past,
+                pin.now,
+                pin.healthy.then_some(pin.trusted_since),
+                &timezone,
+            )?;
+            states.push(Some(match proof {
+                Proof::Found { reference, .. } => LineReference::Frozen {
+                    launch_id: Uuid::nil(),
+                    unit_amount: reference,
+                },
+                Proof::Missing { .. } => LineReference::Blocked,
+            }));
+        }
+        let reference = common_reference(&states).unwrap_or(LineReference::Blocked);
+        references.insert(*product, reference);
+    }
+    Ok(references)
+}
+
+/// A product an announced draft would leave out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcludedProduct {
+    pub product_id: Uuid,
+    pub sku: String,
+    /// `perishable` (sold at its current price only) or `coverage` (fewer than 30 days of history).
+    pub reason: String,
+}
+
+/// Products an announced draft would reach.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DraftScope {
+    pub affected_count: i64,
+    pub excluded_count: i64,
+    /// First excluded products, by SKU.
+    pub excluded: Vec<ExcludedProduct>,
+}
+
+const MAX_EXCLUDED_SHOWN: usize = 20;
+
+/// Products covered by the filters of a draft, read from the recorded catalogue.
+pub(crate) async fn draft_scope(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    conditions: &Value,
+) -> Result<DraftScope, GelyanError> {
+    let rows: Vec<(Uuid, String, bool, bool)> = sqlx::query_as(
+        "SELECT f.entity_key::uuid, f.payload ->> 'sku', (f.payload ->> 'perishable')::boolean,
+                EXISTS (SELECT 1 FROM cart_offer_intervals i
+                        JOIN cart_offer_markets m ON m.id = i.market_id AND m.channel_id = $1
+                        WHERE i.product_id = f.entity_key::uuid
+                          AND lower(i.validity) <= cart_offer_clock() - INTERVAL '30 days')
+         FROM cart_offer_facts f
+         WHERE f.channel_id = $1 AND f.kind = 'product' AND f.to_revision IS NULL
+           AND f.payload -> 'stores' <> '[]'::jsonb AND f.payload -> 'prices' <> '[]'::jsonb
+           AND cart_offer_rule_covers($2, f.payload)
+         ORDER BY 2, 1",
+    )
+    .bind(channel_id)
+    .bind(conditions)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+    let mut scope = DraftScope::default();
+    for (product_id, sku, perishable, recorded) in rows {
+        let reason = match (perishable, recorded) {
+            (true, _) => "perishable",
+            (false, false) => "coverage",
+            (false, true) => {
+                scope.affected_count += 1;
+                continue;
+            }
+        };
+        scope.excluded_count += 1;
+        if scope.excluded.len() < MAX_EXCLUDED_SHOWN {
+            scope.excluded.push(ExcludedProduct {
+                product_id,
+                sku,
+                reason: reason.to_owned(),
+            });
+        }
+    }
+    Ok(scope)
+}
+
+/// Evidence of one rule on one product, for one group and one set of destinations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleReference {
+    pub product_id: Uuid,
+    pub sku: String,
+    pub product_name: String,
+    pub customer_group_name: String,
+    /// Country codes. `CC!` stands for the part of a country under other VAT rules.
+    pub destinations: Vec<String>,
+    pub status: PublicationStatus,
+    pub reason: Option<OfferBlock>,
+    pub launched_at: Option<OffsetDateTime>,
+    pub window_start: Option<OffsetDateTime>,
+    pub reference: Option<Money>,
+    pub reference_display: Option<String>,
+    pub offered: Option<Money>,
+    pub offered_display: Option<String>,
+    /// Where the lowest price came from: `catalogue`, `automatic` or `code`.
+    pub source_kind: Option<String>,
+    pub next_check_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaginatedRuleReferences {
+    pub items: Vec<RuleReference>,
+    pub total: i64,
+    pub page: i64,
+    pub per_page: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct ReferenceRow {
+    product_id: Uuid,
+    sku: Option<String>,
+    product_name: Option<String>,
+    group_name: Option<String>,
+    destinations: Vec<String>,
+    current: bool,
+    suspended: bool,
+    reason: Option<String>,
+    launched_at: Option<OffsetDateTime>,
+    window_start: Option<OffsetDateTime>,
+    reference_amount: Option<Decimal>,
+    offered_amount: Option<Decimal>,
+    source_kind: Option<String>,
+    next_check_at: Option<OffsetDateTime>,
+    currency_code: String,
+    minor_units: i16,
+    total: i64,
+}
+
+/// Evidence of a rule, current offers first, then its past launches. It outlives the rule.
+pub async fn list_rule_references(
+    pool: &PgPool,
+    rule_id: Uuid,
+    query: Option<&str>,
+    page: i64,
+    per_page: i64,
+) -> Result<PaginatedRuleReferences, GelyanError> {
+    let page = page.max(1);
+    let per_page = per_page.clamp(1, 100);
+    let offset = (page - 1)
+        .checked_mul(per_page)
+        .ok_or_else(|| GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "page is out of range".to_owned(),
+            fields: BTreeMap::from([("page".to_owned(), vec!["is out of range".to_owned()])]),
+        })?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sales_rules WHERE id = $1)
+             OR EXISTS (SELECT 1 FROM cart_offer_launches WHERE rule_id = $1)",
+    )
+    .bind(rule_id)
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+    if !known {
+        return Err(GelyanError::NotFound {
+            resource: format!("sales_rule {rule_id}"),
+        });
+    }
+    let pattern = query
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("%{}%", crate::orders::escape_ilike_pattern(q)));
+    let rows: Vec<ReferenceRow> = sqlx::query_as(
+        "WITH keys AS (
+             SELECT p.market_id, p.product_id, p.customer_group_id, p.state -> 'rules' -> $2 AS c
+             FROM sales_rules r JOIN cart_offer_progress p ON p.channel_id = r.channel_id
+             WHERE r.id = $1 AND r.is_active AND p.state -> 'rules' ? $2
+               AND (p.state -> 'rules' -> $2 ->> 'generation')::bigint = r.offer_generation
+               AND NOT COALESCE((p.state ->> 'done')::boolean, FALSE)),
+         current AS (
+             SELECT market_id, product_id, customer_group_id, (c -> 'launch' ->> 'id')::uuid AS launch_id,
+                    COALESCE((c ->> 'suspended')::boolean, FALSE) AS suspended, c ->> 'reason' AS reason,
+                    (c ->> 'offered')::numeric AS offered,
+                    to_timestamp((c ->> 'retry')::numeric / 1000000) AS next_check_at
+             FROM keys WHERE jsonb_typeof(c -> 'launch') = 'object' OR c ->> 'reason' IS NOT NULL),
+         lines AS (
+             SELECT c.*, TRUE AS current FROM current c
+             UNION ALL
+             SELECT l.market_id, l.product_id, l.customer_group_id, l.id, FALSE, NULL,
+                    NULL, NULL, FALSE
+             FROM cart_offer_launches l
+             WHERE l.rule_id = $1
+               AND NOT EXISTS (SELECT 1 FROM current c WHERE c.launch_id = l.id)
+               AND NOT EXISTS (SELECT 1 FROM cart_offer_launches n WHERE n.inherited_from = l.id)),
+         listed AS (
+         SELECT x.product_id, COALESCE(pr.sku, f.payload ->> 'sku') AS sku,
+                (SELECT pt.name FROM product_translations pt JOIN stores s ON s.id = pt.store_id
+                 WHERE pt.product_id IN (pr.id, pr.parent_id) AND s.channel_id = m.channel_id
+                 ORDER BY pt.product_id = pr.id DESC, s.is_default DESC LIMIT 1) AS product_name,
+                g.name AS group_name, m.destinations, x.current, x.suspended, x.reason,
+                l.launched_at, l.window_start, l.reference_amount,
+                COALESCE(x.offered, (SELECT min(i.unit_amount) FROM cart_offer_interval_launches il
+                                     JOIN cart_offer_intervals i ON i.id = il.interval_id
+                                     WHERE il.launch_id = l.id)) AS offered_amount,
+                src.path_kind AS source_kind, x.next_check_at,
+                btrim(m.currency_code) AS currency_code, cur.minor_units,
+                m.zone_key, l.id AS launch_key
+         FROM lines x
+         JOIN cart_offer_markets m ON m.id = x.market_id
+         JOIN currencies cur ON cur.code = m.currency_code
+         LEFT JOIN cart_offer_launches l ON l.id = x.launch_id
+         LEFT JOIN cart_offer_intervals src ON src.id = l.source_interval
+         LEFT JOIN products pr ON pr.id = x.product_id
+         LEFT JOIN customer_groups g ON g.id = x.customer_group_id
+         LEFT JOIN LATERAL (
+             SELECT payload FROM cart_offer_facts
+             WHERE channel_id = m.channel_id AND kind = 'product' AND entity_key = x.product_id::text
+             ORDER BY from_revision DESC LIMIT 1) f ON TRUE)
+         SELECT *, count(*) OVER () AS total FROM listed
+         WHERE $3::text IS NULL OR sku ILIKE $3 ESCAPE '\\' OR product_name ILIKE $3 ESCAPE '\\'
+         ORDER BY listed.current DESC, launched_at DESC NULLS LAST, sku, group_name, zone_key, launch_key
+         LIMIT $4 OFFSET $5",
+    )
+    .bind(rule_id)
+    .bind(rule_id.to_string())
+    .bind(pattern)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+
+    let total = rows.first().map_or(0, |row| row.total);
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let currency: CurrencyCode = crate::invoicing::parse_currency(&row.currency_code)?;
+        let units = u32::try_from(row.minor_units).unwrap_or(2);
+        let money = |amount: Option<Decimal>| {
+            let money = amount.map(|amount| Money::rounded(amount, currency, units));
+            let display = money
+                .as_ref()
+                .map(|m| m.display_for_locale_with_minor_units("fr-FR", units));
+            (money, display)
+        };
+        let (reference, reference_display) = money(row.reference_amount);
+        let (offered, offered_display) = money(row.offered_amount);
+        let reason = row.reason.as_deref().map(parse_block).transpose()?;
+        let status = match (row.current, row.launched_at, row.suspended, reason) {
+            (false, _, _, _) => PublicationStatus::Ended,
+            (true, Some(_), false, _) => PublicationStatus::Ready,
+            (true, _, _, Some(OfferBlock::Quota)) => PublicationStatus::Exhausted,
+            (true, _, _, Some(OfferBlock::Coverage)) => PublicationStatus::Warming,
+            _ => PublicationStatus::Blocked,
+        };
+        let sku = row.sku.unwrap_or_default();
+        items.push(RuleReference {
+            product_id: row.product_id,
+            product_name: row.product_name.unwrap_or_else(|| sku.clone()),
+            sku,
+            customer_group_name: row.group_name.unwrap_or_default(),
+            destinations: row.destinations,
+            status,
+            reason,
+            launched_at: row.launched_at,
+            window_start: row.window_start,
+            reference,
+            reference_display,
+            offered,
+            offered_display,
+            source_kind: row.source_kind,
+            next_check_at: row.next_check_at,
+        });
+    }
+    Ok(PaginatedRuleReferences {
+        items,
+        total,
+        page,
+        per_page,
+    })
+}
+
+/// Cart prices the public could get on a product, for a comparison shown in the catalogue
+/// (decision 5: one public history in both directions).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CartPrices {
+    pub intervals: Vec<PriceInterval>,
+    /// The history is late or broken: no comparison can be shown.
+    pub unverified: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct CartPriceRow {
+    product_id: Uuid,
+    starts_at: OffsetDateTime,
+    ends_at: Option<OffsetDateTime>,
+    amount: Decimal,
+}
+
+/// Prices given by announced reductions to the open audience of the default country of the
+/// channel. Empty while the channel never announced any.
+pub(crate) async fn catalogue_cart_prices(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    currency_code: &str,
+    products: &[Uuid],
+) -> Result<BTreeMap<Uuid, CartPrices>, GelyanError> {
+    let mut prices: BTreeMap<Uuid, CartPrices> = BTreeMap::new();
+    if products.is_empty() {
+        return Ok(prices);
+    }
+    let blocked: Option<bool> = sqlx::query_scalar(
+        "SELECT health = 'blocked' FROM cart_offer_channels
+         WHERE channel_id = $1 AND announced_since IS NOT NULL",
+    )
+    .bind(channel_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let Some(blocked) = blocked else {
+        return Ok(prices);
+    };
+    let unverified = if blocked {
+        products.to_vec()
+    } else {
+        stale_products(&mut *conn, channel_id, products).await?
+    };
+    for product in unverified {
+        prices.entry(product).or_default().unverified = true;
+    }
+    let rows: Vec<CartPriceRow> = sqlx::query_as(
+        "SELECT DISTINCT i.product_id, lower(i.validity) AS starts_at, upper(i.validity) AS ends_at,
+                i.unit_amount AS amount
+         FROM cart_offer_markets m
+         JOIN channels ch ON ch.id = m.channel_id AND ch.default_country = ANY (m.destinations)
+         JOIN cart_offer_intervals i ON i.market_id = ANY (m.history_market_ids)
+              AND i.product_id = ANY ($2) AND i.path_kind <> 'catalogue'
+         WHERE m.channel_id = $1 AND m.currency_code = $3 AND m.audience = 'open'
+           AND m.closed_revision IS NULL",
+    )
+    .bind(channel_id)
+    .bind(products)
+    .bind(currency_code)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+    for row in rows {
+        prices
+            .entry(row.product_id)
+            .or_default()
+            .intervals
+            .push(PriceInterval {
+                start: row.starts_at,
+                end: row.ends_at,
+                amount: row.amount,
+            });
+    }
+    Ok(prices)
+}

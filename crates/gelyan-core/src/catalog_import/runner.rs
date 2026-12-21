@@ -1301,6 +1301,7 @@ impl CatalogImportRuntime {
             };
         }
         let mut tx = or_cleanup!(self.pool.begin().await.map_err(db_err));
+        or_cleanup!(crate::offers::guard_all_tx(&mut tx).await);
         // Lock stock rows in ascending product order, as every stock writer does.
         let lock_ids: Vec<Uuid> = batch
             .desired
@@ -1713,6 +1714,7 @@ impl CatalogImportRuntime {
             .collect();
 
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        crate::offers::guard_all_tx(&mut tx).await?;
         for (mut info, groups) in parents {
             // A parent that failed in pass 1 was already reported.
             let Some(parent) = parent_rows.get(&info.sku) else {

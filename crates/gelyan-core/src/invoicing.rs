@@ -1561,6 +1561,7 @@ pub async fn cancel_order_items_pre_invoice(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_order_tx(&mut tx, crate::offers::OrderSource::Order(order_id)).await?;
     let order_row = sqlx::query(
         "SELECT o.order_status, o.payment_status, o.channel_id, o.total_paid, o.currency_code, c.minor_units
          FROM orders o JOIN currencies c ON c.code = o.currency_code WHERE o.id = $1 FOR UPDATE OF o",
@@ -2224,6 +2225,7 @@ pub async fn create_credit_memo_for_case(
     }
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_order_tx(&mut tx, crate::offers::OrderSource::Order(order_id)).await?;
 
     if let Some((id, channel)) = withdrawal {
         crate::withdrawals::review::check_credit(&mut tx, id, channel, order_id, input).await?;

@@ -25,15 +25,16 @@ use crate::catalog::{parse_currency, resolve_active_store};
 use crate::pickup::{PickupPointSnapshot, is_closed_for_next_7_days, today_in_paris};
 use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_for_locale};
 use crate::promotions::{
-    AppliedRuleSnapshot, AppliedRuleUsageTarget, CartCouponStatus, PromotionsLineMeta,
-    evaluate_cart_promotions_in_tx, validate_and_resolve_storefront_coupon,
+    AppliedRuleSnapshot, AppliedRuleUsageTarget, CartCouponStatus, CartReduction,
+    PromotionsLineMeta, evaluate_cart_promotions_in_tx, line_reductions,
+    validate_and_resolve_storefront_coupon,
 };
 use crate::swatches::{CartThumbnailSource, load_store_swatch_settings_tx};
 use crate::tax::{
     CalculationLineInput, CalculationShippingInput, CartCalculationInput, CartCalculationOutput,
     ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry,
     calculate_cart_totals_with_line_discounts, compute_oss_totals_tx, effective_unit_price,
-    load_channel_tax_settings_tx, lookup_tax_rule_tx, resolve_tax_rate_with_short_circuits,
+    load_channel_tax_settings_tx, lookup_tax_rule_at_tx, resolve_tax_rate_with_short_circuits,
     resolve_vat_territory,
 };
 
@@ -89,6 +90,8 @@ pub struct CartItemView {
     /// EU Omnibus 30-day reference of the product (same evaluation as the product page), filled for
     /// available lines by the `*_with_services` entry points; `None` otherwise.
     pub omnibus: Option<OmnibusReferenceView>,
+    /// Announced reductions applied to this line, with their reference price (P1.4i).
+    pub cart_reductions: Vec<CartReduction>,
 }
 
 /// Complete recalculated cart returned on every cart read and mutation.
@@ -136,6 +139,9 @@ pub struct CartView {
     pub grand_total_display: String,
     pub tax_breakdown: Vec<TaxBreakdownEntry>,
     pub extension_data: serde_json::Value,
+    /// Opaque mark of the prices and reductions quoted here. `PlaceOrder` requires it back when the
+    /// cart holds an announced reduction (P1.4i, decision 25).
+    pub pricing_revision: String,
     pub expires_at: OffsetDateTime,
 }
 
@@ -275,6 +281,7 @@ async fn get_guest_cart_inner(
 
         let token_hash = hash_opaque_token(token);
         let mut tx = pool.begin().await.map_err(db_err)?;
+        crate::offers::share_cart_channel(&mut tx, &token_hash).await?;
         let existing = sqlx::query_scalar!(
             r#"
             SELECT id
@@ -384,6 +391,7 @@ async fn ephemeral_empty_cart(
             grand_total_display: zero_display,
             tax_breakdown: Vec::new(),
             extension_data: json!({}),
+            pricing_revision: pricing_revision(&[], &[]),
             expires_at: OffsetDateTime::now_utc() + Duration::days(DEFAULT_CART_TTL_DAYS),
         },
     })
@@ -410,6 +418,7 @@ async fn create_guest_cart_inner(
     let expires_at = OffsetDateTime::now_utc() + Duration::days(DEFAULT_CART_TTL_DAYS);
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::share_channel(&mut tx, store.channel_id).await?;
     let cart_id: Uuid = sqlx::query_scalar!(
         r#"
         INSERT INTO carts (
@@ -604,6 +613,7 @@ async fn update_cart_destination_inner(
     .await?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::share_cart_channel(&mut tx, &hash_opaque_token(&token)).await?;
 
     let cart_row = sqlx::query!(
         r#"
@@ -863,6 +873,7 @@ async fn add_cart_item_inner(
     .await?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::share_cart_channel(&mut tx, &hash_opaque_token(&token)).await?;
 
     // Serialize concurrent mutations on the same cart.
     let cart_row = sqlx::query!(
@@ -2118,7 +2129,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND min_qty <= $4
-              AND valid_period @> now()
+              AND valid_period @> cart_offer_clock()
             ORDER BY price ASC, min_qty DESC, updated_at DESC
             LIMIT 1
             "#,
@@ -2143,7 +2154,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
               AND channel_id = $2
               AND customer_group_id IS NULL
               AND currency_code = $3
-              AND valid_period @> now()
+              AND valid_period @> cart_offer_clock()
             ORDER BY promotional_price ASC
             LIMIT 1
             "#,
@@ -2364,6 +2375,8 @@ pub(crate) async fn lock_active_cart_by_token(
     tx: &mut Transaction<'_, Postgres>,
     token_hash: &[u8],
 ) -> Result<Uuid, GelyanError> {
+    // The price history comes before the cart, as in every writer (P1.4i, decision 16).
+    crate::offers::share_cart_channel(tx, token_hash).await?;
     let row = sqlx::query!(
         r#"
         SELECT id, status, expires_at
@@ -2437,6 +2450,12 @@ pub(crate) struct RecalculatedCartContext {
     pub applied_rules: Vec<AppliedRuleSnapshot>,
     /// Usage targets for `PlaceOrder` Phase 1 counter/coupon locking.
     pub usage_targets: Vec<AppliedRuleUsageTarget>,
+    /// Instant the promotions were evaluated at, read after the locks.
+    pub evaluated_at: OffsetDateTime,
+    /// An offer the shopper asked for, or an automatic one, has no proven reference price yet.
+    pub unresolved_announcement: bool,
+    /// First scheduled price change of the products under an announced reduction.
+    pub references_valid_until: Option<OffsetDateTime>,
 }
 
 /// Shipping weight of one unit (`m17`): `virtual` / `downloadable` products weigh 0 g; an active
@@ -2471,6 +2490,40 @@ fn shipping_weight_grams(
 /// Physical goods need a shipping method; `virtual` / `downloadable` products do not.
 pub(crate) fn product_requires_shipping(product_type: &str) -> bool {
     !matches!(product_type, "virtual" | "downloadable" | "configurable")
+}
+
+/// Opaque mark of the quoted prices: it changes with any line price, quantity, rule, code, label,
+/// share or frozen reference, even when the total stays the same.
+fn pricing_revision(items: &[CartItemView], rules: &[AppliedRuleSnapshot]) -> String {
+    let mut hasher = Sha256::new();
+    for item in items.iter().filter(|item| item.is_available) {
+        for part in [
+            item.id.to_string(),
+            item.product_id.to_string(),
+            item.qty.clone(),
+            item.unit_price_incl_tax_display.clone(),
+        ] {
+            hasher.update(part.as_bytes());
+            hasher.update([0]);
+        }
+    }
+    for rule in rules {
+        hasher.update(rule.rule_id.as_bytes());
+        hasher.update(rule.coupon_code.as_deref().unwrap_or_default().as_bytes());
+        hasher.update([0]);
+        hasher.update(rule.label.as_bytes());
+        hasher.update([0]);
+        hasher.update(rule.discount_amount_display.as_bytes());
+        hasher.update([0]);
+        for share in &rule.line_shares {
+            hasher.update(share.item_id.as_bytes());
+            hasher.update(share.amount.amount.normalize().serialize());
+            if let Some(reference) = &share.reference {
+                hasher.update(reference.launch_id.as_bytes());
+            }
+        }
+    }
+    URL_SAFE_NO_PAD.encode(hasher.finalize())
 }
 
 /// Storefront-facing finishing pass, run OUTSIDE any SQL transaction by every `*_with_services`
@@ -2688,7 +2741,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             le.vat_exemption_mention,
             origin_c.is_eu_vat_territory AS origin_is_eu_vat_territory,
             COALESCE(ctc.code, 'customer_retail') AS "customer_tax_class_code!",
-            now() AS "eval_now!"
+            cart_offer_clock() AS "eval_now!"
         FROM carts ca
         JOIN stores s ON s.id = ca.store_id
         JOIN channels ch ON ch.id = ca.channel_id
@@ -2917,13 +2970,14 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
         let origin_tax_rate = if header.is_vat_exempt {
             Decimal::ZERO
         } else {
-            let origin_rule = lookup_tax_rule_tx(
+            let origin_rule = lookup_tax_rule_at_tx(
                 tx,
                 row.tax_class_id,
                 customer_tax_class_code,
                 origin_country.as_str(),
                 "",
                 "",
+                Some(header.eval_now),
             )
             .await?;
             origin_rule
@@ -2947,7 +3001,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND min_qty <= $4
-              AND valid_period @> now()
+              AND valid_period @> $7::timestamptz
             -- Degressive pricing: among every reached break (incl. the base `min_qty = 1` row)
             -- the LOWEST unit price wins, so buying more never costs more per unit even if a
             -- higher break was entered above a lower one. Mirrored by the storefront
@@ -2961,6 +3015,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             row.qty,
             header.default_tax_included,
             origin_tax_rate,
+            header.eval_now,
         )
         .fetch_optional(&mut **tx)
         .await
@@ -2979,7 +3034,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
               AND channel_id = $2
               AND customer_group_id IS NULL
               AND currency_code = $3
-              AND valid_period @> now()
+              AND valid_period @> $6::timestamptz
             ORDER BY "comparison_price!", id
             LIMIT 1
             "#,
@@ -2988,6 +3043,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             header.currency_code.trim(),
             header.default_tax_included,
             origin_tax_rate,
+            header.eval_now,
         )
         .fetch_optional(&mut **tx)
         .await
@@ -3108,13 +3164,14 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
         let orig_rate = if header.is_vat_exempt {
             Decimal::ZERO
         } else {
-            let origin_rule = lookup_tax_rule_tx(
+            let origin_rule = lookup_tax_rule_at_tx(
                 tx,
                 std_class_id,
                 customer_tax_class_code,
                 origin_country.as_str(),
                 "",
                 "",
+                Some(header.eval_now),
             )
             .await?;
             origin_rule
@@ -3240,13 +3297,14 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             let rule_candidate = if short_circuited {
                 None
             } else {
-                lookup_tax_rule_tx(
+                lookup_tax_rule_at_tx(
                     tx,
                     line.tax_class_id,
                     customer_tax_class_code,
                     &effective_tax_country,
                     effective_region,
                     effective_postcode,
+                    Some(header.eval_now),
                 )
                 .await?
             };
@@ -3285,13 +3343,14 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 let ship_candidate = if short_circuited {
                     None
                 } else {
-                    lookup_tax_rule_tx(
+                    lookup_tax_rule_at_tx(
                         tx,
                         ship_tax_class_id,
                         customer_tax_class_code,
                         &effective_tax_country,
                         effective_region,
                         effective_postcode,
+                        Some(header.eval_now),
                     )
                     .await?
                 };
@@ -3380,6 +3439,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             requires_shipping,
             has_explicit_destination,
             &dest_country,
+            dest_postcode,
             selected_shipping_pair,
             raw_shipping_amount,
             &promo_line_metas,
@@ -3631,6 +3691,12 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                     requires_shipping: product_requires_shipping(&meta.product_type),
                     image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                     omnibus: None,
+                    cart_reductions: line_reductions(
+                        &promo_eval.calc.applied_rules,
+                        meta.cart_item_id,
+                        locale,
+                        minor_units,
+                    ),
                 }
             }
             None => CartItemView {
@@ -3664,6 +3730,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 requires_shipping: product_requires_shipping(&meta.product_type),
                 image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                 omnibus: None,
+                cart_reductions: Vec::new(),
             },
         })
         .collect();
@@ -3675,7 +3742,10 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
     let shipping_incl_tax = Money::rounded(calc_output.shipping_incl_tax, currency, minor_units);
     let tax_amount = Money::rounded(calc_output.tax_amount, currency, minor_units);
 
+    let unresolved_announcement = promo_eval.has_unresolved_announcement();
+    let pricing_revision = pricing_revision(&items_view, &promo_eval.calc.applied_rules);
     let view = CartView {
+        pricing_revision,
         id: header.id,
         channel_id: header.channel_id,
         store_id: header.store_id,
@@ -3745,6 +3815,9 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
         coupon_exhausted: promo_eval.coupon_exhausted,
         applied_rules: promo_eval.calc.applied_rules,
         usage_targets: promo_eval.calc.usage_targets,
+        evaluated_at: clock_override.unwrap_or(header.eval_now),
+        unresolved_announcement,
+        references_valid_until: promo_eval.references_valid_until,
     };
 
     Ok((view, ctx))

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT promotional_price, tax_included,\n                   catalog_amount_on_tax_basis(promotional_price, tax_included, $4, $5) AS \"comparison_price!\"\n            FROM product_promotions\n            WHERE product_id = $1\n              AND channel_id = $2\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY \"comparison_price!\", id\n            LIMIT 1\n            ",
+  "query": "\n            SELECT promotional_price, tax_included,\n                   catalog_amount_on_tax_basis(promotional_price, tax_included, $4, $5) AS \"comparison_price!\"\n            FROM product_promotions\n            WHERE product_id = $1\n              AND channel_id = $2\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> $6::timestamptz\n            ORDER BY \"comparison_price!\", id\n            LIMIT 1\n            ",
   "describe": {
     "columns": [
       {
@@ -38,7 +38,8 @@
         "Uuid",
         "Bpchar",
         "Bool",
-        "Numeric"
+        "Numeric",
+        "Timestamptz"
       ]
     },
     "nullable": [
@@ -47,5 +48,5 @@
       null
     ]
   },
-  "hash": "11a7190ba748b9e604ea30c8d36c30434ea76e17b41310b23cda7d7977e41d5c"
+  "hash": "a13d17bba9311939dd0ecf18b8f38ecaaa2afb9fdb2949aabbf46c078080e022"
 }

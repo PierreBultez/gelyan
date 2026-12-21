@@ -261,6 +261,35 @@ pub struct PlaceOrderInput {
     pub terms_accepted: bool,
     pub terms_version: String,
     pub expected_grand_total: Money,
+    /// `CartView::pricing_revision` of the cart the shopper confirmed. Required when the cart holds
+    /// an announced reduction (P1.4i, decision 25).
+    pub pricing_revision: Option<String>,
+}
+
+/// Why the announced reductions of the cart are not the ones the shopper confirmed, if so.
+fn announcement_drift(
+    input: &PlaceOrderInput,
+    cart: &crate::cart::CartView,
+    ctx: &crate::cart::RecalculatedCartContext,
+) -> Option<&'static str> {
+    if ctx.unresolved_announcement {
+        return Some(
+            "the reference price of a reduction is not available; refresh the cart or remove the code",
+        );
+    }
+    let announced = cart
+        .items
+        .iter()
+        .any(|item| !item.cart_reductions.is_empty());
+    match &input.pricing_revision {
+        Some(revision) if *revision != cart.pricing_revision => {
+            Some("the reductions of the cart changed; review the cart and confirm again")
+        }
+        None if announced => {
+            Some("pricing_revision is required for a cart with an announced reduction")
+        }
+        _ => None,
+    }
 }
 
 /// Output returned after Phase 1 + Phase 2 succeed.
@@ -357,6 +386,8 @@ pub struct AdminOrderItemView {
     pub row_total_incl_tax: Money,
     pub row_total_incl_tax_display: String,
     pub selected_options: Vec<SelectedVariantOption>,
+    /// Announced reductions frozen with the order, in the order they applied (P1.4i).
+    pub cart_reductions: Vec<crate::promotions::CartReduction>,
 }
 
 /// Payment attempt row returned in Admin order detail.
@@ -1349,8 +1380,22 @@ async fn place_order_inner(
     // ========================================================================
     let mut tx = pool.begin().await.map_err(db_err)?;
 
-    // 1. Lock Cart FOR UPDATE
+    // 1. Price history guard (P1.4i, decision 16), then lock Cart FOR UPDATE
+    let guarded_products = crate::offers::guard_cart_tx(&mut tx, &token_hash).await?;
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
+    let locked_products: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT product_id FROM cart_items WHERE cart_id = $1 ORDER BY product_id",
+    )
+    .bind(cart_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if locked_products != guarded_products {
+        return Err(GelyanError::Conflict {
+            code: "cart_changed".to_owned(),
+            message: "cart lines changed concurrently; review the cart and retry".to_owned(),
+        });
+    }
 
     // P1.4a: an account's cart is only ever checked out by that account's session.
     let cart_owner: Option<Uuid> =
@@ -1631,6 +1676,16 @@ async fn place_order_inner(
         });
     }
 
+    // 2a. Announced reductions (P1.4i, decisions 19 and 25): never order on an unproven reference
+    // price, nor on other reductions than the confirmed ones when the total happens to match.
+    if let Some(message) = announcement_drift(input, &cart_view, &ctx) {
+        tx.rollback().await.map_err(db_err)?;
+        return Err(GelyanError::Conflict {
+            code: "cart_changed".to_owned(),
+            message: message.to_owned(),
+        });
+    }
+
     // 2a'. A 100 % discount can bring the total to zero, but no payment module can collect 0 € and
     // the order would hold stock and a coupon use until expiry (review CR-07). Refuse it before
     // any lock; the cart and its coupon stay untouched so the shopper can adjust them.
@@ -1692,7 +1747,7 @@ async fn place_order_inner(
         account.customer_id,
         input.customer_email.trim(),
         account.coupon_subject_key.as_ref(),
-        eval_now,
+        ctx.evaluated_at,
     )
     .await
     {
@@ -2248,6 +2303,22 @@ async fn place_order_inner(
         .map_err(crate::accounts::AccountError::into_gelyan)?;
     }
 
+    // A scheduled price change reached meanwhile may have moved a reference price: the total the
+    // shopper confirmed must be quoted again (P1.4i, decision 17).
+    if let Some(valid_until) = ctx.references_valid_until {
+        let passed: bool = sqlx::query_scalar("SELECT cart_offer_clock() >= $1")
+            .bind(valid_until)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if passed {
+            tx.rollback().await.map_err(db_err)?;
+            return Err(GelyanError::Conflict {
+                code: "cart_changed".to_owned(),
+                message: "a price changed while the order was placed; refresh the cart".to_owned(),
+            });
+        }
+    }
     tx.commit().await.map_err(db_err)?;
 
     // ========================================================================
@@ -2475,6 +2546,7 @@ pub async fn confirm_bank_transfer(
     input: &ConfirmBankTransferInput,
 ) -> Result<AdminOrderDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_order_tx(&mut tx, crate::offers::OrderSource::Order(order_id)).await?;
 
     let order = sqlx::query!(
         r#"
@@ -2747,6 +2819,7 @@ pub async fn cancel_order(
     admin_id: Option<Uuid>,
 ) -> Result<AdminOrderDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_order_tx(&mut tx, crate::offers::OrderSource::Order(order_id)).await?;
 
     cancel_order_tx(&mut tx, order_id, reason, admin_id).await?;
     tx.commit().await.map_err(db_err)?;
@@ -3565,6 +3638,7 @@ pub async fn expire_unpaid_order(
     order_id: Uuid,
 ) -> Result<ExpireOrderOutcome, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_order_tx(&mut tx, crate::offers::OrderSource::Order(order_id)).await?;
     crate::privacy::begin_archive_work(&mut tx, order_id, "order", "open_payment", None).await?;
 
     let won = sqlx::query!(
@@ -4501,9 +4575,13 @@ pub async fn get_admin_order_detail(
     .await
     .map_err(db_err)?;
 
+    let applied_rules: Vec<crate::promotions::AppliedRuleSnapshot> =
+        serde_json::from_value(row.applied_rules_snapshot).unwrap_or_default();
     let items = item_rows
         .into_iter()
         .map(|it| {
+            let cart_reductions =
+                crate::promotions::line_reductions(&applied_rules, it.id, &locale, minor_units);
             let unit_incl = Money::rounded(it.unit_price_incl_tax, currency, minor_units);
             let row_incl = Money::rounded(it.row_total_incl_tax, currency, minor_units);
             let selected_options = parse_snapshot_selected_options(&it.attributes_snapshot);
@@ -4530,6 +4608,7 @@ pub async fn get_admin_order_detail(
                 row_total_incl_tax: row_incl,
                 row_total_incl_tax_display: fmt(row_incl),
                 selected_options,
+                cart_reductions,
             }
         })
         .collect();
@@ -4767,7 +4846,7 @@ pub async fn get_admin_order_detail(
             .as_ref()
             .and_then(|v| PickupPointSnapshot::from_json_value(v).ok()),
         coupon_code: row.coupon_code,
-        applied_rules: serde_json::from_value(row.applied_rules_snapshot).unwrap_or_default(),
+        applied_rules,
         contract_snapshot: row.contract_snapshot,
         tax_breakdown_snapshot,
         subtotal_excl_tax,
@@ -4851,6 +4930,7 @@ mod tests {
 
     fn m7_input(billing: Address, shipping: Option<Address>) -> PlaceOrderInput {
         PlaceOrderInput {
+            pricing_revision: None,
             cart_token: "token".to_owned(),
             customer_email: "camille@example.invalid".to_owned(),
             customer_first_name: "Camille".to_owned(),
@@ -4962,6 +5042,7 @@ mod tests {
         };
 
         let make_input = |token: String| PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: "camille@example.invalid".to_owned(),
             customer_first_name: "Camille".to_owned(),

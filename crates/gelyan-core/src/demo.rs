@@ -109,6 +109,7 @@ pub async fn install_demo_data_with_media(
     let baseline = seed_baseline(pool).await?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     // The disposable demo has its own clearly marked seller for its accounting documents.
     sqlx::query!(

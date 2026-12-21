@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::offers::{DraftScope, PublicationStatus, RulePublication};
+
 /// How a cart price rule is triggered (`docs/specs/cart-price-rules-and-coupons.md §2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,14 +56,6 @@ impl CouponMode {
             }),
         }
     }
-
-    #[must_use]
-    pub const fn default_announcement(self) -> Announcement {
-        match self {
-            Self::Automatic | Self::SingleCode => Announcement::Public,
-            Self::Generated => Announcement::Personal,
-        }
-    }
 }
 
 /// Omnibus announcement classification (`docs/specs/cart-price-rules-and-coupons.md §4`).
@@ -104,6 +98,140 @@ impl Announcement {
             }),
         }
     }
+}
+
+/// Why a campaign of individual codes is personal (`cart-announced-reductions.md`, decision 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonalReason {
+    Birthday,
+    AfterPurchase,
+    IndividualGoodwill,
+}
+
+impl PersonalReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Birthday => "birthday",
+            Self::AfterPurchase => "after_purchase",
+            Self::IndividualGoodwill => "individual_goodwill",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, GelyanError> {
+        match raw {
+            "birthday" => Ok(Self::Birthday),
+            "after_purchase" => Ok(Self::AfterPurchase),
+            "individual_goodwill" => Ok(Self::IndividualGoodwill),
+            other => Err(GelyanError::Internal {
+                message: format!("invalid sales_rules.personal_reason '{other}'"),
+            }),
+        }
+    }
+
+    pub fn parse_input(raw: &str, field: &str) -> Result<Self, GelyanError> {
+        Self::parse(raw.trim()).map_err(|_| GelyanError::Validation {
+            code: "validation_failed".to_owned(),
+            message: "invalid personal reason".to_owned(),
+            fields: BTreeMap::from([(
+                field.to_owned(),
+                vec!["expected one of: birthday, after_purchase, individual_goodwill".to_owned()],
+            )]),
+        })
+    }
+}
+
+/// Legal class of a rule, decided by the database (`cart_offer_classify`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferClass {
+    /// Price reduction announced to consumers: calculated on the 30-day prior price.
+    Announced,
+    /// One unit alone never gets it.
+    Conditional,
+    Personal,
+    Basket,
+    Shipping,
+}
+
+impl OfferClass {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Announced => "announced",
+            Self::Conditional => "conditional",
+            Self::Personal => "personal",
+            Self::Basket => "basket",
+            Self::Shipping => "shipping",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, GelyanError> {
+        match raw {
+            "announced" => Ok(Self::Announced),
+            "conditional" => Ok(Self::Conditional),
+            "personal" => Ok(Self::Personal),
+            "basket" => Ok(Self::Basket),
+            "shipping" => Ok(Self::Shipping),
+            other => Err(GelyanError::Internal {
+                message: format!("invalid sales_rules.offer_class '{other}'"),
+            }),
+        }
+    }
+}
+
+/// Why the migration to announced reductions suspended a rule (decision 14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleReviewReason {
+    PersonalSharedCode,
+    PersonalUnconfirmed,
+    AmbiguousThreshold,
+    UniversalFree,
+}
+
+impl RuleReviewReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PersonalSharedCode => "personal_shared_code",
+            Self::PersonalUnconfirmed => "personal_unconfirmed",
+            Self::AmbiguousThreshold => "ambiguous_threshold",
+            Self::UniversalFree => "universal_free",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, GelyanError> {
+        match raw {
+            "personal_shared_code" => Ok(Self::PersonalSharedCode),
+            "personal_unconfirmed" => Ok(Self::PersonalUnconfirmed),
+            "ambiguous_threshold" => Ok(Self::AmbiguousThreshold),
+            "universal_free" => Ok(Self::UniversalFree),
+            other => Err(GelyanError::Internal {
+                message: format!("invalid sales_rules.review_reason '{other}'"),
+            }),
+        }
+    }
+}
+
+/// One declared step of a progressive reduction (decision 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgressiveStepInput {
+    /// Local store datetime (`YYYY-MM-DDTHH:MM`) or RFC 3339 instant.
+    pub starts_at: String,
+    pub ends_at: String,
+    pub action_value: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressiveStepView {
+    pub starts_at: OffsetDateTime,
+    pub ends_at: OffsetDateTime,
+    pub starts_at_local: String,
+    pub ends_at_local: String,
+    pub action_value: String,
+    pub action_value_display: String,
 }
 
 /// Discriminant for rule discount action (`docs/specs/cart-price-rules-and-coupons.md §2`).
@@ -460,6 +588,70 @@ pub struct AppliedRuleSnapshot {
 pub struct RuleLineShare {
     pub item_id: Uuid,
     pub amount: Money,
+    /// Frozen prior price behind an announced reduction (P1.4i). Absent on every other rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<RuleLineReference>,
+}
+
+/// Prior price and result of an announced reduction on one line, frozen with the order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleLineReference {
+    /// Evidence key (`cart_offer_launches.id`), never exposed by the API.
+    pub launch_id: Uuid,
+    /// Lowest price of the 30 days before the announcement, for one unit.
+    pub unit_amount: Money,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub discounted_quantity: Decimal,
+    /// Line amount right after this rule.
+    pub resulting_line_amount: Money,
+}
+
+/// One announced reduction on one line, as shown to the shopper and the merchant
+/// (`cart-announced-reductions.md §7`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CartReduction {
+    pub sales_rule_id: Uuid,
+    pub label: String,
+    /// Lowest price of the 30 days before the announcement, for one unit.
+    pub reference_unit_price: Money,
+    pub reference_unit_price_display: String,
+    pub discounted_quantity: String,
+    pub discount_amount: Money,
+    pub discount_amount_display: String,
+    /// Line amount right after this reduction.
+    pub resulting_line_amount: Money,
+    pub resulting_line_amount_display: String,
+}
+
+/// Announced reductions of one line, in the order they applied. Empty for any other line and for
+/// snapshots older than P1.4i.
+#[must_use]
+pub fn line_reductions(
+    rules: &[AppliedRuleSnapshot],
+    item_id: Uuid,
+    locale: &str,
+    minor_units: u32,
+) -> Vec<CartReduction> {
+    let display = |money: &Money| money.display_for_locale_with_minor_units(locale, minor_units);
+    rules
+        .iter()
+        .flat_map(|rule| rule.line_shares.iter().map(move |share| (rule, share)))
+        .filter(|(_, share)| share.item_id == item_id)
+        .filter_map(|(rule, share)| {
+            let reference = share.reference.as_ref()?;
+            Some(CartReduction {
+                sales_rule_id: rule.rule_id,
+                label: rule.label.clone(),
+                reference_unit_price: reference.unit_amount,
+                reference_unit_price_display: display(&reference.unit_amount),
+                discounted_quantity: reference.discounted_quantity.normalize().to_string(),
+                discount_amount: share.amount,
+                discount_amount_display: display(&share.amount),
+                resulting_line_amount: reference.resulting_line_amount,
+                resulting_line_amount_display: display(&reference.resulting_line_amount),
+            })
+        })
+        .collect()
 }
 
 /// Reason a valid coupon currently on a cart is not applying (`§5` & `§10`).
@@ -477,6 +669,8 @@ pub enum CouponNotApplicableReason {
     NoEligibleItems,
     Destination,
     PendingDestination,
+    /// The prior price of the announced reduction is not proven yet, or no longer (P1.4i).
+    ReferencePending,
     /// A higher-priority rule applied with *Stop further rules*, so this coupon cannot stack
     /// with it (review CR-10).
     NotCombinable,
@@ -598,7 +792,9 @@ pub struct SalesRuleSummaryView {
     pub valid_to: Option<OffsetDateTime>,
     pub coupon_mode: CouponMode,
     pub announcement: Announcement,
-    pub is_announced_reduction: bool,
+    pub classification: OfferClass,
+    pub publication: RulePublication,
+    pub review_reason: Option<RuleReviewReason>,
     pub priority: i32,
     pub stop_further_rules: bool,
     pub action_type: RuleActionType,
@@ -631,7 +827,15 @@ pub struct SalesRuleDetailView {
     pub valid_to_local: Option<String>,
     pub coupon_mode: CouponMode,
     pub announcement: Announcement,
+    pub personal_reason: Option<PersonalReason>,
+    pub individual_distribution_confirmed: bool,
+    pub progressive_steps: Vec<ProgressiveStepView>,
+    pub classification: OfferClass,
     pub announced_qualification: AnnouncedQualification,
+    pub publication: RulePublication,
+    /// Set when the rule was suspended for review. Cleared by the next save.
+    pub review_reason: Option<RuleReviewReason>,
+    pub review_previous_active: bool,
     pub priority: i32,
     pub stop_further_rules: bool,
     pub action_type: RuleActionType,
@@ -664,7 +868,14 @@ pub struct UpsertSalesRuleInput {
     /// Optional local store datetime or RFC 3339 instant (`None` = open upper bound).
     pub valid_to: Option<String>,
     pub coupon_mode: CouponMode,
+    /// `None` means public.
     pub announcement: Option<Announcement>,
+    /// Required for a personal campaign, refused otherwise.
+    pub personal_reason: Option<PersonalReason>,
+    /// The merchant gives each code to one chosen customer.
+    pub individual_distribution_confirmed: bool,
+    /// Adjacent steps filling the whole period, with a benefit that only grows.
+    pub progressive_steps: Vec<ProgressiveStepInput>,
     pub priority: i32,
     pub stop_further_rules: bool,
     pub action_type: RuleActionType,
@@ -811,6 +1022,19 @@ pub struct SimulationLineResult {
     pub row_total_incl_tax: Money,
     pub row_total_incl_tax_display: String,
     pub tax_rate_percent: String,
+    pub cart_reductions: Vec<CartReduction>,
+}
+
+/// How the simulated draft would be published (`cart-announced-reductions.md §7`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimulatedOffer {
+    pub classification: OfferClass,
+    pub status: PublicationStatus,
+    /// The reference prices shown are those of a launch made now: the real ones are frozen at
+    /// publication.
+    pub indicative: bool,
+    /// Products reached and left out. Zero for an offer that announces no price reduction.
+    pub scope: DraftScope,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -836,4 +1060,6 @@ pub struct SimulationResult {
     pub grand_total: Money,
     pub grand_total_display: String,
     pub tax_breakdown: Vec<crate::tax::TaxBreakdownEntry>,
+    /// Present when a draft rule was simulated.
+    pub offer: Option<SimulatedOffer>,
 }

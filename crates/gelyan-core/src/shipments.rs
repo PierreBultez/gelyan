@@ -451,6 +451,7 @@ pub async fn create_shipment(
     input: &CreateShipmentInput,
 ) -> Result<ShipmentDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_order_tx(&mut tx, crate::offers::OrderSource::Order(order_id)).await?;
     crate::privacy::begin_archive_work(
         &mut tx,
         order_id,
@@ -907,6 +908,8 @@ pub async fn transition_shipment(
     input: &TransitionShipmentInput,
 ) -> Result<ShipmentDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_order_tx(&mut tx, crate::offers::OrderSource::Shipment(shipment_id))
+        .await?;
     crate::privacy::begin_archive_work(
         &mut tx,
         shipment_id,

@@ -17,6 +17,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::catalog::{ActiveStoreRow, parse_currency};
+use crate::offers::{CartPrices, catalogue_cart_prices};
 use crate::tax::{
     EuCrossBorderPricingPolicy, SellerTaxProfile, lookup_tax_rule_tx,
     resolve_tax_rate_with_short_circuits, resolve_vat_territory,
@@ -301,6 +302,36 @@ pub fn evaluate_omnibus_timeline_for_locale(
     eval_ts: OffsetDateTime,
     locale: &str,
 ) -> Result<Option<OmnibusReferenceView>, GelyanError> {
+    evaluate_omnibus_timeline_with_carts(
+        base_prices,
+        promotions,
+        history,
+        &CartPrices::default(),
+        currency,
+        minor_units,
+        legal_entity_timezone,
+        eval_ts,
+        locale,
+    )
+}
+
+/// Same evaluation, where the prices announced in the cart count as prior prices
+/// (`docs/specs/cart-announced-reductions.md` decision 5).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure function over the already loaded timeline of one product"
+)]
+fn evaluate_omnibus_timeline_with_carts(
+    base_prices: &[PriceInterval],
+    promotions: &[PriceInterval],
+    history: &[PriceHistoryPoint],
+    carts: &CartPrices,
+    currency: CurrencyCode,
+    minor_units: u32,
+    legal_entity_timezone: &str,
+    eval_ts: OffsetDateTime,
+    locale: &str,
+) -> Result<Option<OmnibusReferenceView>, GelyanError> {
     let base_at = |t: OffsetDateTime| -> Option<Decimal> {
         base_prices
             .iter()
@@ -391,7 +422,17 @@ pub fn evaluate_omnibus_timeline_for_locale(
         message: format!("failed to compute 30-day Omnibus window: {err}"),
     })?;
 
-    let prior = prior_price(base_prices, promotions, history, window_start, chain_start);
+    let cart_low = |from: OffsetDateTime, to: OffsetDateTime| {
+        carts
+            .intervals
+            .iter()
+            .filter(|price| price.start < to && price.end.is_none_or(|end| end > from))
+            .map(|price| price.amount)
+            .min()
+    };
+    let prior = prior_price(base_prices, promotions, history, window_start, chain_start)
+        .filter(|_| !carts.unverified)
+        .map(|low| cart_low(window_start, chain_start).map_or(low, |cart| cart.min(low)));
     let Some(ref_amount_raw) = prior else {
         let current_price = Money::new(current_promo, currency);
         return Ok(Some(OmnibusReferenceView {
@@ -406,8 +447,12 @@ pub fn evaluate_omnibus_timeline_for_locale(
             show_discount_badge: false,
             discount_percent: None,
             compliance_warning: Some(
-                "Prix de référence indisponible : aucun prix antérieur applicable sur la période."
-                    .to_owned(),
+                if carts.unverified {
+                    "Prix de référence en cours de vérification : la comparaison reviendra dès que l’historique des prix sera à jour."
+                } else {
+                    "Prix de référence indisponible : aucun prix antérieur applicable sur la période."
+                }
+                .to_owned(),
             ),
         }));
     };
@@ -955,6 +1000,7 @@ pub(crate) async fn compute_admin_omnibus_batch(
     .map_err(db_err)?;
 
     struct Timeline {
+        channel_id: Uuid,
         currency: CurrencyCode,
         minor: u32,
         timezone: String,
@@ -990,6 +1036,7 @@ pub(crate) async fn compute_admin_omnibus_batch(
         let timeline = match timelines.entry(row.product_id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Timeline {
+                channel_id: row.channel_id,
                 currency: parse_currency(&row.currency_code)?,
                 minor: row.minor_units as u32,
                 timezone: row.timezone,
@@ -1014,12 +1061,25 @@ pub(crate) async fn compute_admin_omnibus_batch(
         }
     }
 
+    let mut scopes: BTreeMap<(Uuid, String), Vec<Uuid>> = BTreeMap::new();
+    for (product_id, t) in &timelines {
+        scopes
+            .entry((t.channel_id, t.currency.as_str().to_owned()))
+            .or_default()
+            .push(*product_id);
+    }
+    let mut carts = BTreeMap::new();
+    for ((channel_id, currency), products) in scopes {
+        carts.append(&mut catalogue_cart_prices(tx, channel_id, &currency, &products).await?);
+    }
+
     let mut references = BTreeMap::new();
     for (product_id, t) in timelines {
-        if let Some(view) = evaluate_omnibus_timeline_for_locale(
+        if let Some(view) = evaluate_omnibus_timeline_with_carts(
             &t.base,
             &t.promos,
             &t.history,
+            &carts.remove(&product_id).unwrap_or_default(),
             t.currency,
             t.minor,
             &t.timezone,
@@ -1076,7 +1136,7 @@ pub(crate) async fn compute_storefront_omnibus_batch(
         currency.as_str(),
         eval_ts,
     )
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
 
@@ -1129,12 +1189,21 @@ pub(crate) async fn compute_storefront_omnibus_batch(
         }
     }
 
+    let on_sale: Vec<Uuid> = timelines
+        .iter()
+        .filter(|(_, timeline)| timeline.promos.iter().any(|promo| promo.covers(eval_ts)))
+        .map(|(product_id, _)| *product_id)
+        .collect();
+    let mut carts =
+        catalogue_cart_prices(conn, store.channel_id, currency.as_str(), &on_sale).await?;
+
     let mut references = BTreeMap::new();
     for (product_id, timeline) in timelines {
-        if let Some(view) = evaluate_omnibus_timeline_for_locale(
+        if let Some(view) = evaluate_omnibus_timeline_with_carts(
             &timeline.base,
             &timeline.promos,
             &timeline.history,
+            &carts.remove(&product_id).unwrap_or_default(),
             currency,
             minor_units,
             &timezone,
@@ -1298,10 +1367,21 @@ pub async fn compute_omnibus_reference_for_locale(
         })
         .collect();
 
-    evaluate_omnibus_timeline_for_locale(
+    let carts = if promo_intervals.iter().any(|promo| promo.covers(eval_ts)) {
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        catalogue_cart_prices(&mut conn, channel_id, currency_code.as_str(), &[product_id])
+            .await?
+            .remove(&product_id)
+            .unwrap_or_default()
+    } else {
+        CartPrices::default()
+    };
+
+    evaluate_omnibus_timeline_with_carts(
         &base_intervals,
         &promo_intervals,
         &history_points,
+        &carts,
         currency_code,
         minor_units,
         &channel_meta.timezone,
@@ -1691,6 +1771,7 @@ pub async fn create_product_price(
     input: &CreateProductPriceInput,
 ) -> Result<ProductPriceView, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let out = create_product_price_tx(&mut tx, product_id, input).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(out)
@@ -1921,6 +2002,7 @@ pub async fn delete_product_price(
     price_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let status = lock_product_status_tx(&mut tx, product_id).await?;
 
     let row = sqlx::query!(
@@ -2114,6 +2196,7 @@ pub async fn create_product_promotion(
     input: &CreateProductPromotionInput,
 ) -> Result<ProductPromotionView, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let out = create_product_promotion_tx(&mut tx, product_id, input).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(out)
@@ -2271,6 +2354,7 @@ pub async fn delete_product_promotion(
     promotion_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     delete_product_promotion_tx(&mut tx, product_id, promotion_id).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(())

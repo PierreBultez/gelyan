@@ -29,7 +29,7 @@ use crate::mail::EmailTemplateId;
 /// First path segment of every privacy object (never served by the public media route).
 pub const PRIVACY_STORAGE_PREFIX: &str = "privacy";
 /// Version of the documented export format (`docs/specs/privacy-export-format.md`).
-pub const FORMAT_VERSION: &str = "2.5";
+pub const FORMAT_VERSION: &str = "2.6";
 
 fn not_ready(message: &str) -> GelyanError {
     GelyanError::Conflict {
@@ -133,6 +133,28 @@ pub fn portable_subset(data: &Value) -> Value {
             pick(l, &["carrier", "parcel_number", "status", "created_at"])
         }),
     })
+}
+
+/// Put each line's announced cart reductions on the matching item of `access.orders`. Items keep
+/// the order of `privacy_subject_data`; an order or line without any gets an empty array.
+pub fn attach_cart_reductions(data: &mut Value, reductions: &Value) {
+    let Some(orders) = data["orders"].as_array_mut() else {
+        return;
+    };
+    for order in orders {
+        let per_item = order["order_number"]
+            .as_str()
+            .and_then(|number| reductions.get(number))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(items) = order["items"].as_array_mut() {
+            for (position, item) in items.iter_mut().enumerate() {
+                item["cart_reductions"] =
+                    per_item.get(position).cloned().unwrap_or_else(|| json!([]));
+            }
+        }
+    }
 }
 
 /// Art. 15(1)(a)–(h) and 15(2) context, stated in plain French for the requester. `transfers` is
@@ -316,6 +338,14 @@ pub async fn prepare_export(
         .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
+    // 2.6 (P1.4i): announced cart reductions shown on each line of an included order.
+    let reductions: Value = sqlx::query_scalar("SELECT privacy_subject_cart_reductions($1, $2)")
+        .bind(id)
+        .bind(handler.admin_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    attach_cart_reductions(&mut data, &reductions);
     let (received_at, now, name, contact, legal_name, transfers, store_id, channel_id): (
         OffsetDateTime,
         OffsetDateTime,
@@ -667,5 +697,29 @@ mod tests {
         assert!(retention.contains("Étiquettes transporteur"), "{retention}");
         assert!(retention.contains("90 jours"), "{retention}");
         assert!(retention.contains("effacement"), "{retention}");
+    }
+
+    #[test]
+    fn cart_reductions_land_on_their_items_without_internal_ids() {
+        let mut data = json!({"orders": [
+            {"order_number": "CMD-1", "items": [{"sku": "A"}, {"sku": "B"}]},
+            {"order_number": "CMD-2", "items": [{"sku": "C"}]}
+        ]});
+        let reductions = json!({"CMD-1": [[], [{
+            "label": "NOEL20", "currency": "EUR", "reference_unit_price": "80.00",
+            "discounted_quantity": "1.0000", "discount_amount": "16.00",
+            "resulting_line_amount": "64.00"
+        }]]});
+        attach_cart_reductions(&mut data, &reductions);
+        assert_eq!(data["orders"][0]["items"][0]["cart_reductions"], json!([]));
+        assert_eq!(
+            data["orders"][0]["items"][1]["cart_reductions"][0]["reference_unit_price"],
+            "80.00"
+        );
+        assert_eq!(data["orders"][1]["items"][0]["cart_reductions"], json!([]));
+        let text = data.to_string();
+        assert!(
+            !text.contains("launch_id") && !text.contains("item_id") && !text.contains("rule_id")
+        );
     }
 }

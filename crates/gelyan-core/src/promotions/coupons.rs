@@ -401,6 +401,7 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
     let mut consecutive_empty_rounds = 0_u32;
     loop {
         let mut tx = pool.begin().await.map_err(db_err)?;
+        crate::offers::guard_rule_tx(&mut tx, rule_id).await?;
         let batch_still_exists: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM sales_rule_coupon_batches WHERE id = $1 FOR UPDATE")
                 .bind(batch_id)

@@ -1,0 +1,1842 @@
+//! Ordered evaluation of the public unit prices of one product (decisions 18, 20 and 21).
+//!
+//! The evaluator walks every instant at which something could change, recorded or scheduled, and
+//! replays the cart engine on one unit. It reads recorded facts only: the result is the same
+//! whenever it runs, so a late worker never changes a reference price.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use gelyan_ext::{PaymentProvider, ShippingCarrier, ShippingRateRequest};
+use gelyan_types::{GelyanError, round_currency};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize, Serializer};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::facts::{
+    Availability, ContextFact, History, ProductFact, Regime, RuleFact, SettingsFact, ShelfPrice,
+    TaxFact, coverage_at, instant, internal, sample_address, shelf_price, window_clears,
+    window_start,
+};
+use super::partition::{Market, stable_id};
+use crate::promotions::calc::{
+    LineReference, PromotionCalcInput, PromotionLineInput, PromotionRuleInput,
+    evaluate_cart_promotions, line_matches_conditions,
+};
+use crate::promotions::service::parse_rule_action;
+use crate::promotions::{Announcement, RuleAction, RuleActionType};
+
+/// Witness meaning "any product of the channel could become the companion".
+pub(super) const ANY_PRODUCT: Uuid = Uuid::max();
+
+const SAMPLE_CODE: &str = "code";
+
+/// Why an announced reduction is not offered on a product.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OfferBlock {
+    /// Fewer than 30 proven days of history.
+    Coverage,
+    Destination,
+    UnsupportedMarket,
+    /// No delivery or payment route gives a positive total, or the prior price is zero.
+    NotPayable,
+    /// Another rule applies first, or the reduction changes nothing.
+    Priority,
+    /// Every code is used or reserved.
+    Quota,
+    /// The price rose during the campaign: a new campaign is needed.
+    Gap,
+}
+
+impl OfferBlock {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Coverage => "coverage",
+            Self::Destination => "destination",
+            Self::UnsupportedMarket => "unsupported_market",
+            Self::NotPayable => "not_payable",
+            Self::Priority => "priority",
+            Self::Quota => "quota",
+            Self::Gap => "gap",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Launch {
+    pub id: Uuid,
+    pub at: i64,
+    pub window_start: i64,
+    pub reference: Decimal,
+    pub source: Uuid,
+}
+
+/// One announced rule on one product, for one group in one market.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Campaign {
+    pub generation: i64,
+    /// Launches so far in this generation.
+    pub ordinal: i32,
+    pub launch: Option<Launch>,
+    /// The last use or unit is reserved: the same launch resumes if it comes back.
+    #[serde(default)]
+    pub suspended: bool,
+    /// Lowest price the rule gave on its own since the launch.
+    pub low: Option<Decimal>,
+    /// Unit price right after the rule on its path.
+    pub offered: Option<Decimal>,
+    pub reason: Option<OfferBlock>,
+    /// When a block ends by itself.
+    pub retry: Option<i64>,
+}
+
+impl Campaign {
+    /// Reference of the running offer, if it can be used now.
+    pub fn live(&self) -> Option<&Launch> {
+        self.launch.as_ref().filter(|_| !self.suspended)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PathKind {
+    Catalogue,
+    Automatic,
+    Code,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Witness {
+    pub kind: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct OpenPath {
+    pub id: Uuid,
+    pub kind: PathKind,
+    pub from: i64,
+    pub amount: Decimal,
+    pub launches: Vec<Uuid>,
+    pub witness: Witness,
+}
+
+/// Evaluator state of a key, stored in `cart_offer_progress.state`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct KeyState {
+    pub open: BTreeMap<Uuid, OpenPath>,
+    pub rules: BTreeMap<Uuid, Campaign>,
+    /// The market closed or the group left it: nothing changes here any more.
+    #[serde(default)]
+    pub done: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Checkpoint {
+    pub market: Uuid,
+    pub group: Uuid,
+    pub applied: i64,
+    pub through: i64,
+    pub state: KeyState,
+}
+
+/// A past or running public price of the product.
+#[derive(Debug, Clone)]
+pub(super) struct Recorded {
+    pub id: Uuid,
+    pub market: Uuid,
+    pub from: i64,
+    pub to: Option<i64>,
+    pub amount: Decimal,
+}
+
+/// Microseconds written as an RFC 3339 instant.
+#[derive(Debug, Clone, Copy)]
+struct Stamp(i64);
+
+impl Serialize for Stamp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let at = instant(self.0).map_err(serde::ser::Error::custom)?;
+        time::serde::rfc3339::serialize(&at, serializer)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+struct KeyRef {
+    market_id: Uuid,
+    product_id: Uuid,
+    customer_group_id: Uuid,
+}
+
+#[derive(Debug, Serialize)]
+struct Close {
+    #[serde(flatten)]
+    key: KeyRef,
+    interval_id: Uuid,
+    ends_at: Stamp,
+}
+
+#[derive(Debug, Serialize)]
+struct NewInterval {
+    #[serde(flatten)]
+    key: KeyRef,
+    id: Uuid,
+    path_id: Uuid,
+    path_kind: PathKind,
+    starts_at: Stamp,
+    ends_at: Option<Stamp>,
+    unit_amount: Decimal,
+    witness_kind: String,
+    witness_key: String,
+    input_revision: i64,
+}
+
+#[derive(Debug, Serialize)]
+struct NewLaunch {
+    #[serde(flatten)]
+    key: KeyRef,
+    id: Uuid,
+    rule_id: Uuid,
+    generation: i64,
+    ordinal: i32,
+    launched_at: Stamp,
+    window_start: Stamp,
+    reference_amount: Decimal,
+    source_interval: Uuid,
+    input_revision: i64,
+    inherited_from: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+struct Link {
+    #[serde(flatten)]
+    key: KeyRef,
+    interval_id: Uuid,
+    position: usize,
+    launch_id: Uuid,
+}
+
+#[derive(Debug, Serialize)]
+struct KeyOutput {
+    #[serde(flatten)]
+    key: KeyRef,
+    expected_revision: Option<i64>,
+    expected_through: Option<Stamp>,
+    applied_revision: i64,
+    evaluated_through: Stamp,
+    next_boundary: Option<Stamp>,
+    witness_ids: BTreeSet<Uuid>,
+    state: KeyState,
+    digest: String,
+}
+
+/// Input of `cart_offer_publish_keys`.
+#[derive(Debug, Default, Serialize)]
+pub(super) struct Output {
+    keys: Vec<KeyOutput>,
+    closes: Vec<Close>,
+    intervals: Vec<NewInterval>,
+    launches: Vec<NewLaunch>,
+    links: Vec<Link>,
+}
+
+impl Output {
+    pub fn key_count(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn append(&mut self, mut other: Self) {
+        self.keys.append(&mut other.keys);
+        self.closes.append(&mut other.closes);
+        self.intervals.append(&mut other.intervals);
+        self.launches.append(&mut other.launches);
+        self.links.append(&mut other.links);
+    }
+}
+
+/// What the evaluation needs besides the facts of the product.
+pub(super) struct Environment<'a> {
+    pub channel_id: Uuid,
+    pub history: &'a History,
+    pub markets: &'a BTreeMap<Uuid, Market>,
+    pub carriers: &'a [Arc<dyn ShippingCarrier>],
+    pub payments: &'a [Arc<dyn PaymentProvider>],
+    pub trusted_since: i64,
+    /// No new announcement starts while the history of the channel is blocked.
+    pub healthy: bool,
+    pub head: i64,
+    pub now: i64,
+    /// Ordinary products used to prove that a free line can be bought with something else.
+    pub companions: &'a [Uuid],
+}
+
+struct Work {
+    market: Uuid,
+    group: Uuid,
+    expected: Option<(i64, i64)>,
+    start: i64,
+    fresh: bool,
+    /// Finished, or already further than this evaluation: read, never written.
+    inert: bool,
+    state: KeyState,
+    witnesses: BTreeSet<Uuid>,
+    output: Output,
+}
+
+/// Facts in force at one instant.
+struct Moment<'a> {
+    at: i64,
+    revision: i64,
+    context: &'a ContextFact,
+    tax: &'a [TaxFact],
+    settings: &'a SettingsFact,
+    product: Option<&'a ProductFact>,
+    stores: Vec<Uuid>,
+    rules: Vec<(&'a RuleFact, PromotionRuleInput)>,
+}
+
+/// A way to deliver and pay the basket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Route {
+    key: String,
+    method: Option<(String, String)>,
+    amount: Decimal,
+}
+
+struct Path {
+    amount: Decimal,
+    /// Announced rules applied, in priority order, with the unit price after each.
+    applied: Vec<(Uuid, Decimal)>,
+    witness: Witness,
+}
+
+#[derive(Default)]
+struct PathTest {
+    path: Option<Path>,
+    /// Announced rules applied on a payable basket.
+    reached: BTreeMap<Uuid, Decimal>,
+    /// Announced rules applied on a basket nobody can pay.
+    unpayable: BTreeSet<Uuid>,
+}
+
+pub(super) enum Proof {
+    Found {
+        window_start: i64,
+        reference: Decimal,
+        source: Uuid,
+    },
+    Missing {
+        reason: OfferBlock,
+        retry: Option<i64>,
+    },
+}
+
+struct Evaluator<'a> {
+    env: &'a Environment<'a>,
+    product: Uuid,
+    recorded: Vec<Recorded>,
+    routes: HashMap<(i64, String, Decimal, i64, bool), Vec<Route>>,
+}
+
+fn published_stores(context: &ContextFact, product: Option<&ProductFact>) -> Vec<Uuid> {
+    let Some(product) = product.filter(|_| context.active) else {
+        return Vec::new();
+    };
+    context
+        .stores
+        .iter()
+        .copied()
+        .filter(|store| product.stores.as_ref().is_none_or(|s| s.contains(store)))
+        .collect()
+}
+
+fn needs_delivery(product: &ProductFact) -> bool {
+    crate::cart::product_requires_shipping(&product.product_type)
+}
+
+fn unit_line(id: Uuid, product: &ProductFact, price: ShelfPrice) -> PromotionLineInput {
+    PromotionLineInput {
+        item_id: id,
+        product_id: id,
+        sku: product.sku.clone(),
+        qty: Decimal::ONE,
+        eff_unit_price: price.amount,
+        raw_line_total: price.amount,
+        is_on_sale: price.on_sale,
+        category_ids: product.categories.clone(),
+        attribute_options: product.options.clone(),
+        references: BTreeMap::new(),
+    }
+}
+
+/// Whether a rule can ever touch the product, whatever its price.
+pub(super) fn rule_covers(rule: &RuleFact, id: Uuid, product: &ProductFact) -> bool {
+    let line = unit_line(
+        id,
+        product,
+        ShelfPrice {
+            amount: Decimal::ZERO,
+            on_sale: false,
+            shown: Decimal::ZERO,
+        },
+    );
+    line_matches_conditions(&line, &rule.conditions)
+}
+
+/// Evaluate one product in all its markets up to `env.now`.
+pub(super) fn evaluate_product(
+    env: &Environment<'_>,
+    product: Uuid,
+    checkpoints: Vec<Checkpoint>,
+    recorded: Vec<Recorded>,
+) -> Result<Output, GelyanError> {
+    let mut work = plan_work(env, product, checkpoints);
+    let mut evaluator = Evaluator {
+        env,
+        product,
+        recorded,
+        routes: HashMap::new(),
+    };
+    let Some(mut cursor) = work
+        .iter()
+        .filter(|w| !w.inert)
+        .map(|w| if w.fresh { w.start - 1 } else { w.start })
+        .min()
+    else {
+        return Ok(Output::default());
+    };
+    while let Some(edge) = evaluator.next_edge(cursor, &work)? {
+        if edge > env.now {
+            break;
+        }
+        let moment = evaluator.moment(edge)?;
+        for index in 0..work.len() {
+            let reached = if work[index].fresh {
+                edge >= work[index].start
+            } else {
+                edge > work[index].start
+            };
+            if reached && !work[index].inert && !work[index].state.done {
+                evaluator.step(&moment, &mut work, index)?;
+            }
+        }
+        cursor = edge;
+    }
+
+    let boundary = evaluator.next_scheduled(env.now, env.head);
+    let mut output = Output::default();
+    for mut item in work {
+        if item.inert {
+            continue;
+        }
+        let key = KeyRef {
+            market_id: item.market,
+            product_id: product,
+            customer_group_id: item.group,
+        };
+        let next_boundary = item
+            .state
+            .rules
+            .values()
+            .filter_map(|campaign| campaign.retry)
+            .filter(|at| *at > env.now)
+            .chain(boundary)
+            .min()
+            .filter(|_| !item.state.done);
+        let mut hasher = Sha256::new();
+        let canonical = serde_json::to_vec(&(
+            &item.output.closes,
+            &item.output.intervals,
+            &item.output.launches,
+            &item.output.links,
+            &item.state,
+            next_boundary,
+        ))
+        .map_err(|err| internal(err.to_string()))?;
+        hasher.update(canonical);
+        item.output.keys.push(KeyOutput {
+            key,
+            expected_revision: item.expected.map(|(revision, _)| revision),
+            expected_through: item.expected.map(|(_, through)| Stamp(through)),
+            applied_revision: env.head,
+            evaluated_through: Stamp(env.now),
+            next_boundary: next_boundary.map(Stamp),
+            witness_ids: item.witnesses,
+            state: item.state,
+            digest: hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        });
+        output.append(item.output);
+    }
+    Ok(output)
+}
+
+/// Existing keys, plus the ones the current markets and the product call for.
+fn plan_work(env: &Environment<'_>, product: Uuid, checkpoints: Vec<Checkpoint>) -> Vec<Work> {
+    let mut work: BTreeMap<(Uuid, Uuid), Work> = checkpoints
+        .into_iter()
+        .map(|c| {
+            let item = Work {
+                market: c.market,
+                group: c.group,
+                expected: Some((c.applied, c.through)),
+                start: c.through,
+                fresh: false,
+                inert: c.state.done || c.applied > env.head || c.through >= env.now,
+                state: c.state,
+                witnesses: BTreeSet::new(),
+                output: Output::default(),
+            };
+            ((c.market, c.group), item)
+        })
+        .collect();
+    let first_seen = env
+        .history
+        .products
+        .get(&product)
+        .and_then(super::facts::Versions::first)
+        .map(|revision| env.history.revisions.get(&revision).copied().unwrap_or(0));
+    if let Some(first_seen) = first_seen {
+        for market in env.markets.values() {
+            for group in market.groups() {
+                let joined = market
+                    .members
+                    .iter()
+                    .filter(|m| m.group == group)
+                    .map(|m| m.from)
+                    .min()
+                    .unwrap_or(market.from);
+                let start = joined.max(first_seen);
+                let left = market
+                    .members
+                    .iter()
+                    .filter(|m| m.group == group)
+                    .map(|m| m.to.unwrap_or(i64::MAX))
+                    .max()
+                    .unwrap_or(i64::MAX);
+                if start > env.now || start >= left {
+                    continue;
+                }
+                work.entry((market.id, group)).or_insert_with(|| Work {
+                    market: market.id,
+                    group,
+                    expected: None,
+                    start,
+                    fresh: true,
+                    inert: false,
+                    state: KeyState::default(),
+                    witnesses: BTreeSet::new(),
+                    output: Output::default(),
+                });
+            }
+        }
+    }
+    let mut work: Vec<Work> = work.into_values().collect();
+    // A market comes after the ones it replaces, whose launches it takes over.
+    work.sort_by_key(|w| {
+        let opened = env.markets.get(&w.market).map_or(0, |m| m.from);
+        (opened, w.market, w.group)
+    });
+    work
+}
+
+impl<'a> Evaluator<'a> {
+    fn revision_at(&self, at: i64) -> Option<i64> {
+        self.env
+            .history
+            .revisions
+            .iter()
+            .rev()
+            .find(|(revision, effective)| **effective <= at && **revision <= self.env.head)
+            .map(|(revision, _)| *revision)
+    }
+
+    /// Next recorded or scheduled instant after `cursor`.
+    fn next_edge(&self, cursor: i64, work: &[Work]) -> Result<Option<i64>, GelyanError> {
+        let history = self.env.history;
+        let recorded = history
+            .revisions
+            .iter()
+            .filter(|(_, at)| **at > cursor)
+            .find(|(revision, _)| {
+                history.scopes.get(revision).is_some_and(|scope| {
+                    scope.contains(&Uuid::nil())
+                        || scope.contains(&self.product)
+                        || self.env.companions.iter().any(|c| scope.contains(c))
+                })
+            })
+            .map(|(_, at)| *at);
+        let keys = work
+            .iter()
+            .filter(|w| !w.inert && !w.state.done)
+            .flat_map(|w| {
+                let market = self.env.markets.get(&w.market);
+                let ends = market
+                    .into_iter()
+                    .flat_map(|m| &m.members)
+                    .filter(|m| m.group == w.group)
+                    .filter_map(|m| m.to);
+                let retries = w.state.rules.values().filter_map(|c| c.retry);
+                retries.chain(ends).chain(w.fresh.then_some(w.start))
+            });
+        let scheduled = match self.revision_at(cursor) {
+            Some(revision) => self.next_scheduled(cursor, revision),
+            None => None,
+        };
+        Ok(keys
+            .filter(|at| *at > cursor)
+            .chain(recorded)
+            .chain(scheduled)
+            .min())
+    }
+
+    /// Next start or end already written in the facts of `revision`.
+    fn next_scheduled(&self, after: i64, revision: i64) -> Option<i64> {
+        let history = self.env.history;
+        let product = history.products.get(&self.product)?.at(revision)?;
+        let prices = std::iter::once(product)
+            .chain(
+                self.env
+                    .companions
+                    .iter()
+                    .filter_map(|id| history.products.get(id)?.at(revision)),
+            )
+            .flat_map(|p| p.prices.iter().chain(&p.promotions))
+            .flat_map(|price| price.period().edges());
+        let taxes = history
+            .tax
+            .at(revision)
+            .into_iter()
+            .flatten()
+            .filter(|rule| rule.product == product.tax_class)
+            .flat_map(|rule| rule.period().edges());
+        let rules = history
+            .rules
+            .values()
+            .filter_map(|versions| versions.at(revision))
+            .filter(|rule| rule_covers(rule, self.product, product))
+            .flat_map(RuleFact::edges);
+        prices
+            .chain(taxes)
+            .chain(rules)
+            .filter(|at| *at > after)
+            .min()
+    }
+
+    fn moment(&self, at: i64) -> Result<Moment<'a>, GelyanError> {
+        static NO_TAX: Vec<TaxFact> = Vec::new();
+        let history = self.env.history;
+        let revision = self
+            .revision_at(at)
+            .ok_or_else(|| internal("no price history at the evaluated instant"))?;
+        let context = history
+            .context
+            .at(revision)
+            .ok_or_else(|| internal("price history without channel context"))?;
+        let settings = history
+            .settings
+            .at(revision)
+            .ok_or_else(|| internal("price history without settings"))?;
+        let product = history
+            .products
+            .get(&self.product)
+            .and_then(|versions| versions.at(revision));
+        let mut rules = Vec::new();
+        if let Some(product) = product {
+            for (id, versions) in &history.rules {
+                let Some(rule) = versions.at(revision) else {
+                    continue;
+                };
+                // Codes that announce nothing are tied or personal benefits: not a public price.
+                let relevant = rule.period().contains(at)
+                    && (rule.is_announced() && !product.perishable
+                        || !rule.is_announced() && rule.is_automatic())
+                    && rule_covers(rule, self.product, product);
+                if relevant {
+                    rules.push((rule, rule_input(*id, rule, at)?));
+                }
+            }
+        }
+        Ok(Moment {
+            at,
+            revision,
+            context,
+            tax: history.tax.at(revision).unwrap_or(&NO_TAX),
+            settings,
+            product,
+            stores: published_stores(context, product),
+            rules,
+        })
+    }
+
+    /// Bring one key to the state it has from `moment` on.
+    fn step(
+        &mut self,
+        moment: &Moment<'_>,
+        work: &mut [Work],
+        index: usize,
+    ) -> Result<(), GelyanError> {
+        let (market_id, group) = (work[index].market, work[index].group);
+        let env = self.env;
+        let market = env
+            .markets
+            .get(&market_id)
+            .ok_or_else(|| internal("price history key without market"))?;
+        if work[index].fresh && work[index].start == moment.at {
+            let inherited = self.inherited_launches(market, work, index, moment)?;
+            work[index].state.rules.extend(inherited);
+        }
+        let item = &mut work[index];
+        item.witnesses.clear();
+
+        let Some(token) = market.sample(group, moment.at) else {
+            // Running launches stay in the state: the market that follows takes them over.
+            self.apply_paths(item, moment, Vec::new());
+            let gone = market
+                .members
+                .iter()
+                .filter(|m| m.group == group)
+                .all(|m| m.to.is_some_and(|to| to <= moment.at));
+            item.state.done = gone;
+            return Ok(());
+        };
+        let customer_class = moment
+            .context
+            .groups
+            .iter()
+            .find(|g| g.id == group)
+            .map(|g| g.tax_class.as_str());
+        let regime = Regime::resolve(
+            moment.context,
+            moment.tax,
+            moment.settings,
+            env.channel_id,
+            token,
+        );
+        let price = match (moment.product, customer_class) {
+            (Some(product), Some(class)) if !moment.stores.is_empty() => shelf_price(
+                moment.context,
+                moment.tax,
+                product,
+                class,
+                &regime,
+                moment.at,
+            )
+            .map(|price| (product, class, price)),
+            _ => None,
+        };
+        let Some((product, class, price)) = price else {
+            for campaign in item.state.rules.values_mut() {
+                end_launch(campaign, None, None);
+            }
+            self.apply_paths(item, moment, Vec::new());
+            return Ok(());
+        };
+
+        let mut desired = vec![(
+            PathKind::Catalogue,
+            stable_id(&[&"path", &"catalogue"]),
+            price.amount,
+            Vec::new(),
+            Witness {
+                kind: "published".to_owned(),
+                key: String::new(),
+            },
+        )];
+        let offers = self.offers(moment, item, market, token, &regime, product, class, price)?;
+        desired.extend(offers);
+        self.apply_paths(item, moment, desired);
+        // Only a rule that launched here has to be remembered once it leaves the product.
+        item.state
+            .rules
+            .retain(|_, campaign| campaign.ordinal > 0 || campaign.reason.is_some());
+        Ok(())
+    }
+
+    /// Launches still running in the market this key replaces.
+    fn inherited_launches(
+        &self,
+        market: &Market,
+        work: &mut [Work],
+        index: usize,
+        moment: &Moment<'_>,
+    ) -> Result<BTreeMap<Uuid, Campaign>, GelyanError> {
+        let group = work[index].group;
+        let Some(previous) = work.iter().find(|w| {
+            w.group == group
+                && market.predecessors.contains(&w.market)
+                && w.state.done
+                && self.env.markets.get(&w.market).is_some_and(|m| {
+                    m.members
+                        .iter()
+                        .any(|member| member.group == group && member.to == Some(market.from))
+                })
+        }) else {
+            return Ok(BTreeMap::new());
+        };
+        let mut inherited = previous.state.rules.clone();
+        let key = self.key(&work[index]);
+        for (rule, campaign) in &mut inherited {
+            campaign.ordinal = i32::from(campaign.launch.is_some());
+            let Some(launch) = &mut campaign.launch else {
+                continue;
+            };
+            let id = launch_id(key, *rule, campaign.generation, campaign.ordinal);
+            work[index].output.launches.push(NewLaunch {
+                key,
+                id,
+                rule_id: *rule,
+                generation: campaign.generation,
+                ordinal: campaign.ordinal,
+                launched_at: Stamp(launch.at),
+                window_start: Stamp(launch.window_start),
+                reference_amount: launch.reference,
+                source_interval: launch.source,
+                input_revision: moment.revision,
+                inherited_from: Some(launch.id),
+            });
+            launch.id = id;
+        }
+        Ok(inherited)
+    }
+
+    fn key(&self, item: &Work) -> KeyRef {
+        KeyRef {
+            market_id: item.market,
+            product_id: self.product,
+            customer_group_id: item.group,
+        }
+    }
+
+    /// Decide which announced rules are offered now, launch the new ones and return their paths.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one private call site, the arguments are the resolved terms of one key"
+    )]
+    fn offers(
+        &mut self,
+        moment: &Moment<'_>,
+        item: &mut Work,
+        market: &Market,
+        token: &str,
+        regime: &Regime,
+        product: &ProductFact,
+        class: &str,
+        price: ShelfPrice,
+    ) -> Result<Vec<DesiredPath>, GelyanError> {
+        let (country, _) = sample_address(token);
+        let line = unit_line(self.product, product, price);
+        let mut basket =
+            self.basket(moment, country, vec![line.clone()], needs_delivery(product))?;
+
+        let applicable: Vec<&(&RuleFact, PromotionRuleInput)> = moment
+            .rules
+            .iter()
+            .filter(|(rule, _)| {
+                rule.groups.contains(&item.group)
+                    && line_matches_conditions(&line, &rule.conditions)
+            })
+            .collect();
+        let announced: BTreeMap<Uuid, &(&RuleFact, PromotionRuleInput)> = applicable
+            .iter()
+            .filter(|(rule, _)| rule.is_announced())
+            .map(|entry| (entry.1.rule_id, *entry))
+            .collect();
+
+        // A rule that no longer reaches the product ends its launch. Coming back starts another.
+        for (id, campaign) in &mut item.state.rules {
+            if !announced.contains_key(id) {
+                end_launch(campaign, None, None);
+            }
+        }
+
+        let mut proof = None;
+        let mut running: BTreeMap<Uuid, Decimal> = BTreeMap::new();
+        let mut fresh: BTreeMap<Uuid, (i64, Uuid)> = BTreeMap::new();
+        for (id, (rule, input)) in &announced {
+            let campaign = item.state.rules.entry(*id).or_default();
+            if campaign.generation != rule.generation {
+                *campaign = Campaign {
+                    generation: rule.generation,
+                    ..Campaign::default()
+                };
+            }
+            if !rule.targets(country) {
+                end_launch(campaign, Some(OfferBlock::Destination), None);
+                continue;
+            }
+            let access = [
+                (product.stock, OfferBlock::NotPayable),
+                (rule.availability, OfferBlock::Quota),
+            ];
+            if let Some((_, reason)) = access
+                .iter()
+                .find(|(a, _)| matches!(a, Availability::Exhausted | Availability::None))
+            {
+                end_launch(campaign, Some(*reason), None);
+                continue;
+            }
+            if access.iter().any(|(a, _)| *a == Availability::Reserved) {
+                campaign.suspended = campaign.launch.is_some();
+                campaign.offered = None;
+                if campaign.reason != Some(OfferBlock::Gap) {
+                    campaign.reason = Some(OfferBlock::Quota);
+                    campaign.retry = None;
+                }
+                continue;
+            }
+            if let Some(launch) = &campaign.launch {
+                let alone = self.alone(&basket, input, launch.reference)?;
+                if campaign.low.is_some_and(|low| alone > low) {
+                    end_launch(campaign, Some(OfferBlock::Gap), None);
+                    continue;
+                }
+                campaign.low = Some(campaign.low.map_or(alone, |low| low.min(alone)));
+                running.insert(*id, launch.reference);
+                continue;
+            }
+            // A price that rose during the campaign blocks it until the merchant starts a new one.
+            if campaign.reason == Some(OfferBlock::Gap) {
+                continue;
+            }
+            if matches!(regime, Regime::Uncertain(_)) {
+                end_launch(campaign, Some(OfferBlock::UnsupportedMarket), None);
+                continue;
+            }
+            if proof.is_none() {
+                proof = Some(self.proof(moment, market)?);
+            }
+            match &proof {
+                Some(Proof::Found {
+                    window_start,
+                    reference,
+                    source,
+                }) => {
+                    running.insert(*id, *reference);
+                    fresh.insert(*id, (*window_start, *source));
+                }
+                Some(Proof::Missing { reason, retry }) => {
+                    end_launch(campaign, Some(*reason), *retry);
+                }
+                None => {}
+            }
+        }
+
+        // Only offers somebody can really buy are launched. Dropping one can free another, so the
+        // paths are tested again until every remaining rule is reached.
+        let (automatic, codes) = loop {
+            basket.lines[0].references = running
+                .iter()
+                .map(|(id, unit_amount)| {
+                    let reference = LineReference::Frozen {
+                        launch_id: *id,
+                        unit_amount: *unit_amount,
+                    };
+                    (*id, reference)
+                })
+                .collect();
+            let shared: Vec<PromotionRuleInput> = applicable
+                .iter()
+                .filter(|(rule, input)| {
+                    rule.is_automatic()
+                        && (!rule.is_announced() || running.contains_key(&input.rule_id))
+                })
+                .map(|(_, input)| input.clone())
+                .collect();
+            let preferred = |path: &Uuid, state: &KeyState| {
+                state.open.get(path).map(|open| open.witness.key.clone())
+            };
+            let mut reached: BTreeMap<Uuid, Decimal> = BTreeMap::new();
+            let mut unpayable: BTreeSet<Uuid> = BTreeSet::new();
+            let mut note = |test: &PathTest| {
+                for (id, amount) in &test.reached {
+                    reached.entry(*id).or_insert(*amount);
+                }
+                unpayable.extend(&test.unpayable);
+            };
+            let tested = !running.is_empty();
+            let automatic = if tested {
+                let prefer = preferred(&automatic_path(), &item.state);
+                self.test_path(
+                    moment,
+                    item,
+                    &mut basket,
+                    regime,
+                    product,
+                    class,
+                    price,
+                    &shared,
+                    None,
+                    prefer,
+                )?
+            } else {
+                PathTest::default()
+            };
+            note(&automatic);
+            let mut codes = Vec::new();
+            for id in running.keys() {
+                let Some((rule, input)) = announced.get(id).copied() else {
+                    continue;
+                };
+                if !rule.is_automatic() {
+                    let mut rules = shared.clone();
+                    rules.push(input.clone());
+                    let prefer = preferred(id, &item.state);
+                    let test = self.test_path(
+                        moment,
+                        item,
+                        &mut basket,
+                        regime,
+                        product,
+                        class,
+                        price,
+                        &rules,
+                        Some(*id),
+                        prefer,
+                    )?;
+                    note(&test);
+                    codes.push((*id, test));
+                }
+                // One unit stays below the minimum: several units can still use the offer, so its
+                // reference is needed although no unit price is announced.
+                let units = moment.context.minor_units;
+                if rule
+                    .conditions
+                    .min_subtotal
+                    .is_some_and(|min| price.amount < round_currency(min, units))
+                {
+                    let mut rules = shared.clone();
+                    rules.retain(|other| other.rule_id != *id);
+                    let mut relaxed = input.clone();
+                    relaxed.conditions.min_subtotal = None;
+                    rules.push(relaxed);
+                    let coupon = (!rule.is_automatic()).then_some(*id);
+                    let mut test = self.test_path(
+                        moment,
+                        item,
+                        &mut basket,
+                        regime,
+                        product,
+                        class,
+                        price,
+                        &rules,
+                        coupon,
+                        None,
+                    )?;
+                    test.reached.retain(|other, _| other == id);
+                    note(&test);
+                }
+            }
+            let lost: Vec<Uuid> = running
+                .keys()
+                .copied()
+                .filter(|id| !reached.contains_key(id))
+                .collect();
+            if lost.is_empty() {
+                for (id, offered) in reached {
+                    if let Some(campaign) = item.state.rules.get_mut(&id) {
+                        campaign.offered = Some(offered);
+                        campaign.reason = None;
+                        campaign.retry = None;
+                        campaign.suspended = false;
+                    }
+                }
+                break (automatic, codes);
+            }
+            let first_unpayable = lost
+                .iter()
+                .filter(|id| unpayable.contains(id))
+                .min_by_key(|id| announced.get(id).map(|(_, input)| (input.priority, **id)))
+                .copied();
+            let (dropped, reason) = match first_unpayable {
+                Some(id) => (vec![id], OfferBlock::NotPayable),
+                None => (lost, OfferBlock::Priority),
+            };
+            for id in dropped {
+                running.remove(&id);
+                fresh.remove(&id);
+                if let Some(campaign) = item.state.rules.get_mut(&id) {
+                    end_launch(campaign, Some(reason), None);
+                }
+            }
+        };
+
+        let key = self.key(item);
+        for (id, (window_start, source)) in fresh {
+            let Some((campaign, reference)) = item.state.rules.get_mut(&id).zip(running.get(&id))
+            else {
+                continue;
+            };
+            let Some((_, input)) = announced.get(&id).copied() else {
+                continue;
+            };
+            campaign.ordinal += 1;
+            let launch = Launch {
+                id: launch_id(key, id, campaign.generation, campaign.ordinal),
+                at: moment.at,
+                window_start,
+                reference: *reference,
+                source,
+            };
+            item.output.launches.push(NewLaunch {
+                key,
+                id: launch.id,
+                rule_id: id,
+                generation: campaign.generation,
+                ordinal: campaign.ordinal,
+                launched_at: Stamp(launch.at),
+                window_start: Stamp(window_start),
+                reference_amount: launch.reference,
+                source_interval: source,
+                input_revision: moment.revision,
+                inherited_from: None,
+            });
+            campaign.low = Some(self.alone(&basket, input, *reference)?);
+            campaign.launch = Some(launch);
+        }
+
+        let launch_ids = |path: &Path| -> Vec<Uuid> {
+            path.applied
+                .iter()
+                .filter_map(|(id, _)| Some(item.state.rules.get(id)?.launch.as_ref()?.id))
+                .collect()
+        };
+        let mut desired = Vec::new();
+        if let Some(path) = automatic.path.filter(|path| !path.applied.is_empty()) {
+            let launches = launch_ids(&path);
+            desired.push((
+                PathKind::Automatic,
+                automatic_path(),
+                path.amount,
+                launches,
+                path.witness,
+            ));
+        }
+        for (id, test) in codes {
+            if let Some(path) = test
+                .path
+                .filter(|path| path.applied.iter().any(|(applied, _)| *applied == id))
+            {
+                let launches = launch_ids(&path);
+                desired.push((PathKind::Code, id, path.amount, launches, path.witness));
+            }
+        }
+        Ok(desired)
+    }
+
+    fn basket(
+        &self,
+        moment: &Moment<'_>,
+        country: &str,
+        lines: Vec<PromotionLineInput>,
+        requires_shipping: bool,
+    ) -> Result<PromotionCalcInput, GelyanError> {
+        Ok(PromotionCalcInput {
+            currency: moment.context.currency()?,
+            minor_units: moment.context.minor_units,
+            locale: "fr-FR".to_owned(),
+            requires_shipping,
+            has_explicit_destination: true,
+            destination_country: country.to_owned(),
+            selected_shipping: None,
+            raw_shipping_amount: Decimal::ZERO,
+            lines,
+            rules: Vec::new(),
+            cart_coupon_rule_id: None,
+            cart_coupon_code: None,
+        })
+    }
+
+    /// Unit price the rule alone gives from `reference`, whatever its minimum.
+    fn alone(
+        &self,
+        basket: &PromotionCalcInput,
+        rule: &PromotionRuleInput,
+        reference: Decimal,
+    ) -> Result<Decimal, GelyanError> {
+        let mut input = basket.clone();
+        let mut rule = rule.clone();
+        rule.conditions.min_subtotal = None;
+        input.lines.truncate(1);
+        input.lines[0].references = BTreeMap::from([(
+            rule.rule_id,
+            LineReference::Frozen {
+                launch_id: rule.rule_id,
+                unit_amount: reference,
+            },
+        )]);
+        input.rules = vec![rule];
+        let out = evaluate_cart_promotions(&input)?;
+        Ok(input.lines[0].raw_line_total - out.line_discounts[0])
+    }
+
+    /// Run the cart engine on one unit, over every route.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "private helper of one evaluation step"
+    )]
+    fn test_path(
+        &mut self,
+        moment: &Moment<'_>,
+        item: &mut Work,
+        basket: &mut PromotionCalcInput,
+        regime: &Regime,
+        product: &ProductFact,
+        class: &str,
+        price: ShelfPrice,
+        rules: &[PromotionRuleInput],
+        coupon: Option<Uuid>,
+        prefer: Option<String>,
+    ) -> Result<PathTest, GelyanError> {
+        basket.rules = rules.to_vec();
+        basket.cart_coupon_rule_id = coupon;
+        basket.cart_coupon_code = coupon.map(|_| SAMPLE_CODE.to_owned());
+        let country = basket.destination_country.clone();
+        let delivered = needs_delivery(product);
+        let weight = if delivered { product.weight } else { Some(0) };
+        let routes = match weight.filter(|w| !delivered || *w > 0) {
+            Some(weight) => self.routes(moment, &country, price.shown, weight, delivered, 1)?,
+            None => Vec::new(),
+        };
+        if routes.is_empty() {
+            // Nobody can be delivered or pay: the rules that would apply announce nothing.
+            let out = evaluate_cart_promotions(basket)?;
+            return Ok(PathTest {
+                unpayable: out.applied_rules.iter().map(|rule| rule.rule_id).collect(),
+                ..PathTest::default()
+            });
+        }
+        let mut test = run_routes(basket, &routes, "route", prefer.as_deref())?;
+        if test.path.is_some() || test.unpayable.is_empty() {
+            return Ok(test);
+        }
+
+        // The line is free: prove it with an ordinary product in the same basket.
+        let env = self.env;
+        for id in env.companions {
+            if *id == self.product {
+                continue;
+            }
+            let Some(companion) = env
+                .history
+                .products
+                .get(id)
+                .and_then(|v| v.at(moment.revision))
+            else {
+                continue;
+            };
+            let stores = published_stores(moment.context, Some(companion));
+            let other = shelf_price(
+                moment.context,
+                moment.tax,
+                companion,
+                class,
+                regime,
+                moment.at,
+            );
+            let Some(other) = other.filter(|other| {
+                other.amount > Decimal::ZERO
+                    && companion.stock == Availability::Available
+                    && moment.stores.iter().any(|store| stores.contains(store))
+            }) else {
+                continue;
+            };
+            let delivered = needs_delivery(product) || needs_delivery(companion);
+            let weight = [product, companion]
+                .iter()
+                .filter(|p| needs_delivery(p))
+                .try_fold(0_i64, |sum, p| Some(sum + p.weight.filter(|w| *w > 0)?));
+            let Some(weight) = weight else {
+                continue;
+            };
+            item.witnesses.insert(*id);
+            let routes = self.routes(
+                moment,
+                &country,
+                price.shown + other.shown,
+                weight,
+                delivered,
+                2,
+            )?;
+            let mut pair = basket.clone();
+            pair.requires_shipping = delivered;
+            pair.lines.push(unit_line(*id, companion, other));
+            let paired = run_routes(&pair, &routes, "companion", prefer.as_deref())?;
+            if let Some(mut path) = paired.path {
+                path.witness.key = id.to_string();
+                test.reached = paired.reached;
+                test.path = Some(path);
+                return Ok(test);
+            }
+        }
+        item.witnesses.insert(ANY_PRODUCT);
+        Ok(test)
+    }
+
+    /// Delivery and payment routes of a basket under the recorded settings.
+    fn routes(
+        &mut self,
+        moment: &Moment<'_>,
+        country: &str,
+        subtotal: Decimal,
+        weight: i64,
+        delivered: bool,
+        items: usize,
+    ) -> Result<Vec<Route>, GelyanError> {
+        let cache_key = (
+            moment.revision,
+            country.to_owned(),
+            subtotal,
+            weight,
+            delivered,
+        );
+        if let Some(routes) = self.routes.get(&cache_key) {
+            return Ok(routes.clone());
+        }
+        let env = self.env;
+        let flags = moment.context.country(country);
+        let currency = moment.context.currency()?;
+        let mut routes = Vec::new();
+        for store in &moment.stores {
+            let provider = env.payments.iter().find(|provider| {
+                provider.is_enabled_in_record(&moment.settings.modules, env.channel_id, *store)
+                    == Some(true)
+            });
+            let Some(provider) = provider else {
+                continue;
+            };
+            if !delivered {
+                routes.push(Route {
+                    key: format!("virtual:{}", provider.code()),
+                    method: None,
+                    amount: Decimal::ZERO,
+                });
+                continue;
+            }
+            let request = ShippingRateRequest {
+                channel_id: env.channel_id,
+                store_id: *store,
+                store_locale: "fr-FR".to_owned(),
+                destination_country: country.to_owned(),
+                destination_postcode: None,
+                destination_is_eu_member: flags.is_some_and(|c| c.eu_member),
+                destination_is_eu_vat_territory: flags.is_some_and(|c| c.eu_vat),
+                currency,
+                currency_minor_units: moment.context.minor_units,
+                subtotal_excl_tax: subtotal,
+                subtotal_incl_tax: subtotal,
+                total_weight_grams: weight,
+                item_count: items,
+                channel_tax_included: moment.context.tax_included,
+            };
+            for carrier in env.carriers {
+                let quotes = carrier
+                    .quote_rates_in_record(&moment.settings.modules, &request)
+                    .unwrap_or_default();
+                routes.extend(quotes.into_iter().map(|quote| Route {
+                    key: format!(
+                        "{}:{}:{}",
+                        quote.carrier_code,
+                        quote.method_code,
+                        provider.code()
+                    ),
+                    method: Some((quote.carrier_code, quote.method_code)),
+                    amount: quote.amount.amount,
+                }));
+            }
+        }
+        routes.sort_by(|a, b| a.key.cmp(&b.key).then(b.amount.cmp(&a.amount)));
+        routes.dedup_by(|a, b| a.key == b.key);
+        self.routes.insert(cache_key, routes.clone());
+        Ok(routes)
+    }
+
+    /// Lowest public price of the 30 days before `moment`, if those days are proven (decision 9).
+    fn proof(&self, moment: &Moment<'_>, market: &Market) -> Result<Proof, GelyanError> {
+        let past: Vec<&Recorded> = self
+            .recorded
+            .iter()
+            .filter(|r| market.history.contains(&r.market))
+            .collect();
+        prove(
+            &past,
+            moment.at,
+            self.env.healthy.then_some(self.env.trusted_since),
+            &moment.context.timezone,
+        )
+    }
+
+    /// Close the paths that changed and open the new ones.
+    fn apply_paths(&mut self, item: &mut Work, moment: &Moment<'_>, desired: Vec<DesiredPath>) {
+        let key = self.key(item);
+        let keeps = |open: &OpenPath| {
+            desired.iter().any(|(_, _, amount, launches, witness)| {
+                open.amount == *amount && open.launches == *launches && open.witness == *witness
+            })
+        };
+        let wanted: BTreeSet<Uuid> = desired.iter().map(|d| d.1).collect();
+        let stale: Vec<Uuid> = item
+            .state
+            .open
+            .iter()
+            .filter(|(path, open)| !wanted.contains(path) || !keeps(open))
+            .map(|(path, _)| *path)
+            .collect();
+        for path in stale {
+            let Some(open) = item.state.open.remove(&path) else {
+                continue;
+            };
+            if let Some(recorded) = self.recorded.iter_mut().find(|r| r.id == open.id) {
+                recorded.to = Some(moment.at);
+            }
+            match item.output.intervals.iter_mut().find(|i| i.id == open.id) {
+                Some(fresh) => fresh.ends_at = Some(Stamp(moment.at)),
+                None => item.output.closes.push(Close {
+                    key,
+                    interval_id: open.id,
+                    ends_at: Stamp(moment.at),
+                }),
+            }
+        }
+        for (kind, path, amount, launches, witness) in desired {
+            if item.state.open.contains_key(&path) {
+                continue;
+            }
+            let id = stable_id(&[
+                &"interval",
+                &key.market_id,
+                &key.product_id,
+                &key.customer_group_id,
+                &path,
+                &moment.at,
+            ]);
+            self.recorded.push(Recorded {
+                id,
+                market: item.market,
+                from: moment.at,
+                to: None,
+                amount,
+            });
+            item.output.intervals.push(NewInterval {
+                key,
+                id,
+                path_id: path,
+                path_kind: kind,
+                starts_at: Stamp(moment.at),
+                ends_at: None,
+                unit_amount: amount,
+                witness_kind: witness.kind.clone(),
+                witness_key: witness.key.clone(),
+                input_revision: moment.revision,
+            });
+            for (position, launch_id) in launches.iter().enumerate() {
+                item.output.links.push(Link {
+                    key,
+                    interval_id: id,
+                    position,
+                    launch_id: *launch_id,
+                });
+            }
+            item.state.open.insert(
+                path,
+                OpenPath {
+                    id,
+                    kind,
+                    from: moment.at,
+                    amount,
+                    launches,
+                    witness,
+                },
+            );
+        }
+    }
+}
+
+/// Lowest of the prices recorded in the 30 days before `at`, if those days are proven.
+/// `trusted_since` is `None` while the history of the channel is blocked.
+pub(super) fn prove(
+    recorded: &[&Recorded],
+    at: i64,
+    trusted_since: Option<i64>,
+    timezone: &str,
+) -> Result<Proof, GelyanError> {
+    let missing = |reason, retry: Option<i64>| Proof::Missing { reason, retry };
+    let Some(trusted_since) = trusted_since else {
+        return Ok(missing(OfferBlock::Coverage, None));
+    };
+    let covered = coverage_at(trusted_since, timezone)?;
+    if at < covered {
+        return Ok(missing(OfferBlock::Coverage, Some(covered)));
+    }
+    let start = window_start(at, timezone)?;
+    let past: Vec<&Recorded> = recorded.iter().copied().filter(|r| r.from < at).collect();
+    // Start of the current publication, ignoring interruptions shorter than the window.
+    let mut since = at;
+    loop {
+        let reach = window_start(since, timezone)?;
+        let earlier = past
+            .iter()
+            .filter(|r| r.from < since && r.to.is_none_or(|to| to > reach))
+            .map(|r| r.from)
+            .min();
+        match earlier {
+            Some(from) if from > start => since = from,
+            Some(from) => {
+                since = from;
+                break;
+            }
+            None => break,
+        }
+    }
+    if since > start {
+        let retry = window_clears(since, timezone)?;
+        return Ok(missing(OfferBlock::Coverage, Some(retry)));
+    }
+    let lowest = past
+        .iter()
+        .filter(|r| r.to.is_none_or(|to| to > start))
+        .min_by_key(|r| (r.amount, r.from, r.id));
+    let Some(lowest) = lowest else {
+        return Ok(missing(OfferBlock::Coverage, None));
+    };
+    if lowest.amount <= Decimal::ZERO {
+        // A free unit cannot be reduced again before it leaves the window.
+        let free_until = past
+            .iter()
+            .filter(|r| r.amount <= Decimal::ZERO && r.to.is_none_or(|to| to > start))
+            .map(|r| r.to)
+            .try_fold(0_i64, |last, to| Some(last.max(to?)));
+        let retry = match free_until {
+            Some(until) => Some(window_clears(until, timezone)?),
+            None => None,
+        };
+        return Ok(missing(OfferBlock::NotPayable, retry));
+    }
+    Ok(Proof::Found {
+        window_start: start,
+        reference: lowest.amount,
+        source: lowest.id,
+    })
+}
+
+type DesiredPath = (PathKind, Uuid, Decimal, Vec<Uuid>, Witness);
+
+fn automatic_path() -> Uuid {
+    stable_id(&[&"path", &"automatic"])
+}
+
+fn launch_id(key: KeyRef, rule: Uuid, generation: i64, ordinal: i32) -> Uuid {
+    stable_id(&[
+        &"launch",
+        &key.market_id,
+        &key.product_id,
+        &key.customer_group_id,
+        &rule,
+        &generation,
+        &ordinal,
+    ])
+}
+
+fn end_launch(campaign: &mut Campaign, reason: Option<OfferBlock>, retry: Option<i64>) {
+    campaign.launch = None;
+    campaign.suspended = false;
+    campaign.low = None;
+    campaign.offered = None;
+    campaign.reason = reason;
+    campaign.retry = retry;
+}
+
+fn rule_input(id: Uuid, rule: &RuleFact, at: i64) -> Result<PromotionRuleInput, GelyanError> {
+    let created = instant(rule.created)?;
+    Ok(PromotionRuleInput {
+        rule_id: id,
+        label: String::new(),
+        priority: rule.priority,
+        created_at: created,
+        updated_at: created,
+        stop_further_rules: rule.stop,
+        announcement: Announcement::Public,
+        is_announced: rule.is_announced(),
+        generation: rule.generation,
+        action: parse_rule_action(
+            RuleActionType::parse(&rule.action)?,
+            rule.value_at(at),
+            rule.max_units,
+            rule.ship,
+            &rule.methods,
+        )?,
+        conditions: rule.conditions.clone(),
+        coupon_id: None,
+        coupon_code: None,
+        uses_per_customer: None,
+        uses_per_guest_email: None,
+    })
+}
+
+/// Replay the basket over the routes and keep the lowest price somebody can pay.
+fn run_routes(
+    basket: &PromotionCalcInput,
+    routes: &[Route],
+    witness_kind: &str,
+    prefer: Option<&str>,
+) -> Result<PathTest, GelyanError> {
+    // Without a rule on the delivery method, only the delivery amount can matter.
+    let by_method = basket
+        .rules
+        .iter()
+        .any(|rule| matches!(rule.action, RuleAction::FreeShipping { .. }));
+    let single: Vec<&Route> = if by_method {
+        routes.iter().collect()
+    } else {
+        routes
+            .iter()
+            .find(|route| route.amount > Decimal::ZERO && Some(route.key.as_str()) == prefer)
+            .or_else(|| {
+                routes
+                    .iter()
+                    .max_by(|a, b| a.amount.cmp(&b.amount).then(b.key.cmp(&a.key)))
+            })
+            .into_iter()
+            .collect()
+    };
+    let mut test = PathTest::default();
+    let mut input = basket.clone();
+    for route in single {
+        input.selected_shipping = route.method.clone();
+        input.raw_shipping_amount = route.amount;
+        let out = evaluate_cart_promotions(&input)?;
+        let first = input.lines[0].item_id;
+        let applied: Vec<(Uuid, Decimal)> = out
+            .applied_rules
+            .iter()
+            .filter_map(|rule| {
+                let share = rule.line_shares.iter().find(|s| s.item_id == first)?;
+                let reference = share.reference.as_ref()?;
+                Some((rule.rule_id, reference.resulting_line_amount.amount))
+            })
+            .collect();
+        let reductions: Decimal = out
+            .applied_rules
+            .iter()
+            .flat_map(|rule| &rule.line_shares)
+            .filter(|share| share.item_id == first && share.reference.is_some())
+            .map(|share| share.amount.amount)
+            .sum();
+        let merchandise: Decimal = input
+            .lines
+            .iter()
+            .zip(&out.line_discounts)
+            .map(|(line, discount)| line.raw_line_total - *discount)
+            .sum();
+        if merchandise + route.amount - out.shipping_discount <= Decimal::ZERO {
+            test.unpayable.extend(applied.iter().map(|(id, _)| *id));
+            continue;
+        }
+        for (id, amount) in &applied {
+            test.reached.entry(*id).or_insert(*amount);
+        }
+        let amount = input.lines[0].raw_line_total - reductions;
+        let better = test.path.as_ref().is_none_or(|path| {
+            amount < path.amount || (amount == path.amount && Some(route.key.as_str()) == prefer)
+        });
+        if better {
+            test.path = Some(Path {
+                amount,
+                applied,
+                witness: Witness {
+                    kind: witness_kind.to_owned(),
+                    key: route.key.clone(),
+                },
+            });
+        }
+    }
+    Ok(test)
+}
+
+#[cfg(test)]
+mod tests {
+    use time::OffsetDateTime;
+    use time::macros::datetime;
+
+    use super::super::facts::{coverage_at, micros, window_clears, window_start};
+    use super::*;
+
+    macro_rules! dec {
+        ($($t:tt)+) => {
+            stringify!($($t)+).parse::<Decimal>().unwrap()
+        };
+    }
+
+    const PARIS: &str = "Europe/Paris";
+
+    fn at(t: OffsetDateTime) -> i64 {
+        micros(t)
+    }
+
+    fn recorded(from: OffsetDateTime, to: Option<OffsetDateTime>, amount: Decimal) -> Recorded {
+        Recorded {
+            id: Uuid::now_v7(),
+            market: Uuid::nil(),
+            from: at(from),
+            to: to.map(at),
+            amount,
+        }
+    }
+
+    fn reference(rows: &[Recorded], now: OffsetDateTime, since: OffsetDateTime) -> Option<Decimal> {
+        let rows: Vec<&Recorded> = rows.iter().collect();
+        match prove(&rows, at(now), Some(at(since)), PARIS).expect("proof") {
+            Proof::Found { reference, .. } => Some(reference),
+            Proof::Missing { .. } => None,
+        }
+    }
+
+    /// A23: the window keeps the local time across the spring and autumn clock changes.
+    #[test]
+    fn a23_window_keeps_local_time_across_clock_changes() {
+        // 15 April 10:00 CEST → 16 March 10:00 CET: 30 days and one hour less in UTC.
+        let spring = at(datetime!(2026-04-15 08:00 UTC));
+        assert_eq!(
+            window_start(spring, PARIS).expect("spring"),
+            at(datetime!(2026-03-16 09:00 UTC))
+        );
+        // 15 November 10:00 CET → 16 October 10:00 CEST.
+        let autumn = at(datetime!(2026-11-15 09:00 UTC));
+        assert_eq!(
+            window_start(autumn, PARIS).expect("autumn"),
+            at(datetime!(2026-10-16 08:00 UTC))
+        );
+        for start in [spring, autumn, at(datetime!(2026-03-29 01:30 UTC))] {
+            let clears = window_clears(start, PARIS).expect("clears");
+            assert!(window_start(clears, PARIS).expect("window") >= start);
+            assert!(window_start(clears - 900_000_000, PARIS).expect("window") < start);
+        }
+    }
+
+    /// A23: coverage needs 30 complete local days, counted from the next local midnight.
+    #[test]
+    fn a23_coverage_counts_complete_local_days() {
+        let midnight = at(datetime!(2026-03-01 23:00 UTC)); // 2 March 00:00 CET
+        assert_eq!(
+            coverage_at(midnight, PARIS).expect("midnight"),
+            at(datetime!(2026-03-31 22:00 UTC)) // 1 April 00:00 CEST
+        );
+        let morning = at(datetime!(2026-03-02 07:00 UTC));
+        assert_eq!(
+            coverage_at(morning, PARIS).expect("morning"),
+            at(datetime!(2026-04-01 22:00 UTC))
+        );
+    }
+
+    /// A23: a price exactly at the window edge counts, one ending exactly there does not, and a
+    /// short history is refused until it is covered.
+    #[test]
+    fn a23_exact_window_edges_and_short_history() {
+        let now = datetime!(2026-06-30 10:00 UTC);
+        let edge = datetime!(2026-05-31 10:00 UTC);
+        let since = datetime!(2026-01-01 00:00 UTC);
+        let ending_at_edge = [
+            recorded(datetime!(2026-05-01 00:00 UTC), Some(edge), dec!(70)),
+            recorded(edge, None, dec!(100)),
+        ];
+        assert_eq!(reference(&ending_at_edge, now, since), Some(dec!(100)));
+        let starting_at_edge = [
+            recorded(datetime!(2026-05-01 00:00 UTC), Some(edge), dec!(100)),
+            recorded(edge, Some(datetime!(2026-06-01 00:00 UTC)), dec!(70)),
+            recorded(datetime!(2026-06-01 00:00 UTC), None, dec!(100)),
+        ];
+        assert_eq!(reference(&starting_at_edge, now, since), Some(dec!(70)));
+
+        let recent = datetime!(2026-06-20 00:00 UTC);
+        let rows = [recorded(datetime!(2026-01-02 00:00 UTC), None, dec!(100))];
+        let proof = prove(
+            &rows.iter().collect::<Vec<_>>(),
+            at(now),
+            Some(at(recent)),
+            PARIS,
+        )
+        .expect("short");
+        assert!(matches!(
+            proof,
+            Proof::Missing {
+                reason: OfferBlock::Coverage,
+                retry: Some(_)
+            }
+        ));
+        let proof = prove(&rows.iter().collect::<Vec<_>>(), at(now), None, PARIS).expect("none");
+        assert!(matches!(
+            proof,
+            Proof::Missing {
+                reason: OfferBlock::Coverage,
+                retry: None
+            }
+        ));
+    }
+
+    /// A23: a product published again after more than 30 days off starts from its new history; an
+    /// interruption shorter than the window keeps the older prices in the proof.
+    #[test]
+    fn a23_interrupted_publication() {
+        let now = datetime!(2026-06-30 10:00 UTC);
+        let since = datetime!(2026-01-01 00:00 UTC);
+        let short_gap = [
+            recorded(
+                datetime!(2026-05-01 00:00 UTC),
+                Some(datetime!(2026-06-10 00:00 UTC)),
+                dec!(80),
+            ),
+            recorded(datetime!(2026-06-15 00:00 UTC), None, dec!(100)),
+        ];
+        assert_eq!(reference(&short_gap, now, since), Some(dec!(80)));
+        let back = [recorded(datetime!(2026-06-15 00:00 UTC), None, dec!(100))];
+        assert_eq!(
+            reference(&back, now, since),
+            None,
+            "not published for 30 days yet"
+        );
+    }
+
+    /// A18: a €0 in the window blocks any claim until it leaves the window.
+    #[test]
+    fn a18_free_unit_blocks_until_it_leaves_the_window() {
+        let now = datetime!(2026-06-30 10:00 UTC);
+        let since = datetime!(2026-01-01 00:00 UTC);
+        let rows = [
+            recorded(
+                datetime!(2026-05-01 00:00 UTC),
+                Some(datetime!(2026-06-20 00:00 UTC)),
+                dec!(100),
+            ),
+            recorded(
+                datetime!(2026-06-20 00:00 UTC),
+                Some(datetime!(2026-06-21 00:00 UTC)),
+                dec!(0),
+            ),
+            recorded(datetime!(2026-06-21 00:00 UTC), None, dec!(100)),
+        ];
+        let proof = prove(
+            &rows.iter().collect::<Vec<_>>(),
+            at(now),
+            Some(at(since)),
+            PARIS,
+        )
+        .expect("proof");
+        let Proof::Missing {
+            reason: OfferBlock::NotPayable,
+            retry: Some(retry),
+        } = proof
+        else {
+            panic!("a free unit must block the claim");
+        };
+        assert_eq!(
+            retry,
+            window_clears(at(datetime!(2026-06-21 00:00 UTC)), PARIS).expect("clears")
+        );
+    }
+}

@@ -29,6 +29,7 @@ pub mod invoicing;
 pub mod listing;
 pub mod mail;
 pub mod media;
+pub mod offers;
 mod order_stock;
 pub mod orders;
 pub mod payment_alerts;
@@ -230,19 +231,20 @@ pub use products::{
 pub use promotions::{
     AnnouncedQualification, Announcement, AppliedRuleSnapshot, AppliedRuleUsageTarget,
     AttributeOptionCondition, COUPON_ATTEMPTS_PER_CART_HOUR, COUPON_ATTEMPTS_PER_IP_HOUR,
-    CartCouponStatus, CouponBatchGenerateHandler, CouponBatchStatus, CouponBatchView, CouponFormat,
-    CouponMode, CouponNotApplicableReason, CouponSubjectKey, CustomerGroupView,
-    DEFAULT_COUPON_CODE_LENGTH, FreeShippingMethodRef, GenerateCouponsInput,
-    JOB_TYPE_PROMOTIONS_GENERATE_COUPONS, MAX_COUPON_BATCH_QTY, PaginatedCoupons,
-    PaginatedSalesRules, RuleAction, RuleActionType, RuleConditions, SalesRuleCouponView,
+    CartCouponStatus, CartReduction, CouponBatchGenerateHandler, CouponBatchStatus,
+    CouponBatchView, CouponFormat, CouponMode, CouponNotApplicableReason, CouponSubjectKey,
+    CustomerGroupView, DEFAULT_COUPON_CODE_LENGTH, FreeShippingMethodRef, GenerateCouponsInput,
+    JOB_TYPE_PROMOTIONS_GENERATE_COUPONS, MAX_COUPON_BATCH_QTY, OfferClass, PaginatedCoupons,
+    PaginatedSalesRules, PersonalReason, ProgressiveStepInput, ProgressiveStepView, RuleAction,
+    RuleActionType, RuleConditions, RuleLineReference, RuleReviewReason, SalesRuleCouponView,
     SalesRuleDetailView, SalesRuleListFilter, SalesRuleSort, SalesRuleStatus, SalesRuleSummaryView,
-    SimulationInput, SimulationLineInput, SimulationLineResult, SimulationResult,
+    SimulatedOffer, SimulationInput, SimulationLineInput, SimulationLineResult, SimulationResult,
     UpsertSalesRuleInput, UsageStatus, create_sales_rule, customer_subject_key,
     deactivate_sales_rule, delete_sales_rule, enqueue_coupon_batch, evaluate_cart_promotions,
     explain_announced_qualification, export_coupon_batch_csv, format_coupon_batch_csv,
-    generate_single_code, get_coupon_batch, get_sales_rule, is_announced_reduction,
-    list_customer_groups, list_rule_coupon_batches, list_rule_coupons, list_sales_rules,
-    normalize_coupon_code, run_coupon_batch_generation, simulate_cart_rules, update_sales_rule,
+    generate_single_code, get_coupon_batch, get_sales_rule, list_customer_groups,
+    list_rule_coupon_batches, list_rule_coupons, list_sales_rules, normalize_coupon_code,
+    run_coupon_batch_generation, simulate_cart_rules, update_sales_rule,
     validate_generate_coupons_input,
 };
 pub use routing::is_valid_slug;

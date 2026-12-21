@@ -5,6 +5,7 @@
 //! floor truncation for remainder allocation uses [`gelyan_types::floor_minor_units`],
 //! and display serialization uses [`gelyan_types::Money::display_with_minor_units`].
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 use gelyan_types::{
@@ -1151,6 +1152,32 @@ pub fn postcode_matches_pattern(postcode: &str, pattern: &str) -> Option<usize> 
     }
 }
 
+/// Rank of a tax rule for a destination, lowest first, or `None` when it does not cover it.
+pub(crate) type TaxRuleOrder = (Reverse<i32>, Reverse<usize>, Reverse<bool>, Uuid);
+
+/// Normative §2.3 precedence, shared by the cart and the price history: priority, then the most
+/// specific postcode pattern, then a region before none, then the id.
+pub(crate) fn tax_rule_order(
+    priority: i32,
+    rule_region: &str,
+    postcode_pattern: &str,
+    id: Uuid,
+    region: &str,
+    postcode: &str,
+) -> Option<TaxRuleOrder> {
+    let rule_region = rule_region.trim();
+    if !rule_region.is_empty() && !rule_region.eq_ignore_ascii_case(region.trim()) {
+        return None;
+    }
+    let specificity = postcode_matches_pattern(postcode, postcode_pattern)?;
+    Some((
+        Reverse(priority),
+        Reverse(specificity),
+        Reverse(!rule_region.is_empty()),
+        id,
+    ))
+}
+
 fn parse_vat_category_char(raw: Option<&str>) -> Result<VatCategoryCode, GelyanError> {
     match raw.map(str::trim) {
         Some("S") => Ok(VatCategoryCode::S),
@@ -1231,32 +1258,19 @@ pub(crate) async fn lookup_tax_rule_at_tx(
 
     let mut matched = Vec::new();
     for row in rows {
-        let rule_region = row.region_code.trim().to_ascii_uppercase();
-        if !rule_region.is_empty() && rule_region != region {
-            continue;
+        if let Some(order) = tax_rule_order(
+            row.priority,
+            &row.region_code,
+            &row.postcode_pattern,
+            row.id,
+            &region,
+            postcode,
+        ) {
+            matched.push((order, row));
         }
-        let Some(postcode_rank) = postcode_matches_pattern(postcode, &row.postcode_pattern) else {
-            continue;
-        };
-        let region_specific = !rule_region.is_empty();
-        matched.push((postcode_rank, region_specific, row));
     }
 
-    // Normative §2.3 precedence:
-    // 1. priority DESC
-    // 2. non-empty postcode_pattern (higher specificity first)
-    // 3. non-empty region_code before empty
-    // 4. id ASC
-    matched.sort_by(|(pc_a, reg_a, row_a), (pc_b, reg_b, row_b)| {
-        row_b
-            .priority
-            .cmp(&row_a.priority)
-            .then_with(|| pc_b.cmp(pc_a))
-            .then_with(|| reg_b.cmp(reg_a))
-            .then_with(|| row_a.id.cmp(&row_b.id))
-    });
-
-    let Some((_, _, winner)) = matched.into_iter().next() else {
+    let Some((_, winner)) = matched.into_iter().min_by_key(|(order, _)| *order) else {
         return Ok(None);
     };
 
@@ -1913,6 +1927,7 @@ pub async fn create_tax_rule(
     let rate = round_currency(input.rate, 4);
 
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     // Verify class types and EN 16931 category compatibility before insert.
     let product_class = sqlx::query!(
@@ -2030,6 +2045,7 @@ pub async fn update_tax_rule(
     input: &UpdateTaxRuleInput,
 ) -> Result<TaxRuleView, GelyanError> {
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     let current = sqlx::query!(
         r#"
@@ -2160,6 +2176,7 @@ pub async fn schedule_tax_rate_change(
         });
     }
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     let current = sqlx::query!(
         r#"
@@ -2324,6 +2341,7 @@ pub async fn schedule_tax_rate_change(
 /// because deleting it alone would leave the predecessor bounded and create a VAT coverage gap.
 pub async fn delete_tax_rule(pool: &PgPool, id: Uuid) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let target = sqlx::query!(
         r#"
         SELECT

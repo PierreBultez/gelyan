@@ -472,6 +472,7 @@ pub async fn set_product_variant_axes(
     axes: &[VariantAxisInput],
 ) -> Result<Vec<AdminVariantAxisView>, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let out = set_product_variant_axes_tx(&mut tx, product_id, axes).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(out)
@@ -696,6 +697,7 @@ pub async fn generate_product_variants(
         stage_variant_media(pool, storage, product_id, &input.axes, &input.image_rule).await?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let parent = lock_configurable_parent_tx(&mut tx, product_id).await?;
     let resolved_axes =
         validate_axes_for_set_tx(&mut tx, parent.attribute_set_id, &axis_inputs).await?;
@@ -1331,6 +1333,7 @@ pub async fn attach_product_variants(
     product_ids: &[Uuid],
 ) -> Result<Vec<AdminProductVariantSummaryView>, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let out = attach_product_variants_tx(&mut tx, parent_id, product_ids).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(out)
@@ -1544,6 +1547,7 @@ pub async fn detach_product_variant(
     variant_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let _parent = lock_configurable_parent_tx(&mut tx, parent_id).await?;
 
     let updated = sqlx::query!(

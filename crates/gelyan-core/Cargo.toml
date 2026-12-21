@@ -55,3 +55,4 @@ gelyan-search-meilisearch.workspace = true
 gelyan-payment-bank-transfer.workspace = true
 gelyan-shipping-standard.workspace = true
 proptest.workspace = true
+tracing-subscriber.workspace = true

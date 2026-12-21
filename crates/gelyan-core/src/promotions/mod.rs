@@ -62,9 +62,9 @@ pub fn customer_subject_key(customer_id: Uuid) -> [u8; 32] {
 }
 
 pub use calc::{
-    AppliedRuleUsageTarget, PromotionCalcInput, PromotionCalcOutput, PromotionLineInput,
-    PromotionRuleInput, evaluate_cart_promotions, explain_announced_qualification,
-    is_announced_reduction,
+    AppliedRuleUsageTarget, LineReference, PromotionCalcInput, PromotionCalcOutput,
+    PromotionLineInput, PromotionRuleInput, evaluate_cart_promotions,
+    explain_announced_qualification,
 };
 pub use coupons::{
     CouponBatchGenerateHandler, DEFAULT_COUPON_CODE_LENGTH, JOB_TYPE_PROMOTIONS_GENERATE_COUPONS,
@@ -82,10 +82,12 @@ pub use service::{
 };
 pub use types::{
     AnnouncedQualification, Announcement, AppliedRuleSnapshot, AttributeOptionCondition,
-    CartCouponStatus, CouponBatchStatus, CouponBatchView, CouponFormat, CouponMode,
+    CartCouponStatus, CartReduction, CouponBatchStatus, CouponBatchView, CouponFormat, CouponMode,
     CouponNotApplicableReason, CustomerGroupView, FreeShippingMethodRef, GenerateCouponsInput,
-    PaginatedCouponBatches, PaginatedCoupons, PaginatedSalesRules, RuleAction, RuleActionType,
-    RuleConditions, RuleLineShare, SalesRuleCouponView, SalesRuleDetailView, SalesRuleListFilter,
-    SalesRuleSort, SalesRuleStatus, SalesRuleSummaryView, SimulationInput, SimulationLineInput,
-    SimulationLineResult, SimulationResult, UpsertSalesRuleInput, UsageStatus,
+    OfferClass, PaginatedCouponBatches, PaginatedCoupons, PaginatedSalesRules, PersonalReason,
+    ProgressiveStepInput, ProgressiveStepView, RuleAction, RuleActionType, RuleConditions,
+    RuleLineReference, RuleLineShare, RuleReviewReason, SalesRuleCouponView, SalesRuleDetailView,
+    SalesRuleListFilter, SalesRuleSort, SalesRuleStatus, SalesRuleSummaryView, SimulatedOffer,
+    SimulationInput, SimulationLineInput, SimulationLineResult, SimulationResult,
+    UpsertSalesRuleInput, UsageStatus, line_reductions,
 };
