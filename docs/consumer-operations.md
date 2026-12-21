@@ -502,16 +502,15 @@ Migration `33` (`20260101000033_p1_4e_coupons.sql`) adds cart price rules and co
    - **Codes**: `automatic` (no code), `single_code` (one merchant-chosen code, 4–32 characters from `A–Z`, `0–9`, `-`), or `generated` (asynchronous batches).
 3. Use the **Simulation** tab before activating a rule: select sample products, quantities, customer group, country, and optional code. Simulation runs in PostgreSQL `READ ONLY` mode through the exact same calculation engine as live carts and checkout without writing to the database.
 
-### 2. Announced public reductions are not available yet
+### 2. Announced public reductions
 
-Under French Code de la consommation **Art. L112-1-1** (transposing Directive 98/6/EC Art. 6a, guided by Commission Notice 2021/C 526/02), a reduction announced to consumers in general (e.g., *« -20 % avec le code NOEL »*) must be calculated from the lowest price applied over the preceding 30 days. For cart rules, that reference is not handled yet (planned for Sprint P1.4i):
+Under French Code de la consommation **Art. L112-1-1** (transposing Directive 98/6/EC Art. 6a, guided by Commission Notice 2021/C 526/02), a reduction announced to consumers in general (e.g., *« -20 % avec le code NOEL »*) must be calculated from the lowest price applied over the preceding 30 days. Since P1.4i, Gelyan does this for cart rules too ([operating announced reductions](#announced-cart-reductions-p14i)):
 
-- Gelyan classifies a rule as **réduction annoncée** when its announcement mode is `public`, its action is `percent` or `fixed_per_item`, and it has **no restrictive threshold** (no minimum subtotal above `0`, no minimum quantity above `1`). The rule editor shows *Réduction annoncée : pas encore disponible* and refuses to save such a rule; the API and the database refuse it too.
-- For a public price reduction on products, use a **catalogue promotion** on the product (Catalogue › Produits): it has its own 30-day reference price and crossed-out price.
-- Conditional rules (e.g., *« -20 % dès 3 articles »*), whole-cart amounts (*« -10 € sur le panier »*), free shipping and genuinely personal vouchers (`announcement = personal`, default for generated single-use codes) remain available and use the plain calculation from the current price. Only declare an offer `personal` when its codes really go to chosen customers.
-- Product pages and listings never display crossed-out prices or percentages derived from a coupon; only the cart and checkout show the applied discount.
-- An **active automatic 100 % rule with shipping** is refused unless it is limited to some products (or excludes some): every cart it reaches would cost `0 €`, adding items would never help, and zero-total orders are not supported yet (`order_total_zero`). A minimum subtotal does not help either. Use a code or a product filter instead.
-- An **automatic** rule is always public: it applies to every cart of its customer groups without a code. Keep *Personnelle* for codes you really hand to chosen customers.
+- Gelyan classifies a rule as **réduction annoncée** when its announcement mode is `public`, its action is `percent` or `fixed_per_item`, and no single unit is kept out by a threshold. The rule editor says so in plain French and asks you to confirm before publishing.
+- Conditional rules (e.g., *« -20 % dès 3 articles »*), whole-cart amounts (*« -10 € sur le panier »*) and free shipping keep the plain calculation from the current price. A threshold that one unit of a product already reaches is only nominal: the editor refuses it, so that you either announce the reduction or set a real threshold.
+- A **personal** offer is only possible for generated single-use codes, with a reason (birthday, after-sales gesture…) and your confirmation that each code goes to one chosen customer. A shared code, a public mailing or an automatic rule is public.
+- Product pages and listings never display crossed-out prices or percentages derived from a coupon; only the cart and checkout show the applied discount and its 30-day reference.
+- A rule that would make every cart free (100 % on all products, shipping included) is refused, coded or automatic: zero-total orders are not supported (`order_total_zero`). Limit it to some products that are sold with paid ones, or use a lower value.
 - A minimum subtotal of `0,01 €` is not a condition: every paid cart meets it.
 
 ### 3. Generating unique codes and exporting CSV
@@ -580,11 +579,32 @@ Two stores cannot have codes that differ only by case or by characters other tha
 
 Filtered, sorted or `par-page` category addresses carry `noindex, follow` with a canonical link to the plain category; `?page=2` alone stays indexable. Search result pages are always `noindex, follow`. Search terms are never written to logs, metrics or a redirect `Location` header.
 
-## Announced cart reductions (P1.4i, planned)
+## Announced cart reductions (P1.4i)
 
-The [current P1.4e restrictions](#2-announced-public-reductions-are-not-available-yet) remain in force. The [proposed workflow](specs/cart-announced-reductions.md) will add these steps.
+Gelyan keeps, for each product, customer group and destination, the prices consumers could actually pay over time, including the cart prices that earlier codes and automatic rules gave. When an announced reduction starts on a product, its 30-day reference is frozen for the whole campaign and the customer sees it in the cart, the checkout and the order. These choices follow the [specification](specs/cart-announced-reductions.md) and are product decisions, not a legal certification.
 
-1. In **Marketing › Règles panier**, review suspended legacy offers. Use public for shared codes and broad mailings. Reserve personal for individually assigned, single-use generated vouchers and confirm how they are distributed.
-2. Select the affected products, groups and destinations. Simulate a real basket and check each prior price. At €100 with an €80 low, a public 20% code gives €64. The €36 cart allowance includes the difference from today's price.
-3. Check publication by product and destination before advertising. Allow 30 local days of evidence after installation or a gap. Wait for readiness and exclude any pending scope. Keep the prior price with any product-specific claim.
-4. Verify the reference in cart and checkout. If a price looks wrong, pause the campaign, check the launch, market and coverage status and ask operations to reconcile the affected history. Never recreate the rule to bypass a warning.
+### 1. After the upgrade
+
+1. Migration 38 opens a new price history. An announced reduction can start once **30 complete local days** of history are recorded. Until then the editor refuses the start date with *Historique incomplet* and gives the first possible date. Schedule campaigns after that date, or use a catalogue promotion meanwhile.
+2. In **Marketing › Règles panier**, look for inactive rules: the upgrade set aside for review the rules the new policy refuses, and their editor starts with *Suspendue pour vérification* and the reason. They are shared codes declared personal, generated codes without a confirmed individual distribution, nominal thresholds and offers that would make carts free. They are inactive and orders already placed are unchanged. Fix each rule, then activate it again.
+
+### 2. Preparing a campaign
+
+1. Create the rule. The editor shows *Réduction annoncée : prix de référence sur 30 jours* with the reason. For successive steps of one sale (−20 % then −30 % then −40 %), declare them as **progressive steps** of the same rule: they keep the reference of the first step. A new rule, or a raised price between two steps, is a new campaign that starts from the prices of the last 30 days, its own included.
+2. Save and confirm *Publier une réduction annoncée ?*. The rule detail then shows its classification and its publication: how many products are ready, waiting for history, blocked, or awaiting a destination. While the badge reads *Prix de référence en préparation*, the counts are still being computed; the page refreshes them by itself every few seconds. If a start date was refused with « Historique incomplet », you can click **Créer la règle** again later: the server checks the history again.
+3. Open the **Prix de référence** tab. It lists, per product, customer group and destination, the frozen reference, the date it was frozen and its state. A blocked line gives its reason in French (incomplete history, a previous campaign still visible, a free unit, a price that rose during the campaign, a product out of stock).
+4. Simulate a real basket in the rule editor. At €100 with an €80 low, a public 20 % code gives €64. The €36 cart allowance includes the difference from today's price.
+
+### 3. During a campaign
+
+- Codes on French carts are shown as *en attente du pays de livraison* until the checkout knows the postcode, because overseas departments have other prices. The reduction appears in the checkout recap.
+- If the shopper's quote changed between the cart and payment (price, campaign or code edit), the order is refused once (`cart_changed`): the checkout reloads the cart and shows the new total before the shopper confirms again. Nothing is reserved or counted for the refused attempt.
+- A product whose history is late does not show a reference it cannot prove: the code stays pending on that line and the catalogue hides its crossed-out price until the history catches up (normally within seconds).
+- Ending, deleting or exhausting a campaign never changes orders already placed: the Admin order keeps the reference and the reduced line, and so do the invoice and the customer's order page.
+
+### 4. If something looks wrong
+
+1. Pause the campaign (deactivate it) rather than deleting and recreating it: a recreated rule is a new campaign and does not bypass a warning.
+2. Check the **Prix de référence** tab for the state and reason of the affected product and destination.
+3. If the server log shows *price history late or broken: announced reductions are paused* or *price history projection failed*, check that `gelyan-server` runs with its worker. Each pass logs `price history projected` with its duration. Ask operations to look at `projection_lag()` in the database; never edit `cart_offer_*` tables by hand (the application role cannot, by design).
+4. A privacy access export lists, per order line, the announced reductions the customer saw (format 2.6). The shop's reference-price evidence holds no customer data and is kept, like the commercial records, without automatic purge.

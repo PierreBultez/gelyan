@@ -509,6 +509,10 @@ First intersect each base and promotion interval with recorded active product an
    - Assert $0 \le d_i \le M_i$ for every line $i$ and $\sum_i d_i == D_{\text{total}}$.
 4. **Shipping Discounts**: Free shipping or shipping-specific discounts apply directly to shipping (`shipping_raw - shipping_discount`, floored at `0.00`) before shipping enters its VAT rate group.
 
+### 7.1a. Announced Cart Reductions (P1.4i)
+
+An announced reduction ([announced cart reductions](cart-announced-reductions.md), decision 22) starts from the lower of the amount still due on the line and its frozen 30-day reference price times the discounted quantity, in the channel's tax basis. The reduced amount is computed from that base, the discount is the difference with the amount due, and only the discount is rounded, with `round_currency`. A result that would not be below the reference once rounded is not offered. The resulting allowance is an ordinary cart discount: it is allocated with the §7.1 rules, reconciles to the cent with the invoice and the Factur-X BG-27 allowances, and is reversed by credit memos as in §7.2. The reference price, the discounted quantity and the resulting line amount are frozen in the order's applied-rule snapshot and shown as server display strings.
+
 ### 7.2. Credit-Memo Proration Rules (EN 16931 / P1.2 Readiness)
 
 Credit memos are immutable accounting documents reversing all or part of an issued invoice (`credit_memos.invoice_id -> invoices.id`).

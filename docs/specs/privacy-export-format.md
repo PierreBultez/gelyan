@@ -1,4 +1,4 @@
-# Privacy export format — `gelyan.privacy-export` 2.5
+# Privacy export format — `gelyan.privacy-export` 2.6
 
 Implementation reference for the P1.3c export (GDPR Art. 15 access and Art. 20 portability) defined
 in [withdrawal-privacy-and-transactional-emails.md §3](withdrawal-privacy-and-transactional-emails.md).
@@ -23,7 +23,7 @@ The builder is `gelyan_core::privacy::export::build_document`.
 | Key | Presence | Content |
 | --- | --- | --- |
 | `format` | always | `"gelyan.privacy-export"` |
-| `format_version` | always | `"2.5"`. Additive changes bump the minor version. Renames or removals bump the major version. |
+| `format_version` | always | `"2.6"`. Additive changes bump the minor version. Renames or removals bump the major version. |
 | `generated_at` | always | RFC 3339 UTC timestamp. |
 | `scope` | always | `access`, `portability` or `access_and_portability`, from the rights in the request. |
 | `controller` | always | Merchant name, legal entity contact address and store name. |
@@ -48,6 +48,13 @@ included without a handler's decision.
   for each cart price rule applied, `sales_rule_id`, `label`, `coupon_code`, `discount_amount`,
   `shipping_discount_amount`, `total_discount_amount` and `amounts_tax_included`. Per-line shares
   keyed by internal line ids are left out. `carts[].coupon_code` (2.3) is the code on the basket.
+- `orders[].items[].cart_reductions` (2.6, P1.4i): the announced reductions the person saw on that
+  line, in the order they applied, each with `label`, `currency`, `reference_unit_price` (the
+  30-day prior price of one unit), `discounted_quantity`, `discount_amount` and
+  `resulting_line_amount`. Amounts are decimal strings. The list is empty for any other line. Rule,
+  launch and market identifiers are left out: they are commercial evidence of the shop, not data
+  about the person. The shop's evidence of reference prices holds no customer, cart or order
+  identifier and no raw code, so it is neither exported nor erased.
 - `withdrawals`: the original statement and the case status.
 - `carts`: matched active and abandoned baskets with the subject's contact, addresses and lines.
 - `documents`: individually approved invoices and credit memos with their own retention deadlines.

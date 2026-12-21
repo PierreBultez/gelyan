@@ -1,0 +1,92 @@
+# Sprint P1.4i — Announced cart reductions
+
+This list runs locally with a disposable database (`gelyan_p14i`), native PostgreSQL 18, Meilisearch CE, the Admin on `http://127.0.0.1:8090/admin/` and the Kopang storefront on `http://127.0.0.1:4200/`. Port `8080` is not used.
+
+You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_app`, `gelyan_privacy`), Meilisearch CE (`~/.local/bin/meilisearch` or on `PATH`), Rust/Cargo and the npm packages installed. Every command runs from the repository root and touches only the disposable database dropped at the end.
+
+**Thirty days without waiting.** An announced reduction needs 30 complete local days of recorded prices. Step 3 moves the history clock of this disposable database forward by replacing `cart_offer_clock()` as its schema owner (`gelyan_migrator`). The application role cannot replace it, and no setting, header or API changes it, so a real shop cannot do the same. Moving the clock rewrites nothing: it only decides which instant the next writes and passes see.
+
+1. **Start the disposable stack (terminal 1).** Keep this terminal open until the cleanup step.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14i GELYAN_DEV_LOG_FILE=.gelyan-dev/p14i.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The startup summary lists the storefront at `http://127.0.0.1:4200/` and the Admin at `http://127.0.0.1:8090/admin/`. The log contains `price history projector started`.
+
+2. **A public −20 % code is an announced reduction, refused while the history is incomplete (browser).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026`, open `http://127.0.0.1:8090/admin/marketing/sales-rules/new` and fill in: name `Noël -20 %`, customer label `Noël -20 %`, priority `100`, *Pourcentage* `20`, *Code promo unique* `NOEL20`. Click **Créer la règle**, then **Publier la réduction** in the dialog.
+
+   ✅
+   - Before saving, the callout under the action reads *Réduction annoncée : prix de référence sur 30 jours* and shows the progressive steps section.
+   - The dialog is titled *Publier une réduction annoncée ?*.
+   - The start date shows *Historique incomplet : 30 jours complets de prix enregistrés doivent précéder le lancement. Choisissez un début à partir du …* with a date about 31 days ahead, under the field without covering the priority field. The focus moves to that field and the page stays on `/new`.
+   - Clicking **Créer la règle** again asks the server again (same refusal here, since the history is still incomplete).
+   - Choose action **Montant fixe sur le panier**: the callout changes to *Calcul sur le prix courant* and the start date error disappears. Leave the page without saving.
+
+3. **Move the history clock 32 days ahead (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS \$\$ SELECT clock_timestamp() + interval '32 days' \$\$;"
+   ```
+
+   ✅ Prints `CREATE FUNCTION`.
+
+4. **Publish the campaign and read its 30-day references (browser).** Open `http://127.0.0.1:8090/admin/marketing/sales-rules/new` again and fill in the same rule as in step 2 (`Noël -20 %`, priority `100`, *Pourcentage* `20`, code `NOEL20`). Click **Créer la règle**, then **Publier la réduction**. Open the **Prix de référence** tab and type `KPG-HOODIE-001` in the search field (a name works too: `Hoodie Essentiel Kopang — Noir` also lists the *Noir profond* variants).
+
+   ✅
+   - *Règle panier créée.* The header shows the badges *Active* and *Réduction annoncée*, and the publication box *Prix de référence en préparation*. Within a few seconds, without reloading, it becomes *Partiellement prête* with *30 produit(s) avec un prix de référence figé sur 37 concerné(s)* and the reason *Panier impossible à commander* (seed products that cannot be ordered).
+   - The tab lists the hoodie (`KPG-HOODIE-001`) with the state *Prix de référence figé*, reference `89,90 €` and offered price `71,92 €` for France, Monaco and the EU, and `74,92 €` → `59,94 €` (VAT-free price) for the overseas departments and non-EU destinations. Each row names its customer group and its local dates (*22 janvier 2027 à …*, *Période observée depuis le 23 décembre 2026 à …*). No raw identifiers, codes, table names or ISO dates are visible.
+
+5. **The cart waits for the postcode; the checkout shows the reference (browser).** Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, click **Ajouter au panier**, open `http://127.0.0.1:4200/cart`, enter `NOEL20` in **Code promo** and click **Appliquer**. Then click **Passer la commande**, enter `recette-p14i@example.test`, first name `Camille`, last name `Recette`, address `5 rue de la Monnaie`, postcode `35000`, city `Rennes`, country France. Choose **Livraison standard** and **Virement bancaire**, tick the terms of sale and click **Commande avec obligation de paiement**.
+
+   ✅
+   - The product page shows no crossed-out price.
+   - The cart still totals `89,90 €` and shows *Code NOEL20 en attente : renseignez votre pays de livraison à l’étape suivante pour vérifier son application.* (France includes overseas departments with other prices).
+   - Once the postcode is filled in, the checkout recap shows *Noël -20 %* `−17,98 €`, *Prix de référence (30 jours) par article* `89,90 €` and *Montant de la ligne après cette remise* `71,92 €`.
+   - The confirmation page for order `ORD-2026-000001` shows the same block under the hoodie line, then *Noël -20 % (NOEL20)* `−17,98 €` and *Total TTC* `78,82 €` (with `6,90 €` shipping).
+
+6. **The next campaign starts from the price the first one made public (browser).** In the Admin, open the `Noël -20 %` rule and click **Désactiver la règle**. Create a new rule: name and label `Hiver -10 %`, priority `110`, *Pourcentage* `10`, code `HIVER10`, then **Créer la règle** and **Publier la réduction**. Confirm **Désactiver** in the dialog. In the storefront (the previous cart became the order), add the hoodie to a new cart, apply `HIVER10` and go to the checkout with another e-mail (`recette-p14i-2@example.test`) and the same Rennes address. You do not need to place this order.
+
+   ✅
+   - The **Prix de référence** tab of `Hiver -10 %` lists the hoodie for France at reference `71,92 €` and offered price `64,73 €`: `71,92 €` is the lowest price consumers could pay in the last 30 days, even though nobody else bought at it.
+   - The checkout recap shows *Hiver -10 %* `−25,17 €`, *Prix de référence (30 jours) par article* `71,92 €` and *Montant de la ligne après cette remise* `64,73 €`. The 10 % applies to `71,92 €`, never to `89,90 €`, and the line shows the full reduction from today's `89,90 €`.
+
+7. **Orders keep their frozen reduction (browser).** In the Admin, open **Ventes › Commandes**, then `ORD-2026-000001`.
+
+   ✅ The order line still shows *Noël -20 % · Prix de référence (30 jours) par article : 89,90 € · −17,98 € (71,92 €)*, although the rule is inactive.
+
+8. **The evidence holds no personal data and cannot be forged (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -Atc "SELECT count(*) FROM cart_offer_launches; SELECT count(*) FROM (SELECT row_to_json(l)::text AS j FROM cart_offer_launches l UNION ALL SELECT row_to_json(i)::text FROM cart_offer_intervals i) e WHERE j ILIKE '%recette-p14i%' OR j ILIKE '%NOEL20%' OR j ILIKE '%HIVER10%';"
+   ```
+
+   ```bash
+   psql "postgres://gelyan_app:gelyan_app_dev@127.0.0.1:5432/gelyan_p14i" -c "UPDATE cart_offer_launches SET reference_amount = 1;"
+   ```
+
+   ```bash
+   psql "postgres://gelyan_app:gelyan_app_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "BEGIN; SELECT id FROM products WHERE sku = 'KPG-HOODIE-001' FOR UPDATE; UPDATE product_prices SET price = price WHERE product_id = (SELECT id FROM products WHERE sku = 'KPG-HOODIE-001'); COMMIT;"
+   ```
+
+   ✅
+   - The first command prints a positive number of launches (one per product, customer group and destination zone, here `1440`), then `0`: no e-mail and no raw code in the evidence.
+   - The second prints `ERROR:  permission denied for table cart_offer_launches`.
+   - The third prints the hoodie id, then `ERROR:  cart_offer_unguarded_write: product_prices needs the channel guard first`: a write to a price input after a row lock, without the channel guard, is refused.
+
+9. **Automated gate (terminal 2).** Stop the stack first (`Ctrl+C` in terminal 1) so the checks have the machine to themselves.
+
+   ```bash
+   ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with every check passed. It runs the `announced_reductions` suite (A1–A28 on native PostgreSQL) and the P1.4i HTTP test.
+
+10. **Clean up (terminal 2).**
+
+    ```bash
+    rm -f .gelyan-dev/p14i.log
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i WITH (FORCE);"
+    ```
+
+    ✅ Prints `DROP DATABASE`.
