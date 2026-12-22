@@ -889,7 +889,10 @@ BEGIN
     -- class, the customer class of a group the offer reaches, the country of the channel, no region
     -- and no postcode pattern (review P14I-046). Each rate counts only during its own period, and
     -- no price exists where none is in force (review P14I-040). A channel exempt from VAT prices at
-    -- a zero rate.
+    -- a zero rate. Only a unit the offer can reduce counts (review P14I-054): a product sold in no
+    -- store of the channel is left out, and with `exclude_on_sale` so are the periods when a
+    -- promotion beats every base price, the test the cart makes. Stock is not read: a restock is no
+    -- change of the offer.
     IF EXISTS (
         SELECT 1
         FROM product_channels pc
@@ -919,17 +922,31 @@ BEGIN
               AND pp.customer_group_id IS NULL AND pp.min_qty <= 1
               AND pp.currency_code = ch.base_currency) b
         CROSS JOIN LATERAL (
-            SELECT range_agg(pr.valid_period) AS low
+            SELECT range_agg(pr.valid_period) FILTER (WHERE round(on_basis.amount, units) < minimum)
+                   AS low,
+                   range_agg(tstzmultirange(pr.valid_period) - COALESCE((
+                       SELECT range_agg(pp.valid_period)
+                       FROM product_prices pp
+                       WHERE pp.product_id = p.id AND pp.channel_id = pc.channel_id
+                         AND pp.customer_group_id IS NULL AND pp.min_qty <= 1
+                         AND pp.currency_code = ch.base_currency
+                         AND catalog_amount_on_tax_basis(pp.price, pp.tax_included,
+                             ch.default_tax_included, t.rate) <= on_basis.amount),
+                       '{}'::tstzmultirange))
+                   FILTER (WHERE COALESCE((p_rule.conditions ->> 'exclude_on_sale')::boolean, FALSE))
+                   AS left_out
             FROM product_promotions pr
+            CROSS JOIN LATERAL (SELECT catalog_amount_on_tax_basis(pr.promotional_price,
+                pr.tax_included, ch.default_tax_included, t.rate) AS amount) on_basis
             WHERE pr.product_id = p.id AND pr.channel_id = pc.channel_id
-              AND pr.customer_group_id IS NULL AND pr.currency_code = ch.base_currency
-              AND round(catalog_amount_on_tax_basis(pr.promotional_price, pr.tax_included,
-                        ch.default_tax_included, t.rate), units) < minimum) q
+              AND pr.customer_group_id IS NULL AND pr.currency_code = ch.base_currency) q
         WHERE pc.channel_id = p_rule.channel_id
+          AND f.payload -> 'stores' <> '[]'::jsonb
           AND cart_offer_rule_covers(p_rule.conditions, f.payload)
           AND NOT isempty((b.priced * t.during * tstzmultirange(p_rule.valid_period))
                           - COALESCE(b.low, '{}'::tstzmultirange)
-                          - COALESCE(q.low, '{}'::tstzmultirange))
+                          - COALESCE(q.low, '{}'::tstzmultirange)
+                          - COALESCE(q.left_out, '{}'::tstzmultirange))
     ) THEN
         RETURN 'announced';
     END IF;

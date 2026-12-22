@@ -878,6 +878,124 @@ async fn a21_a_group_added_apart_from_the_service_is_refused(owner: PgPool) {
     );
 }
 
+/// Why the 300 € GANTS cannot use the code of [`threshold_beside_an_ineligible_product`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftOut {
+    /// On promotion at 200 € for days 31 to 50, and the code excludes products on sale.
+    OnSale,
+    /// Archived on day 32.
+    Archived,
+}
+
+/// P14I-054: PULL at 100 €, with a low of 50 € on days 20 to 22, beside GANTS at 300 €, which the
+/// code cannot reach. A -20 % code from 150 € runs from day 33 to 48: no single unit it reduces
+/// ever costs 150 €, so it stays a basket condition in the preview, in the saved rule, in the cart
+/// and in the order.
+async fn threshold_beside_an_ineligible_product(
+    owner: PgPool,
+    left_out: LeftOut,
+) -> (Shop, uuid::Uuid, uuid::Uuid) {
+    use gelyan_core::promotions::{OfferClass, preview_sales_rule_publication};
+    let shop = Shop::open_with_shipping(owner, dec("5")).await;
+    let jumper = shop.product("PULL", "100").await;
+    let gloves = shop.product("GANTS", "300").await;
+    shop.at_day(20).await;
+    shop.price(jumper, "50").await;
+    shop.at_day(22).await;
+    shop.price(jumper, "100").await;
+    if left_out == LeftOut::OnSale {
+        shop.sale(gloves, "200", 31, 50).await;
+    }
+    shop.at_day(32).await;
+    if left_out == LeftOut::Archived {
+        shop.sql(&format!(
+            "UPDATE products SET status = 'archived' WHERE id = '{gloves}'"
+        ))
+        .await;
+    }
+    shop.project().await;
+    shop.at_day(33).await;
+    let mut input = threshold_code(&shop, "150", 33, 48);
+    input.conditions.exclude_on_sale = left_out == LeftOut::OnSale;
+    let preview = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(preview.classification, OfferClass::Conditional);
+    let rule = shop.create(&input).await.id;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (true, "conditional".to_owned(), None)
+    );
+    shop.project().await;
+    let pair = shop.basket(&[(jumper, 2)], Some("SEUIL20")).await;
+    let pair = shop.ship(&pair).await;
+    assert_eq!(merchandise(&pair.cart), dec("160"), "never 80 €");
+    let placed = shop.place(&shop.checkout(&pair)).await.expect("order");
+    assert_eq!(placed.grand_total.amount, dec("165"), "never 85 €");
+    (shop, gloves, rule)
+}
+
+/// P14I-054: the promotion that keeps GANTS out of the code ends before the code does. One unit
+/// then reaches the minimum: the offer is suspended for review, and reactivating it announces a
+/// reduction the merchant confirms.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_product_the_code_excludes_on_sale_keeps_it_conditional(owner: PgPool) {
+    let (shop, gloves, rule) = threshold_beside_an_ineligible_product(owner, LeftOut::OnSale).await;
+    let early = shop.day(40);
+    let suspended = (
+        false,
+        "announced".to_owned(),
+        Some("ambiguous_threshold".to_owned()),
+    );
+    shop.sql(&format!(
+        "UPDATE product_promotions SET valid_period = tstzrange(lower(valid_period), '{early}', '[)')
+         WHERE product_id = '{gloves}'"
+    ))
+    .await;
+    assert_eq!(rule_state(&shop, rule).await, suspended);
+    let mut again = threshold_code(&shop, "150", 33, 48);
+    again.conditions.exclude_on_sale = true;
+    let reactivated = shop.update(rule, &again).await;
+    assert_eq!(reactivated.classification.as_str(), "announced");
+
+    // A promotion that is no reduction leaves the product eligible.
+    let mut other = threshold_code(&shop, "150", 33, 39);
+    other.name = "Seuil avant la fin".to_owned();
+    other.single_coupon_code = Some("AVANT20".to_owned());
+    other.priority = 11;
+    other.conditions.exclude_on_sale = true;
+    let before = shop.create(&other).await;
+    assert_eq!(before.classification.as_str(), "conditional");
+    shop.sql(&format!(
+        "UPDATE product_prices SET price = 200 WHERE product_id = '{gloves}'"
+    ))
+    .await;
+    assert_eq!(rule_state(&shop, before.id).await, suspended);
+}
+
+/// P14I-054: an archived product reaches no threshold. Publishing it again does.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_an_archived_product_keeps_it_conditional(owner: PgPool) {
+    let (shop, gloves, rule) =
+        threshold_beside_an_ineligible_product(owner, LeftOut::Archived).await;
+    shop.sql(&format!(
+        "UPDATE products SET status = 'active' WHERE id = '{gloves}'"
+    ))
+    .await;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (
+            false,
+            "announced".to_owned(),
+            Some("ambiguous_threshold".to_owned())
+        )
+    );
+    let reactivated = shop
+        .update(rule, &threshold_code(&shop, "150", 33, 48))
+        .await;
+    assert_eq!(reactivated.classification.as_str(), "announced");
+}
+
 async fn rule_count(shop: &Shop) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM sales_rules")
         .fetch_one(&shop.owner)
