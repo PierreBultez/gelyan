@@ -1045,7 +1045,7 @@ async fn bench_publication_preview_1000_products(owner: PgPool) {
         let started = Instant::now();
         let rule = shop.create(&input).await.id;
         writes[usize::from(checked)].push(started.elapsed());
-        holds[usize::from(checked)].push(guard_times(&statements.take_all()).hold);
+        holds[usize::from(checked)].push(guard_times(started, &statements.take_all()).hold);
         shop.deactivate(rule).await;
         project(&shop).await;
     }
@@ -1073,8 +1073,8 @@ struct GuardTimes {
     hold: Duration,
 }
 
-/// Read them from the statements of one service call.
-fn guard_times(statements: &[Statement]) -> GuardTimes {
+/// Read them from the statements of one service call made at `started`.
+fn guard_times(started: Instant, statements: &[Statement]) -> GuardTimes {
     let position = statements
         .iter()
         .position(|s| s.summary.contains("cart_offer_take_guard"))
@@ -1084,13 +1084,13 @@ fn guard_times(statements: &[Statement]) -> GuardTimes {
     let asked = statements[..position]
         .iter()
         .rfind(|s| !s.summary.contains("ROLLBACK"))
-        .unwrap_or_else(|| panic!("nothing before the guard in {statements:?}"));
+        .map_or(started, |s| s.ended);
     let commit = statements
         .iter()
         .rfind(|s| s.summary.contains("COMMIT"))
         .unwrap_or_else(|| panic!("no commit in {statements:?}"));
     GuardTimes {
-        wait: guard.ended.duration_since(asked.ended),
+        wait: guard.ended.duration_since(asked),
         hold: commit.ended.duration_since(guard.ended),
     }
 }
@@ -1121,8 +1121,8 @@ async fn a26_the_publication_hold_leaves_out_its_own_wait(owner: PgPool) {
     let carriers = shop.carriers.clone();
     let statements = Statements::default();
     let logging = statements.install();
+    let started = Instant::now();
     let writing = tokio::spawn(async move {
-        let started = Instant::now();
         gelyan_core::promotions::create_sales_rule(&writer_pool, &input, &carriers)
             .await
             .expect("rule");
@@ -1148,7 +1148,7 @@ async fn a26_the_publication_hold_leaves_out_its_own_wait(owner: PgPool) {
     next.await.expect("next writer");
     drop(logging);
     // The publication is the first to get the guard: its statement is the first one recorded.
-    let times = guard_times(&statements.take_all());
+    let times = guard_times(started, &statements.take_all());
     assert!(times.wait >= PAUSE, "waited {:?}", times.wait);
     assert!(
         times.hold + times.wait <= service,

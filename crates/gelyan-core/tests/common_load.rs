@@ -8,7 +8,8 @@
 //! cargo test --release -p gelyan-core --test common_load -- --ignored --nocapture --test-threads=1
 //! ```
 //!
-//! The file compiles on the P1.4e merge-base too: run there, the one line marked `P1.4i only` is
+//! The file also compiles on the merge of P1.4e (`70af8de`) and on `master` before P1.4i
+//! (`ac50639`, after P1.4h): run there, the one line marked `P1.4i only` is
 //! removed (that version has no pricing revision). Each run prints one `BENCH common_load …` line
 //! per round, copied into `docs/specs/cart-announced-reductions-implementation.md` §6.
 
