@@ -25,6 +25,8 @@ use gelyan_shipping_mondial_relay::MondialRelayCarrier;
 use gelyan_shipping_standard::StandardShippingCarrier;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -81,6 +83,132 @@ fn captured_logs() -> &'static Captured {
         tracing::subscriber::set_global_default(subscriber).expect("first subscriber");
         captured
     })
+}
+
+/// Stands for a removed value, so that its two neighbours never join into a new match.
+const REMOVED: char = '~';
+
+/// The logs without the values that differ at every run and may hold any digits by chance: the
+/// timestamp opening a line, the `elapsed` and `elapsed_secs` measures of sqlx, and UUIDs.
+///
+/// Everything else stays as it is, so a plain search still finds a secret stuck to other
+/// characters, such as `%3D736455` in an encoded URL or `\n736455` in an escaped body.
+fn without_chance_digits(logs: &str) -> String {
+    let mut kept = String::with_capacity(logs.len());
+    for line in logs.split_inclusive('\n') {
+        let mut rest = line;
+        if let Some((first, after)) = line.split_once(' ')
+            && OffsetDateTime::parse(first, &Rfc3339).is_ok()
+        {
+            kept.push(REMOVED);
+            kept.push(' ');
+            rest = after;
+        }
+        for word in rest.split_inclusive(char::is_whitespace) {
+            let text = word.trim_end();
+            let measure = text
+                .strip_prefix("elapsed=")
+                .or_else(|| text.strip_prefix("elapsed_secs="));
+            if measure.is_some_and(is_measure) {
+                kept.push(REMOVED);
+                kept.push_str(&word[text.len()..]);
+            } else {
+                push_without_uuids(&mut kept, word);
+            }
+        }
+    }
+    kept
+}
+
+/// `1.736455ms`, `438µs` or `0.000438`, never a bare run of digits.
+fn is_measure(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_digit())
+        && value.contains(|c: char| !c.is_ascii_digit())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_digit() || ".e-nµms".contains(c))
+}
+
+fn push_without_uuids(kept: &mut String, word: &str) {
+    const UUID_LEN: usize = 36;
+    let mut rest = word;
+    while let Some(first) = rest.chars().next() {
+        let is_uuid = rest.as_bytes().get(8) == Some(&b'-')
+            && rest
+                .get(..UUID_LEN)
+                .is_some_and(|text| Uuid::try_parse(text).is_ok());
+        if is_uuid {
+            kept.push(REMOVED);
+            rest = &rest[UUID_LEN..];
+        } else {
+            kept.push(first);
+            rest = &rest[first.len_utf8()..];
+        }
+    }
+}
+
+/// Labels of the secrets present in the logs. Only labels, so a failure never prints a secret.
+fn leaked<'a>(logs: &str, secrets: &[(&'a str, &str)]) -> Vec<&'a str> {
+    let logs = without_chance_digits(logs);
+    secrets
+        .iter()
+        .filter(|(_, secret)| logs.contains(secret))
+        .map(|(label, _)| *label)
+        .collect()
+}
+
+#[test]
+fn the_leak_check_finds_a_secret_wherever_it_is() {
+    for line in [
+        format!("password={PASSWORD}"),
+        format!("password=\"{PASSWORD}\" attempt=1"),
+        format!("credentials=Credentials {{ password: Some(\"{PASSWORD}\") }}"),
+        format!("body={{\"path\":\"credentials.password\",\"value\":\"{PASSWORD}\"}}"),
+        format!("body={{\"password\":{PASSWORD}}}"),
+        format!("body=\"{{\\\"value\\\":\\\"{PASSWORD}\\\"}}\""),
+        format!("body=<soap:Body><password>{PASSWORD}</password></soap:Body>"),
+        format!("body=\"<password>\\n{PASSWORD}\\n</password>\""),
+        format!("uri=/search?q=password%3D{PASSWORD}"),
+        format!("message=refused{PASSWORD}x"),
+        // Right next to removed values, or in a field named like one.
+        format!("id=0198c1f2-7364-7000-8000-5736455a0b1c{PASSWORD} elapsed=1.5ms"),
+        format!("elapsed={PASSWORD} elapsed_secs={PASSWORD}"),
+    ] {
+        let logs = format!("2026-12-22T12:59:01.000001Z TRACE gelyan: {line}\n");
+        assert_eq!(
+            leaked(&logs, &[("password", PASSWORD), ("account", ACCOUNT)]),
+            ["password"],
+            "{}",
+            line.replace(PASSWORD, "<password>")
+        );
+    }
+    assert_eq!(
+        leaked(
+            &format!("first line\n{PASSWORD}\n"),
+            &[("password", PASSWORD)]
+        ),
+        ["password"],
+        "a secret alone on a line without timestamp"
+    );
+}
+
+#[test]
+fn the_leak_check_ignores_digits_that_match_by_chance() {
+    let logs = "\
+        2026-12-22T12:59:01.736455Z DEBUG sqlx::query: summary=\"SELECT 1\" rows_returned=1 \
+        elapsed=1.736455ms elapsed_secs=0.001736455\n\
+        2026-12-22T12:59:02.000001Z DEBUG sqlx::query: elapsed=736.455µs elapsed_secs=1.736455\n\
+        2026-12-22T12:59:02.000002Z TRACE gelyan: cart=0198c1f2-7364-7000-8000-5736455a0b1c \
+        path=\"/orders/91827364-7364-4000-8000-a73645500000\"\n";
+    assert!(logs.contains(PASSWORD) && logs.contains(ACCOUNT));
+    assert!(leaked(logs, &[("password", PASSWORD), ("account", ACCOUNT)]).is_empty());
+    assert_eq!(
+        without_chance_digits(logs),
+        "~ DEBUG sqlx::query: summary=\"SELECT 1\" rows_returned=1 ~ ~\n\
+         ~ DEBUG sqlx::query: ~ ~\n\
+         ~ TRACE gelyan: cart=~ path=\"/orders/~\"\n",
+        "nothing else is removed"
+    );
 }
 
 // ---- Carrier mocks --------------------------------------------------------------------------
@@ -978,7 +1106,8 @@ async fn an_unreadable_chronopost_secret_never_blocks_checkout(owner: PgPool) {
         "disabled"
     );
     assert_eq!(shop.chronopost.lookups.load(Ordering::SeqCst), lookups);
-    assert!(!captured_logs().text().contains(PASSWORD));
+    let leaks = leaked(&captured_logs().text(), &[("password", PASSWORD)]);
+    assert!(leaks.is_empty(), "leaked in the logs: {leaks:?}");
 
     // Entering the password again brings the method back.
     shop.configure(json!([
@@ -1093,20 +1222,25 @@ async fn r2_switching_carriers_leaves_no_ghost_point_and_logs_stay_quiet(owner: 
             && logs.contains("chronopost answer unusable"),
         "the capture sees the carrier's log lines"
     );
-    for (label, secret) in [
-        ("account", ACCOUNT),
-        ("password", PASSWORD),
-        ("phone", PHONE),
-        ("phone E.164", PHONE_E164),
-        ("street", STREET),
-        ("SOAP body", "accountNumber"),
-        ("SOAP envelope", "soap:Envelope"),
-        ("carrier message", "mot de passe invalide"),
-    ] {
-        assert!(!logs.contains(secret), "{label} leaked in the logs");
-    }
-    for line in logs.lines() {
-        assert!(!(line.contains("75011") && line.contains(&cart)));
+    let leaks = leaked(
+        &logs,
+        &[
+            ("account", ACCOUNT),
+            ("password", PASSWORD),
+            ("phone", PHONE),
+            ("phone E.164", PHONE_E164),
+            ("street", STREET),
+            ("SOAP body", "accountNumber"),
+            ("SOAP envelope", "soap:Envelope"),
+            ("carrier message", "mot de passe invalide"),
+        ],
+    );
+    assert!(leaks.is_empty(), "leaked in the logs: {leaks:?}");
+    for line in logs.lines().filter(|line| line.contains(&cart)) {
+        assert!(
+            leaked(line, &[("postcode", "75011")]).is_empty(),
+            "postcode logged together with the cart token"
+        );
     }
 }
 
