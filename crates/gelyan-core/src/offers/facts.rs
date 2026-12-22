@@ -244,16 +244,6 @@ impl RuleFact {
         self.class == "announced"
     }
 
-    /// Whether the rule, at its first value or at one of its steps, can leave a unit at zero.
-    pub fn may_free(&self) -> bool {
-        let hundred = Decimal::ONE_HUNDRED;
-        match self.action.as_str() {
-            "percent" => self.value >= hundred || self.steps.iter().any(|s| s.value >= hundred),
-            "free_shipping" => false,
-            _ => true,
-        }
-    }
-
     pub fn value_at(&self, at: i64) -> Decimal {
         self.steps
             .iter()
@@ -314,6 +304,11 @@ impl<T> Versions<T> {
     pub fn at(&self, revision: i64) -> Option<&T> {
         let end = self.0.partition_point(|(from, _)| *from <= revision);
         self.0[..end].last().and_then(|(_, value)| value.as_ref())
+    }
+
+    /// Every version read.
+    pub fn all(&self) -> impl Iterator<Item = &T> {
+        self.0.iter().filter_map(|(_, value)| value.as_ref())
     }
 
     /// Revision of the first version that exists.

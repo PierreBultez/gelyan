@@ -748,3 +748,487 @@ async fn a18_an_automatic_free_companion_still_proves_nothing(owner: PgPool) {
     shop.project().await;
     assert_eq!(free_intervals(&shop, pull).await, 0);
 }
+
+/// Lowest price recorded for a French guest on a path of the given kind, if any.
+async fn lowest_in(shop: &Shop, product: Uuid, kind: &str, country: &str) -> Option<Decimal> {
+    sqlx::query_scalar(
+        "SELECT min(i.unit_amount) FROM cart_offer_intervals i
+         JOIN cart_offer_market_members m ON m.market_id = i.market_id AND upper_inf(m.valid_during)
+              AND m.customer_group_id = i.customer_group_id AND m.destination = $4
+         WHERE i.product_id = $1 AND i.customer_group_id = $2 AND i.path_kind = $3",
+    )
+    .bind(product)
+    .bind(shop.guest)
+    .bind(kind)
+    .bind(country)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("intervals")
+}
+
+/// Rule on one SKU, from `from_day`, limited to `countries` when some are given.
+async fn rule_on(
+    shop: &Shop,
+    priority: i32,
+    code: Option<&str>,
+    (action, value): (RuleActionType, &str),
+    sku: &str,
+    from_day: i64,
+    countries: &[&str],
+) -> Uuid {
+    let name = format!("{sku} {priority}");
+    let mut input = shop.draft(&name, priority, code, action, value);
+    input.conditions = only(&[sku]);
+    input.conditions.destination_countries = countries.iter().map(|c| (*c).to_owned()).collect();
+    input.valid_from = shop.day(from_day);
+    shop.create(&input).await.id
+}
+
+/// P14I-056: PULL at 100 € and GANTS at one cent, one of each in stock, free delivery. From day 33
+/// a code makes PULL free and an automatic -60 % takes GANTS to zero, once rounded: the pair costs
+/// nothing and nobody can order it. PULL was never sold at zero, whatever the pass that evaluates
+/// it and the order of the products, and the next code takes 10 % off 100 €.
+async fn rounded_free_companion(owner: PgPool, companion_first: bool, late: bool) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let (pull, gants) = if companion_first {
+        let gants = shop.product("GANTS", "0.01").await;
+        (shop.product("PULL", "100").await, gants)
+    } else {
+        let pull = shop.product("PULL", "100").await;
+        (pull, shop.product("GANTS", "0.01").await)
+    };
+    for product in [pull, gants] {
+        set_stock(&shop, product, 1, false).await;
+    }
+    shop.at_day(32).await;
+    shop.project().await;
+    let percent = |value: &'static str| (RuleActionType::Percent, value);
+    let free = rule_on(&shop, 10, Some("OFFERT"), percent("100"), "PULL", 33, &[]).await;
+    let sixty = rule_on(&shop, 11, None, percent("60"), "GANTS", 33, &[]).await;
+    shop.at_day(33).await;
+    if !late {
+        shop.project().await;
+        let pair = shop.basket(&[(pull, 1), (gants, 1)], Some("OFFERT")).await;
+        assert_eq!(merchandise(&pair.cart), dec("100"), "PULL stays at 100 €");
+        let pair = shop
+            .ship(&shop.basket(&[(pull, 1), (gants, 1)], None).await)
+            .await;
+        shop.place(&shop.checkout(&pair)).await.expect("payable");
+        // The order holds the last units: give them back.
+        for product in [pull, gants] {
+            set_stock(&shop, product, 2, false).await;
+        }
+    }
+    shop.at_day(34).await;
+    shop.deactivate(free).await;
+    shop.deactivate(sixty).await;
+    shop.at_day(35).await;
+    let next = rule_on(&shop, 12, Some("HIVER10"), percent("10"), "PULL", 35, &[]).await;
+    shop.project().await;
+    assert_eq!(free_intervals(&shop, pull).await, 0);
+    assert!(
+        free_intervals(&shop, gants).await > 0,
+        "without the code PULL pays for the basket"
+    );
+    assert_eq!(shop.references(next, pull).await, [dec("100")]);
+    assert_eq!(shop.pays(pull, Some("HIVER10")).await, dec("90"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_companion_rounded_to_zero_proves_nothing(owner: PgPool) {
+    rounded_free_companion(owner, false, false).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_companion_rounded_to_zero_first_in_key_order(owner: PgPool) {
+    rounded_free_companion(owner, true, false).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_companion_rounded_to_zero_projected_late(owner: PgPool) {
+    rounded_free_companion(owner, false, true).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_companion_rounded_to_zero_first_and_late(owner: PgPool) {
+    rounded_free_companion(owner, true, true).await;
+}
+
+/// P14I-056: each product is only free if the other one pays, and the same code or automatic
+/// path takes both to zero: neither is a price anybody paid.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_two_free_products_never_prove_each_other(owner: PgPool) {
+    let (shop, pull, gants) = two_products(owner).await;
+    let mut both = shop.draft("Tout", 10, None, RuleActionType::Percent, "100");
+    both.conditions = only(&["PULL"]);
+    both.valid_from = shop.day(33);
+    shop.create(&both).await;
+    both.name = "Tout aussi".to_owned();
+    both.priority = 11;
+    both.conditions = only(&["GANTS"]);
+    shop.create(&both).await;
+    for day in [33, 34] {
+        shop.at_day(day).await;
+        shop.project().await;
+        assert_eq!(free_intervals(&shop, pull).await, 0);
+        assert_eq!(free_intervals(&shop, gants).await, 0);
+        assert_eq!(shop.pays(pull, None).await, dec("100"));
+    }
+    // A third product, sold at a reduction that leaves something to pay, proves both.
+    shop.at_day(35).await;
+    let livre = shop.product("LIVRE", "20").await;
+    shop.project().await;
+    assert!(free_intervals(&shop, pull).await > 0);
+    assert!(free_intervals(&shop, gants).await > 0);
+    let basket = shop.basket(&[(pull, 1), (livre, 1)], None).await;
+    assert_eq!(merchandise(&basket.cart), dec("20"));
+}
+
+/// P14I-056: the companion's own reduction waits for its coverage. Until then it is paid in full
+/// and proves the free line; from its launch on it is free too, and the free price of PULL ends,
+/// without any write.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_the_launch_of_a_companion_offer_ends_the_free_line(owner: PgPool) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let pull = shop.product("PULL", "100").await;
+    shop.at_day(10).await;
+    let gants = shop.product("GANTS", "0.01").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let percent = |value: &'static str| (RuleActionType::Percent, value);
+    rule_on(&shop, 11, None, percent("60"), "GANTS", 32, &[]).await;
+    let code = rule_on(&shop, 10, Some("OFFERT"), percent("100"), "PULL", 32, &[]).await;
+    shop.project().await;
+    assert_eq!(launch_days(&shop, code, pull).await, vec![32]);
+    let pair = shop.basket(&[(pull, 1), (gants, 1)], Some("OFFERT")).await;
+    assert_eq!(merchandise(&pair.cart), dec("0.01"));
+    shop.at_day(45).await;
+    shop.project().await;
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cart_offer_intervals
+         WHERE product_id = $1 AND unit_amount = 0 AND upper_inf(validity)",
+    )
+    .bind(pull)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("open");
+    assert_eq!(open, 0, "nothing left to pay once GANTS is free");
+    let ended: Vec<time::OffsetDateTime> = sqlx::query_scalar(
+        "SELECT DISTINCT upper(validity) FROM cart_offer_intervals
+         WHERE product_id = $1 AND unit_amount = 0",
+    )
+    .bind(pull)
+    .fetch_all(&shop.owner)
+    .await
+    .expect("ends");
+    let launched: Vec<time::OffsetDateTime> = sqlx::query_scalar(
+        "SELECT DISTINCT launched_at FROM cart_offer_launches WHERE product_id = $1",
+    )
+    .bind(gants)
+    .fetch_all(&shop.owner)
+    .await
+    .expect("launches");
+    assert_eq!(ended, launched, "at the very instant GANTS becomes free");
+}
+
+/// P14I-057: GANTS is free by an automatic rule for `free_in` only, PULL by a code for France.
+/// Returns the price of the pair for Paris and the references of the code there.
+async fn free_companion_elsewhere(
+    owner: PgPool,
+    free_in: &[&str],
+) -> (Shop, Uuid, Decimal, Vec<Decimal>) {
+    let (shop, pull, gants) = two_products(owner).await;
+    let free = (RuleActionType::Percent, "100");
+    rule_on(&shop, 11, None, free, "GANTS", 32, free_in).await;
+    let code = rule_on(&shop, 10, Some("OFFERT"), free, "PULL", 32, &["FR"]).await;
+    shop.project().await;
+    let pair = shop
+        .ship(&shop.basket(&[(pull, 1), (gants, 1)], Some("OFFERT")).await)
+        .await;
+    let references = shop.references_in(code, pull, "FR").await;
+    if pair.cart.grand_total.amount == dec("100") && !references.is_empty() {
+        let placed = shop.place(&shop.checkout(&pair)).await.expect("order");
+        assert_eq!(placed.grand_total.amount, dec("100"));
+    }
+    (shop, pull, merchandise(&pair.cart), references)
+}
+
+/// P14I-057: a rule for Belgium never touches a basket delivered in France.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_rule_for_another_country_never_hides_the_companion(owner: PgPool) {
+    let (shop, pull, pair, references) = free_companion_elsewhere(owner, &["BE"]).await;
+    assert_eq!((pair, references), (dec("100"), vec![dec("100")]));
+    assert_eq!(lowest_in(&shop, pull, "code", "FR").await, Some(dec("0")));
+    assert_eq!(lowest_in(&shop, pull, "code", "BE").await, None);
+    // Opened to France, the rule leaves nothing to pay there: the free price ends.
+    let rule: Uuid = sqlx::query_scalar("SELECT id FROM sales_rules WHERE name = 'GANTS 11'")
+        .fetch_one(&shop.owner)
+        .await
+        .expect("automatic rule");
+    shop.at_day(33).await;
+    let mut wider = shop.draft("GANTS 11", 11, None, RuleActionType::Percent, "100");
+    wider.conditions = only(&["GANTS"]);
+    wider.conditions.destination_countries = vec!["BE".to_owned(), "FR".to_owned()];
+    wider.valid_from = shop.day(32);
+    shop.update(rule, &wider).await;
+    shop.project().await;
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cart_offer_intervals
+         WHERE product_id = $1 AND unit_amount = 0 AND upper_inf(validity)",
+    )
+    .bind(pull)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("open");
+    assert_eq!(open, 0);
+}
+
+/// P14I-057, control: the same rule for France leaves nothing to pay.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_rule_for_the_same_country_leaves_nothing_to_pay(owner: PgPool) {
+    let (shop, pull, pair, references) = free_companion_elsewhere(owner, &["BE", "FR"]).await;
+    assert_eq!(
+        (pair, references),
+        (dec("100"), Vec::new()),
+        "PULL stays paid"
+    );
+    assert_eq!(free_intervals(&shop, pull).await, 0);
+}
+
+/// P14I-058: GANTS at one cent, -60 %: zero once rounded, paid with PULL. The search for a
+/// companion follows from that amount, never from an unrelated rule. Returns the references of the
+/// code and the price of the pair.
+async fn cent_companion(owner: PgPool, unrelated: bool, steps: bool) -> (Vec<Decimal>, Decimal) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let pull = shop.product("PULL", "100").await;
+    let gants = shop.product("GANTS", "0.01").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    if unrelated {
+        let twelve = (RuleActionType::FixedPerItem, "12");
+        rule_on(&shop, 20, Some("JAMAIS"), twelve, "PULL", 32, &[]).await;
+    }
+    let mut input = shop.draft("Cent", 10, Some("CENT60"), RuleActionType::Percent, "60");
+    input.conditions = only(&["GANTS"]);
+    input.valid_from = shop.day(32);
+    if steps {
+        input.action_value = dec("40");
+        input.valid_to = Some(shop.day(40));
+        input.progressive_steps = [(32, 34, "40"), (34, 40, "60")]
+            .map(|(from, to, value)| ProgressiveStepInput {
+                starts_at: shop.day(from),
+                ends_at: shop.day(to),
+                action_value: dec(value),
+            })
+            .to_vec();
+    }
+    let code = shop.create(&input).await.id;
+    shop.project().await;
+    if steps {
+        shop.at_day(35).await;
+        shop.project().await;
+    }
+    let pair = shop
+        .ship(&shop.basket(&[(pull, 1), (gants, 1)], Some("CENT60")).await)
+        .await;
+    let total = pair.cart.grand_total.amount;
+    let placed = shop.place(&shop.checkout(&pair)).await.expect("order");
+    assert_eq!(placed.grand_total.amount, total);
+    assert_eq!(
+        lowest_in(&shop, gants, "code", "FR").await,
+        Some(dec("0")),
+        "recorded as practised"
+    );
+    (shop.references(code, gants).await, total)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_rounded_zero_finds_its_companion(owner: PgPool) {
+    assert_eq!(
+        cent_companion(owner, false, false).await,
+        (vec![dec("0.01")], dec("100"))
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_an_unrelated_code_changes_nothing(owner: PgPool) {
+    assert_eq!(
+        cent_companion(owner, true, false).await,
+        (vec![dec("0.01")], dec("100"))
+    );
+}
+
+/// P14I-058: 40 % of a cent rounds back to a cent, 60 % to zero: the step finds its companion.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_step_rounded_to_zero_finds_its_companion(owner: PgPool) {
+    assert_eq!(
+        cent_companion(owner, false, true).await,
+        (vec![dec("0.01")], dec("100"))
+    );
+}
+
+/// P14I-065: GANTS at 100 €, sold at `low` on days 20 to 22, with an automatic reduction from day
+/// 32 and a code that makes PULL free. Returns the references of the code, the price of the pair
+/// and whether PULL was ever recorded at zero.
+async fn reduced_companion(
+    owner: PgPool,
+    action: (RuleActionType, &str),
+    low: Option<&str>,
+    late: bool,
+) -> (Vec<Decimal>, Decimal, bool) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let pull = shop.product("PULL", "100").await;
+    let gants = shop.product("GANTS", "100").await;
+    if !late {
+        shop.project().await;
+    }
+    if let Some(low) = low {
+        shop.at_day(20).await;
+        shop.price(gants, low).await;
+        shop.at_day(22).await;
+        shop.price(gants, "100").await;
+    }
+    shop.at_day(32).await;
+    if !late {
+        shop.project().await;
+    }
+    rule_on(&shop, 11, None, action, "GANTS", 32, &[]).await;
+    let free = (RuleActionType::Percent, "100");
+    let code = rule_on(&shop, 10, Some("OFFERT"), free, "PULL", 32, &[]).await;
+    shop.project().await;
+    let pair = shop
+        .ship(&shop.basket(&[(pull, 1), (gants, 1)], Some("OFFERT")).await)
+        .await;
+    let references = shop.references(code, pull).await;
+    if !references.is_empty() {
+        let placed = shop.place(&shop.checkout(&pair)).await.expect("order");
+        assert_eq!(placed.grand_total.amount, pair.cart.grand_total.amount);
+    }
+    (
+        references,
+        merchandise(&pair.cart),
+        free_intervals(&shop, pull).await > 0,
+    )
+}
+
+/// P14I-065: one euro and one percent off 100 € leave the same 99 € to pay.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_fixed_reduction_leaves_a_paid_companion(owner: PgPool) {
+    let one_euro = (RuleActionType::FixedPerItem, "1");
+    assert_eq!(
+        reduced_companion(owner, one_euro, None, false).await,
+        (vec![dec("100")], dec("99"), true)
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_percent_reduction_leaves_a_paid_companion(owner: PgPool) {
+    let one_percent = (RuleActionType::Percent, "1");
+    assert_eq!(
+        reduced_companion(owner, one_percent, None, false).await,
+        (vec![dec("100")], dec("99"), true)
+    );
+}
+
+/// P14I-065: with a prior price of 1 €, one euro off frees GANTS. PULL then has nobody to pay
+/// for it, and stays at 100 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_fixed_reduction_of_a_low_reference_frees_the_companion(owner: PgPool) {
+    let one_euro = (RuleActionType::FixedPerItem, "1");
+    assert_eq!(
+        reduced_companion(owner, one_euro, Some("1"), false).await,
+        (Vec::new(), dec("100"), false)
+    );
+}
+
+/// P14I-065: the same history evaluated in one late pass gives the same prices.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_low_reference_read_late_frees_the_companion_too(owner: PgPool) {
+    let one_euro = (RuleActionType::FixedPerItem, "1");
+    assert_eq!(
+        reduced_companion(owner, one_euro, Some("1"), true).await,
+        (Vec::new(), dec("100"), false)
+    );
+}
+
+/// Publish one product alone, as an earlier batch of the projector would.
+async fn publish_alone(shop: &Shop, product: Uuid) {
+    let mut conn = shop.app.acquire().await.expect("connection");
+    let prepared = shop
+        .engine
+        .prepare_products(&mut conn, shop.channel, &[product])
+        .await
+        .expect("prepare")
+        .expect("something to publish");
+    prepared.publish(&mut conn).await.expect("publish");
+}
+
+/// P14I-056: GANTS, published first and further than PULL, is read as it was at each instant of the
+/// free offer: at zero from day 33 to 35 once its price of one cent is reduced, at 99 € when it
+/// costs 100 €. Neither offer runs any more when PULL is evaluated.
+async fn companion_published_ahead(owner: PgPool, price: &str) -> (i64, Vec<i64>) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let pull = shop.product("PULL", "100").await;
+    let gants = shop.product("GANTS", price).await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut codes = Vec::new();
+    for (sku, code, value) in [("GANTS", None, "60"), ("PULL", Some("OFFERT"), "100")] {
+        let mut input = shop.draft(sku, 10, code, RuleActionType::Percent, value);
+        input.conditions = only(&[sku]);
+        input.valid_from = shop.day(33);
+        input.valid_to = Some(shop.day(35));
+        input.priority = if code.is_some() { 10 } else { 11 };
+        codes.push(shop.create(&input).await.id);
+    }
+    shop.at_day(36).await;
+    publish_alone(&shop, gants).await;
+    shop.project().await;
+    (
+        free_intervals(&shop, pull).await,
+        launch_days(&shop, codes[1], pull).await,
+    )
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_free_companion_published_ahead_proves_nothing(owner: PgPool) {
+    assert_eq!(
+        companion_published_ahead(owner, "0.01").await,
+        (0, Vec::new())
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_paid_companion_published_ahead_proves_the_line(owner: PgPool) {
+    let (free, days) = companion_published_ahead(owner, "100").await;
+    assert!(free > 0);
+    assert_eq!(days, [33]);
+}
+
+/// P14I-056, P14I-012: twenty-five products an automatic offer makes free never hide the one that
+/// is only reduced, wherever it comes in key order.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_free_companions_never_hide_a_reduced_one(owner: PgPool) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let pull = shop.product("PULL", "100").await;
+    let skus: Vec<String> = (0..25).map(|n| format!("OFFERT{n}")).collect();
+    for sku in &skus {
+        shop.product(sku, "10").await;
+    }
+    let livre = shop.product("LIVRE", "20").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let percent = |value: &'static str| (RuleActionType::Percent, value);
+    let mut free = shop.draft("Offerts", 11, None, RuleActionType::Percent, "100");
+    free.conditions.include_skus = skus;
+    free.valid_from = shop.day(33);
+    shop.create(&free).await;
+    rule_on(&shop, 12, None, percent("10"), "LIVRE", 33, &[]).await;
+    let code = rule_on(&shop, 10, Some("OFFERT"), percent("100"), "PULL", 33, &[]).await;
+    shop.at_day(34).await;
+    shop.project().await;
+    assert_eq!(launch_days(&shop, code, pull).await, [33]);
+    let pair = shop.basket(&[(pull, 1), (livre, 1)], Some("OFFERT")).await;
+    assert_eq!(merchandise(&pair.cart), dec("18"));
+}

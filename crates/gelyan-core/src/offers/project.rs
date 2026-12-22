@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use gelyan_ext::{GelyanRegistry, PaymentProvider, ShippingCarrier};
 use gelyan_types::GelyanError;
+use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, PgPool};
 use time::OffsetDateTime;
@@ -18,8 +19,8 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::evaluate::{
-    ANY_PRODUCT, Checkpoint, Environment, KeyState, Output, Recorded, RecordedRow,
-    evaluate_product, recorded_by_product,
+    ANY_PRODUCT, Checkpoint, Environment, KeyState, Memo, Output, PastLaunch, Published, Recorded,
+    RecordedRow, evaluate_product, recorded_by_product,
 };
 use super::facts::{History, internal};
 use super::partition::{Market, load_markets, plan};
@@ -297,8 +298,123 @@ pub(super) struct Batch {
     history: History,
     markets: BTreeMap<Uuid, Market>,
     companions: Vec<Uuid>,
+    /// Every candidate was read.
+    exhausted: bool,
+    published: Published,
     checkpoints: BTreeMap<Uuid, Vec<Checkpoint>>,
     recorded: BTreeMap<Uuid, Vec<Recorded>>,
+}
+
+/// Add the published keys of `products` to `into`.
+async fn read_checkpoints(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    products: &[Uuid],
+    into: &mut BTreeMap<Uuid, Vec<Checkpoint>>,
+) -> Result<(), GelyanError> {
+    if products.is_empty() {
+        return Ok(());
+    }
+    // `(product, market, group, applied revision, evaluated through, state, witnesses)`.
+    type ProgressRow = (Uuid, Uuid, Uuid, i64, i64, Value, Vec<Uuid>);
+    let rows: Vec<ProgressRow> = sqlx::query_as(
+        "SELECT product_id, market_id, customer_group_id, applied_revision,
+                cart_offer_us(evaluated_through), state, witness_ids
+         FROM cart_offer_progress WHERE channel_id = $1 AND product_id = ANY ($2)",
+    )
+    .bind(channel_id)
+    .bind(products)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+    for (product, market, group, applied, through, state, witnesses) in rows {
+        let state: KeyState = serde_json::from_value(state)
+            .map_err(|err| internal(format!("unreadable price history state: {err}")))?;
+        into.entry(product).or_default().push(Checkpoint {
+            market,
+            group,
+            applied,
+            through,
+            state,
+            witnesses: witnesses.into_iter().collect(),
+        });
+    }
+    Ok(())
+}
+
+/// Lower `floor` and `since` to the first revision and instant left to evaluate for `products`.
+fn reach_back(
+    markets: &BTreeMap<Uuid, Market>,
+    products: &[Uuid],
+    checkpoints: &BTreeMap<Uuid, Vec<Checkpoint>>,
+    floor: &mut i64,
+    since: &mut i64,
+) {
+    let mut known: BTreeSet<(Uuid, Uuid, Uuid)> = BTreeSet::new();
+    for product in products {
+        for checkpoint in checkpoints.get(product).into_iter().flatten() {
+            known.insert((*product, checkpoint.market, checkpoint.group));
+            if !checkpoint.state.done {
+                *floor = (*floor).min(checkpoint.applied);
+                *since = (*since).min(checkpoint.through);
+            }
+        }
+    }
+    for market in markets.values() {
+        let missing = market.groups().into_iter().any(|group| {
+            products
+                .iter()
+                .any(|product| !known.contains(&(*product, market.id, group)))
+        });
+        if missing {
+            *floor = (*floor).min(market.opened_revision);
+            *since = (*since).min(market.from);
+        }
+    }
+}
+
+/// Published launches of the companions, oldest first, for the rules still in force.
+async fn read_launches(
+    conn: &mut PgConnection,
+    companions: &[Uuid],
+    markets: &[Uuid],
+    rules: impl Iterator<Item = Uuid>,
+) -> Result<BTreeMap<Uuid, Vec<PastLaunch>>, GelyanError> {
+    // `(product, market, group, rule, generation, id, launched at, reference, seen until)`.
+    type LaunchRow = (Uuid, Uuid, Uuid, Uuid, i64, Uuid, i64, Decimal, i64);
+    let rows: Vec<LaunchRow> = sqlx::query_as(
+        "SELECT l.product_id, l.market_id, l.customer_group_id, l.rule_id, l.generation, l.id,
+                cart_offer_us(l.launched_at), l.reference_amount,
+                COALESCE(seen.until, cart_offer_us(l.launched_at))
+         FROM cart_offer_launches l
+         CROSS JOIN LATERAL (
+             SELECT CASE WHEN bool_or(upper_inf(i.validity)) THEN 9223372036854775807
+                         ELSE max(cart_offer_us(upper(i.validity))) END AS until
+             FROM cart_offer_interval_launches il JOIN cart_offer_intervals i ON i.id = il.interval_id
+             WHERE il.launch_id = l.id) seen
+         WHERE l.product_id = ANY ($1) AND l.market_id = ANY ($2) AND l.rule_id = ANY ($3)
+         ORDER BY l.launched_at, l.ordinal",
+    )
+    .bind(companions)
+    .bind(markets)
+    .bind(rules.collect::<Vec<_>>())
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+    let mut launches: BTreeMap<Uuid, Vec<PastLaunch>> = BTreeMap::new();
+    for (product, market, group, rule, generation, id, at, reference, seen_until) in rows {
+        launches.entry(product).or_default().push(PastLaunch {
+            market,
+            group,
+            rule,
+            generation,
+            id,
+            at,
+            reference,
+            seen_until,
+        });
+    }
+    Ok(launches)
 }
 
 impl OfferEngine {
@@ -457,58 +573,30 @@ impl OfferEngine {
         companion_limit: i64,
     ) -> Result<Batch, GelyanError> {
         let markets = load_markets(conn, channel_id).await?;
-        // `(product, market, group, applied revision, evaluated through, state, witnesses)`.
-        type ProgressRow = (Uuid, Uuid, Uuid, i64, i64, Value, Vec<Uuid>);
-        let rows: Vec<ProgressRow> = sqlx::query_as(
-            "SELECT product_id, market_id, customer_group_id, applied_revision,
-                    cart_offer_us(evaluated_through), state, witness_ids
-             FROM cart_offer_progress WHERE channel_id = $1 AND product_id = ANY ($2)",
-        )
-        .bind(channel_id)
-        .bind(products)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(db_err)?;
         let mut checkpoints: BTreeMap<Uuid, Vec<Checkpoint>> = BTreeMap::new();
-        let mut known: BTreeSet<(Uuid, Uuid, Uuid)> = BTreeSet::new();
         let mut floor = pin.head;
         let mut since = pin.now;
-        for (product, market, group, applied, through, state, witnesses) in rows {
-            let state: KeyState = serde_json::from_value(state)
-                .map_err(|err| internal(format!("unreadable price history state: {err}")))?;
-            known.insert((product, market, group));
-            if !state.done {
-                floor = floor.min(applied);
-                since = since.min(through);
-            }
-            checkpoints.entry(product).or_default().push(Checkpoint {
-                market,
-                group,
-                applied,
-                through,
-                state,
-                witnesses: witnesses.into_iter().collect(),
-            });
-        }
-        for market in markets.values() {
-            let missing = market.groups().into_iter().any(|group| {
-                products
-                    .iter()
-                    .any(|product| !known.contains(&(*product, market.id, group)))
-            });
-            if missing {
-                floor = floor.min(market.opened_revision);
-                since = since.min(market.from);
-            }
-        }
+        read_checkpoints(conn, channel_id, products, &mut checkpoints).await?;
+        reach_back(&markets, products, &checkpoints, &mut floor, &mut since);
 
         // Candidates for the paid companion of a free line, among products a shopper can really
-        // buy over the batch's revisions: published in a store, in stock, priced, deliverable. The
-        // free rules that need one include a step at 100 % (reviews P14I-012, P14I-030). Whether a
-        // rule could make a candidate free, and whether it has a price, is decided at each instant
-        // by the evaluator (review P14I-039); the first `limit` in key order are read, and
-        // [`Self::prepare_products`] reads more while a free line found no companion (P14I-012).
-        let companions: Vec<Uuid> = sqlx::query_scalar(
+        // buy over the batch's revisions: published in a store, in stock, priced, deliverable.
+        // None is read before a line is found free, once its price is rounded (review P14I-058),
+        // or was: [`Self::prepare_parts`] then reads the first `limit` in key order, and more while
+        // a free line found no companion (P14I-012). What a candidate costs, and whether it has a
+        // price, is decided at each instant by the evaluator (review P14I-039).
+        let examined: BTreeSet<Uuid> = checkpoints
+            .values()
+            .flatten()
+            .filter(|checkpoint| !checkpoint.state.done)
+            .flat_map(|checkpoint| checkpoint.witnesses.iter().copied())
+            .collect();
+        let companion_limit = if examined.is_empty() {
+            companion_limit
+        } else {
+            companion_limit.max(MAX_COMPANIONS)
+        };
+        let candidates: Vec<Uuid> = sqlx::query_scalar(
             "SELECT entity_key::uuid FROM (
                  SELECT DISTINCT f.entity_key FROM cart_offer_facts f
                  WHERE f.channel_id = $1 AND f.kind = 'product' AND f.from_revision <= $2
@@ -517,15 +605,6 @@ impl OfferEngine {
                    AND f.payload -> 'stores' <> '[]'::jsonb
                    AND (f.payload ->> 'type' IN ('virtual', 'downloadable', 'configurable')
                         OR COALESCE((f.payload ->> 'weight')::bigint, 0) > 0)
-                   AND EXISTS (SELECT 1 FROM cart_offer_facts r
-                               WHERE r.channel_id = $1 AND r.kind = 'rule'
-                                 AND (r.to_revision IS NULL OR r.to_revision > $3)
-                                 AND r.payload ->> 'class' = 'announced'
-                                 AND (r.payload ->> 'action' = 'fixed_per_item'
-                                      OR (r.payload ->> 'value')::numeric >= 100
-                                      OR EXISTS (SELECT 1 FROM jsonb_array_elements(
-                                                     COALESCE(r.payload -> 'steps', '[]')) st
-                                                 WHERE (st ->> 'value')::numeric >= 100)))
                  ORDER BY entity_key LIMIT $4) p",
         )
         .bind(channel_id)
@@ -535,10 +614,27 @@ impl OfferEngine {
         .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
+        let exhausted = i64::try_from(candidates.len()).unwrap_or(i64::MAX) < companion_limit;
+        // The ones a free line already relies on are read whatever their rank.
+        let companions: BTreeSet<Uuid> = candidates
+            .into_iter()
+            .chain(examined.into_iter().filter(|id| *id != ANY_PRODUCT))
+            .collect();
+        let companions: Vec<Uuid> = companions.into_iter().collect();
+        let mut published = Published::default();
+        read_checkpoints(conn, channel_id, &companions, &mut published.checkpoints).await?;
+        reach_back(
+            &markets,
+            &companions,
+            &published.checkpoints,
+            &mut floor,
+            &mut since,
+        );
         let wanted: BTreeSet<Uuid> = products.iter().chain(&companions).copied().collect();
         let wanted: Vec<Uuid> = wanted.into_iter().collect();
         let history = History::load(conn, channel_id, floor, pin.head, &wanted).await?;
 
+        let ids: Vec<Uuid> = markets.keys().copied().collect();
         let rows: Vec<RecordedRow> = sqlx::query_as(
             "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
                         cart_offer_us(upper(validity)), unit_amount,
@@ -547,17 +643,28 @@ impl OfferEngine {
                  WHERE product_id = ANY ($1) AND market_id = ANY ($2)
                    AND validity && tstzrange(to_timestamp($3::numeric / 1000000), NULL)",
         )
-        .bind(products)
-        .bind(markets.keys().copied().collect::<Vec<_>>())
+        .bind(&wanted)
+        .bind(&ids)
         .bind(since - i64::from(RECORDED_DAYS) * DAY_US)
         .fetch_all(&mut *conn)
         .await
         .map_err(db_err)?;
         let recorded = recorded_by_product(rows);
+        for companion in &companions {
+            if let Some(rows) = recorded.get(companion) {
+                published.recorded.insert(*companion, rows.clone());
+            }
+        }
+        if !companions.is_empty() {
+            published.launches =
+                read_launches(conn, &companions, &ids, history.rules.keys().copied()).await?;
+        }
         Ok(Batch {
             history,
             markets,
             companions,
+            exhausted,
+            published,
             checkpoints,
             recorded,
         })
@@ -581,7 +688,9 @@ impl OfferEngine {
             head: pin.head,
             now: pin.now,
             companions: &batch.companions,
+            published: &batch.published,
         };
+        let mut memo = Memo::default();
         let mut output = Output::default();
         for product in products {
             output.append(evaluate_product(
@@ -589,6 +698,7 @@ impl OfferEngine {
                 *product,
                 batch.checkpoints.remove(product).unwrap_or_default(),
                 batch.recorded.remove(product).unwrap_or_default(),
+                &mut memo,
             )?);
         }
         Ok(output)
@@ -641,10 +751,11 @@ impl OfferEngine {
         let Some(pin) = Pin::take(conn, channel_id).await? else {
             return Ok(Vec::new());
         };
-        // A free line looks for a paid companion among the first candidates in key order, then
-        // among twice as many while none was found and more exist: the first that proves the
-        // basket at an instant is the same whatever the number read (review P14I-012).
-        let mut limit = MAX_COMPANIONS;
+        // Without any free line, no companion is read. A free line looks for a paid one among the
+        // first candidates in key order, then among twice as many while none was found and more
+        // exist (reviews P14I-012, P14I-058). Every evaluation starts over from the first ones, so
+        // the companion found does not depend on the passes before.
+        let mut limit = 0;
         let (output, families) = loop {
             // One snapshot for the checkpoints, the facts and the recorded prices.
             let mut tx = conn
@@ -659,12 +770,12 @@ impl OfferEngine {
                 return Ok(Vec::new());
             }
             let families = market_families(&batch.markets);
-            let exhausted = i64::try_from(batch.companions.len()).unwrap_or(i64::MAX) < limit;
+            let exhausted = batch.exhausted;
             let output = self.evaluate_batch(channel_id, pin, batch, products)?;
             if exhausted || !output.lacks_companion() {
                 break (output, families);
             }
-            limit = limit.saturating_mul(2);
+            limit = limit.saturating_mul(2).max(MAX_COMPANIONS);
         };
         if output.key_count() == 0 {
             return Ok(Vec::new());

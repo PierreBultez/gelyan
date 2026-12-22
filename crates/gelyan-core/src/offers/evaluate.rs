@@ -5,6 +5,7 @@
 //! whenever it runs, so a late worker never changes a reference price.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gelyan_ext::{PaymentProvider, ShippingCarrier, ShippingRateRequest};
@@ -31,6 +32,12 @@ use crate::promotions::{Announcement, RuleAction, RuleActionType};
 pub(super) const ANY_PRODUCT: Uuid = Uuid::max();
 
 const SAMPLE_CODE: &str = "code";
+
+/// Most companions traced for one free line among those that only stay payable while their own
+/// announced offers are blocked.
+const MAX_TRACED_FREE_COMPANIONS: usize = 20;
+/// Most announced offers of one companion whose end the history cannot date exactly.
+const MAX_UNDATED_OFFERS: usize = 3;
 
 /// Why an announced reduction is not offered on a product.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -354,6 +361,36 @@ pub(super) struct Environment<'a> {
     pub now: i64,
     /// Ordinary products used to prove that a free line can be bought with something else.
     pub companions: &'a [Uuid],
+    /// What is already published for those products.
+    pub published: &'a Published,
+}
+
+/// Published state of the companions: their announced offers are part of what a pair costs.
+#[derive(Debug, Default)]
+pub(super) struct Published {
+    pub checkpoints: BTreeMap<Uuid, Vec<Checkpoint>>,
+    pub recorded: BTreeMap<Uuid, Vec<Recorded>>,
+    pub launches: BTreeMap<Uuid, Vec<PastLaunch>>,
+}
+
+/// A launch of a companion, as published.
+#[derive(Debug, Clone)]
+pub(super) struct PastLaunch {
+    pub market: Uuid,
+    pub group: Uuid,
+    pub rule: Uuid,
+    pub generation: i64,
+    pub id: Uuid,
+    pub at: i64,
+    pub reference: Decimal,
+    /// End of the last price it belongs to, `i64::MAX` while one is open, `at` without any.
+    pub seen_until: i64,
+}
+
+/// Traces read once for a batch of products.
+#[derive(Default)]
+pub(super) struct Memo {
+    traces: HashMap<Uuid, Option<Rc<Trace>>>,
 }
 
 struct Work {
@@ -366,7 +403,200 @@ struct Work {
     inert: bool,
     state: KeyState,
     witnesses: BTreeSet<Uuid>,
+    /// A companion traced for another product needed the offers of a third one: from then on its
+    /// own offers are unknown.
+    unresolved: bool,
     output: Output,
+}
+
+/// An ordinary product beside a free line.
+struct Companion<'a> {
+    id: Uuid,
+    product: &'a ProductFact,
+    price: ShelfPrice,
+    line: PromotionLineInput,
+    /// Rules in force that reach it on the tested path.
+    rules: Vec<(&'a RuleFact, PromotionRuleInput)>,
+    /// One of them is announced: its price depends on the history of the product.
+    announced: bool,
+}
+
+impl Companion<'_> {
+    /// Every announced rule running from the current price.
+    fn announced_at(&self, price: ShelfPrice) -> BTreeMap<Uuid, Decimal> {
+        self.rules
+            .iter()
+            .filter(|(rule, _)| rule.is_announced())
+            .map(|(_, input)| (input.rule_id, price.amount))
+            .collect()
+    }
+}
+
+/// Announced offers of one product over the evaluated period, for the products it is the paid
+/// companion of: what is published up to the checkpoint of each key, then the evaluation itself.
+struct Trace {
+    keys: BTreeMap<(Uuid, Uuid), KeyTrace>,
+}
+
+#[derive(Default)]
+struct KeyTrace {
+    /// Published launches of the key, oldest first.
+    launches: Vec<PastLaunch>,
+    /// Launches running at the checkpoint, suspended ones included.
+    running: BTreeSet<Uuid>,
+    steps: Vec<TraceStep>,
+    witnesses: BTreeSet<Uuid>,
+    /// Next instant its own offers can change after the evaluated period.
+    wake: Option<i64>,
+}
+
+struct TraceStep {
+    at: i64,
+    references: BTreeMap<Uuid, Decimal>,
+    resolved: bool,
+}
+
+/// Prior prices of the offers a shopper can use in this state.
+fn live_references(state: &KeyState) -> BTreeMap<Uuid, Decimal> {
+    state
+        .rules
+        .iter()
+        .filter_map(|(rule, campaign)| Some((*rule, campaign.live()?.reference)))
+        .collect()
+}
+
+/// Whether some version of an announced rule reaches some version of the product.
+fn announced_ever(history: &History, id: Uuid) -> bool {
+    let Some(product) = history.products.get(&id) else {
+        return false;
+    };
+    history.rules.values().any(|versions| {
+        versions
+            .all()
+            .any(|rule| rule.is_announced() && product.all().any(|p| rule_covers(rule, id, p)))
+    })
+}
+
+impl Trace {
+    fn of(env: &Environment<'_>, id: Uuid) -> Result<Self, GelyanError> {
+        let published = env.published;
+        let checkpoints = published.checkpoints.get(&id).cloned().unwrap_or_default();
+        let mut keys: BTreeMap<(Uuid, Uuid), KeyTrace> = BTreeMap::new();
+        for checkpoint in &checkpoints {
+            let key = keys
+                .entry((checkpoint.market, checkpoint.group))
+                .or_default();
+            key.running = checkpoint
+                .state
+                .rules
+                .values()
+                .filter_map(|campaign| Some(campaign.launch.as_ref()?.id))
+                .collect();
+            key.steps.push(TraceStep {
+                at: checkpoint.through,
+                references: live_references(&checkpoint.state),
+                resolved: true,
+            });
+            key.witnesses.clone_from(&checkpoint.witnesses);
+        }
+        for launch in published.launches.get(&id).into_iter().flatten() {
+            keys.entry((launch.market, launch.group))
+                .or_default()
+                .launches
+                .push(launch.clone());
+        }
+        let mut work = plan_work(env, id, checkpoints);
+        let mut evaluator = Evaluator {
+            env,
+            product: id,
+            recorded: published.recorded.get(&id).cloned().unwrap_or_default(),
+            routes: HashMap::new(),
+            memo: None,
+        };
+        evaluator.replay(&mut work, |item, at| {
+            let key = keys.entry((item.market, item.group)).or_default();
+            key.steps.push(TraceStep {
+                at,
+                references: live_references(&item.state),
+                resolved: !item.unresolved,
+            });
+            key.witnesses.extend(item.witnesses.iter().copied());
+        })?;
+        for item in &work {
+            let wake = evaluator.boundary(item)?;
+            keys.entry((item.market, item.group)).or_default().wake = wake;
+        }
+        Ok(Self { keys })
+    }
+
+    fn witnesses(&self, key: (Uuid, Uuid)) -> BTreeSet<Uuid> {
+        self.keys
+            .get(&key)
+            .map(|key| key.witnesses.clone())
+            .unwrap_or_default()
+    }
+
+    /// Next instant after `cursor` its offers changed, or can change.
+    fn next_change(&self, key: (Uuid, Uuid), cursor: i64) -> Option<i64> {
+        let key = self.keys.get(&key)?;
+        key.launches
+            .iter()
+            .flat_map(|launch| [launch.at, launch.seen_until])
+            .filter(|at| *at != i64::MAX)
+            .chain(key.steps.iter().map(|step| step.at))
+            .chain(key.wake)
+            .filter(|at| *at > cursor)
+            .min()
+    }
+
+    /// The prior prices its offers could have at `at`: one state, or the few the history allows
+    /// when an offer ended at an instant no recorded price dates. None when they are unknown.
+    fn references(
+        &self,
+        key: (Uuid, Uuid),
+        at: i64,
+        rules: &[(&RuleFact, PromotionRuleInput)],
+    ) -> Vec<BTreeMap<Uuid, Decimal>> {
+        let Some(key) = self.keys.get(&key) else {
+            return vec![BTreeMap::new()];
+        };
+        if let Some(step) = key.steps.iter().rev().find(|step| step.at <= at) {
+            return if step.resolved {
+                vec![step.references.clone()]
+            } else {
+                Vec::new()
+            };
+        }
+        let mut certain = BTreeMap::new();
+        let mut undated = Vec::new();
+        for (rule, input) in rules.iter().filter(|(rule, _)| rule.is_announced()) {
+            let launch = key.launches.iter().rfind(|launch| {
+                launch.rule == input.rule_id
+                    && launch.generation == rule.generation
+                    && launch.at <= at
+            });
+            let Some(launch) = launch else {
+                continue;
+            };
+            if at < launch.seen_until || key.running.contains(&launch.id) {
+                certain.insert(input.rule_id, launch.reference);
+            } else {
+                undated.push((input.rule_id, launch.reference));
+            }
+        }
+        if undated.len() > MAX_UNDATED_OFFERS {
+            return Vec::new();
+        }
+        let mut states = vec![certain];
+        for (rule, reference) in undated {
+            for index in 0..states.len() {
+                let mut running = states[index].clone();
+                running.insert(rule, reference);
+                states.push(running);
+            }
+        }
+        states
+    }
 }
 
 /// Facts in force at one instant.
@@ -417,11 +647,13 @@ pub(super) enum Proof {
     },
 }
 
-struct Evaluator<'a> {
+struct Evaluator<'a, 'm> {
     env: &'a Environment<'a>,
     product: Uuid,
     recorded: Vec<Recorded>,
     routes: HashMap<(i64, Shipment), Routes>,
+    /// Traces of the companions, `None` while a companion is itself traced.
+    memo: Option<&'m mut Memo>,
 }
 
 /// Delivery and payment routes of one basket, and whether a module could not tell.
@@ -496,6 +728,7 @@ pub(super) fn evaluate_product(
     product: Uuid,
     checkpoints: Vec<Checkpoint>,
     recorded: Vec<Recorded>,
+    memo: &mut Memo,
 ) -> Result<Output, GelyanError> {
     let mut work = plan_work(env, product, checkpoints);
     let mut evaluator = Evaluator {
@@ -503,54 +736,21 @@ pub(super) fn evaluate_product(
         product,
         recorded,
         routes: HashMap::new(),
+        memo: Some(memo),
     };
-    let Some(mut cursor) = work
-        .iter()
-        .filter(|w| !w.inert)
-        .map(|w| if w.fresh { w.start - 1 } else { w.start })
-        .min()
-    else {
-        return Ok(Output::default());
-    };
-    while let Some(edge) = evaluator.next_edge(cursor, &work)? {
-        if edge > env.now {
-            break;
-        }
-        let moment = evaluator.moment(edge)?;
-        for index in 0..work.len() {
-            let reached = if work[index].fresh {
-                edge >= work[index].start
-            } else {
-                edge > work[index].start
-            };
-            if reached && !work[index].inert && !work[index].state.done {
-                evaluator.step(&moment, &mut work, index)?;
-            }
-        }
-        cursor = edge;
-    }
+    evaluator.replay(&mut work, |_, _| {})?;
 
     let mut output = Output::default();
     for mut item in work {
         if item.inert {
             continue;
         }
-        let examined = evaluator.examined(&item.witnesses);
-        let boundary = evaluator.next_scheduled(env.now, env.head, &examined);
+        let next_boundary = evaluator.boundary(&item)?;
         let key = KeyRef {
             market_id: item.market,
             product_id: product,
             customer_group_id: item.group,
         };
-        let next_boundary = item
-            .state
-            .rules
-            .values()
-            .filter_map(|campaign| campaign.retry)
-            .filter(|at| *at > env.now)
-            .chain(boundary)
-            .min()
-            .filter(|_| !item.state.done);
         let mut hasher = Sha256::new();
         let canonical = serde_json::to_vec(&(
             &item.output.closes,
@@ -596,6 +796,7 @@ fn plan_work(env: &Environment<'_>, product: Uuid, checkpoints: Vec<Checkpoint>)
                 inert: c.state.done || c.applied > env.head || c.through >= env.now,
                 state: c.state,
                 witnesses: c.witnesses,
+                unresolved: false,
                 output: Output::default(),
             };
             ((c.market, c.group), item)
@@ -637,6 +838,7 @@ fn plan_work(env: &Environment<'_>, product: Uuid, checkpoints: Vec<Checkpoint>)
                     inert: false,
                     state: KeyState::default(),
                     witnesses: BTreeSet::new(),
+                    unresolved: false,
                     output: Output::default(),
                 });
             }
@@ -651,7 +853,83 @@ fn plan_work(env: &Environment<'_>, product: Uuid, checkpoints: Vec<Checkpoint>)
     work
 }
 
-impl<'a> Evaluator<'a> {
+impl<'a> Evaluator<'a, '_> {
+    /// Bring every key up to `env.now`, one instant at a time. `observe` sees each key after each
+    /// of its steps.
+    fn replay(
+        &mut self,
+        work: &mut [Work],
+        mut observe: impl FnMut(&Work, i64),
+    ) -> Result<(), GelyanError> {
+        let Some(mut cursor) = work
+            .iter()
+            .filter(|w| !w.inert)
+            .map(|w| if w.fresh { w.start - 1 } else { w.start })
+            .min()
+        else {
+            return Ok(());
+        };
+        while let Some(edge) = self.next_edge(cursor, work)? {
+            if edge > self.env.now {
+                break;
+            }
+            let moment = self.moment(edge)?;
+            for index in 0..work.len() {
+                let reached = if work[index].fresh {
+                    edge >= work[index].start
+                } else {
+                    edge > work[index].start
+                };
+                if reached && !work[index].inert && !work[index].state.done {
+                    self.step(&moment, work, index)?;
+                    observe(&work[index], edge);
+                }
+            }
+            cursor = edge;
+        }
+        Ok(())
+    }
+
+    /// Next instant after the evaluated period at which the offers of a key can change.
+    fn boundary(&mut self, item: &Work) -> Result<Option<i64>, GelyanError> {
+        if item.state.done {
+            return Ok(None);
+        }
+        let (now, head) = (self.env.now, self.env.head);
+        let examined = self.examined(&item.witnesses);
+        let companions = self.companion_change(item, &examined, now)?;
+        Ok(item
+            .state
+            .rules
+            .values()
+            .filter_map(|campaign| campaign.retry)
+            .filter(|at| *at > now)
+            .chain(self.next_scheduled(now, head, &examined))
+            .chain(companions)
+            .min())
+    }
+
+    /// Next instant after `cursor` at which the announced offers of the companions examined by a
+    /// key change by themselves: a launch once its coverage is reached, or its end (review
+    /// P14I-056).
+    fn companion_change(
+        &mut self,
+        item: &Work,
+        examined: &[Uuid],
+        cursor: i64,
+    ) -> Result<Option<i64>, GelyanError> {
+        let mut next: Option<i64> = None;
+        for id in examined {
+            if let Some(trace) = self.trace(*id)? {
+                next = next
+                    .into_iter()
+                    .chain(trace.next_change((item.market, item.group), cursor))
+                    .min();
+            }
+        }
+        Ok(next)
+    }
+
     fn revision_at(&self, at: i64) -> Option<i64> {
         self.env
             .history
@@ -663,7 +941,12 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Next recorded or scheduled instant after `cursor`.
-    fn next_edge(&self, cursor: i64, work: &[Work]) -> Result<Option<i64>, GelyanError> {
+    fn next_edge(&mut self, cursor: i64, work: &[Work]) -> Result<Option<i64>, GelyanError> {
+        let mut companions = Vec::new();
+        for item in work.iter().filter(|w| !w.inert && !w.state.done) {
+            let examined = self.examined(&item.witnesses);
+            companions.extend(self.companion_change(item, &examined, cursor)?);
+        }
         let history = self.env.history;
         let recorded = history
             .revisions
@@ -704,6 +987,7 @@ impl<'a> Evaluator<'a> {
             .filter(|at| *at > cursor)
             .chain(recorded)
             .chain(scheduled)
+            .chain(companions)
             .min())
     }
 
@@ -1362,7 +1646,7 @@ impl<'a> Evaluator<'a> {
             Some(weight) => self.routes(
                 moment,
                 Shipment {
-                    country: country.clone(),
+                    country,
                     postcode,
                     subtotal: price.shown,
                     weight,
@@ -1385,98 +1669,257 @@ impl<'a> Evaluator<'a> {
             return Ok(test);
         }
 
-        // The line is free: prove it with an ordinary product in the same basket.
-        let env = self.env;
-        for id in env.companions {
-            if *id == self.product {
-                continue;
-            }
-            let Some(companion) = env
-                .history
-                .products
-                .get(id)
-                .and_then(|v| v.at(moment.revision))
+        // The line is free: prove it with an ordinary product in the same basket. What that
+        // product costs beside the line is what the cart would charge: every rule in force that
+        // reaches it, with the prior prices its own announced offers have at this instant
+        // (reviews P14I-001, P14I-056, P14I-065).
+        let mut dependent: Vec<Companion<'a>> = Vec::new();
+        for id in self.env.companions {
+            let Some(companion) =
+                self.companion(moment, item.group, basket, regime, class, *id, coupon)?
             else {
                 continue;
             };
-            let stores = published_stores(moment.context, Some(companion));
-            let other = shelf_price(
-                moment.context,
-                moment.tax,
-                companion,
-                class,
-                regime,
-                moment.at,
-            );
-            let Some(other) = other.filter(|other| {
-                other.amount > Decimal::ZERO
-                    && companion.stock == Availability::Available
-                    && moment.stores.iter().any(|store| stores.contains(store))
-            }) else {
-                continue;
-            };
-            // The companion proves a payable basket only if nothing the pair does not show can
-            // make it free: its own references are not read here, so no announced rule that can
-            // reach zero may touch it, and every other automatic rule that reaches it is evaluated
-            // with the pair (review P14I-001). Those rules are the ones in force at this instant,
-            // read from the history: a rule recorded later never removes a companion from an
-            // earlier instant (review P14I-039). A path holds one code at most (decision 20): the
-            // rules of another code can never apply in it and are left out (review P14I-049).
-            let companion_line = unit_line(*id, companion, other);
-            let reaching: Vec<(&RuleFact, PromotionRuleInput)> = self
-                .rules_reaching(moment, *id, companion, &companion_line, item.group)?
-                .into_iter()
-                .filter(|(rule, input)| rule.is_automatic() || coupon == Some(input.rule_id))
-                .collect();
-            if reaching
-                .iter()
-                .any(|(rule, _)| rule.is_announced() && rule.may_free())
-            {
-                item.witnesses.insert(*id);
+            item.witnesses.insert(*id);
+            if companion.announced {
+                dependent.push(companion);
                 continue;
             }
-            let extra: Vec<PromotionRuleInput> = reaching
-                .into_iter()
-                .filter(|(rule, input)| {
-                    rule.is_automatic() && !basket.rules.iter().any(|r| r.rule_id == input.rule_id)
-                })
-                .map(|(_, input)| input)
-                .collect();
-            let delivered = needs_delivery(product) || needs_delivery(companion);
-            let weight = [product, companion]
-                .iter()
-                .filter(|p| needs_delivery(p))
-                .try_fold(0_i64, |sum, p| Some(sum + p.weight.filter(|w| *w > 0)?));
-            let Some(weight) = weight else {
-                continue;
-            };
-            item.witnesses.insert(*id);
-            let routes = self.routes(
+            let paired = self.pair(
                 moment,
-                Shipment {
-                    country: country.clone(),
-                    postcode,
-                    subtotal: price.shown + other.shown,
-                    weight,
-                    delivered,
-                    items: 2,
-                },
+                basket,
+                (product, price),
+                &companion,
+                &BTreeMap::new(),
+                postcode,
+                prefer.as_deref(),
             )?;
-            let mut pair = basket.clone();
-            pair.requires_shipping = delivered;
-            pair.lines.push(companion_line);
-            pair.rules.extend(extra);
-            let paired = run_routes(&pair, &routes, "companion", prefer.as_deref())?;
-            if let Some(mut path) = paired.path {
-                path.witness.key = id.to_string();
+            if paired.path.is_some() {
                 test.reached = paired.reached;
-                test.path = Some(path);
+                test.path = paired.path;
                 return Ok(test);
+            }
+        }
+        // The announced offers of the other candidates depend on their own history, which is only
+        // read at one level: while a companion is traced for another product, a basket that would
+        // need the offers of a third one proves nothing (review P14I-056).
+        if self.memo.is_none() {
+            item.unresolved |= !dependent.is_empty();
+        } else {
+            // Those that stay payable once their offers run come first: the others only help while
+            // their offers are blocked, and a bounded number of them is traced.
+            let mut unlikely = Vec::new();
+            let mut ordered = Vec::new();
+            for companion in dependent {
+                let running = companion.announced_at(companion.price);
+                let paired = self.pair(
+                    moment,
+                    basket,
+                    (product, price),
+                    &companion,
+                    &running,
+                    postcode,
+                    prefer.as_deref(),
+                )?;
+                if paired.path.is_some() {
+                    ordered.push(companion);
+                } else {
+                    unlikely.push(companion);
+                }
+            }
+            unlikely.truncate(MAX_TRACED_FREE_COMPANIONS);
+            ordered.append(&mut unlikely);
+            for companion in ordered {
+                let Some(trace) = self.trace(companion.id)? else {
+                    continue;
+                };
+                let key = (item.market, item.group);
+                item.witnesses.extend(trace.witnesses(key));
+                // Every state the history allows must leave something to pay.
+                let mut proven: Option<PathTest> = None;
+                for references in trace.references(key, moment.at, &companion.rules) {
+                    let paired = self.pair(
+                        moment,
+                        basket,
+                        (product, price),
+                        &companion,
+                        &references,
+                        postcode,
+                        prefer.as_deref(),
+                    )?;
+                    if paired.path.is_none() {
+                        proven = None;
+                        break;
+                    }
+                    proven.get_or_insert(paired);
+                }
+                if let Some(paired) = proven {
+                    test.reached = paired.reached;
+                    test.path = paired.path;
+                    return Ok(test);
+                }
             }
         }
         item.witnesses.insert(ANY_PRODUCT);
         item.output.lacking = true;
         Ok(test)
+    }
+
+    /// Product `id` as the possible paid companion of a free line, when a shopper of `group` can
+    /// buy it at this instant.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "private helper of one evaluation step"
+    )]
+    fn companion(
+        &self,
+        moment: &Moment<'_>,
+        group: Uuid,
+        basket: &PromotionCalcInput,
+        regime: &Regime,
+        class: &str,
+        id: Uuid,
+        coupon: Option<Uuid>,
+    ) -> Result<Option<Companion<'a>>, GelyanError> {
+        if id == self.product {
+            return Ok(None);
+        }
+        let env = self.env;
+        let Some(product) = env
+            .history
+            .products
+            .get(&id)
+            .and_then(|v| v.at(moment.revision))
+        else {
+            return Ok(None);
+        };
+        let stores = published_stores(moment.context, Some(product));
+        let price = shelf_price(
+            moment.context,
+            moment.tax,
+            product,
+            class,
+            regime,
+            moment.at,
+        );
+        let deliverable = !needs_delivery(product) || product.weight.is_some_and(|w| w > 0);
+        let Some(price) = price.filter(|price| {
+            price.amount > Decimal::ZERO
+                && deliverable
+                && product.stock == Availability::Available
+                && moment.stores.iter().any(|store| stores.contains(store))
+        }) else {
+            return Ok(None);
+        };
+        // The rules in force at this instant, read from the history: a rule recorded later never
+        // removes a companion from an earlier instant (review P14I-039). A path holds one code at
+        // most (decision 20): the rules of another code can never apply in it (review P14I-049).
+        // Neither can those of another destination (review P14I-057).
+        let line = unit_line(id, product, price);
+        let mut rules = Vec::new();
+        for (rule_id, versions) in &env.history.rules {
+            let Some(rule) = versions.at(moment.revision) else {
+                continue;
+            };
+            let relevant = rule.period().contains(moment.at)
+                && (rule.is_announced() && !product.perishable
+                    || !rule.is_announced() && rule.is_automatic())
+                && (rule.is_automatic() || coupon == Some(*rule_id))
+                && rule.targets(&basket.destination_country)
+                && rule.groups.contains(&group)
+                && rule_covers(rule, id, product)
+                && line_matches_conditions(&line, &rule.conditions);
+            if relevant {
+                rules.push((rule, rule_input(*rule_id, rule, moment.at)?));
+            }
+        }
+        Ok(Some(Companion {
+            id,
+            product,
+            price,
+            line,
+            announced: rules.iter().any(|(rule, _)| rule.is_announced()),
+            rules,
+        }))
+    }
+
+    /// Run the cart engine on the free line and one unit of `companion`, whose announced offers
+    /// have the given prior prices.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "private helper of one evaluation step"
+    )]
+    fn pair(
+        &mut self,
+        moment: &Moment<'_>,
+        basket: &PromotionCalcInput,
+        (product, price): (&ProductFact, ShelfPrice),
+        companion: &Companion<'_>,
+        references: &BTreeMap<Uuid, Decimal>,
+        postcode: &'static str,
+        prefer: Option<&str>,
+    ) -> Result<PathTest, GelyanError> {
+        let delivered = needs_delivery(product) || needs_delivery(companion.product);
+        let weight = [product, companion.product]
+            .iter()
+            .filter(|p| needs_delivery(p))
+            .try_fold(0_i64, |sum, p| Some(sum + p.weight.filter(|w| *w > 0)?));
+        let Some(weight) = weight else {
+            return Ok(PathTest::default());
+        };
+        let routes = self.routes(
+            moment,
+            Shipment {
+                country: basket.destination_country.clone(),
+                postcode,
+                subtotal: price.shown + companion.price.shown,
+                weight,
+                delivered,
+                items: 2,
+            },
+        )?;
+        let mut pair = basket.clone();
+        pair.requires_shipping = delivered;
+        let mut line = companion.line.clone();
+        line.references = references
+            .iter()
+            .map(|(rule, unit_amount)| {
+                let reference = LineReference::Frozen {
+                    launch_id: *rule,
+                    unit_amount: *unit_amount,
+                };
+                (*rule, reference)
+            })
+            .collect();
+        pair.lines.push(line);
+        for (_, input) in &companion.rules {
+            if !pair.rules.iter().any(|r| r.rule_id == input.rule_id) {
+                pair.rules.push(input.clone());
+            }
+        }
+        let mut paired = run_routes(&pair, &routes, "companion", prefer)?;
+        if let Some(path) = &mut paired.path {
+            path.witness.key = companion.id.to_string();
+        }
+        Ok(paired)
+    }
+
+    /// What the announced offers of another product were over the evaluated period, or `None` when
+    /// no announced rule ever reaches it. Read once per batch.
+    fn trace(&mut self, id: Uuid) -> Result<Option<Rc<Trace>>, GelyanError> {
+        let Some(memo) = self.memo.as_deref_mut() else {
+            return Ok(None);
+        };
+        if let Some(trace) = memo.traces.get(&id) {
+            return Ok(trace.clone());
+        }
+        let trace = if announced_ever(self.env.history, id) {
+            Some(Rc::new(Trace::of(self.env, id)?))
+        } else {
+            None
+        };
+        memo.traces.insert(id, trace.clone());
+        Ok(trace)
     }
 
     /// Whether one unit could be ordered in the destination of `token` at this instant:
@@ -1513,34 +1956,6 @@ impl<'a> Evaluator<'a> {
         } else {
             Some(false)
         })
-    }
-
-    /// Rules in force at `moment` that reach the line of product `id` for `group`, selected the
-    /// way [`Self::moment`] selects the rules of the evaluated product.
-    fn rules_reaching(
-        &self,
-        moment: &Moment<'_>,
-        id: Uuid,
-        product: &ProductFact,
-        line: &PromotionLineInput,
-        group: Uuid,
-    ) -> Result<Vec<(&'a RuleFact, PromotionRuleInput)>, GelyanError> {
-        let mut rules = Vec::new();
-        for (rule_id, versions) in &self.env.history.rules {
-            let Some(rule) = versions.at(moment.revision) else {
-                continue;
-            };
-            let relevant = rule.period().contains(moment.at)
-                && (rule.is_announced() && !product.perishable
-                    || !rule.is_announced() && rule.is_automatic())
-                && rule.groups.contains(&group)
-                && rule_covers(rule, id, product)
-                && line_matches_conditions(line, &rule.conditions);
-            if relevant {
-                rules.push((rule, rule_input(*rule_id, rule, moment.at)?));
-            }
-        }
-        Ok(rules)
     }
 
     /// Delivery and payment routes of a basket under the recorded settings.
