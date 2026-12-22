@@ -610,7 +610,7 @@ Run everything from the repository root.
    RUST_TEST_THREADS=6 ./scripts/check-all.sh
    ```
 
-   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (@@GATE@@). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,248 passed, 0 failed, 16 ignored benchmarks; Vitest storefront 298, Admin 476; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
 
 10. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the two other databases.
 
