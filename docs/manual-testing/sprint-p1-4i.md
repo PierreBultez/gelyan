@@ -286,7 +286,7 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    RUST_TEST_THREADS=6 ./scripts/check-all.sh
    ```
 
-   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,163 passed, 0 failed, 15 ignored benchmarks; Vitest storefront 298, Admin 468; Playwright + axe 152; Factur-X all PASS).
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,163 passed, 0 failed, 15 ignored: 6 benches and 9 tests that call the real Chronopost and Mondial Relay services; Vitest storefront 298, Admin 468; Playwright + axe 152; Factur-X all PASS).
 
 9. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the test database.
 
@@ -394,7 +394,7 @@ Run everything from the repository root.
    RUST_TEST_THREADS=6 ./scripts/check-all.sh
    ```
 
-   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,179 passed, 0 failed, 15 ignored benchmarks; Vitest storefront 298, Admin 475; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,179 passed, 0 failed, 15 ignored: 6 benches and 9 tests that call the real Chronopost and Mondial Relay services; Vitest storefront 298, Admin 475; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
 
 7. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the test database.
 
@@ -490,7 +490,7 @@ Run everything from the repository root.
    RUST_TEST_THREADS=6 ./scripts/check-all.sh
    ```
 
-   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,215 passed, 0 failed, 16 ignored benchmarks; Vitest storefront 298, Admin 476; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,215 passed, 0 failed, 16 ignored: 7 benches and 9 tests that call the real Chronopost and Mondial Relay services; Vitest storefront 298, Admin 476; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
 
 7. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the test database.
 
@@ -610,7 +610,7 @@ Run everything from the repository root.
    RUST_TEST_THREADS=6 ./scripts/check-all.sh
    ```
 
-   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,248 passed, 0 failed, 16 ignored benchmarks; Vitest storefront 298, Admin 476; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,248 passed, 0 failed, 16 ignored: 7 benches and 9 tests that call the real Chronopost and Mondial Relay services; Vitest storefront 298, Admin 476; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
 
 10. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the two other databases.
 
@@ -619,3 +619,115 @@ Run everything from the repository root.
     ```
 
     ✅ Prints `DROP DATABASE` twice.
+
+## Retest after the fifth counter-review
+
+**Fix:** the 12 findings of the fifth counter-review (P14I-076 to P14I-087). The cart, the class of an offer and the price history now share one tax resolution. Migration 38 was changed again (it is not merged yet), so start from a fresh database. Impacted here:
+- a price that depends on the postcode, the store or the tax rates of a country;
+- a campaign that ended and starts again;
+- the companions tried for a free line, when several stores exist;
+- the preview, the startup defaults and the preparation of a publication;
+- the count of ignored tests in the earlier sections (085).
+
+Run everything from the repository root.
+
+1. **Start the disposable stack (terminal 1).** Keep this terminal open until step 8.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14i GELYAN_DEV_LOG_FILE=.gelyan-dev/p14i.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The log contains `price history projector started`.
+
+2. **Give the postcodes 75xxx a price of their own (terminal 2).** The price before tax is kept, with a test rate of 8 % in that zone.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "INSERT INTO config_values (scope_type, module_id, path, value_json) VALUES ('global', 'core', 'tax.oss_opted_in', 'true'), ('global', 'core', 'tax.eu_cross_border_pricing_policy', '\"fixed_net\"')" -c "INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code, postcode_pattern, rate, name, priority, valid_period) SELECT p.id, c.id, 'FR', '75*', 8, 'Zone de recette', 2, tstzrange('2020-01-01', NULL) FROM tax_classes p, tax_classes c WHERE p.code = 'product_standard' AND c.code = 'customer_retail'"
+   ```
+
+   ✅ `INSERT 0 2`, then `INSERT 0 1`. Wait about ten seconds.
+
+3. **Twelve days later, remove that rate (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS \$\$ SELECT clock_timestamp() + interval '12 days' \$\$;" -c "DELETE FROM tax_rules WHERE name = 'Zone de recette'"
+   ```
+
+   ✅ `CREATE FUNCTION`, then `DELETE 1`. Wait about ten seconds.
+
+4. **Move to day 32 (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS \$\$ SELECT clock_timestamp() + interval '32 days' \$\$;"
+   ```
+
+   ✅ `CREATE FUNCTION`.
+
+5. **The price of the zone is the reference (browser, 078 and 083).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026` and open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Fill in name and label `Hiver -20 %`, *Fin de validité* 38 days from today at 00:00, priority `100`, *Pays de destination* `FR`, *SKU inclus* `KPG-HOODIE-001`, *Pourcentage* `20`, code `HIVER20`. Click **Créer la règle**, then **Publier la réduction**. The end must fall between day 32 and day 45 of the moved clock.
+
+   ✅
+   - The dialog says *Portée : 1 produit concerné.* and *Prix de référence vérifié pour tous les produits concernés.*
+   - The rule page shows *1 produit(s) avec un prix de référence figé sur 1 concerné(s)*.
+   - With *Pays de destination* left empty, the dialog says instead *vérifié pour 0 produit sur 1 […] pour une partie des clients*: the OSS option is on and the other EU countries have no rate, so nobody can order there.
+
+6. **Checkout and order agree (browser).** Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, click **Ajouter au panier**, open `http://127.0.0.1:4200/cart`, enter `HIVER20` and click **Appliquer**. Click **Passer la commande** and fill in `recette-p14i@example.test`, `Camille`, `Recette`, `1 rue de Test`, `75001`, `Paris`, France. Choose **Livraison standard** and **Virement bancaire**, tick the terms of sale and click **Commande avec obligation de paiement**.
+
+   ✅
+   - The cart says that code `HIVER20` waits for the delivery country.
+   - The recap shows *Hiver -20 %* `−25,17 €`, *Prix de référence (30 jours) par article* `80,91 €` (the price of the zone, not `89,90 €`) and *Montant de la ligne après cette remise* `64,73 €`.
+   - Order `ORD-2026-000001` totals `71,63 €` with `6,90 €` shipping, VAT 20 % `11,94 €`.
+
+7. **A campaign that ended needs a confirmation to start again (082).** Move to day 45 (terminal 2):
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS \$\$ SELECT clock_timestamp() + interval '45 days' \$\$;"
+   ```
+
+   Wait about ten seconds and reload the rule page: it shows *Expirée* and *Terminée*. Set *Fin de validité* to 68 days from today and click **Enregistrer les modifications**, then **Publier la réduction**. Then read the references (terminal 2):
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -Atc "SELECT DISTINCT l.ordinal, l.reference_amount FROM cart_offer_launches l JOIN cart_offer_market_members m USING (market_id, customer_group_id) WHERE m.destination = 'FR' ORDER BY 1"
+   ```
+
+   ✅ The dialog *Publier une réduction annoncée ?* comes up again; before the fix the rule was saved at once. The command prints `1|80.9100` and `2|64.7300`: the second launch starts from the price of the first campaign, and the hoodie is offered at `51,78 €`.
+
+8. **Announced reductions suite, HTTP contract and SQL comparisons on a fresh database (terminal 2).** Stop the stack first (`Ctrl+C` in terminal 1).
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_retest;"
+   ```
+
+   ```bash
+   RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-api --test p1_4i_announced_http
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --lib sql_
+   ```
+
+   ✅ `210 passed; 0 failed; 6 ignored`, then `1 passed`, then `3 passed`. The new tests, by finding:
+   - 076, 078 to 081, 083: `fiscal::*`, with a comparison of the cart, the history and the class on 40 random settings; `tax::sql_effective_rates_match_the_cart`.
+   - 077: `thresholds::a21_an_expired_campaign_is_judged_again`, `a21_a_campaign_created_again_gives_the_same_price`, `a21_a_campaign_is_continuous_until_its_end`.
+   - 082: `history::a28_a_relaunch_after_the_end_needs_a_confirmation`.
+   - 084: `orderable::a18_a_pair_*`.
+   - 086, 087: `history::a13_an_explicit_recovery_*`, `a13_an_implicit_recovery_*`, `a14_a_preparation_*`.
+
+9. **Automated gate (terminal 2).**
+
+   ```bash
+   RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,280 passed, 0 failed, 16 ignored: 7 benches and 9 tests that call the real Chronopost and Mondial Relay services; Vitest storefront 298, Admin 476; Playwright + axe 152; Factur-X all PASS). Two tests can fail by chance and stopped two earlier runs: the Chronopost log leak check of `crates/gelyan-api/tests/p1_4c_chronopost_http.rs` (six random digits equal to the test password, fixed by [PR 78](https://github.com/PierreBultez/gelyan/pull/78)), and `21-p1-4c-chronopost.spec.ts` (a search clicked while the change of carrier is still being saved goes to the previous carrier, an older defect of the pick-up choice). Run the gate again if one of them stops it. A database that applied an earlier version of migration 38 stops it with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
+
+10. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the test database.
+
+    ```bash
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i_retest WITH (FORCE);"
+    ```
+
+    ✅ Prints `DROP DATABASE`.
