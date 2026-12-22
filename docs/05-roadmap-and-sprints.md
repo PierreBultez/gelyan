@@ -1,11 +1,11 @@
-# Gelyan — Global Roadmap (P0 → P3) & Vertical-Slice P0 Sprint Plan
+# Gelyan — Global Roadmap (P0 → P4) & Vertical-Slice P0 Sprint Plan
 
 > **Status**: v1.0 Pre-Sprint 0 Baseline — Renamed to **Gelyan**; Design System & Demo Brand Naming in Sprint 3, `payment_refunds` in Sprint 4, `time` + `jiff`, `cargo deny check licenses advisories`, `HTTP_TRANSFER_CACHE_ORIGIN_MAP`, Pick-up Point Carrier & XMP Factur-X in P1, Immutable Payment Journal in P2  
 > **References**: [01-vision-and-scope.md](01-vision-and-scope.md) · [02-feature-inventory-and-priorities.md](02-feature-inventory-and-priorities.md) · [03-technical-architecture.md](03-technical-architecture.md) · [04-data-model.md](04-data-model.md) · [sources.md](../sources.md)
 
 ---
 
-## 1. Macro Roadmap Overview (`P0` → `P3` + Statutory 2027 Target)
+## 1. Macro Roadmap Overview (`P0` → `P4` + Statutory 2027 Target)
 
 | Track / Phase | Target | Milestone Goal | Planning Detail |
 | :---: | :---: | :--- | :--- |
@@ -14,6 +14,7 @@
 | **Target Objective** | **Q1–Q2 2027** *(statutory objective, contingent on P0 + P1.2)* | **French E-Invoicing PA / PDP Connector Crate** implementing `EInvoicingProvider` (DGFiP External Specs v3.2 / AFNOR XP Z12-013) ahead of the **September 2027** SME/micro mandate. | Target calendar objective |
 | **P2** | `v1.x` | **Growth & Ecosystem**: Storefronts #2 (**Nuxt/Vue**) & #3 (**Next.js/React**) on `packages/sdk-core`, **immutable hash-chained payment journal** (anti-fraud ledger, Dolibarr model), Adyen/bank PSP & extra carrier crates (Colissimo, DHL…), full multi-store/multi-currency Admin UI, Tier Prices, advanced multi-entity CSV Import/Export, full CMS/Page Builder, multi-role RBAC, Bundles/Grouped/Downloadable, `CatalogRule`, `Weee` (DEEE), MSI multi-warehouse, Reviews/Wishlist/Newsletter/Reports, ERP webhooks, optional OpenSearch (Apache-2.0) adapter. | Macro overview |
 | **P3** | `v2.x` | **Enterprise & B2B**: Optional `gelyan-b2b` crate, full RMA, Gift Cards, Store Credit, Loyalty Points, Content Staging, optional GraphQL, optional `gelyan-mcp`. | Macro overview |
+| **P4** | Unscheduled | **Transactional performance**. Improve checkout and price update throughput while preserving historical prices, order integrity and stock. | [P4.1 specification](specs/checkout-and-pricing-performance.md) |
 
 ---
 
@@ -294,6 +295,14 @@ Each sprint owns its forward migrations, SQL invariants and permission tests, re
 - Optional `gelyan-b2b` crate (Company Accounts, Buyer Hierarchy, Purchase Orders, Negotiated Quotes, Requisition Lists, Quick Order, Shared Catalogs, Company Credit).
 - Full RMA, Gift Cards, Store Credit, Reward Points, Dynamic Customer Segments, Content Staging.
 - Optional GraphQL layer (`async-graphql`) and optional native MCP server crate (`gelyan-mcp` via `rmcp`).
+
+---
+
+## 6A. Phase P4 — Transactional performance
+
+**P4.1 · Checkout and price updates** · [Specification](specs/checkout-and-pricing-performance.md) · [Review](manual-testing/sprint-p4-1-spec.md) · Planned branch `sprint/p4.1-checkout-performance`.
+
+Start from a merged, validated P1.4i baseline. Profile lock waits and time inside transactions, reduce work under the channel guard, and evaluate a shorter ordinary checkout path that keeps recording historical prices. Compare core, storefront catch-up and real HTTP traffic separately across 1,000 to 100,000 products and 1 to 100 concurrent clients. Deliver reproducible measurements, concurrency tests and a rollback drill. Apply [acceptance criteria T1–T12](specs/checkout-and-pricing-performance.md#7-acceptance) alongside P1.4i A20 and A26. P4.1 has no assigned release date. All P1.4i correctness requirements still apply before P4.
 
 ---
 
