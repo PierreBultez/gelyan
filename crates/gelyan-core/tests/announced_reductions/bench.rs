@@ -1007,3 +1007,53 @@ async fn bench_publish_by_batch_size(owner: PgPool) {
         );
     }
 }
+
+/// Preview of a public code on every product, then the write that checks its token under the
+/// channel guard (reviews P14I-050, P14I-062). Logged: the write runs once per publication.
+#[sqlx::test(migrations = "./migrations")]
+#[ignore = "benchmark"]
+async fn bench_publication_preview_1000_products(owner: PgPool) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open(owner).await;
+    bulk_products(&shop, 1000).await;
+    project(&shop).await;
+    for day in [10, 20] {
+        shop.at_day(day).await;
+        shop.sql(&format!("UPDATE product_prices SET price = {}", 100 - day))
+            .await;
+        project(&shop).await;
+    }
+    shop.at_day(32).await;
+    project(&shop).await;
+    let mut previews = Vec::new();
+    let mut writes = [Vec::new(), Vec::new()];
+    for step in 0..10_u32 {
+        let code = format!("MESURE{step}");
+        let mut input = shop.draft(&code, 10, Some(&code), RuleActionType::Percent, "10");
+        let started = Instant::now();
+        let preview = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+            .await
+            .expect("preview");
+        previews.push(started.elapsed());
+        assert_eq!(preview.scope.verified_count, Some(1000), "{preview:?}");
+        let checked = step % 2 == 0;
+        input.publication_token = checked.then_some(preview.confirmation_token);
+        let started = Instant::now();
+        let rule = shop.create(&input).await.id;
+        writes[usize::from(checked)].push(started.elapsed());
+        shop.deactivate(rule).await;
+        project(&shop).await;
+    }
+    for (series, samples) in [
+        ("preview", &previews),
+        ("write without token", &writes[0]),
+        ("write with token", &writes[1]),
+    ] {
+        let s = summary(samples);
+        println!(
+            "BENCH PUBLICATION 1000 products {series}: p50 {} ms, max {} ms",
+            ms(s.p50),
+            ms(s.max)
+        );
+    }
+}

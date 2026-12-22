@@ -500,15 +500,19 @@ impl<'m> Proofs<'m> {
             .iter()
             .flat_map(|market| market.history.iter().copied())
             .collect();
+        // One instant for the whole read: the clock is volatile and would be asked for every row.
+        // The groups of a market mostly share their prices, and a proof needs each only once.
         let rows: Vec<RecordedRow> = sqlx::query_as(
-            "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
+            "SELECT product_id, any_value(id), market_id, cart_offer_us(lower(validity)),
                     cart_offer_us(upper(validity)), unit_amount, witness_kind <> 'uncertain'
              FROM cart_offer_intervals
              WHERE product_id = ANY ($1) AND market_id = ANY ($2)
-               AND validity && tstzrange(cart_offer_clock() - make_interval(days => $3), NULL)",
+               AND validity && tstzrange($3::timestamptz - make_interval(days => $4), NULL)
+             GROUP BY product_id, market_id, validity, unit_amount, witness_kind <> 'uncertain'",
         )
         .bind(products)
         .bind(history.into_iter().collect::<Vec<_>>())
+        .bind(instant(pin.now)?)
         .bind(RECORDED_DAYS)
         .fetch_all(&mut *conn)
         .await
@@ -677,6 +681,10 @@ pub(crate) async fn draft_scope(
     conditions: &Value,
     audience: &DraftAudience<'_>,
 ) -> Result<DraftScope, GelyanError> {
+    let Some(pin) = Pin::read(&mut *conn, channel_id).await? else {
+        return Ok(DraftScope::default());
+    };
+    let now = instant(pin.now)?;
     let markets = load_markets(&mut *conn, channel_id).await?;
     let targets: Vec<(&Market, BTreeSet<Uuid>)> = markets
         .values()
@@ -692,7 +700,7 @@ pub(crate) async fn draft_scope(
                 f.payload ->> 'stock' = 'available',
                 EXISTS (SELECT 1 FROM cart_offer_intervals i
                         WHERE i.product_id = f.entity_key::uuid AND i.market_id = ANY ($3)
-                          AND lower(i.validity) <= cart_offer_clock() - INTERVAL '30 days')
+                          AND lower(i.validity) <= $4::timestamptz - INTERVAL '30 days')
          FROM cart_offer_facts f
          WHERE f.channel_id = $1 AND f.kind = 'product' AND f.to_revision IS NULL
            AND f.payload -> 'stores' <> '[]'::jsonb AND f.payload -> 'prices' <> '[]'::jsonb
@@ -702,6 +710,7 @@ pub(crate) async fn draft_scope(
     .bind(channel_id)
     .bind(conditions)
     .bind(history.into_iter().collect::<Vec<_>>())
+    .bind(now)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
@@ -729,10 +738,6 @@ pub(crate) async fn draft_scope(
             });
         }
     }
-    let Some(pin) = Pin::read(&mut *conn, channel_id).await? else {
-        return Ok(scope);
-    };
-    let now = instant(pin.now)?;
     if audience.is_active && audience.from <= now && audience.to.is_none_or(|to| to > now) {
         verify_scope(
             conn, channel_id, &pin, &targets, audience, reached, &mut scope,

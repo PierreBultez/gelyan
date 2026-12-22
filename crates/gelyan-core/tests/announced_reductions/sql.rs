@@ -699,3 +699,69 @@ async fn a23_sql_window_matches_the_engine_across_clock_changes(owner: PgPool) {
         }
     }
 }
+
+/// P14I-064: the query of the operations guide, read from the guide itself, runs with the
+/// application role in a read-only transaction and gives what the log reports: a healthy channel,
+/// one over a minute late, the same once caught up, then a blocked one.
+#[sqlx::test(migrations = "./migrations")]
+async fn a27_the_documented_lag_query_works(owner: PgPool) {
+    use gelyan_core::offers::projection_lag;
+    use sqlx::Row;
+    let guide = include_str!("../../../../docs/consumer-operations.md");
+    let query = guide
+        .split_once("-- price-history-lag")
+        .and_then(|(_, rest)| rest.split_once("SQL\n"))
+        .map(|(query, _)| query.trim())
+        .expect("the query of the guide");
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.project().await;
+    let read = || async {
+        let mut tx = shop.app.begin().await.expect("transaction");
+        sqlx::query("SET TRANSACTION READ ONLY")
+            .execute(&mut *tx)
+            .await
+            .expect("read only");
+        let rows = sqlx::raw_sql(sqlx::AssertSqlSafe(query.to_owned()))
+            .fetch_all(&mut *tx)
+            .await
+            .expect("the documented query");
+        let logged = projection_lag(&shop.app).await.expect("lag");
+        assert_eq!(rows.len(), logged.len());
+        let row = rows
+            .iter()
+            .find(|row| row.get::<Uuid, _>("channel_id") == shop.channel)
+            .expect("channel");
+        let lag = logged
+            .iter()
+            .find(|lag| lag.channel_id == shop.channel)
+            .expect("channel");
+        assert_eq!(row.get::<String, _>("health"), lag.health);
+        assert_eq!(
+            row.get::<i64, _>("pending_revisions"),
+            lag.pending_revisions
+        );
+        assert_eq!(
+            row.get::<i64, _>("overdue_boundaries"),
+            lag.overdue_boundaries
+        );
+        assert_eq!(row.get::<i64, _>("blocked_keys"), lag.blocked_keys);
+        assert_eq!(row.get::<bool, _>("needs_attention"), lag.needs_attention());
+        (
+            row.get::<i64, _>("oldest_pending_seconds") > 60,
+            row.get::<bool, _>("needs_attention"),
+        )
+    };
+    assert_eq!(read().await, (false, false), "healthy");
+    shop.price(product, "90").await;
+    shop.at_minute(2).await;
+    assert_eq!(read().await, (true, true), "over a minute late");
+    shop.project().await;
+    assert_eq!(read().await, (false, false), "recovered");
+    shop.sql(&format!(
+        "SELECT cart_offer_block_channel('{}', 'test')",
+        shop.channel
+    ))
+    .await;
+    assert_eq!(read().await, (false, true), "blocked");
+}

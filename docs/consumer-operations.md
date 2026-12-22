@@ -606,5 +606,46 @@ Gelyan keeps, for each product, customer group and destination, the prices consu
 
 1. Pause the campaign (deactivate it) rather than deleting and recreating it: a recreated rule is a new campaign and does not bypass a warning.
 2. Check the **Prix de référence** tab for the state and reason of the affected product and destination.
-3. If the server log shows *price history late or broken: announced reductions are paused* or *price history projection failed*, check that `gelyan-server` runs with its worker. Each pass logs `price history projected` with its duration. Ask operations to look at `projection_lag()` in the database; never edit `cart_offer_*` tables by hand (the application role cannot, by design).
+3. If the server log shows *price history late or broken: announced reductions are paused* or *price history projection failed*, check that `gelyan-server` runs with its worker. Each pass logs `price history projected` with its duration. The first message is logged every 15 seconds while the problem lasts, with these fields:
+
+   | Field | Meaning | Needs attention |
+   |---|---|---|
+   | `channel_id` | the sales channel | |
+   | `health` | `warming` (30 days not reached yet), `ready` or `blocked` | `blocked` |
+   | `pending_revisions` | recorded changes not applied yet | |
+   | `oldest_pending_seconds` | age of the oldest one, or of the oldest passed date | over 60 |
+   | `overdue_boundaries` | product, market and group keys whose next date has passed | |
+   | `blocked_keys` | keys stopped on a contradiction | over 0 |
+
+   To read the same values at any time, run this query as the application role. It only reads:
+
+   ```bash
+   PGOPTIONS='-c default_transaction_read_only=on' psql "$DATABASE_URL" <<'SQL'
+   -- price-history-lag
+   SELECT c.code AS channel, l.*,
+          l.health = 'blocked' OR l.blocked_keys > 0 OR l.oldest_pending_seconds > 60 AS needs_attention
+   FROM (SELECT ch.channel_id, ch.health,
+                ch.head_revision - ch.swept_revision AS pending_revisions,
+                GREATEST(
+                    COALESCE((SELECT floor(extract(epoch FROM cart_offer_clock() - r.effective_at))::bigint
+                              FROM cart_offer_changes r
+                              WHERE r.channel_id = ch.channel_id AND r.revision = ch.swept_revision + 1), 0),
+                    COALESCE((SELECT floor(extract(epoch FROM cart_offer_clock() - min(p.next_boundary)))::bigint
+                              FROM cart_offer_progress p
+                              WHERE p.channel_id = ch.channel_id AND NOT p.blocked
+                                AND p.next_boundary <= cart_offer_clock()), 0)) AS oldest_pending_seconds,
+                (SELECT count(*) FROM cart_offer_progress p
+                 WHERE p.channel_id = ch.channel_id
+                   AND p.next_boundary <= cart_offer_clock()) AS overdue_boundaries,
+                (SELECT count(*) FROM cart_offer_progress p
+                 WHERE p.channel_id = ch.channel_id AND p.blocked) AS blocked_keys
+         FROM cart_offer_channels ch) l
+   JOIN channels c ON c.id = l.channel_id
+   ORDER BY c.code;
+   SQL
+   ```
+
+   A late channel (`needs_attention` true, `health` not `blocked`) recovers by itself once the worker runs: `oldest_pending_seconds` goes back to 0. A `blocked` channel or key does not: announced reductions stay paused, orders continue at current prices, and it needs a developer. Never edit `cart_offer_*` tables by hand (the application role cannot, by design).
+
+   `gelyan-server` also refuses to start when it cannot record its delivery and payment defaults in the price history (the log shows *startup defaults not recorded, retrying*, then the process stops): restore the database connection or its privileges, then start it again. Until then no price is recorded with outdated defaults.
 4. A privacy access export lists, per order line, the announced reductions the customer saw (format 2.6). The shop's reference-price evidence holds no customer data and is kept, like the commercial records, without automatic purge.
