@@ -259,13 +259,13 @@ You need PostgreSQL 18 with the development roles (`gelyan_migrator`, `gelyan_ap
    - After **Annuler** the query prints `general,guest`: nothing was written.
    - After **Publier la réduction** it prints `general,guest,vip`.
 
-6. **Ordinary load and the P1.4e comparison (terminal 2, optional).** Stop the stack first (Ctrl+C in terminal 1).
+6. **Ordinary load, to compare with the versions before P1.4i (terminal 2, optional).** Stop the stack first (Ctrl+C in terminal 1).
 
    ```bash
    BENCH_LABEL=p1.4i DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test --release -p gelyan-core --test common_load -- --ignored --nocapture --test-threads=1
    ```
 
-   ✅ Three lines `BENCH common_load version=p1.4i round=N … orders=60 order_attempts=60 … effective_edits=40` (here 134–170 tx/s mixed, p95 68–100 ms; the figures vary with the machine) and `test result: ok. 1 passed`. The P1.4e figures in the [implementation notes §6](../specs/cart-announced-reductions-implementation.md#6-measurements-a20-a26) come from the same file run on the P1.4e merge-base (`ac50639`) with its `P1.4i only` line removed (025).
+   ✅ Three lines `BENCH common_load version=p1.4i round=N … orders=60 order_attempts=60 … effective_edits=40` (here 134–170 tx/s mixed, p95 68–100 ms; the figures vary with the machine) and `test result: ok. 1 passed`. The comparison figures in the [implementation notes §6](../specs/cart-announced-reductions-implementation.md#6-measurements-a20-a26) come from the same file, its `P1.4i only` line removed, run on `master` before P1.4i (`ac50639`) and on the merge of P1.4e (`70af8de`) (025, 074).
 
 7. **Due work beside replays (terminal 2, optional, about one minute).**
 
@@ -499,3 +499,123 @@ Run everything from the repository root.
    ```
 
    ✅ Prints `DROP DATABASE`.
+
+## Retest after the fourth counter-review
+
+**Fix:** the 10 findings of the fourth counter-review (P14I-066 to P14I-075). Migration 38 was changed again (it is not merged yet), so start from a fresh database. Impacted here:
+- thresholds judged at the price of each destination, from the moment the offer can be used;
+- catalogue promotions recorded on another tax basis than the price;
+- the companions tried for a free line;
+- the 30 local days of the preview, and the startup defaults;
+- the restore of a backup;
+- the measurements and the versions they are compared with.
+
+Run everything from the repository root.
+
+1. **Start the disposable stack (terminal 1).** Keep this terminal open until step 7.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14i GELYAN_DEV_LOG_FILE=.gelyan-dev/p14i.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The log contains `price history projector started`.
+
+2. **Give Belgium its own price (terminal 2).** Belgian VAT at 21 %, the OSS option, and the same price before tax everywhere in the EU. Run this before step 3, so that the 30 days recorded hold the Belgian price.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code, rate, name, valid_period) SELECT p.id, c.id, 'BE', 21, 'TVA Belgique 21 % (recette)', tstzrange('2020-01-01', NULL) FROM tax_classes p, tax_classes c WHERE p.code = 'product_standard' AND c.code = 'customer_retail'" -c "INSERT INTO config_values (scope_type, module_id, path, value_json) VALUES ('global', 'core', 'tax.oss_opted_in', 'true'), ('global', 'core', 'tax.eu_cross_border_pricing_policy', '\"fixed_net\"')"
+   ```
+
+   ✅ `INSERT 0 1`, then `INSERT 0 2`.
+
+3. **Move the history clock 32 days ahead (terminal 2).** Wait about ten seconds after step 2.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS \$\$ SELECT clock_timestamp() + interval '32 days' \$\$;"
+   ```
+
+   ✅ Prints `CREATE FUNCTION`.
+
+4. **A minimum reached only in Belgium makes the code announced (browser, 066).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026` and open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Fill in name and label `Belgique -20 %`, priority `100`, *Sous-total minimum éligible* `90`, *Pays de destination* `BE`, *SKU inclus* `KPG-HOODIE-001`, *Pourcentage* `20`, code `BELGE20`. Click **Créer la règle**, then **Publier la réduction**, and open the **Prix de référence** tab.
+
+   ✅
+   - The hoodie costs `89,90 €` in France, under the minimum, and `90,65 €` in Belgium, above it. The dialog *Publier une réduction annoncée ?* comes up with *Portée : 1 produit concerné.* and *Prix de référence vérifié pour tous les produits concernés.* Before the fix the rule was saved at once, without a reference.
+   - The rule page shows *Active* and *Réduction annoncée*, then *1 produit(s) avec un prix de référence figé sur 1 concerné(s)*.
+   - The tab lists the hoodie for Belgium at reference `90,65 €` and offered price `72,52 €`.
+
+5. **Cart, checkout and order agree with the Admin (browser).** Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, click **Ajouter au panier**, open `http://127.0.0.1:4200/cart`, enter `BELGE20` and click **Appliquer**. Click **Passer la commande** and fill in `recette-p14i@example.test`, `Camille`, `Recette`, `5 rue Neuve`, postcode `1000`, city `Bruxelles`, country **Belgique**. Choose **Livraison Union européenne (≤ 2 kg)** and **Virement bancaire**, tick the terms of sale and click **Commande avec obligation de paiement**. Then open the order in the Admin, **Ventes › Commandes**.
+
+   ✅
+   - The cart, still priced for France, says *Code BELGE20 non applicable : il manque 0,10 € d’articles éligibles.*
+   - Once Belgium is chosen, the recap shows *Belgique -20 %* `−18,13 €`, *Prix de référence (30 jours) par article* `90,65 €` and *Montant de la ligne après cette remise* `72,52 €`.
+   - Order `ORD-2026-000001` totals `85,53 €` with `13,01 €` shipping, VAT 21 % `14,84 €`.
+   - The Admin shows *Belgique -20 % · Prix de référence (30 jours) par article : 90,65 € · −18,13 € (72,52 €)*.
+
+6. **A real backup can be restored (terminal 2, 075).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_restore;"
+   ```
+
+   ```bash
+   pg_dump -Fc "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" | pg_restore --exit-on-error -d "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_restore"
+   ```
+
+   ```bash
+   for db in gelyan_p14i gelyan_p14i_restore; do psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/$db" -Atc "SELECT current_database(), (SELECT count(*) FROM cart_offer_intervals), (SELECT count(*) FROM cart_offer_launches)"; done
+   ```
+
+   ✅ `CREATE DATABASE`; the restore prints nothing (before the fix it stopped on `operator does not exist: public.ltree = public.ltree`); the last command prints the same two counts for both databases (here `12615|3`).
+
+7. **Announced reductions suite and HTTP contract on a fresh database (terminal 2).** Stop the stack first (`Ctrl+C` in terminal 1). The suite needs `pg_dump` and `pg_restore` 18.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_retest;"
+   ```
+
+   ```bash
+   RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-api --test p1_4i_announced_http
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --lib sql_unit_amount
+   ```
+
+   ✅ `test result: ok. 179 passed; 0 failed; 6 ignored`, then `ok. 1 passed` twice. The new tests, by finding:
+   - 066: `thresholds::a21_a_price_abroad_reaching_the_threshold_makes_it_announced`, `a21_the_exact_price_abroad_makes_it_announced`, `a21_only_reachable_destinations_count`, `a21_an_uncertain_rate_never_proves_a_condition`, `a21_a_rate_for_some_postcodes_counts`, `a21_a_new_tax_policy_reaching_the_threshold_suspends_the_offer`; `tax::sql_unit_amount_matches_the_cart` (4,008 prices, database and cart).
+   - 067: `thresholds::a21_a_start_in_the_past_never_reaches_back`, `a21_a_start_at_the_creation_gives_the_same_price`, `a21_a_sale_ending_during_the_code_makes_it_announced`, `a21_a_draft_is_judged_from_its_activation`, `a21_a_running_campaign_keeps_its_class_when_renamed`.
+   - 068: `orderable::a23_a_promotion_*`.
+   - 069: `orderable::a10_*`.
+   - 070: `orderable::a23_the_preview_*` (sessions in UTC and in Paris).
+   - 071: `orderable::a18_a_line_too_small_to_ship_alone_is_free_in_a_pair` and its controls.
+   - 072: `history::a13_a_prepared_output_waits_for_the_defaults`.
+   - 073: `bench::a26_the_publication_hold_leaves_out_its_own_wait`.
+   - 075: `sql::a25_every_trigger_can_be_restored`, `a25_a_restored_backup_keeps_the_history_going`, `a25_moving_a_category_is_captured`.
+
+8. **Service time and guard hold of a publication (terminal 2, optional, about one minute).**
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test --release -p gelyan-core --test announced_reductions bench_publication -- --ignored --nocapture --test-threads=1
+   ```
+
+   ✅ Five `BENCH PUBLICATION 1000 products` lines. The *service* and the *guard hold* are apart (073): here the hold is 7–9 ms at the median without a token and 106–152 ms with one. The figures vary with the machine; the dated series and the versions compared, `70af8de` (P1.4e) and `ac50639` (master before P1.4i), are in the [implementation notes §6](../specs/cart-announced-reductions-implementation.md#6-measurements-a20-a26) (074).
+
+9. **Automated gate (terminal 2).**
+
+   ```bash
+   RUST_TEST_THREADS=6 ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (@@GATE@@). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
+
+10. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the two other databases.
+
+    ```bash
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i_retest WITH (FORCE);" -c "DROP DATABASE IF EXISTS gelyan_p14i_restore WITH (FORCE);"
+    ```
+
+    ✅ Prints `DROP DATABASE` twice.
