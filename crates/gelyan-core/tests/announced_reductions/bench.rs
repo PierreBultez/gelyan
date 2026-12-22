@@ -19,7 +19,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::support::{Shop, Statements, dec, merchandise};
+use crate::support::{Shop, Statement, Statements, dec, merchandise};
 
 /// Budget of the storefront catch-up (`gelyan-api`).
 const CATCH_UP: Duration = Duration::from_millis(50);
@@ -1025,8 +1025,11 @@ async fn bench_publication_preview_1000_products(owner: PgPool) {
     }
     shop.at_day(32).await;
     project(&shop).await;
+    let statements = Statements::default();
+    let _logging = statements.install();
     let mut previews = Vec::new();
     let mut writes = [Vec::new(), Vec::new()];
+    let mut holds = [Vec::new(), Vec::new()];
     for step in 0..10_u32 {
         let code = format!("MESURE{step}");
         let mut input = shop.draft(&code, 10, Some(&code), RuleActionType::Percent, "10");
@@ -1038,16 +1041,20 @@ async fn bench_publication_preview_1000_products(owner: PgPool) {
         assert_eq!(preview.scope.verified_count, Some(1000), "{preview:?}");
         let checked = step % 2 == 0;
         input.publication_token = checked.then_some(preview.confirmation_token);
+        statements.take();
         let started = Instant::now();
         let rule = shop.create(&input).await.id;
         writes[usize::from(checked)].push(started.elapsed());
+        holds[usize::from(checked)].push(guard_times(&statements.take_all()).hold);
         shop.deactivate(rule).await;
         project(&shop).await;
     }
     for (series, samples) in [
         ("preview", &previews),
-        ("write without token", &writes[0]),
-        ("write with token", &writes[1]),
+        ("write without token, service", &writes[0]),
+        ("write without token, guard hold", &holds[0]),
+        ("write with token, service", &writes[1]),
+        ("write with token, guard hold", &holds[1]),
     ] {
         let s = summary(samples);
         println!(
@@ -1056,4 +1063,98 @@ async fn bench_publication_preview_1000_products(owner: PgPool) {
             ms(s.max)
         );
     }
+}
+
+/// What a write costs the others (review P14I-073): `wait` before it got the channel guard, and
+/// `hold`, from then to the end of its commit. Only the hold delays a checkout; the rest of the
+/// service call runs before the guard or after it.
+struct GuardTimes {
+    wait: Duration,
+    hold: Duration,
+}
+
+/// Read them from the statements of one service call.
+fn guard_times(statements: &[Statement]) -> GuardTimes {
+    let position = statements
+        .iter()
+        .position(|s| s.summary.contains("cart_offer_take_guard"))
+        .unwrap_or_else(|| panic!("no guard in {statements:?}"));
+    let guard = &statements[position];
+    // The statement ran since the one before it, the release by the previous holder left out.
+    let asked = statements[..position]
+        .iter()
+        .rfind(|s| !s.summary.contains("ROLLBACK"))
+        .unwrap_or_else(|| panic!("nothing before the guard in {statements:?}"));
+    let commit = statements
+        .iter()
+        .rfind(|s| s.summary.contains("COMMIT"))
+        .unwrap_or_else(|| panic!("no commit in {statements:?}"));
+    GuardTimes {
+        wait: guard.ended.duration_since(asked.ended),
+        hold: commit.ended.duration_since(guard.ended),
+    }
+}
+
+/// P14I-073: a publication waits for another writer, then a checkout waits for the publication. The
+/// hold reported leaves the first wait out, and covers the second. Both waits are proven by the PID
+/// of the backend that blocks; the pause only gives the first one a length.
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_the_publication_hold_leaves_out_its_own_wait(owner: PgPool) {
+    use crate::concurrency::queued;
+    use crate::support::connect_as_app_pinned;
+    const PAUSE: Duration = Duration::from_millis(400);
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let input = shop.draft("Code", 10, Some("NOEL20"), RuleActionType::Percent, "20");
+
+    let guard = "SELECT cart_offer_take_guard(ARRAY[$1]::uuid[])";
+    let (holder_pool, holder_pids) = connect_as_app_pinned(&shop.owner, 1, "holder").await;
+    let mut holder = holder_pool.begin().await.expect("holder");
+    sqlx::query(guard)
+        .bind(shop.channel)
+        .execute(&mut *holder)
+        .await
+        .expect("guard");
+    let (writer_pool, writer_pids) = connect_as_app_pinned(&shop.owner, 1, "publication").await;
+    let carriers = shop.carriers.clone();
+    let statements = Statements::default();
+    let logging = statements.install();
+    let writing = tokio::spawn(async move {
+        let started = Instant::now();
+        gelyan_core::promotions::create_sales_rule(&writer_pool, &input, &carriers)
+            .await
+            .expect("rule");
+        started.elapsed()
+    });
+    queued(&shop.owner, holder_pids[0], &[&writer_pids]).await;
+    // The next writer queues behind the publication itself.
+    let (next_pool, next_pids) = connect_as_app_pinned(&shop.owner, 1, "next").await;
+    let channel = shop.channel;
+    let next = tokio::spawn(async move {
+        let mut tx = next_pool.begin().await.expect("next");
+        sqlx::query(guard)
+            .bind(channel)
+            .execute(&mut *tx)
+            .await
+            .expect("guard");
+        tx.rollback().await.expect("rollback");
+    });
+    queued(&shop.owner, writer_pids[0], &[&next_pids]).await;
+    tokio::time::sleep(PAUSE).await;
+    holder.rollback().await.expect("release");
+    let service = writing.await.expect("publication");
+    next.await.expect("next writer");
+    drop(logging);
+    // The publication is the first to get the guard: its statement is the first one recorded.
+    let times = guard_times(&statements.take_all());
+    assert!(times.wait >= PAUSE, "waited {:?}", times.wait);
+    assert!(
+        times.hold + times.wait <= service,
+        "hold {:?}, wait {:?}, service {service:?}",
+        times.hold,
+        times.wait
+    );
+    assert_eq!(shop.pays(product, None).await, dec("100"));
 }

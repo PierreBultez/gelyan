@@ -31,7 +31,7 @@ async fn pinned(shop: &Shop) -> (PgConnection, i32) {
 /// ([`connect_as_app_pinned`]), has one of them queued behind `holder`, directly or behind another
 /// waiter, and return that backend for each requester in order. A backend of another pool, of the
 /// same name or of another database never opens the barrier (review P14I-026).
-async fn queued(observer: &PgPool, holder: i32, requesters: &[&[i32]]) -> Vec<i32> {
+pub async fn queued(observer: &PgPool, holder: i32, requesters: &[&[i32]]) -> Vec<i32> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let queue: Vec<i32> = sqlx::query_scalar(

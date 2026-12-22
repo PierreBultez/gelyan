@@ -760,7 +760,14 @@ pub fn merchandise(cart: &CartView) -> Decimal {
 /// callsite interest cache of `tracing`, shared by the tests running in parallel, drop events
 /// (review P14I-021: a warm cart counted no statement at all under load).
 #[derive(Clone, Default)]
-pub struct Statements(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+pub struct Statements(std::sync::Arc<std::sync::Mutex<Vec<Statement>>>);
+
+/// One statement: its first words, and when it ended.
+#[derive(Clone, Debug)]
+pub struct Statement {
+    pub summary: String,
+    pub ended: std::time::Instant,
+}
 
 thread_local! {
     static COUNTER: std::cell::RefCell<Option<Statements>> = const { std::cell::RefCell::new(None) };
@@ -788,7 +795,12 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StatementLayer {
         if summary.0.trim_matches('"').starts_with("SET ROLE") {
             return;
         }
-        counter.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut seen) = counter.0.lock() {
+            seen.push(Statement {
+                summary: summary.0.clone(),
+                ended: std::time::Instant::now(),
+            });
+        }
         if std::env::var_os("SHOW_SQL").is_some() {
             eprintln!("SQL {}", summary.0);
         }
@@ -822,7 +834,11 @@ impl Statements {
         Counting(())
     }
 
+    pub fn take_all(&self) -> Vec<Statement> {
+        std::mem::take(&mut *self.0.lock().expect("statements"))
+    }
+
     pub fn take(&self) -> usize {
-        self.0.swap(0, std::sync::atomic::Ordering::Relaxed)
+        self.take_all().len()
     }
 }
