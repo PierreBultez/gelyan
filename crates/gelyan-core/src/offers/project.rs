@@ -446,7 +446,8 @@ impl OfferEngine {
     /// values recorded then (review P14I-038); an unchanged start writes nothing. Returns the
     /// modules recorded.
     pub async fn record_runtime_defaults(&self, pool: &PgPool) -> Result<i32, GelyanError> {
-        self.record_defaults(pool, None).await
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        self.record_defaults(&mut conn, None).await
     }
 
     /// [`Self::record_runtime_defaults`] for a server that serves nobody yet, tried `attempts`
@@ -459,7 +460,7 @@ impl OfferEngine {
         let mut delay = Duration::from_millis(100);
         let mut attempt = 1;
         loop {
-            match self.record_defaults(pool, None).await {
+            match self.record_runtime_defaults(pool).await {
                 Err(err) if attempt < attempts => {
                     tracing::warn!(error = %err, attempt, "startup defaults not recorded, retrying");
                     tokio::time::sleep(delay).await;
@@ -479,26 +480,42 @@ impl OfferEngine {
         if self.defaults.recorded.load(Ordering::Acquire) {
             return Ok(());
         }
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        self.require_defaults_on(&mut conn).await?;
+        Ok(())
+    }
+
+    /// [`Self::require_defaults`] on a connection of the caller, outside any transaction: the
+    /// defaults must be committed on their own, whatever happens to the output prepared next.
+    /// Returns whether this call changed the recorded ones.
+    async fn require_defaults_on(&self, conn: &mut PgConnection) -> Result<bool, GelyanError> {
+        if self.defaults.recorded.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        if conn.is_in_transaction() {
+            return Err(internal(
+                "startup defaults must be recorded before the caller opens a transaction",
+            ));
+        }
         let mut since = self.defaults.uncertain_since.lock().await;
         if self.defaults.recorded.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(false);
         }
         let uncertain_since = *since;
         if since.is_none() {
             *since = Some(
                 sqlx::query_scalar("SELECT cart_offer_clock()")
-                    .fetch_one(pool)
+                    .fetch_one(&mut *conn)
                     .await
                     .map_err(db_err)?,
             );
         }
-        self.record_defaults(pool, uncertain_since).await?;
-        Ok(())
+        Ok(self.record_defaults(conn, uncertain_since).await? > 0)
     }
 
     async fn record_defaults(
         &self,
-        pool: &PgPool,
+        conn: &mut PgConnection,
         uncertain_since: Option<OffsetDateTime>,
     ) -> Result<i32, GelyanError> {
         let mut defaults = serde_json::Map::new();
@@ -516,7 +533,6 @@ impl OfferEngine {
             self.defaults.recorded.store(true, Ordering::Release);
             return Ok(0);
         }
-        let mut conn = pool.acquire().await.map_err(db_err)?;
         let mut tx = conn.begin().await.map_err(db_err)?;
         let changed: i32 = sqlx::query_scalar("SELECT cart_offer_record_defaults($1, $2)")
             .bind(Value::Object(defaults))
@@ -750,6 +766,12 @@ impl OfferEngine {
         products: &[Uuid],
         max_keys: usize,
     ) -> Result<Vec<PreparedOutput>, GelyanError> {
+        // Every preparation comes through here, the ones published later by another caller included
+        // (review P14I-072).
+        if self.require_defaults_on(conn).await? {
+            // Other settings can split the markets: the output must describe the new ones.
+            self.sync_markets(conn, channel_id).await?;
+        }
         let Some(pin) = Pin::take(conn, channel_id).await? else {
             return Ok(Vec::new());
         };

@@ -21,6 +21,7 @@ use super::facts::{
     window_start,
 };
 use super::partition::{Market, stable_id};
+use crate::cart::QuotedSubtotal;
 use crate::promotions::calc::{
     LineReference, PromotionCalcInput, PromotionLineInput, PromotionRuleInput,
     evaluate_cart_promotions, line_matches_conditions,
@@ -637,6 +638,34 @@ struct PathTest {
     reached: BTreeMap<Uuid, Decimal>,
     /// Announced rules applied on a basket nobody can pay.
     unpayable: BTreeSet<Uuid>,
+    /// Lowest unit price they give on such a basket.
+    unpaid: Option<Decimal>,
+}
+
+impl PathTest {
+    /// Rules only applied where there is nothing to pay.
+    fn unproven(&self) -> impl Iterator<Item = &Uuid> {
+        self.unpayable
+            .iter()
+            .filter(|id| !self.reached.contains_key(id))
+    }
+
+    /// Whether this larger basket can be paid and proves `alone`, the same path on one unit: it
+    /// reaches every rule left without a proof there, at the same unit price. A companion can stop
+    /// those rules, or change what they give (review P14I-069).
+    fn proves(&self, alone: &Self) -> bool {
+        alone.unproven().all(|id| self.reached.contains_key(id))
+            && self.path.as_ref().map(|path| path.amount) == alone.unpaid
+            && self.path.is_some()
+    }
+
+    /// Take the proof of a larger basket that [`Self::proves`] this one.
+    fn prove_with(&mut self, larger: Self) {
+        for (id, amount) in larger.reached {
+            self.reached.entry(id).or_insert(amount);
+        }
+        self.path = larger.path;
+    }
 }
 
 pub(super) enum Proof {
@@ -667,6 +696,8 @@ struct Routes {
     /// A payment method or a carrier answered `None` where it mattered: an empty `found` is then
     /// no proof that nobody could order.
     unknown: bool,
+    /// Some store takes a payment method, whatever the delivery.
+    payable: bool,
 }
 
 fn published_stores(context: &ContextFact, product: Option<&ProductFact>) -> Vec<Uuid> {
@@ -687,7 +718,7 @@ fn published_stores(context: &ContextFact, product: Option<&ProductFact>) -> Vec
 struct Shipment {
     country: String,
     postcode: &'static str,
-    subtotal: Decimal,
+    subtotal: QuotedSubtotal,
     weight: i64,
     delivered: bool,
     items: usize,
@@ -720,7 +751,7 @@ pub(super) fn rule_covers(rule: &RuleFact, id: Uuid, product: &ProductFact) -> b
         ShelfPrice {
             amount: Decimal::ZERO,
             on_sale: false,
-            shown: Decimal::ZERO,
+            quoted: (Decimal::ZERO, true),
         },
     );
     line_matches_conditions(&line, &rule.conditions)
@@ -1682,30 +1713,32 @@ impl<'a> Evaluator<'a, '_> {
         let country = basket.destination_country.clone();
         let delivered = needs_delivery(product);
         let weight = if delivered { product.weight } else { Some(0) };
-        let routes = match weight.filter(|w| !delivered || *w > 0) {
-            Some(weight) => self.routes(
-                moment,
-                Shipment {
-                    country,
-                    postcode,
-                    subtotal: price.shown,
-                    weight,
-                    delivered,
-                    items: 1,
-                },
-            )?,
-            None => Vec::new(),
+        let Some(weight) = weight.filter(|w| !delivered || *w > 0) else {
+            return blocked_route(basket);
         };
-        if routes.is_empty() {
-            // Nobody can be delivered or pay: the rules that would apply announce nothing.
-            let out = evaluate_cart_promotions(basket)?;
-            return Ok(PathTest {
-                unpayable: out.applied_rules.iter().map(|rule| rule.rule_id).collect(),
-                ..PathTest::default()
-            });
-        }
-        let mut test = run_routes(basket, &routes, "route", prefer.as_deref())?;
-        if test.path.is_some() || test.unpayable.is_empty() {
+        let shipment = Shipment {
+            country,
+            postcode,
+            subtotal: quoted_subtotal(moment.context, &[price]),
+            weight,
+            delivered,
+            items: 1,
+        };
+        let routes = self.scan_routes(moment, shipment)?;
+        // Nobody can be delivered or pay one unit: the rules that would apply announce nothing,
+        // unless they make the line free. It then only exists beside a paid one, and that basket
+        // may be large enough for the carrier (review P14I-071). A country nobody serves has no
+        // recorded price to announce a reduction from, so it is never searched here.
+        let mut test = if routes.found.is_empty() {
+            let test = blocked_route(basket)?;
+            if !routes.payable || test.unpaid != Some(Decimal::ZERO) {
+                return Ok(test);
+            }
+            test
+        } else {
+            run_routes(basket, &routes.found, "route", prefer.as_deref())?
+        };
+        if test.unproven().next().is_none() {
             return Ok(test);
         }
 
@@ -1734,9 +1767,8 @@ impl<'a> Evaluator<'a, '_> {
                 postcode,
                 prefer.as_deref(),
             )?;
-            if paired.path.is_some() {
-                test.reached = paired.reached;
-                test.path = paired.path;
+            if paired.proves(&test) {
+                test.prove_with(paired);
                 return Ok(test);
             }
         }
@@ -1761,7 +1793,7 @@ impl<'a> Evaluator<'a, '_> {
                     postcode,
                     prefer.as_deref(),
                 )?;
-                if paired.path.is_some() {
+                if paired.proves(&test) {
                     ordered.push(companion);
                 } else {
                     unlikely.push(companion);
@@ -1775,7 +1807,8 @@ impl<'a> Evaluator<'a, '_> {
                 };
                 let key = (item.market, item.group);
                 item.witnesses.extend(trace.witnesses(key));
-                // Every state the history allows must leave something to pay.
+                // Every state the history allows must keep the tested path and leave something to
+                // pay.
                 let mut proven: Option<PathTest> = None;
                 for references in trace.references(key, moment.at, &companion.rules) {
                     let paired = self.pair(
@@ -1787,15 +1820,14 @@ impl<'a> Evaluator<'a, '_> {
                         postcode,
                         prefer.as_deref(),
                     )?;
-                    if paired.path.is_none() {
+                    if !paired.proves(&test) {
                         proven = None;
                         break;
                     }
                     proven.get_or_insert(paired);
                 }
                 if let Some(paired) = proven {
-                    test.reached = paired.reached;
-                    test.path = paired.path;
+                    test.prove_with(paired);
                     return Ok(test);
                 }
             }
@@ -1912,12 +1944,15 @@ impl<'a> Evaluator<'a, '_> {
             Shipment {
                 country: basket.destination_country.clone(),
                 postcode,
-                subtotal: price.shown + companion.price.shown,
+                subtotal: quoted_subtotal(moment.context, &[price, companion.price]),
                 weight,
                 delivered,
                 items: 2,
             },
         )?;
+        if routes.is_empty() {
+            return Ok(PathTest::default());
+        }
         let mut pair = basket.clone();
         pair.requires_shipping = delivered;
         let mut line = companion.line.clone();
@@ -1983,7 +2018,7 @@ impl<'a> Evaluator<'a, '_> {
             Shipment {
                 country: country.to_owned(),
                 postcode,
-                subtotal: price.shown,
+                subtotal: quoted_subtotal(moment.context, &[price]),
                 weight,
                 delivered,
                 items: 1,
@@ -2031,6 +2066,7 @@ impl<'a> Evaluator<'a, '_> {
         let currency = moment.context.currency()?;
         let mut routes = Vec::new();
         let mut unknown = false;
+        let mut payable = false;
         for store in &moment.stores {
             let answers: Vec<Option<bool>> = env
                 .payments
@@ -2049,6 +2085,7 @@ impl<'a> Evaluator<'a, '_> {
                 unknown |= answers.contains(&None);
                 continue;
             };
+            payable = true;
             if !delivered {
                 routes.push(Route {
                     key: format!("virtual:{}", provider.code()),
@@ -2075,8 +2112,8 @@ impl<'a> Evaluator<'a, '_> {
                 .is_inside_eu_vat(),
                 currency,
                 currency_minor_units: moment.context.minor_units,
-                subtotal_excl_tax: subtotal,
-                subtotal_incl_tax: subtotal,
+                subtotal_excl_tax: subtotal.excl,
+                subtotal_incl_tax: subtotal.incl,
                 total_weight_grams: weight,
                 item_count: items,
                 channel_tax_included: moment.context.tax_included,
@@ -2105,6 +2142,7 @@ impl<'a> Evaluator<'a, '_> {
         let routes = Routes {
             found: routes,
             unknown,
+            payable,
         };
         self.routes.insert(cache_key, routes.clone());
         Ok(routes)
@@ -2353,6 +2391,35 @@ fn rule_input(id: Uuid, rule: &RuleFact, at: i64) -> Result<PromotionRuleInput, 
     })
 }
 
+/// What carriers are asked to quote for one unit of each product: the request the cart builds.
+fn quoted_subtotal(context: &ContextFact, prices: &[ShelfPrice]) -> QuotedSubtotal {
+    let mut subtotal = QuotedSubtotal::default();
+    for price in prices {
+        let (amount, included) = price.quoted;
+        subtotal.add(round_currency(amount, context.minor_units), included);
+    }
+    subtotal.on_channel_basis(context.tax_included, context.minor_units)
+}
+
+/// Replay the basket where no route takes it: whatever applies announces nothing.
+fn blocked_route(basket: &PromotionCalcInput) -> Result<PathTest, GelyanError> {
+    let nowhere = Route {
+        key: String::new(),
+        method: None,
+        amount: Decimal::ZERO,
+    };
+    let test = run_routes(basket, &[nowhere], "", None)?;
+    Ok(PathTest {
+        unpaid: test.unpaid.or(test.path.map(|path| path.amount)),
+        unpayable: test
+            .unpayable
+            .into_iter()
+            .chain(test.reached.into_keys())
+            .collect(),
+        ..PathTest::default()
+    })
+}
+
 /// Replay the basket over the routes and keep the lowest price somebody can pay.
 fn run_routes(
     basket: &PromotionCalcInput,
@@ -2410,6 +2477,8 @@ fn run_routes(
             .sum();
         if merchandise + route.amount - out.shipping_discount <= Decimal::ZERO {
             test.unpayable.extend(applied.iter().map(|(id, _)| *id));
+            let amount = input.lines[0].raw_line_total - reductions;
+            test.unpaid = Some(test.unpaid.map_or(amount, |low| low.min(amount)));
             continue;
         }
         for (id, amount) in &applied {

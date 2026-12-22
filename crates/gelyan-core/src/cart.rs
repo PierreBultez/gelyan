@@ -2109,8 +2109,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
     }
 
     let mut total_weight_grams: i64 = 0;
-    let mut fresh_subtotal_incl = Decimal::ZERO;
-    let mut fresh_subtotal_excl = Decimal::ZERO;
+    let mut subtotal = QuotedSubtotal::default();
 
     for line in &projected_lines {
         let line_weight = round_currency(Decimal::from(line.weight_grams) * line.qty, 0);
@@ -2163,31 +2162,16 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
         .await
         .map_err(db_err)?;
 
-        let (unit_price, price_tax_included) = match promo_price {
-            Some(promo)
-                if promo.tax_included == base.tax_included
-                    && promo.promotional_price < base.price =>
-            {
-                (promo.promotional_price, promo.tax_included)
-            }
-            _ => (base.price, base.tax_included),
-        };
-
-        let line_total = round_currency(unit_price * line.qty, minor_units);
-        if price_tax_included {
-            fresh_subtotal_incl += line_total;
-        } else {
-            fresh_subtotal_excl += line_total;
-        }
+        let (unit_price, price_tax_included) = quoted_unit_price(
+            (base.price, base.tax_included),
+            promo_price.map(|promo| (promo.promotional_price, promo.tax_included)),
+        );
+        subtotal.add(
+            round_currency(unit_price * line.qty, minor_units),
+            price_tax_included,
+        );
     }
-
-    // Ensure both subtotal fields reflect live totals even if every catalog price uses only one
-    // tax mode (matching `channel_tax_included`).
-    if header.default_tax_included && fresh_subtotal_incl == Decimal::ZERO {
-        fresh_subtotal_incl = fresh_subtotal_excl;
-    } else if !header.default_tax_included && fresh_subtotal_excl == Decimal::ZERO {
-        fresh_subtotal_excl = fresh_subtotal_incl;
-    }
+    let subtotal = subtotal.on_channel_basis(header.default_tax_included, minor_units);
 
     let req = ShippingRateRequest {
         channel_id: header.channel_id,
@@ -2199,8 +2183,8 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
         destination_is_eu_vat_territory: dest_is_eu_vat_territory,
         currency,
         currency_minor_units: minor_units,
-        subtotal_excl_tax: round_currency(fresh_subtotal_excl, minor_units),
-        subtotal_incl_tax: round_currency(fresh_subtotal_incl, minor_units),
+        subtotal_excl_tax: subtotal.excl,
+        subtotal_incl_tax: subtotal.incl,
         total_weight_grams,
         item_count: projected_lines.len(),
         channel_tax_included: header.default_tax_included,
@@ -2217,6 +2201,52 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
     }
 
     Ok((header.store_locale, minor_units, quotes, total_weight_grams))
+}
+
+/// Price of one unit in the subtotal carriers are asked to quote, with whether it includes tax. A
+/// catalogue promotion only replaces a base price recorded on the same tax basis. The cart and the
+/// price history share it: a price ordered with a delivery is a price the history can prove
+/// (review P14I-068).
+pub(crate) fn quoted_unit_price(
+    base: (Decimal, bool),
+    promotion: Option<(Decimal, bool)>,
+) -> (Decimal, bool) {
+    match promotion {
+        Some((amount, included)) if included == base.1 && amount < base.0 => (amount, included),
+        _ => base,
+    }
+}
+
+/// Subtotals carriers are asked to quote, each line on the tax basis of its recorded price.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct QuotedSubtotal {
+    pub excl: Decimal,
+    pub incl: Decimal,
+}
+
+impl QuotedSubtotal {
+    pub fn add(&mut self, line_total: Decimal, tax_included: bool) {
+        if tax_included {
+            self.incl += line_total;
+        } else {
+            self.excl += line_total;
+        }
+    }
+
+    /// The subtotal on the basis of the channel is never empty: when every price of the cart is
+    /// recorded on the other basis, it takes that one.
+    #[must_use]
+    pub fn on_channel_basis(mut self, channel_tax_included: bool, minor_units: u32) -> Self {
+        if channel_tax_included && self.incl == Decimal::ZERO {
+            self.incl = self.excl;
+        } else if !channel_tax_included && self.excl == Decimal::ZERO {
+            self.excl = self.incl;
+        }
+        Self {
+            excl: round_currency(self.excl, minor_units),
+            incl: round_currency(self.incl, minor_units),
+        }
+    }
 }
 
 /// Resolve the selected shipping quote strictly OUTSIDE any SQL transaction.

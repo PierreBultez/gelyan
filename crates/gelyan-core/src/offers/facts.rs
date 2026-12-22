@@ -16,6 +16,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::db_err;
+use crate::cart::quoted_unit_price;
 use crate::promotions::RuleConditions;
 use crate::tax::{
     CONFIG_TAX_EU_CROSS_BORDER_POLICY, CONFIG_TAX_OSS_OPTED_IN, CORE_MODULE_ID, ChannelTaxSettings,
@@ -732,8 +733,24 @@ fn tax_rate(
 pub(super) struct ShelfPrice {
     pub amount: Decimal,
     pub on_sale: bool,
-    /// Recorded amount before VAT handling, the basis of shipping thresholds.
-    pub shown: Decimal,
+    /// Recorded amount the cart asks carriers to quote, and whether it includes tax.
+    pub quoted: (Decimal, bool),
+}
+
+/// Recorded price the cart asks carriers to quote for one unit at `at`.
+fn quoted_price(
+    prices: &[PriceFact],
+    promotions: &[PriceFact],
+    at: i64,
+) -> Option<(Decimal, bool)> {
+    let lowest = |prices: &[PriceFact]| {
+        prices
+            .iter()
+            .filter(|price| price.period().contains(at))
+            .map(|price| (price.amount, price.incl))
+            .min_by_key(|(amount, _)| *amount)
+    };
+    Some(quoted_unit_price(lowest(prices)?, lowest(promotions)))
 }
 
 /// Price of one unit for a consumer group and a destination, with the arithmetic of the cart.
@@ -831,6 +848,6 @@ pub(super) fn shelf_price(
     Some(ShelfPrice {
         amount,
         on_sale: promotion.is_some(),
-        shown,
+        quoted: quoted_price(&product.prices, &product.promotions, at)?,
     })
 }

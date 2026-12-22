@@ -1365,3 +1365,56 @@ async fn a27_store_move_recaptures_its_local_settings(owner: PgPool) {
     assert!(holds(other).await, "the setting joined the new channel");
     assert!(!holds(shop.channel).await, "and left the old one");
 }
+
+/// P14I-072: preparing an output in two steps is refused like any other publication while the
+/// startup defaults cannot be recorded. PULL at 100 €; the shop restarts on day 32 with bank
+/// transfer, its only payment method, switched off. A -20 % code never freezes a price nobody can
+/// pay, before the defaults are recorded or after.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_a_prepared_output_waits_for_the_defaults(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    bank_transfer_engine(&shop, true)
+        .record_runtime_defaults(&shop.app)
+        .await
+        .expect("startup defaults");
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    bank_transfer_engine(&shop, true)
+        .project_pending(&shop.app)
+        .await
+        .expect("projection");
+    refuse_defaults(&shop, 3).await;
+    let engine = bank_transfer_engine(&shop, false);
+    assert!(engine.record_startup_defaults(&shop.app, 1).await.is_err());
+    let code = shop.percent(10, Some("NOEL20"), "20").await;
+    let mut conn = shop.app.acquire().await.expect("connection");
+    let refused = engine
+        .prepare_products(&mut conn, shop.channel, &[product])
+        .await;
+    assert!(refused.is_err(), "nothing is prepared before the defaults");
+    let refused = engine
+        .prepare_parts(&mut conn, shop.channel, &[product], 100)
+        .await;
+    assert!(refused.is_err(), "nor in parts");
+    assert_eq!(shop.references(code, product).await, Vec::<Decimal>::new());
+
+    // The fourth attempt is recorded, and dates the new values: the output follows them from then on.
+    let prepared = engine
+        .prepare_products(&mut conn, shop.channel, &[product])
+        .await
+        .expect("prepared")
+        .expect("something to publish");
+    prepared.publish(&mut conn).await.expect("published");
+    drop(conn);
+    engine.project_pending(&shop.app).await.expect("projection");
+    let running: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cart_offer_interval_launches il
+         JOIN cart_offer_intervals i ON i.id = il.interval_id
+         WHERE i.product_id = $1 AND upper_inf(i.validity)",
+    )
+    .bind(product)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("launches");
+    assert_eq!(running, 0, "nobody can pay the reduction");
+}

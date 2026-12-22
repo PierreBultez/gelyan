@@ -14,7 +14,7 @@ use super::db_err;
 use super::evaluate::{
     ANY_PRODUCT, Campaign, OfferBlock, Proof, Recorded, RecordedRow, prove, recorded_by_product,
 };
-use super::facts::{destination_tokens, instant, internal};
+use super::facts::{destination_tokens, instant, internal, window_start};
 use super::partition::{Market, load_markets};
 use super::project::{Pin, RECORDED_DAYS, stale_products};
 use crate::pricing::PriceInterval;
@@ -685,6 +685,17 @@ pub(crate) async fn draft_scope(
         return Ok(DraftScope::default());
     };
     let now = instant(pin.now)?;
+    // The bound the launch itself uses: a number of local days in the time zone of the seller,
+    // whatever the zone of the session (review P14I-070).
+    let timezone: String = sqlx::query_scalar(
+        "SELECT le.timezone FROM channels ch JOIN legal_entities le ON le.id = ch.legal_entity_id
+         WHERE ch.id = $1",
+    )
+    .bind(channel_id)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db_err)?;
+    let window = instant(window_start(pin.now, &timezone)?)?;
     let markets = load_markets(&mut *conn, channel_id).await?;
     let targets: Vec<(&Market, BTreeSet<Uuid>)> = markets
         .values()
@@ -700,7 +711,7 @@ pub(crate) async fn draft_scope(
                 f.payload ->> 'stock' = 'available',
                 EXISTS (SELECT 1 FROM cart_offer_intervals i
                         WHERE i.product_id = f.entity_key::uuid AND i.market_id = ANY ($3)
-                          AND lower(i.validity) <= $4::timestamptz - INTERVAL '30 days')
+                          AND lower(i.validity) <= $4)
          FROM cart_offer_facts f
          WHERE f.channel_id = $1 AND f.kind = 'product' AND f.to_revision IS NULL
            AND f.payload -> 'stores' <> '[]'::jsonb AND f.payload -> 'prices' <> '[]'::jsonb
@@ -710,7 +721,7 @@ pub(crate) async fn draft_scope(
     .bind(channel_id)
     .bind(conditions)
     .bind(history.into_iter().collect::<Vec<_>>())
-    .bind(now)
+    .bind(window)
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;

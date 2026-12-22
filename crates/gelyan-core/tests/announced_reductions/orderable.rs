@@ -1446,3 +1446,389 @@ async fn a21_a_renamed_excluded_product_needs_a_new_confirmation(owner: PgPool) 
     shop.project().await;
     assert_ne!(token().await, first, "the dialog named GANT");
 }
+
+/// How PULL gets free in [`blocked_companion`], and what blocks it beside GANTS.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Blocker {
+    /// 10 € off the basket on GANTS, automatic, that stops the rules after it.
+    Basket,
+    /// -10 % on GANTS, automatic and announced, that stops the rules after it, beside another
+    /// -10 % on BONNET that does not.
+    Announced,
+}
+
+/// P14I-069: PULL, `blocked` products the first rule reaches and BONNET, all at 100 €, delivered
+/// for free. On day 32 OFFERT takes 100 % off PULL, behind an automatic rule that stops it in any
+/// basket holding a blocked product. BONNET is created last, or first when `bonnet_first`. Returns
+/// the references of OFFERT on PULL and the total of an accepted order of PULL and BONNET.
+async fn blocked_companion(
+    owner: PgPool,
+    blocker: Blocker,
+    blocked: usize,
+    bonnet_first: bool,
+) -> (Vec<Decimal>, Decimal) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let pull = shop.product("PULL", "100").await;
+    let mut bonnet = Uuid::nil();
+    if bonnet_first {
+        bonnet = shop.product("BONNET", "100").await;
+    }
+    let skus: Vec<String> = (0..blocked).map(|n| format!("GANTS{n}")).collect();
+    for sku in &skus {
+        shop.product(sku, "100").await;
+    }
+    if !bonnet_first {
+        bonnet = shop.product("BONNET", "100").await;
+    }
+    shop.at_day(32).await;
+    shop.project().await;
+    let (action, name) = match blocker {
+        Blocker::Basket => (RuleActionType::FixedCart, "Dix euros"),
+        Blocker::Announced => (RuleActionType::Percent, "Gants -10"),
+    };
+    let mut first = shop.draft(name, 5, None, action, "10");
+    first.stop_further_rules = true;
+    first.conditions.include_skus.clone_from(&skus);
+    shop.create(&first).await;
+    if blocker == Blocker::Announced {
+        let mut second = shop.draft("Bonnet -10", 6, None, RuleActionType::Percent, "10");
+        second.conditions = only(&["BONNET"]);
+        shop.create(&second).await;
+    }
+    let free = rule_on(
+        &shop,
+        10,
+        Some("OFFERT"),
+        (RuleActionType::Percent, "100"),
+        "PULL",
+        0,
+        &[],
+    )
+    .await;
+    shop.project().await;
+    let basket = shop.basket(&[(pull, 1), (bonnet, 1)], Some("OFFERT")).await;
+    let basket = shop.ship(&basket).await;
+    let placed = shop.place(&shop.checkout(&basket)).await.expect("order");
+    (shop.references(free, pull).await, placed.grand_total.amount)
+}
+
+/// P14I-069: a companion whose own rule stops the code never hides the next one.
+#[sqlx::test(migrations = "./migrations")]
+async fn a10_a_companion_that_stops_the_code_never_hides_another(owner: PgPool) {
+    assert_eq!(
+        blocked_companion(owner, Blocker::Basket, 1, false).await,
+        (vec![dec("100")], dec("100"))
+    );
+}
+
+/// P14I-069: the same with the valid companion first in key order.
+#[sqlx::test(migrations = "./migrations")]
+async fn a10_a_companion_that_keeps_the_code_first_in_key_order(owner: PgPool) {
+    assert_eq!(
+        blocked_companion(owner, Blocker::Basket, 1, true).await,
+        (vec![dec("100")], dec("100"))
+    );
+}
+
+/// P14I-069: the same when both companions have announced offers of their own, whose prior prices
+/// are traced: every state of the companion must keep the tested reduction.
+#[sqlx::test(migrations = "./migrations")]
+async fn a10_an_announced_companion_that_stops_the_code_never_hides_another(owner: PgPool) {
+    assert_eq!(
+        blocked_companion(owner, Blocker::Announced, 1, false).await,
+        (vec![dec("100")], dec("90"))
+    );
+}
+
+/// P14I-069: the announced variant with the valid companion first in key order.
+#[sqlx::test(migrations = "./migrations")]
+async fn a10_an_announced_companion_first_in_key_order(owner: PgPool) {
+    assert_eq!(
+        blocked_companion(owner, Blocker::Announced, 1, true).await,
+        (vec![dec("100")], dec("90"))
+    );
+}
+
+/// P14I-069: the only valid companion comes after the first candidates read.
+#[sqlx::test(migrations = "./migrations")]
+async fn a10_blocked_companions_never_hide_one_beyond_the_first_read(owner: PgPool) {
+    assert_eq!(
+        blocked_companion(owner, Blocker::Basket, 25, false).await,
+        (vec![dec("100")], dec("100"))
+    );
+}
+
+/// P14I-071: PULL falls from 100 € to `price` and a code makes it free. The only carrier delivers
+/// from 20 €, for 5 €. GANTS cost `companion`. Returns the shop, the references of the code on
+/// PULL and the basket of both with the code.
+async fn free_line_under_a_carrier_minimum(
+    owner: PgPool,
+    price: &str,
+    companion: &str,
+    unknown: bool,
+) -> (Shop, Vec<Decimal>, crate::support::Basket) {
+    let shop = Shop::open_with_carriers(owner, vec![Arc::new(SmallOrderCarrier { unknown })]).await;
+    let pull = shop.product("PULL", "100").await;
+    let gants = shop.product("GANTS", companion).await;
+    shop.at_day(32).await;
+    shop.price(pull, price).await;
+    shop.project().await;
+    shop.at_day(33).await;
+    let free = rule_on(
+        &shop,
+        10,
+        Some("OFFERT"),
+        (RuleActionType::Percent, "100"),
+        "PULL",
+        0,
+        &[],
+    )
+    .await;
+    shop.project().await;
+    let references = shop.references(free, pull).await;
+    let basket = shop.basket(&[(pull, 1), (gants, 1)], Some("OFFERT")).await;
+    (shop, references, basket)
+}
+
+/// P14I-071: nothing delivers PULL alone at 10 €, but the carrier delivers it with GANTS: the free
+/// line is proved in the basket somebody can order, as it is at 20 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_line_too_small_to_ship_alone_is_free_in_a_pair(owner: PgPool) {
+    let (shop, references, basket) =
+        free_line_under_a_carrier_minimum(owner, "10", "100", false).await;
+    assert_eq!(references, vec![dec("100")]);
+    let basket = shop.ship(&basket).await;
+    let placed = shop.place(&shop.checkout(&basket)).await.expect("order");
+    assert_eq!(placed.grand_total.amount, dec("105"));
+}
+
+/// P14I-071, control: PULL at 20 € ships alone.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_line_that_ships_alone_is_free_in_a_pair(owner: PgPool) {
+    let (shop, references, basket) =
+        free_line_under_a_carrier_minimum(owner, "20", "100", false).await;
+    assert_eq!(references, vec![dec("20")]);
+    let basket = shop.ship(&basket).await;
+    let placed = shop.place(&shop.checkout(&basket)).await.expect("order");
+    assert_eq!(placed.grand_total.amount, dec("105"));
+}
+
+/// P14I-071, control: a pair under the minimum, or one the carrier cannot tell about, proves
+/// nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_pair_nobody_delivers_proves_nothing(owner: PgPool) {
+    let (_, references, _) = free_line_under_a_carrier_minimum(owner, "10", "5", false).await;
+    assert_eq!(references, Vec::<Decimal>::new());
+}
+
+/// P14I-071, control: the same when the carrier cannot tell.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_pair_with_an_unknown_route_proves_nothing(owner: PgPool) {
+    let (_, references, _) = free_line_under_a_carrier_minimum(owner, "10", "5", true).await;
+    assert_eq!(references, Vec::<Decimal>::new());
+}
+
+/// Prices of PULL in [`promotion_on_another_tax_basis`]: amount and whether it includes tax.
+struct MixedPrices {
+    base: (&'static str, bool),
+    promotion: (&'static str, bool),
+}
+
+/// P14I-068: a catalogue promotion on days 10 to 15, recorded on another tax basis than the price.
+/// The only carrier delivers from 20 €, for 5 €. PULL is ordered on day 12 when somebody can; a
+/// -20 % code follows on day 32. The history is projected on day 12, or only on day 32 when `late`.
+/// Returns the total of the first order, the references of the code and the total with it.
+async fn promotion_on_another_tax_basis(
+    owner: PgPool,
+    prices: MixedPrices,
+    late: bool,
+) -> (Option<Decimal>, Vec<Decimal>, Decimal) {
+    let shop =
+        Shop::open_with_carriers(owner, vec![Arc::new(SmallOrderCarrier { unknown: false })]).await;
+    let pull = shop.product("PULL", prices.base.0).await;
+    let (from, to) = (shop.day(10), shop.day(15));
+    shop.sql(&format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         UPDATE product_prices SET tax_included = {} WHERE product_id = '{pull}';
+         INSERT INTO product_promotions (product_id, channel_id, currency_code, promotional_price,
+                                         tax_included, valid_period)
+         VALUES ('{pull}', '{}', 'EUR', {}, {}, tstzrange('{from}', '{to}', '[)'));
+         COMMIT;",
+        prices.base.1, shop.channel, prices.promotion.0, prices.promotion.1
+    ))
+    .await;
+    shop.at_day(12).await;
+    if !late {
+        shop.project().await;
+    }
+    let basket = shop.basket(&[(pull, 1)], None).await;
+    let first = match shop.try_ship(&basket).await {
+        Ok(basket) => {
+            let placed = shop.place(&shop.checkout(&basket)).await.expect("order");
+            Some(placed.grand_total.amount)
+        }
+        Err(_) => None,
+    };
+    shop.at_day(32).await;
+    let code = shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    let basket = shop.basket(&[(pull, 1)], Some("NOEL20")).await;
+    let basket = shop.ship(&basket).await;
+    let placed = shop.place(&shop.checkout(&basket)).await.expect("order");
+    (
+        first,
+        shop.references(code, pull).await,
+        placed.grand_total.amount,
+    )
+}
+
+/// P14I-068: 100 € including tax, promotion at 10 € before tax: 12 € + 5 € were accepted, so the
+/// next code starts from 12 €: 9,60 € + 5 €, never 80 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_a_promotion_before_tax_proves_the_price_ordered(owner: PgPool) {
+    let prices = MixedPrices {
+        base: ("100", true),
+        promotion: ("10", false),
+    };
+    assert_eq!(
+        promotion_on_another_tax_basis(owner, prices, false).await,
+        (Some(dec("17")), vec![dec("12")], dec("14.60"))
+    );
+}
+
+/// P14I-068: the same, projected only on day 32.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_a_promotion_before_tax_read_late_proves_it_too(owner: PgPool) {
+    let prices = MixedPrices {
+        base: ("100", true),
+        promotion: ("10", false),
+    };
+    assert_eq!(
+        promotion_on_another_tax_basis(owner, prices, true).await,
+        (Some(dec("17")), vec![dec("12")], dec("14.60"))
+    );
+}
+
+/// P14I-068: the opposite bases, 100 € before tax and a promotion at 12 € including tax.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_a_promotion_including_tax_proves_the_price_ordered(owner: PgPool) {
+    let prices = MixedPrices {
+        base: ("100", false),
+        promotion: ("12", true),
+    };
+    assert_eq!(
+        promotion_on_another_tax_basis(owner, prices, false).await,
+        (Some(dec("17")), vec![dec("12")], dec("14.60"))
+    );
+}
+
+/// P14I-068, control: on one tax basis the carrier really refuses 12 €: that price proves nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_a_promotion_nobody_could_have_delivered_proves_nothing(owner: PgPool) {
+    let prices = MixedPrices {
+        base: ("100", true),
+        promotion: ("12", true),
+    };
+    assert_eq!(
+        promotion_on_another_tax_basis(owner, prices, false).await,
+        (None, vec![dec("100")], dec("85"))
+    );
+}
+
+/// Next change to summer time (`month` 3) or winter time (10) in the EU, at 01:00 UTC on the last
+/// Sunday of the month, at least 40 days after `after`.
+fn next_clock_change(after: time::OffsetDateTime, month: time::Month) -> time::OffsetDateTime {
+    let earliest = after + time::Duration::days(40);
+    (earliest.year()..)
+        .filter_map(|year| {
+            let last = time::Date::from_calendar_date(year, month, 31).ok()?;
+            let back = i64::from(last.weekday().number_days_from_sunday());
+            let sunday = last - time::Duration::days(back);
+            Some(sunday.with_hms(1, 0, 0).ok()?.assume_utc())
+        })
+        .find(|change| *change >= earliest)
+        .expect("a clock change")
+}
+
+/// P14I-070: PULL published at 100 € `published` minutes after the instant 30 days (of 24 hours)
+/// before a clock change; a -20 % code previewed and published ten minutes after the change.
+/// Returns what the preview says it reaches, verifies and leaves out, for a session in UTC and one
+/// in Paris time, then the references of the code and the price with it.
+async fn code_at_a_clock_change(
+    owner: PgPool,
+    month: time::Month,
+    published: i64,
+) -> ([(i64, Option<i64>, i64); 2], Vec<Decimal>, Decimal) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    shop.project().await;
+    let change = next_clock_change(shop.started, month);
+    let minutes = |at: time::OffsetDateTime| (at - shop.started).whole_minutes();
+    let start = change - time::Duration::days(30);
+    shop.at_minute(minutes(start) + published).await;
+    let pull = shop.product("PULL", "100").await;
+    shop.project().await;
+    shop.at_minute(minutes(change) + 10).await;
+    shop.project().await;
+    let mut input = shop.draft("Code", 10, Some("NOEL20"), RuleActionType::Percent, "20");
+    let options = (*shop.app.connect_options()).clone();
+    let mut seen = Vec::new();
+    for zone in ["UTC", "Europe/Paris"] {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options.clone().options([("timezone", zone)]))
+            .await
+            .expect("session");
+        sqlx::query(sqlx::AssertSqlSafe(format!("SET TIME ZONE '{zone}'")))
+            .execute(&pool)
+            .await
+            .expect("time zone");
+        let preview = preview_sales_rule_publication(&pool, None, &input, &shop.carriers)
+            .await
+            .expect("preview");
+        seen.push((
+            preview.scope.affected_count,
+            preview.scope.verified_count,
+            preview.scope.excluded_count,
+        ));
+        input.publication_token = Some(preview.confirmation_token);
+        pool.close().await;
+    }
+    let rule = shop.create(&input).await.id;
+    shop.project().await;
+    (
+        [seen[0], seen[1]],
+        shop.references(rule, pull).await,
+        shop.pays(pull, Some("NOEL20")).await,
+    )
+}
+
+/// P14I-070: after the change to summer time the 30 local days start one hour later than 30 times
+/// 24 hours: PULL, published in between, is reached, verified and reduced at once.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_the_preview_counts_local_days_in_spring(owner: PgPool) {
+    assert_eq!(
+        code_at_a_clock_change(owner, time::Month::March, 40).await,
+        ([(1, Some(1), 0); 2], vec![dec("100")], dec("80"))
+    );
+}
+
+/// P14I-070: after the change to winter time they start one hour earlier: PULL lacks half an hour
+/// and is left out, as the launch does.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_the_preview_counts_local_days_in_autumn(owner: PgPool) {
+    assert_eq!(
+        code_at_a_clock_change(owner, time::Month::October, -20).await,
+        ([(0, Some(0), 1); 2], Vec::new(), dec("100"))
+    );
+}
+
+/// P14I-070, controls: one minute after the first local instant covered, then one before.
+#[sqlx::test(migrations = "./migrations")]
+async fn a23_the_preview_turns_at_the_local_edge_in_spring(owner: PgPool) {
+    assert_eq!(
+        code_at_a_clock_change(owner, time::Month::March, 72).await,
+        ([(0, Some(0), 1); 2], Vec::new(), dec("100"))
+    );
+}
