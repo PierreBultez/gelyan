@@ -1013,6 +1013,8 @@ const ALWAYS: i64 = i64::MAX;
 
 /// Make the first `failures` calls of `cart_offer_record_defaults` fail like a serialization
 /// conflict. A sequence counts them, since a refused transaction keeps nothing else.
+/// It only advances on a refusal: after a checkpoint `nextval` gives the transaction an id, and the
+/// real function could no longer take the guard.
 async fn refuse_defaults(shop: &Shop, failures: i64) {
     shop.sql(&format!(
         "ALTER FUNCTION cart_offer_record_defaults(JSONB, TIMESTAMPTZ) RENAME TO real_record_defaults;
@@ -1021,7 +1023,9 @@ async fn refuse_defaults(shop: &Shop, failures: i64) {
          RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER
          SET search_path = pg_catalog, public, pg_temp AS $$
          BEGIN
-             IF nextval('refused_defaults') <= {failures} THEN
+             IF (SELECT CASE WHEN is_called THEN last_value ELSE 0 END
+                 FROM refused_defaults) < {failures} THEN
+                 PERFORM nextval('refused_defaults');
                  RAISE EXCEPTION 'test: serialization conflict' USING ERRCODE = '40001';
              END IF;
              RETURN real_record_defaults(p_defaults, p_uncertain_since);
