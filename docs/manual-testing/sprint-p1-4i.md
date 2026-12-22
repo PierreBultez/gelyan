@@ -403,3 +403,99 @@ Run everything from the repository root.
    ```
 
    ✅ Prints `DROP DATABASE`.
+
+## Retest after the third counter-review
+
+**Fix:** the 12 findings of the third counter-review (P14I-054 to P14I-065). Migration 38 was changed again (it is not merged yet), so start from a fresh database. Impacted here:
+- thresholds that only products the offer can reduce may reach;
+- startup defaults, recorded before anything is published;
+- free lines and what their companion really costs;
+- the date of the next check, around clock changes included;
+- publications interrupted between two transactions;
+- the publication dialog: verified references and named products;
+- the operations query on the lag of the price history.
+
+Run everything from the repository root.
+
+1. **Announced reductions suite and HTTP contract on a fresh database (terminal 2).** Six test threads, as in the [development setup](../development-setup.md#parallel-sqlx-tests-and-postgresql-lock-capacity).
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_retest;"
+   ```
+
+   ```bash
+   RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions
+   ```
+
+   ```bash
+   DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-api --test p1_4i_announced_http
+   ```
+
+   ```bash
+   cargo test -p gelyan-core --lib offers::
+   ```
+
+   ✅ `test result: ok. 147 passed; 0 failed; 6 ignored`, then `test result: ok. 1 passed`, then `test result: ok. 9 passed`. The new tests, by finding:
+   - 054: `thresholds::a21_a_product_the_code_excludes_on_sale_keeps_it_conditional`, `a21_an_archived_product_keeps_it_conditional`.
+   - 055: `history::a13_defaults_refused_once_are_recorded_before_projecting`, `a13_defaults_switched_on_after_a_refusal_count`, `a13_nothing_is_published_before_the_defaults_are_recorded`, `a13_a_quiet_refusal_keeps_the_coverage`, `a13_an_uncertain_period_keeps_a_block`.
+   - 056, 057, 058 and 065: `orderable::a18_*`.
+   - 059: `orderable::a7_the_end_of_an_unconfirmed_dip_wakes_the_code`, `a7_the_end_of_an_unconfirmed_dip_projected_late` (relaunched on day 69 without any write).
+   - 060: `freshness::a26_an_interrupted_product_of_118_keys_is_completed`, `a26_an_interrupted_product_of_two_large_families_is_completed`, `a26_a_sliced_pass_completes_a_half_published_product`.
+   - 061: unit test `a_window_clears_at_the_first_real_instant` (28 March and 31 October 2027 in Paris).
+   - 062: `orderable::a21_the_preview_tells_an_uncertain_minimum`, `a21_an_uncertain_minimum_can_be_published_knowingly`, `a21_the_preview_tells_a_partly_verified_product`.
+   - 063: `orderable::a21_a_renamed_excluded_product_needs_a_new_confirmation`; the HTTP test also refuses the token after a rename.
+   - 064: `sql::a27_the_documented_lag_query_works` reads the query from the operations guide.
+
+2. **Start the disposable stack and move the clock (terminals 1 and 2).** Run step 1 of the walkthrough, then step 3 (clock 32 days ahead).
+
+   ✅ As in those steps: the log contains `price history projector started`, then `CREATE FUNCTION`.
+
+3. **Give one product a free day (terminal 2).** A free unit cannot be reduced again for 30 days. Wait about ten seconds between the two commands.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -c "UPDATE product_prices SET price = 0 WHERE product_id = (SELECT id FROM products WHERE sku = 'KPG-BOOK-003')"
+   ```
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -c "UPDATE product_prices SET price = 18 WHERE product_id = (SELECT id FROM products WHERE sku = 'KPG-BOOK-003')"
+   ```
+
+   ✅ `UPDATE 1` twice.
+
+4. **The dialog tells which references are verified, and names the products left out (browser, then terminal 2).** Sign in to the Admin as in step 2 of the walkthrough and open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Fill in name and label `Noël -20 %`, priority `100`, *Pourcentage* `20`, code `NOEL20`, then click **Créer la règle**. Leave the dialog open and run:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -c "UPDATE products SET sku = 'KP-PULL-EPAIS-NOIR-BIS' WHERE sku = 'KP-PULL-EPAIS-NOIR'"
+   ```
+
+   Click **Publier la réduction**, read the dialog that comes back, then click **Publier la réduction** again.
+
+   ✅
+   - The first dialog reads *Portée : 30 produits concernés, 7 produits exclus.*, then *Prix de référence vérifié pour 29 produits sur 30. Sans prix de référence vérifié, un produit reste vendu à son prix courant : KPG-BOOK-003 (vérifiable à partir du 22 février 2027 à …)* (062). The date is 30 days after the second command of step 3, on the history clock.
+   - `UPDATE 1`.
+   - After the first click, the dialog comes back and names `KP-PULL-EPAIS-NOIR-BIS` among the products left out (063). In the browser's network panel the write `POST …/marketing/sales-rules` answers `409 Conflict`, followed by a new `POST …/publication-preview`.
+   - After the second click, the rule page shows *Active*, *Réduction annoncée*, *Partiellement prête*, *29 produit(s) avec un prix de référence figé sur 37 concerné(s)* and *Prochaine vérification :* with the date of the dialog.
+
+5. **The lag query of the operations guide (terminal 2).** Copy the query of [*If something looks wrong*, item 3](../consumer-operations.md#4-if-something-looks-wrong), or extract and run it:
+
+   ```bash
+   sed -n '/-- price-history-lag/,/^ *SQL$/p' docs/consumer-operations.md | sed '$d' | PGOPTIONS='-c default_transaction_read_only=on' psql "postgres://gelyan_app:gelyan_app_dev@127.0.0.1:5432/gelyan_p14i"
+   ```
+
+   ✅ One row: channel `default`, health `ready`, `0` in the four counters and `needs_attention` `f` (064). The log may hold one *price history late or broken* message: moving the clock 32 days ahead makes every scheduled date fall due at once, and the next pass clears it.
+
+6. **Automated gate (terminal 2).** Stop the stack first (`Ctrl+C` in terminal 1).
+
+   ```bash
+   RUST_TEST_THREADS=6 ./scripts/check-all.sh
+   ```
+
+   ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,215 passed, 0 failed, 16 ignored benchmarks; Vitest storefront 298, Admin 476; Playwright + axe 152; Factur-X all PASS). A database that applied an earlier version of migration 38 stops it at step 6 with `migration 20260101000038 was previously applied but has been modified`: recreate that database first.
+
+7. **Clean up (terminal 2).** As in step 10 of the walkthrough, then drop the test database.
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i_retest WITH (FORCE);"
+   ```
+
+   ✅ Prints `DROP DATABASE`.
