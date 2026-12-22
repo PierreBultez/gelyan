@@ -3349,4 +3349,53 @@ mod tests {
         assert_eq!(postcode_matches_pattern("", "75*"), None);
         assert!(postcode_matches_pattern("BT1 1AA", "BT*").is_some());
     }
+
+    /// P14I-066: the database decides whether one unit reaches a threshold with the price the cart
+    /// charges, to the last cent: same prices on both tax bases, kept, exported or converted.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn sql_unit_amount_matches_the_cart(pool: sqlx::PgPool) {
+        let rates = ["0", "5.5", "10", "20", "21", "25.5", "26"].map(dec);
+        let mut rows = Vec::new();
+        for cents in (1_i64..=2_000).chain([9_999, 10_000, 10_005, 123_457]) {
+            let origin = rates[usize::try_from(cents % 7).unwrap()];
+            let applied = rates[usize::try_from(cents / 7 % 7).unwrap()];
+            for included in [true, false] {
+                let price = Decimal::new(cents, 2);
+                let seller = fr_seller(EuCrossBorderPricingPolicy::FixedNet);
+                let tax = ResolvedTaxRate {
+                    vat_category_code: if applied.is_zero() {
+                        VatCategoryCode::G
+                    } else {
+                        VatCategoryCode::S
+                    },
+                    rate: applied,
+                    name: String::new(),
+                    exemption_reason_code: None,
+                    exemption_mention: None,
+                };
+                let paid = round_currency(
+                    effective_unit_price(price, included, true, origin, &tax, &seller, 2),
+                    2,
+                );
+                rows.push((price, included, origin, applied, paid));
+            }
+        }
+        let differing: Vec<(Decimal, bool, Decimal, Decimal, Decimal, Decimal)> = sqlx::query_as(
+            "SELECT price, included, origin, applied, paid,
+                    cart_offer_unit_amount(price, included, TRUE, origin, applied, 2::smallint)
+             FROM unnest($1::numeric[], $2::boolean[], $3::numeric[], $4::numeric[], $5::numeric[])
+                  AS r(price, included, origin, applied, paid)
+             WHERE cart_offer_unit_amount(price, included, TRUE, origin, applied, 2::smallint)
+                   IS DISTINCT FROM paid",
+        )
+        .bind(rows.iter().map(|r| r.0).collect::<Vec<_>>())
+        .bind(rows.iter().map(|r| r.1).collect::<Vec<_>>())
+        .bind(rows.iter().map(|r| r.2).collect::<Vec<_>>())
+        .bind(rows.iter().map(|r| r.3).collect::<Vec<_>>())
+        .bind(rows.iter().map(|r| r.4).collect::<Vec<_>>())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(differing.is_empty(), "{differing:?}");
+    }
 }

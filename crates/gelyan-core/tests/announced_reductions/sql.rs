@@ -1,6 +1,7 @@
 //! Database invariants of migration 38 (A8, A25): upgrade of a populated shop, roles, guard order,
 //! net effect and immutable evidence.
 
+use rust_decimal::Decimal;
 use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -764,4 +765,251 @@ async fn a27_the_documented_lag_query_works(owner: PgPool) {
     ))
     .await;
     assert_eq!(read().await, (false, true), "blocked");
+}
+
+/// P14I-075: `pg_restore` creates every trigger with an empty `search_path`. Each definition, as
+/// `pg_dump` writes it, must be accepted there: an operator of an extension that lives in `public`
+/// is not found. The rollout rehearsal runs the real dump and restore.
+#[sqlx::test(migrations = "./migrations")]
+async fn a25_every_trigger_can_be_restored(owner: PgPool) {
+    let mut conn = owner.acquire().await.expect("connection");
+    sqlx::query("SELECT set_config('search_path', '', false)")
+        .execute(&mut *conn)
+        .await
+        .expect("empty search path");
+    let triggers: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT t.tgname::text, t.tgrelid::regclass::text, pg_get_triggerdef(t.oid)
+         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+         WHERE NOT t.tgisinternal AND c.relnamespace = 'public'::regnamespace",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .expect("triggers");
+    assert!(triggers.len() > 50, "{}", triggers.len());
+    let mut refused = Vec::new();
+    for (name, table, definition) in triggers {
+        let mut tx = conn.begin().await.expect("transaction");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP TRIGGER \"{name}\" ON {table}"
+        )))
+        .execute(&mut *tx)
+        .await
+        .expect("drop");
+        if let Err(err) = sqlx::query(sqlx::AssertSqlSafe(definition))
+            .execute(&mut *tx)
+            .await
+        {
+            refused.push(format!("{table}.{name}: {err}"));
+        }
+        tx.rollback().await.expect("rollback");
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+/// P14I-075: moving a category records the products it carries, descendants included; an update
+/// that keeps the path records nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a25_moving_a_category_is_captured(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    let [winter, knits, jumpers] = [(); 3].map(|()| Uuid::now_v7());
+    shop.sql(&format!(
+        "INSERT INTO categories (id, parent_id) VALUES ('{winter}', NULL), ('{knits}', NULL)"
+    ))
+    .await;
+    shop.sql(&format!(
+        "INSERT INTO categories (id, parent_id) VALUES ('{jumpers}', '{knits}')"
+    ))
+    .await;
+    shop.sql(&format!(
+        "INSERT INTO product_categories (product_id, category_id) VALUES ('{product}', '{jumpers}')"
+    ))
+    .await;
+    let head = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT head_revision FROM cart_offer_channels WHERE channel_id = $1",
+        )
+        .bind(shop.channel)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("head")
+    };
+    let before = head().await;
+    shop.sql("UPDATE categories SET path = path").await;
+    assert_eq!(head().await, before);
+    // Its child moves with it.
+    shop.sql(&format!(
+        "UPDATE categories SET parent_id = '{winter}' WHERE id = '{knits}'"
+    ))
+    .await;
+    assert!(head().await > before);
+    let reached: bool = sqlx::query_scalar(
+        "SELECT payload -> 'categories' ? $2 FROM cart_offer_facts
+         WHERE kind = 'product' AND entity_key = $1 AND to_revision IS NULL",
+    )
+    .bind(product.to_string())
+    .bind(winter.to_string())
+    .fetch_one(&shop.owner)
+    .await
+    .expect("fact");
+    assert!(reached);
+}
+
+/// A PostgreSQL client program of the most recent installed version: a dump needs one at least as
+/// recent as the server, and a machine can hold several.
+fn postgres_program(name: &str) -> std::path::PathBuf {
+    std::fs::read_dir("/usr/lib/postgresql")
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let version: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let program = entry.path().join("bin").join(name);
+            program.exists().then_some((version, program))
+        })
+        .max()
+        .map_or_else(|| name.into(), |(_, program)| program)
+}
+
+/// Run a PostgreSQL client program on `database`, with the login of the tests.
+fn run_on(database: &str, name: &str, arguments: &[&str]) {
+    let login = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let (server, _) = login.rsplit_once('/').expect("a database in DATABASE_URL");
+    let output = std::process::Command::new(postgres_program(name))
+        .args(arguments)
+        .arg(format!("--dbname={server}/{database}"))
+        .output()
+        .unwrap_or_else(|err| panic!("{name}: {err}"));
+    assert!(
+        output.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// What a campaign on the category `winter` did once `knits` moved under it on day 34 and its end
+/// passed: references by product, then the prices recorded with their end, in days when it is the
+/// deadline itself.
+type CampaignTrail = (Vec<(String, Decimal)>, Vec<(String, Decimal, bool)>);
+
+async fn move_and_pass_the_deadline(
+    shop: &Shop,
+    rule: Uuid,
+    [winter, knits]: [Uuid; 2],
+) -> CampaignTrail {
+    shop.at_day(34).await;
+    shop.sql(&format!(
+        "UPDATE categories SET parent_id = '{winter}' WHERE id = '{knits}'"
+    ))
+    .await;
+    shop.project().await;
+    shop.at_day(41).await;
+    shop.project().await;
+    let launches = sqlx::query_as(
+        "SELECT DISTINCT p.sku, l.reference_amount FROM cart_offer_launches l
+         JOIN products p ON p.id = l.product_id WHERE l.rule_id = $1 ORDER BY 1, 2",
+    )
+    .bind(rule)
+    .fetch_all(&shop.owner)
+    .await
+    .expect("launches");
+    let prices = sqlx::query_as(
+        "SELECT DISTINCT p.sku, i.unit_amount,
+                COALESCE(upper(i.validity) = (SELECT upper(valid_period) FROM sales_rules
+                                              WHERE id = $1), FALSE)
+         FROM cart_offer_intervals i JOIN products p ON p.id = i.product_id ORDER BY 1, 2, 3",
+    )
+    .bind(rule)
+    .fetch_all(&shop.owner)
+    .await
+    .expect("prices");
+    (launches, prices)
+}
+
+/// P14I-075: a real backup taken while a campaign waits for its end restores without any error, and
+/// both copies and the original then give the same launches, prices and end: the category trigger
+/// is there and records a move, and the deadline is still met.
+#[sqlx::test(migrations = "./migrations")]
+async fn a25_a_restored_backup_keeps_the_history_going(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let jumper = shop.product("PULL", "100").await;
+    let gloves = shop.product("GANTS", "50").await;
+    let [winter, knits] = [(); 2].map(|()| Uuid::now_v7());
+    shop.sql(&format!(
+        "INSERT INTO categories (id, parent_id) VALUES ('{winter}', NULL), ('{knits}', NULL)"
+    ))
+    .await;
+    shop.sql(&format!(
+        "INSERT INTO product_categories (product_id, category_id)
+         VALUES ('{jumper}', '{knits}'), ('{gloves}', '{winter}')"
+    ))
+    .await;
+    shop.at_day(32).await;
+    let mut input = shop.draft(
+        "Hiver",
+        10,
+        Some("HIVER20"),
+        gelyan_core::promotions::RuleActionType::Percent,
+        "20",
+    );
+    input.conditions.include_category_ids = vec![winter];
+    input.valid_to = Some(shop.day(40));
+    let rule = shop.create(&input).await.id;
+    shop.project().await;
+
+    let source = shop
+        .owner
+        .connect_options()
+        .get_database()
+        .expect("a database")
+        .to_owned();
+    let file = std::env::temp_dir().join(format!("{source}.dump"));
+    let path = file.to_str().expect("path").to_owned();
+    run_on(&source, "pg_dump", &["-Fc", &format!("--file={path}")]);
+    let copies = [(); 2].map(|()| format!("gelyan_restore_{}", Uuid::now_v7().simple()));
+    let mut trails = Vec::new();
+    for copy in &copies {
+        shop.sql(&format!("CREATE DATABASE \"{copy}\"")).await;
+        run_on(copy, "pg_restore", &["-e", &path]);
+        let options = (*shop.owner.connect_options()).clone().database(copy);
+        let restored = shop
+            .on_copy(PgPool::connect_with(options).await.expect("restored copy"))
+            .await;
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM cart_offer_progress
+             WHERE next_boundary = (SELECT upper(valid_period) FROM sales_rules WHERE id = $1)",
+        )
+        .bind(rule)
+        .fetch_one(&restored.owner)
+        .await
+        .expect("deadline");
+        assert!(pending > 0, "the end of the campaign is still awaited");
+        trails.push(move_and_pass_the_deadline(&restored, rule, [winter, knits]).await);
+        restored.app.close().await;
+        restored.owner.close().await;
+    }
+    std::fs::remove_file(&file).expect("dump removed");
+    trails.push(move_and_pass_the_deadline(&shop, rule, [winter, knits]).await);
+    for copy in &copies {
+        shop.sql(&format!("DROP DATABASE \"{copy}\"")).await;
+    }
+    assert_eq!(
+        trails[2].0,
+        [
+            ("GANTS".to_owned(), dec("41.67")),
+            ("GANTS".to_owned(), dec("50")),
+            ("PULL".to_owned(), dec("83.33")),
+            ("PULL".to_owned(), dec("100"))
+        ],
+        "in France and, without tax, outside the EU"
+    );
+    for (sku, reduced) in [("GANTS", "40"), ("PULL", "80")] {
+        assert!(
+            trails[2].1.contains(&(sku.to_owned(), dec(reduced), true)),
+            "{sku} ends with the campaign: {:?}",
+            trails[2].1
+        );
+    }
+    assert_eq!(trails[0], trails[2], "first copy");
+    assert_eq!(trails[1], trails[2], "second copy");
 }

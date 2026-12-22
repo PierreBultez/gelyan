@@ -342,6 +342,25 @@ impl Shop {
         }
     }
 
+    /// The same shop on another database, a restored copy of its own.
+    pub async fn on_copy(&self, owner: PgPool) -> Self {
+        let app = connect_as_app(&owner, 4).await;
+        let payments: Vec<Arc<dyn PaymentProvider>> = vec![Arc::new(BankTransferProvider::demo())];
+        let engine = OfferEngine::from_parts(self.carriers.clone(), payments);
+        let recorded = engine.record_runtime_defaults(&app).await;
+        assert_eq!(recorded.expect("startup defaults"), 0, "nothing changed");
+        Self {
+            engine,
+            owner,
+            app,
+            channel: self.channel,
+            groups: self.groups.clone(),
+            guest: self.guest,
+            carriers: self.carriers.clone(),
+            started: self.started,
+        }
+    }
+
     /// Move the clock of the price history to the given number of hours after the opening.
     /// Only the owner of the schema can replace the function, on a disposable database.
     pub async fn at_hour(&self, hours: i64) {
@@ -634,6 +653,11 @@ impl Shop {
     }
 
     pub async fn ship(&self, basket: &Basket) -> Basket {
+        self.try_ship(basket).await.expect("shipping method")
+    }
+
+    /// [`Self::ship`], or the refusal when no carrier delivers the basket.
+    pub async fn try_ship(&self, basket: &Basket) -> Result<Basket, GelyanError> {
         select_cart_shipping_method_with_pickup_for_customer(
             &self.app,
             &basket.token,
@@ -647,8 +671,7 @@ impl Shop {
             &[],
         )
         .await
-        .expect("shipping method")
-        .into()
+        .map(Into::into)
     }
 
     pub fn checkout(&self, basket: &Basket) -> PlaceOrderInput {

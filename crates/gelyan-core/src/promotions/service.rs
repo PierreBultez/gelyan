@@ -3515,6 +3515,37 @@ pub async fn simulate_cart_rules(
     }
 }
 
+/// Class the database gives the draft once written. `running` is the saved campaign it continues,
+/// with its generation: one already announced and in force keeps its class (review P14I-067).
+async fn classify_draft_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    draft: &ValidatedRulePayload,
+    conditions: &Value,
+    running: Option<(Uuid, i64)>,
+) -> Result<OfferClass, GelyanError> {
+    let (rule_id, generation) = running.unzip();
+    let class: String = sqlx::query_scalar(
+        "SELECT cart_offer_classify(jsonb_populate_record(NULL::sales_rules, jsonb_build_object(
+             'id', $8::uuid, 'offer_generation', $9::bigint, 'is_active', $10::boolean,
+             'channel_id', $1, 'action_type', $2, 'announcement', $3, 'conditions', $4::jsonb,
+             'valid_period', tstzrange($5, $6, '[)'))), $7)",
+    )
+    .bind(draft.channel_id)
+    .bind(draft.action_type.as_str())
+    .bind(draft.announcement.as_str())
+    .bind(conditions)
+    .bind(draft.valid_from)
+    .bind(draft.valid_to)
+    .bind(&draft.customer_group_ids)
+    .bind(rule_id)
+    .bind(generation)
+    .bind(draft.is_active)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_err)?;
+    OfferClass::parse(&class)
+}
+
 /// Classify a draft like the database would, and give each product the reference price it has in the
 /// running campaign, or would get from a launch made now.
 async fn simulate_offer_tx(
@@ -3527,22 +3558,12 @@ async fn simulate_offer_tx(
     products: &[Uuid],
 ) -> Result<(SimulatedOffer, BTreeMap<Uuid, LineReference>), GelyanError> {
     let conditions = serde_json::to_value(&draft.conditions).map_err(ser_err)?;
-    let class: String = sqlx::query_scalar(
-        "SELECT cart_offer_classify(jsonb_populate_record(NULL::sales_rules, jsonb_build_object(
-             'channel_id', $1, 'action_type', $2, 'announcement', $3, 'conditions', $4::jsonb,
-             'valid_period', tstzrange($5, $6, '[)'))), $7)",
-    )
-    .bind(draft.channel_id)
-    .bind(draft.action_type.as_str())
-    .bind(draft.announcement.as_str())
-    .bind(&conditions)
-    .bind(draft.valid_from)
-    .bind(draft.valid_to)
-    .bind(&draft.customer_group_ids)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db_err)?;
-    let classification = OfferClass::parse(&class)?;
+    // A saved campaign with the same terms keeps the reference prices it froze.
+    let running = match saved_rule_id {
+        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
+        None => None,
+    };
+    let classification = classify_draft_tx(tx, draft, &conditions, running).await?;
     let scheduled = if !draft.is_active {
         Some(PublicationStatus::Inactive)
     } else if draft.valid_to.is_some_and(|to| to <= eval_now) {
@@ -3562,11 +3583,6 @@ async fn simulate_offer_tx(
         return Ok((offer, BTreeMap::new()));
     }
 
-    // A saved campaign with the same terms keeps the reference prices it froze.
-    let running = match saved_rule_id {
-        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
-        None => None,
-    };
     let scope = draft_scope(
         tx,
         draft.channel_id,
@@ -3737,22 +3753,12 @@ async fn publication_preview_tx(
     draft: &ValidatedRulePayload,
 ) -> Result<PublicationPreview, GelyanError> {
     let conditions = serde_json::to_value(&draft.conditions).map_err(ser_err)?;
-    let class: String = sqlx::query_scalar(
-        "SELECT cart_offer_classify(jsonb_populate_record(NULL::sales_rules, jsonb_build_object(
-             'channel_id', $1, 'action_type', $2, 'announcement', $3, 'conditions', $4::jsonb,
-             'valid_period', tstzrange($5, $6, '[)'))), $7)",
-    )
-    .bind(draft.channel_id)
-    .bind(draft.action_type.as_str())
-    .bind(draft.announcement.as_str())
-    .bind(&conditions)
-    .bind(draft.valid_from)
-    .bind(draft.valid_to)
-    .bind(&draft.customer_group_ids)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db_err)?;
-    let classification = OfferClass::parse(&class)?;
+    // A saved campaign with the same terms keeps the reference prices it froze.
+    let running = match saved_rule_id {
+        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
+        None => None,
+    };
+    let classification = classify_draft_tx(tx, draft, &conditions, running).await?;
     if classification != OfferClass::Announced || !draft.is_active {
         return Ok(PublicationPreview::new(
             classification,
@@ -3762,10 +3768,6 @@ async fn publication_preview_tx(
             false,
         ));
     }
-    let running = match saved_rule_id {
-        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
-        None => None,
-    };
     let scope = draft_scope(
         tx,
         draft.channel_id,

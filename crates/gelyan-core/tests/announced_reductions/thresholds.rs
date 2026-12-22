@@ -1125,3 +1125,303 @@ async fn a21_a_wider_scope_after_the_confirmation_is_refused(owner: PgPool) {
     let saved = get_sales_rule(&shop.app, rule).await.expect("rule");
     assert_eq!(saved.conditions.include_skus, vec!["PULL".to_owned()]);
 }
+
+/// Tax settings of a shop that sells to Belgium at 21 %: the price before tax is kept abroad, and
+/// the destination rate applies when `oss`.
+async fn sell_to_belgium(shop: &Shop, oss: bool) {
+    let channel = shop.channel;
+    shop.sql(&format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code,
+             region_code, postcode_pattern, rate, name, priority, valid_period)
+         SELECT ptc.id, ctc.id, 'BE', '', '', 21, 'BE TVA 21% (test)', 0,
+                tstzrange('2020-01-01T00:00:00Z'::timestamptz, NULL, '[)')
+         FROM tax_classes ptc, tax_classes ctc
+         WHERE ptc.code = 'product_standard' AND ctc.code = 'customer_retail';
+         INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('channel', '{channel}', 'core', 'tax.oss_opted_in', '{oss}'),
+                ('channel', '{channel}', 'core', 'tax.eu_cross_border_pricing_policy',
+                 '\"fixed_net\"');
+         COMMIT;"
+    ))
+    .await;
+}
+
+/// PULL at 100 € including 20 % of tax, with a low of 50 € on days 20 to 22, on day 32.
+async fn shop_with_a_past_low(owner: PgPool, oss: bool) -> (Shop, uuid::Uuid) {
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    sell_to_belgium(&shop, oss).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(20).await;
+    shop.price(product, "50").await;
+    shop.at_day(22).await;
+    shop.price(product, "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    (shop, product)
+}
+
+fn code_from(
+    shop: &Shop,
+    minimum: &str,
+    countries: &[&str],
+) -> gelyan_core::promotions::UpsertSalesRuleInput {
+    let mut input = threshold_code(shop, minimum, 0, 48);
+    input.valid_from = "2020-01-01T00:00:00Z".to_owned();
+    input.conditions.destination_countries = countries.iter().map(|c| (*c).to_owned()).collect();
+    input
+}
+
+/// Class of the preview and of the saved code; both must agree.
+async fn class_of(
+    shop: &Shop,
+    input: &gelyan_core::promotions::UpsertSalesRuleInput,
+) -> (uuid::Uuid, String) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let preview = preview_sales_rule_publication(&shop.app, None, input, &shop.carriers)
+        .await
+        .expect("preview");
+    let mut input = input.clone();
+    input.publication_token = Some(preview.confirmation_token.clone());
+    let rule = shop.create(&input).await.id;
+    let (_, saved, _) = rule_state(shop, rule).await;
+    assert_eq!(preview.classification.as_str(), saved);
+    (rule, saved)
+}
+
+/// P14I-066: -20 % in Belgium from `minimum`, where one PULL costs 100,83 €. Returns the class, the
+/// references there and the total of an accepted order of one unit.
+async fn belgian_code(
+    owner: PgPool,
+    minimum: &str,
+) -> (String, Vec<rust_decimal::Decimal>, rust_decimal::Decimal) {
+    let (shop, product) = shop_with_a_past_low(owner, true).await;
+    let (rule, class) = class_of(&shop, &code_from(&shop, minimum, &["BE"])).await;
+    shop.project().await;
+    let basket = shop
+        .basket_to(&[(product, 1)], Some("SEUIL20"), "BE", "1000")
+        .await;
+    let basket = shop.ship(&basket).await;
+    let mut order = shop.checkout(&basket);
+    order.billing_address.city = "Bruxelles".to_owned();
+    order.shipping_address = Some(order.billing_address.clone());
+    let placed = shop.place(&order).await.expect("order");
+    (
+        class,
+        shop.references_in(rule, product, "BE").await,
+        placed.grand_total.amount,
+    )
+}
+
+/// P14I-066: 100,01 € is above the French price and below the Belgian one: one unit reaches it
+/// where the code applies, so the reduction is announced. 40,34 €, never 80,66 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_price_abroad_reaching_the_threshold_makes_it_announced(owner: PgPool) {
+    assert_eq!(
+        belgian_code(owner, "100.01").await,
+        ("announced".to_owned(), vec![dec("50.42")], dec("40.34"))
+    );
+}
+
+/// P14I-066: the exact Belgian price is still reached by one unit.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_the_exact_price_abroad_makes_it_announced(owner: PgPool) {
+    assert_eq!(
+        belgian_code(owner, "100.83").await,
+        ("announced".to_owned(), vec![dec("50.42")], dec("40.34"))
+    );
+}
+
+/// P14I-066: only the prices of the destinations the code reaches count, in both directions.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_only_reachable_destinations_count(owner: PgPool) {
+    let (shop, _) = shop_with_a_past_low(owner, true).await;
+    for (minimum, countries, expected) in [
+        ("100.01", &["FR"][..], "conditional"),
+        ("100.00", &["FR"][..], "announced"),
+        ("100.84", &["BE"][..], "conditional"),
+        ("100.01", &["FR", "BE"][..], "announced"),
+        ("100.01", &[][..], "announced"),
+        // Tax is removed outside the EU: 83,33 €, whatever the French price.
+        ("83.34", &["CH"][..], "conditional"),
+        ("83.33", &["CH"][..], "announced"),
+        // Guadeloupe is outside the VAT territory, and so is a French address with its postcode.
+        ("83.33", &["GP"][..], "announced"),
+        ("90.00", &["GP"][..], "conditional"),
+        // Monaco is taxed like France.
+        ("100.00", &["MC"][..], "announced"),
+        // No Dutch rate is recorded: no Dutch cart has a price. Neither has a German one, except
+        // in Büsingen, outside the VAT territory.
+        ("50.00", &["NL"][..], "conditional"),
+        ("83.33", &["DE"][..], "announced"),
+        ("83.34", &["DE"][..], "conditional"),
+    ] {
+        let (rule, class) = class_of(&shop, &code_from(&shop, minimum, countries)).await;
+        assert_eq!(class, expected, "{minimum} {countries:?}");
+        shop.delete(rule).await;
+    }
+}
+
+/// P14I-066: without the option, the origin rate applies until the yearly threshold is crossed:
+/// either rate may be charged, so a threshold one of them reaches is no real condition.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_an_uncertain_rate_never_proves_a_condition(owner: PgPool) {
+    let (shop, _) = shop_with_a_past_low(owner, false).await;
+    for (minimum, expected) in [("100.01", "announced"), ("100.84", "conditional")] {
+        let (rule, class) = class_of(&shop, &code_from(&shop, minimum, &["BE"])).await;
+        assert_eq!(class, expected, "{minimum}");
+        shop.delete(rule).await;
+    }
+}
+
+/// P14I-066: a rate for some French postcodes changes the price there, unless a rate of a higher
+/// priority always wins.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_rate_for_some_postcodes_counts(owner: PgPool) {
+    let (shop, _) = shop_with_a_past_low(owner, true).await;
+    shop.sql(
+        "INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id, country_code,
+             region_code, postcode_pattern, rate, name, priority, valid_period)
+         SELECT ptc.id, ctc.id, 'FR', '', '20*', 26, 'Zone de test', 0,
+                tstzrange('2020-01-01T00:00:00Z'::timestamptz, NULL, '[)')
+         FROM tax_classes ptc, tax_classes ctc
+         WHERE ptc.code = 'product_standard' AND ctc.code = 'customer_retail'",
+    )
+    .await;
+    let code = code_from(&shop, "104", &["FR"]);
+    let (rule, class) = class_of(&shop, &code).await;
+    assert_eq!(class, "announced", "105 € in the zone");
+    shop.delete(rule).await;
+    shop.sql("UPDATE tax_rules SET priority = -1 WHERE name = 'Zone de test'")
+        .await;
+    assert_eq!(class_of(&shop, &code).await.1, "conditional");
+}
+
+/// P14I-066: keeping the price before tax abroad makes a running conditional offer reachable with
+/// one unit: it is suspended for review, like any other tax change.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_new_tax_policy_reaching_the_threshold_suspends_the_offer(owner: PgPool) {
+    let (shop, _) = shop_with_a_past_low(owner, true).await;
+    let policy = "UPDATE config_values SET value_json = '\"POLICY\"'
+                  WHERE path = 'tax.eu_cross_border_pricing_policy'";
+    shop.sql(&policy.replace("POLICY", "fixed_gross")).await;
+    let (rule, class) = class_of(&shop, &code_from(&shop, "100.01", &["BE"])).await;
+    assert_eq!(class, "conditional");
+    shop.sql(&policy.replace("POLICY", "fixed_net")).await;
+    assert_eq!(
+        rule_state(&shop, rule).await,
+        (
+            false,
+            "announced".to_owned(),
+            Some("ambiguous_threshold".to_owned())
+        )
+    );
+}
+
+/// P14I-067: PULL at 100 €, with a low of 50 € on days 20 to 22, beside GANTS at 300 €, on
+/// promotion at 200 € on days 31 to `sale_end`. On day 33.
+async fn threshold_beside_a_running_sale(owner: PgPool, sale_end: i64) -> (Shop, uuid::Uuid) {
+    let shop = Shop::open(owner).await;
+    let jumper = shop.product("PULL", "100").await;
+    let gloves = shop.product("GANTS", "300").await;
+    shop.at_day(20).await;
+    shop.price(jumper, "50").await;
+    shop.at_day(22).await;
+    shop.price(jumper, "100").await;
+    shop.sale(gloves, "200", 31, sale_end).await;
+    shop.at_day(33).await;
+    shop.project().await;
+    (shop, jumper)
+}
+
+/// -20 % from 150 €, products on sale left out, from `from_day` to day 48.
+fn code_without_sales(shop: &Shop, from_day: i64) -> gelyan_core::promotions::UpsertSalesRuleInput {
+    let mut input = threshold_code(shop, "150", from_day, 48);
+    input.conditions.exclude_on_sale = true;
+    input
+}
+
+/// Total of an accepted order of two jumpers with the code.
+async fn two_jumpers(shop: &Shop, jumper: uuid::Uuid) -> rust_decimal::Decimal {
+    shop.at_day(34).await;
+    shop.project().await;
+    let pair = shop.basket(&[(jumper, 2)], Some("SEUIL20")).await;
+    let pair = shop.ship(&pair).await;
+    let placed = shop.place(&shop.checkout(&pair)).await.expect("order");
+    placed.grand_total.amount
+}
+
+/// P14I-067: a code created on day 33 but dated from day 30: GANTS was at full price on day 30,
+/// before the code existed, and is left out as long as the code can be used. 165 €, never 85 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_start_in_the_past_never_reaches_back(owner: PgPool) {
+    let (shop, jumper) = threshold_beside_a_running_sale(owner, 50).await;
+    let (_, class) = class_of(&shop, &code_without_sales(&shop, 30)).await;
+    assert_eq!(class, "conditional");
+    assert_eq!(two_jumpers(&shop, jumper).await, dec("165"));
+}
+
+/// P14I-067, control: the same code dated from its creation.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_start_at_the_creation_gives_the_same_price(owner: PgPool) {
+    let (shop, jumper) = threshold_beside_a_running_sale(owner, 50).await;
+    let (_, class) = class_of(&shop, &code_without_sales(&shop, 33)).await;
+    assert_eq!(class, "conditional");
+    assert_eq!(two_jumpers(&shop, jumper).await, dec("165"));
+}
+
+/// P14I-067, control: a sale that ends before the code makes GANTS eligible.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_sale_ending_during_the_code_makes_it_announced(owner: PgPool) {
+    let (shop, _) = threshold_beside_a_running_sale(owner, 40).await;
+    let (_, class) = class_of(&shop, &code_without_sales(&shop, 30)).await;
+    assert_eq!(class, "announced");
+}
+
+/// P14I-067: a draft saved while GANTS was at full price and activated during its sale is judged
+/// from its activation.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_draft_is_judged_from_its_activation(owner: PgPool) {
+    let (shop, jumper) = threshold_beside_a_running_sale(owner, 50).await;
+    shop.at_day(30).await;
+    let mut draft = code_without_sales(&shop, 30);
+    draft.is_active = false;
+    let rule = shop.create(&draft).await.id;
+    assert_eq!(
+        rule_state(&shop, rule).await.1,
+        "announced",
+        "seen on day 30"
+    );
+    shop.at_day(33).await;
+    draft.is_active = true;
+    shop.update(rule, &draft).await;
+    assert_eq!(rule_state(&shop, rule).await.1, "conditional");
+    assert_eq!(two_jumpers(&shop, jumper).await, dec("165"));
+}
+
+/// P14I-067: a campaign announced since GANTS was eligible keeps its class and its frozen price
+/// when it is only renamed during the sale. New conditions are judged from now on.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_running_campaign_keeps_its_class_when_renamed(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let jumper = shop.product("PULL", "100").await;
+    let gloves = shop.product("GANTS", "300").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut code = code_without_sales(&shop, 32);
+    let rule = shop.create(&code).await.id;
+    shop.project().await;
+    assert_eq!(rule_state(&shop, rule).await.1, "announced");
+    shop.sale(gloves, "200", 34, 50).await;
+    shop.at_day(35).await;
+    shop.project().await;
+    code.name = "Seuil renommé".to_owned();
+    shop.update(rule, &code).await;
+    shop.project().await;
+    assert_eq!(rule_state(&shop, rule).await.1, "announced");
+    assert_eq!(shop.references(rule, jumper).await, vec![dec("100")]);
+    code.conditions.min_subtotal = Some(dec("160"));
+    shop.update(rule, &code).await;
+    assert_eq!(rule_state(&shop, rule).await.1, "conditional");
+}
