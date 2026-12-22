@@ -444,3 +444,173 @@ async fn a26_a_family_above_the_bound_is_published_whole(owner: PgPool) {
     assert_eq!(shop.pays(product, None).await, dec("72"));
     assert_eq!(shop.references(sale, product).await, [dec("100")]);
 }
+
+/// Keys of `product` that are current, and all its keys.
+async fn current_keys(shop: &Shop, product: uuid::Uuid) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE p.applied_revision = ch.head_revision AND NOT p.blocked),
+                count(*)
+         FROM cart_offer_progress p JOIN cart_offer_channels ch ON ch.channel_id = p.channel_id
+         WHERE p.product_id = $1",
+    )
+    .bind(product)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("keys")
+}
+
+/// P14I-060: a product sold to `groups` closed groups beside the 4 open ones, in two zones, is
+/// published in several transactions. The projector stops after each of them in turn, for a first
+/// recording and for a price change: the revision stays pending and late, and the next pass
+/// publishes exactly the families left, once.
+async fn interrupted_publication(owner: PgPool, groups: i64, total: i64) {
+    use gelyan_core::offers::{pending_channels, projection_lag};
+    let shop = Shop::open(owner).await;
+    shop.sql(&format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO customer_groups (code, name, tax_class_id, price_access)
+         SELECT 'ferme-' || n, 'Groupe fermé ' || n,
+                (SELECT tax_class_id FROM customer_groups ORDER BY code LIMIT 1), 'closed'
+         FROM generate_series(1, {groups}) AS n;
+         COMMIT;"
+    ))
+    .await;
+    shop.product("AUTRE", "10").await;
+    shop.project().await;
+    let mut product = None;
+    for (day, price) in [(1, "100"), (2, "90"), (3, "80")] {
+        for stop in 0..=2_usize {
+            shop.at_hour(day * 24 + i64::try_from(stop).expect("hour"))
+                .await;
+            // The first recording of a new product, then a new price of the same one.
+            let current = match product {
+                Some(id) if day > 1 => {
+                    let cents = format!("{price}.{stop}1");
+                    shop.price(id, &cents).await;
+                    id
+                }
+                _ => shop.product(&format!("PULL{stop}"), price).await,
+            };
+            product = Some(current);
+            let mut conn = shop.app.acquire().await.expect("connection");
+            let parts = shop
+                .engine
+                .prepare_parts(&mut conn, shop.channel, &[current], 100)
+                .await
+                .expect("parts");
+            assert_eq!(parts.len(), 2, "one transaction per zone");
+            let mut published = 0;
+            for part in parts.iter().take(stop) {
+                published += part.publish(&mut conn).await.expect("publish").0;
+            }
+            drop(conn);
+            assert_eq!(
+                i64::try_from(published).expect("keys") * 2,
+                total * stop_share(stop)
+            );
+            assert_eq!(
+                pending_channels(&shop.app).await.expect("pending"),
+                [shop.channel]
+            );
+            let lag = projection_lag(&shop.app).await.expect("lag");
+            assert!(lag.iter().any(|l| l.pending_revisions > 0), "{lag:?}");
+
+            let resumed = shop.project().await;
+            assert!(resumed.complete && resumed.stale_keys == 0, "{resumed:?}");
+            assert_eq!(
+                i64::try_from(resumed.published_keys + published).expect("keys"),
+                total,
+                "only the families left are published: {resumed:?}"
+            );
+            assert_eq!(current_keys(&shop, current).await, (total, total));
+            assert!(
+                pending_channels(&shop.app)
+                    .await
+                    .expect("pending")
+                    .is_empty()
+            );
+            let overlapping: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM cart_offer_intervals a JOIN cart_offer_intervals b
+                   ON a.market_id = b.market_id AND a.product_id = b.product_id
+                  AND a.customer_group_id = b.customer_group_id AND a.path_id = b.path_id
+                  AND a.id < b.id AND a.validity && b.validity
+                 WHERE a.product_id = $1",
+            )
+            .bind(current)
+            .fetch_one(&shop.owner)
+            .await
+            .expect("intervals");
+            assert_eq!(overlapping, 0);
+        }
+    }
+}
+
+/// Twice the share of the keys published after `stop` of two equal parts.
+fn stop_share(stop: usize) -> i64 {
+    i64::try_from(stop).expect("share")
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_an_interrupted_product_of_118_keys_is_completed(owner: PgPool) {
+    interrupted_publication(owner, 55, 118).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_an_interrupted_product_of_two_large_families_is_completed(owner: PgPool) {
+    interrupted_publication(owner, 110, 228).await;
+}
+
+/// P14I-060: a pass that stops at its deadline between two products resumes a half published one
+/// too, and never comes back to a product whose keys are all current or were never due.
+#[sqlx::test(migrations = "./migrations")]
+async fn a26_a_sliced_pass_completes_a_half_published_product(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    // An offer for France alone redraws the markets: the closed ones hold no key of a later product.
+    let old = shop.product("ANCIEN", "10").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    shop.sql(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO customer_groups (code, name, tax_class_id, price_access)
+         SELECT 'ferme-' || n, 'Groupe fermé ' || n,
+                (SELECT tax_class_id FROM customer_groups ORDER BY code LIMIT 1), 'closed'
+         FROM generate_series(1, 55) AS n;
+         COMMIT;",
+    )
+    .await;
+    let mut france = shop.draft("France", 10, None, RuleActionType::Percent, "20");
+    france.conditions.destination_countries = vec!["FR".to_owned()];
+    shop.create(&france).await;
+    shop.project().await;
+    shop.at_day(33).await;
+    let first = shop.product("PULL", "100").await;
+    let second = shop.product("GILET", "100").await;
+    let mut conn = shop.app.acquire().await.expect("connection");
+    let parts = shop
+        .engine
+        .prepare_parts(&mut conn, shop.channel, &[first], 100)
+        .await
+        .expect("parts");
+    parts[0].publish(&mut conn).await.expect("publish");
+    drop(conn);
+    let mut passes = 0;
+    loop {
+        let report = shop
+            .engine
+            .project_channel_until(&shop.app, shop.channel, Some(std::time::Instant::now()))
+            .await
+            .expect("slice");
+        passes += 1;
+        assert!(passes < 10, "the slices never end: {report:?}");
+        if report.complete {
+            break;
+        }
+    }
+    for product in [old, first, second] {
+        let (current, all) = current_keys(&shop, product).await;
+        assert!(all >= 118, "{all}");
+        assert!(product == old || current == all, "{current} of {all}");
+    }
+}

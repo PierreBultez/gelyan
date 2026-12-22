@@ -150,6 +150,8 @@ pub(super) struct Checkpoint {
     pub state: KeyState,
     /// Companions the last evaluation examined (review P14I-048): their boundaries wake the key.
     pub witnesses: BTreeSet<Uuid>,
+    /// Next instant at which the key can change without a new revision.
+    pub next_boundary: Option<i64>,
 }
 
 /// A past or running public price of the product.
@@ -406,6 +408,8 @@ struct Work {
     /// A companion traced for another product needed the offers of a third one: from then on its
     /// own offers are unknown.
     unresolved: bool,
+    /// Rules the current step refused for lack of a proven minimum.
+    unproven: BTreeSet<Uuid>,
     output: Output,
 }
 
@@ -793,10 +797,16 @@ fn plan_work(env: &Environment<'_>, product: Uuid, checkpoints: Vec<Checkpoint>)
                 expected: Some((c.applied, c.through)),
                 start: c.through,
                 fresh: false,
-                inert: c.state.done || c.applied > env.head || c.through >= env.now,
+                // A key at the head and not due is current: a pass that completes the other
+                // families of the product leaves it alone (review P14I-060).
+                inert: c.state.done
+                    || c.applied > env.head
+                    || c.through >= env.now
+                    || (c.applied == env.head && c.next_boundary.is_none_or(|at| at > env.now)),
                 state: c.state,
                 witnesses: c.witnesses,
                 unresolved: false,
+                unproven: BTreeSet::new(),
                 output: Output::default(),
             };
             ((c.market, c.group), item)
@@ -839,6 +849,7 @@ fn plan_work(env: &Environment<'_>, product: Uuid, checkpoints: Vec<Checkpoint>)
                     state: KeyState::default(),
                     witnesses: BTreeSet::new(),
                     unresolved: false,
+                    unproven: BTreeSet::new(),
                     output: Output::default(),
                 });
             }
@@ -874,6 +885,7 @@ impl<'a> Evaluator<'a, '_> {
                 break;
             }
             let moment = self.moment(edge)?;
+            let mut stepped = Vec::new();
             for index in 0..work.len() {
                 let reached = if work[index].fresh {
                     edge >= work[index].start
@@ -882,10 +894,36 @@ impl<'a> Evaluator<'a, '_> {
                 };
                 if reached && !work[index].inert && !work[index].state.done {
                     self.step(&moment, work, index)?;
-                    observe(&work[index], edge);
+                    stepped.push(index);
                 }
             }
+            for index in stepped {
+                self.date_proof(&moment, &mut work[index])?;
+                observe(&work[index], edge);
+            }
             cursor = edge;
+        }
+        Ok(())
+    }
+
+    /// The minimum of a step was judged before the prices that end at its instant were closed, those
+    /// of the other groups of the market included. They stay in the window either way, but only
+    /// their end tells when it leaves them out (review P14I-059).
+    fn date_proof(&self, moment: &Moment<'_>, item: &mut Work) -> Result<(), GelyanError> {
+        let Some(market) = self
+            .env
+            .markets
+            .get(&item.market)
+            .filter(|_| !item.unproven.is_empty())
+        else {
+            return Ok(());
+        };
+        if let Proof::Missing { retry, .. } = self.proof(moment, market)? {
+            for id in &item.unproven {
+                if let Some(campaign) = item.state.rules.get_mut(id) {
+                    campaign.retry = retry;
+                }
+            }
         }
         Ok(())
     }
@@ -1107,6 +1145,7 @@ impl<'a> Evaluator<'a, '_> {
         }
         let item = &mut work[index];
         item.witnesses.clear();
+        item.unproven.clear();
 
         let Some(token) = market.sample(group, moment.at) else {
             // Running launches stay in the state: the market that follows takes them over.
@@ -1361,6 +1400,7 @@ impl<'a> Evaluator<'a, '_> {
                 }
                 Some(Proof::Missing { reason, retry }) => {
                     end_launch(campaign, Some(*reason), *retry);
+                    item.unproven.insert(*id);
                 }
                 None => {}
             }
@@ -2435,6 +2475,75 @@ mod tests {
     /// P14I-047: a price nobody could confirm as orderable never proves a reference. Lower than the
     /// proven minimum, it leaves the minimum unknown until it leaves the window; higher, it changes
     /// nothing.
+    /// P14I-061: first instant whose window leaves out an episode that ended at `end`: the one
+    /// before still reaches it.
+    fn clears(end: OffsetDateTime, expected: OffsetDateTime) {
+        let found = window_clears(at(end), PARIS).unwrap();
+        assert_eq!(instant(found).unwrap(), expected, "episode until {end}");
+        assert!(window_start(found, PARIS).unwrap() >= at(end));
+        assert!(window_start(found - 1, PARIS).unwrap() < at(end));
+        // No earlier instant would do.
+        for minutes in 1..=(26 * 60) {
+            assert!(window_start(found - minutes * 60_000_000, PARIS).unwrap() < at(end));
+        }
+    }
+
+    #[test]
+    fn a_window_clears_at_the_first_real_instant() {
+        clears(
+            datetime!(2027-01-10 09:00 UTC),
+            datetime!(2027-02-09 09:00 UTC),
+        );
+        // 26 February 02:40 in Paris: 28 March has no 02:40, the clocks go from 02:00 to 03:00.
+        clears(
+            datetime!(2027-02-26 01:40 UTC),
+            datetime!(2027-03-28 01:00 UTC),
+        );
+        clears(
+            datetime!(2027-02-26 01:00 UTC),
+            datetime!(2027-03-28 01:00 UTC),
+        );
+        clears(
+            datetime!(2027-02-26 00:59:59.999999 UTC),
+            datetime!(2027-03-28 00:59:59.999999 UTC),
+        );
+        clears(
+            datetime!(2027-02-26 02:00 UTC),
+            datetime!(2027-03-28 01:00 UTC),
+        );
+        clears(
+            datetime!(2027-02-26 02:01 UTC),
+            datetime!(2027-03-28 01:01 UTC),
+        );
+        // 1 October 02:40 in Paris: 31 October has two of them, the first one is enough.
+        clears(
+            datetime!(2027-10-01 00:40 UTC),
+            datetime!(2027-10-31 00:40 UTC),
+        );
+        clears(
+            datetime!(2027-10-01 01:00 UTC),
+            datetime!(2027-10-31 02:00 UTC),
+        );
+        // The episode itself ended in the repeated hour of 31 October, the first then the second.
+        clears(
+            datetime!(2027-10-31 00:40 UTC),
+            datetime!(2027-11-30 01:40 UTC),
+        );
+        clears(
+            datetime!(2027-10-31 01:40 UTC),
+            datetime!(2027-11-30 02:00 UTC),
+        );
+        // Or right after the hour 28 March never had.
+        clears(
+            datetime!(2027-03-28 01:00 UTC),
+            datetime!(2027-04-27 00:00 UTC),
+        );
+        clears(
+            datetime!(2027-03-28 01:10 UTC),
+            datetime!(2027-04-27 00:10 UTC),
+        );
+    }
+
     #[test]
     fn a7_an_unproven_price_never_proves_a_reference() {
         let since = datetime!(2026-01-01 00:00 UTC);

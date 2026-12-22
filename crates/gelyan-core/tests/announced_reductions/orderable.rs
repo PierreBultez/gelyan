@@ -1232,3 +1232,54 @@ async fn a18_free_companions_never_hide_a_reduced_one(owner: PgPool) {
     let pair = shop.basket(&[(pull, 1), (livre, 1)], Some("OFFERT")).await;
     assert_eq!(merchandise(&pair.cart), dec("18"));
 }
+
+/// P14I-059: a code runs from day 32; from day 35 to 39 the price falls to `dip`, that no carrier
+/// can confirm. Nothing is written afterwards. The offer starts again when the dip has left the 30
+/// days, on day 69, whether the end of the dip is projected at once or on day 71.
+async fn dip_during_the_campaign(owner: PgPool, dip: &str, late: bool) {
+    let shop =
+        Shop::open_with_carriers(owner, vec![Arc::new(SmallOrderCarrier { unknown: true })]).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let rule = shop.percent(10, Some("NOEL20"), "20").await;
+    shop.project().await;
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("80"));
+    shop.at_day(35).await;
+    shop.price(product, dip).await;
+    shop.project().await;
+    shop.at_day(39).await;
+    shop.price(product, "100").await;
+    if !late {
+        shop.project().await;
+        let undated: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM cart_offer_progress
+             WHERE product_id = $1 AND next_boundary IS NULL",
+        )
+        .bind(product)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("boundaries");
+        assert_eq!(
+            undated, 0,
+            "every group knows its next check as soon as the dip ends"
+        );
+        shop.at_day(68).await;
+        shop.project().await;
+        assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("100"));
+    }
+    shop.at_day(71).await;
+    shop.project().await;
+    assert_eq!(launch_days(&shop, rule, product).await, [32, 69]);
+    assert_eq!(shop.pays(product, Some("NOEL20")).await, dec("80"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a7_the_end_of_an_unconfirmed_dip_wakes_the_code(owner: PgPool) {
+    dip_during_the_campaign(owner, "10", false).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a7_the_end_of_an_unconfirmed_dip_projected_late(owner: PgPool) {
+    dip_during_the_campaign(owner, "10", true).await;
+}

@@ -49,16 +49,55 @@ pub(super) fn window_start(at: i64, timezone: &str) -> Result<i64, GelyanError> 
         .map_err(|err| internal(err.to_string()))
 }
 
-/// First instant whose comparison window starts at or after `at`.
+/// First instant whose comparison window starts at or after `at`, by the conventions of
+/// [`window_start`] on days when the clocks change (review P14I-061).
+///
+/// Between two breaks, the window moves exactly with the clock. A break is a clock change at the
+/// instant itself, or an instant whose window starts at the edge of a missing or repeated hour. The
+/// first solution is thus a break, or lies in the stretch after one.
 pub(super) fn window_clears(at: i64, timezone: &str) -> Result<i64, GelyanError> {
-    let mut candidate = subtract_calendar_days_in_timezone(instant(at)?, -LOOKBACK_DAYS, timezone)
-        .map(micros)
-        .map_err(|err| internal(err.to_string()))?;
-    // A clock change can make the round trip one hour short.
-    while window_start(candidate, timezone)? < at {
-        candidate += 900_000_000;
+    let day = jiff::SignedDuration::from_hours(24);
+    let out_of_range = |err: jiff::Error| internal(err.to_string());
+    let tz = jiff::tz::TimeZone::get(timezone).map_err(out_of_range)?;
+    let end = jiff::Timestamp::from_microsecond(at).map_err(out_of_range)?;
+    // Far enough on both sides for any clock change.
+    let first = end + day * 28;
+    let last = end + day * 32;
+    let mut breaks = vec![first.as_microsecond()];
+    breaks.extend(
+        tz.following(first)
+            .map(|change| change.timestamp())
+            .take_while(|change| *change <= last)
+            .map(jiff::Timestamp::as_microsecond),
+    );
+    for change in tz
+        .following(end - day * 3)
+        .map(|change| change.timestamp())
+        .take_while(|change| *change <= end + day * 3)
+    {
+        let before = change - jiff::SignedDuration::from_nanos(1);
+        for offset in [tz.to_offset(before), tz.to_offset(change)] {
+            let local = offset
+                .to_datetime(change)
+                .checked_add(jiff::Span::new().days(LOOKBACK_DAYS))
+                .map_err(out_of_range)?;
+            let ambiguous = tz.to_ambiguous_timestamp(local);
+            for instant in [ambiguous.earlier(), ambiguous.later()] {
+                breaks.push(instant.map_err(out_of_range)?.as_microsecond());
+            }
+        }
     }
-    Ok(candidate)
+    breaks.retain(|instant| *instant >= first.as_microsecond());
+    breaks.sort_unstable();
+    for (index, start) in breaks.iter().enumerate() {
+        let missing = at - window_start(*start, timezone)?;
+        let candidate = start + missing.max(0);
+        let next = breaks.get(index + 1).copied().unwrap_or(i64::MAX);
+        if candidate < next && window_start(candidate, timezone)? >= at {
+            return Ok(candidate);
+        }
+    }
+    Err(internal("no comparison window starts after this instant"))
 }
 
 /// First instant preceded by 30 complete local days of recording (`cart_offer_coverage_at`).

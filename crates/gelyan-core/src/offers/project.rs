@@ -315,11 +315,12 @@ async fn read_checkpoints(
     if products.is_empty() {
         return Ok(());
     }
-    // `(product, market, group, applied revision, evaluated through, state, witnesses)`.
-    type ProgressRow = (Uuid, Uuid, Uuid, i64, i64, Value, Vec<Uuid>);
+    // `(product, market, group, applied revision, evaluated through, state, witnesses, next)`.
+    type ProgressRow = (Uuid, Uuid, Uuid, i64, i64, Value, Vec<Uuid>, Option<i64>);
     let rows: Vec<ProgressRow> = sqlx::query_as(
         "SELECT product_id, market_id, customer_group_id, applied_revision,
-                cart_offer_us(evaluated_through), state, witness_ids
+                cart_offer_us(evaluated_through), state, witness_ids,
+                cart_offer_us(next_boundary)
          FROM cart_offer_progress WHERE channel_id = $1 AND product_id = ANY ($2)",
     )
     .bind(channel_id)
@@ -327,7 +328,7 @@ async fn read_checkpoints(
     .fetch_all(conn)
     .await
     .map_err(db_err)?;
-    for (product, market, group, applied, through, state, witnesses) in rows {
+    for (product, market, group, applied, through, state, witnesses, next_boundary) in rows {
         let state: KeyState = serde_json::from_value(state)
             .map_err(|err| internal(format!("unreadable price history state: {err}")))?;
         into.entry(product).or_default().push(Checkpoint {
@@ -337,6 +338,7 @@ async fn read_checkpoints(
             through,
             state,
             witnesses: witnesses.into_iter().collect(),
+            next_boundary,
         });
     }
     Ok(())
@@ -894,7 +896,10 @@ impl OfferEngine {
         };
         report.guard_wait = waiting.elapsed();
         // A product already published at the head (an earlier slice of this run) is left out,
-        // unless one of its instants fell due since.
+        // unless one of its instants fell due since. All its keys must be there: a pass stopped
+        // between two families, by an error, a deadline or a restart, left the others behind (review
+        // P14I-060). The keys a product must have are those `plan_work` evaluates: a group that was
+        // in the market after the product was first recorded.
         let products: Vec<Uuid> = sqlx::query_scalar(
             "WITH changed AS (
                  SELECT DISTINCT product_id FROM cart_offer_change_scopes
@@ -912,11 +917,28 @@ impl OfferEngine {
                         OR witness_ids && ARRAY(SELECT product_id FROM changed))
                  UNION
                  SELECT entity_key::uuid FROM cart_offer_facts
-                 WHERE channel_id = $1 AND kind = 'product' AND (SELECT yes FROM everything))
-             SELECT w.product_id FROM wanted w
-             WHERE NOT EXISTS (SELECT 1 FROM cart_offer_progress p
-                               WHERE p.channel_id = $1 AND p.product_id = w.product_id
-                                 AND p.applied_revision >= $3)
+                 WHERE channel_id = $1 AND kind = 'product' AND (SELECT yes FROM everything)),
+             expected AS MATERIALIZED (
+                 SELECT market_id, customer_group_id, min(lower(valid_during)) AS joined,
+                        max(COALESCE(upper(valid_during), 'infinity')) AS gone
+                 FROM cart_offer_market_members WHERE channel_id = $1
+                 GROUP BY market_id, customer_group_id),
+             first_seen AS MATERIALIZED (
+                 SELECT f.entity_key::uuid AS product_id, min(c.effective_at) AS at
+                 FROM cart_offer_facts f
+                 JOIN cart_offer_changes c ON c.channel_id = f.channel_id AND c.revision = f.from_revision
+                 WHERE f.channel_id = $1 AND f.kind = 'product'
+                   AND f.entity_key IN (SELECT product_id::text FROM wanted)
+                 GROUP BY f.entity_key)
+             SELECT s.product_id FROM first_seen s
+             WHERE EXISTS (
+                 SELECT 1 FROM expected e
+                 LEFT JOIN cart_offer_progress p ON p.market_id = e.market_id
+                      AND p.product_id = s.product_id AND p.customer_group_id = e.customer_group_id
+                 WHERE GREATEST(e.joined, s.at) < e.gone
+                   AND (p.product_id IS NULL
+                        OR p.applied_revision < $3 AND NOT p.blocked
+                           AND NOT COALESCE((p.state ->> 'done')::boolean, FALSE)))
              UNION
              SELECT product_id FROM cart_offer_progress
              WHERE channel_id = $1 AND next_boundary <= cart_offer_clock() AND NOT blocked
