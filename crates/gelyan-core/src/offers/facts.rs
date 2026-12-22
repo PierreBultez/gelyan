@@ -21,7 +21,7 @@ use crate::promotions::RuleConditions;
 use crate::tax::{
     CONFIG_TAX_EU_CROSS_BORDER_POLICY, CONFIG_TAX_OSS_OPTED_IN, CORE_MODULE_ID, ChannelTaxSettings,
     EuCrossBorderPricingPolicy, ResolvedTaxRate, SellerTaxProfile, effective_unit_price,
-    resolve_vat_territory, tax_rule_order,
+    resolve_vat_territory,
 };
 
 /// Days of history behind an announced reduction (Art. L112-1-1).
@@ -141,6 +141,8 @@ pub(super) struct ContextFact {
     pub country: String,
     pub timezone: String,
     pub vat_exempt: bool,
+    /// Tax class of a delivery: a delivered product needs its rate too.
+    pub shipping_class: Option<Uuid>,
     pub stores: Vec<Uuid>,
     pub groups: Vec<GroupFact>,
     pub countries: Vec<CountryFact>,
@@ -186,23 +188,34 @@ macro_rules! validity {
     };
 }
 
-validity!(TaxFact, PriceFact, StepFact, RuleFact);
+validity!(PriceFact, StepFact, RuleFact);
 
+/// A rate the cart charges, where and while it wins over the others (`tax_effective_rates`).
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct TaxFact {
-    pub id: Uuid,
     pub product: Uuid,
     pub customer: String,
     pub country: String,
-    pub region: String,
-    pub postcode: String,
+    /// `true` for an address of the country, `false` for one of elsewhere taxed there, `None` for
+    /// both.
+    pub local: Option<bool>,
+    /// Example of the addresses the rate covers.
+    pub area: String,
+    /// The area follows other VAT rules than its country.
+    pub apart: bool,
     pub rate: Decimal,
-    pub priority: i32,
-    pub category: Option<String>,
-    /// Start of the validity in microseconds, `None` for no start.
-    pub from: Option<i64>,
-    /// End of the validity in microseconds, excluded, `None` for no end.
-    pub to: Option<i64>,
+    /// Periods in microseconds, the end excluded. A missing bound is infinite.
+    pub during: Vec<(Option<i64>, Option<i64>)>,
+}
+
+impl TaxFact {
+    pub fn periods(&self) -> impl Iterator<Item = Period> {
+        self.during.iter().map(|&(from, to)| Period { from, to })
+    }
+
+    fn contains(&self, at: i64) -> bool {
+        self.periods().any(|period| period.contains(at))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -632,100 +645,209 @@ pub(super) fn destinations(context: &ContextFact) -> BTreeSet<String> {
         .collect()
 }
 
-/// VAT treatment of a destination, for a consumer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Regime {
-    /// The shelf price is the price paid.
-    Shelf,
+/// How one store taxes the addresses of a destination, for a consumer.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Charge {
+    /// No VAT at all.
+    Exempt,
     /// Origin VAT is removed.
     Export,
-    /// The net price is kept and the rate of this country applies.
-    Destination(String),
-    /// The price depends on the basket or on the exact address: no single public price.
-    Uncertain(String),
+    /// The rate of `country` applies.
+    Rate {
+        country: String,
+        /// The region and the postcode of the address select the rate.
+        own: bool,
+        /// The address is in a part of its country under other VAT rules.
+        apart: bool,
+        /// The price before tax is kept, not the price including tax.
+        net: bool,
+    },
 }
 
+impl Charge {
+    /// Winning rates this charge can use.
+    fn covers(&self, tax: &TaxFact) -> bool {
+        let Self::Rate {
+            country,
+            own,
+            apart,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        tax.country.eq_ignore_ascii_case(country)
+            && if *own {
+                tax.local != Some(false) && tax.apart == *apart
+            } else {
+                tax.local != Some(true)
+            }
+    }
+}
+
+/// VAT treatments of a destination: what the cart may charge there, store by store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Regime(Vec<(Uuid, Charge)>);
+
 impl Regime {
+    /// The country whose rate applies follows the cart (`docs/specs/vat-and-rounding.md` §5): the
+    /// origin at home, for Monaco from France and for a seller outside the EU; the destination with
+    /// the OSS option; either of them without it, as the yearly threshold of distance sales is not
+    /// recorded.
     pub fn resolve(
         context: &ContextFact,
-        tax: &[TaxFact],
         settings: &SettingsFact,
         channel_id: Uuid,
         token: &str,
     ) -> Self {
-        if context.vat_exempt {
-            return Self::Shelf;
-        }
         let (country, postcode) = sample_address(token);
         let eu_vat = context.country(country).is_some_and(|c| c.eu_vat);
-        let territory = resolve_vat_territory(country, postcode, true, eu_vat);
         let origin_eu = context.country(&context.country).is_some_and(|c| c.eu_vat);
-        let Some(effective) = territory.effective_country() else {
-            return if origin_eu {
-                Self::Export
-            } else {
-                Self::Uncertain(country.to_owned())
+        let territory = resolve_vat_territory(country, postcode, true, eu_vat);
+        let mut charges = Vec::new();
+        for store in &context.stores {
+            if context.vat_exempt {
+                charges.push((*store, Charge::Exempt));
+                continue;
+            }
+            let tax = settings.tax(channel_id, *store);
+            let net = tax.cross_border_policy == EuCrossBorderPricingPolicy::FixedNet;
+            let rate = |charged: &str| Charge::Rate {
+                country: charged.to_owned(),
+                own: charged.eq_ignore_ascii_case(country),
+                apart: token.ends_with('!') && charged.eq_ignore_ascii_case(country),
+                net,
             };
-        };
-        let mut stores = context
-            .stores
-            .iter()
-            .map(|store| settings.tax(channel_id, *store));
-        let Some(first) = stores.next() else {
-            return Self::Shelf;
-        };
-        if stores.any(|other| other != first) {
-            return Self::Uncertain(effective.to_owned());
+            match territory.effective_country() {
+                None if origin_eu => charges.push((*store, Charge::Export)),
+                None => charges.push((*store, rate(&context.country))),
+                Some(charged)
+                    if country.eq_ignore_ascii_case("MC")
+                        || charged.eq_ignore_ascii_case(&context.country)
+                        || tax.oss_opted_in =>
+                {
+                    charges.push((*store, rate(charged)));
+                }
+                // The yearly threshold is counted in euros: the cart refuses any other currency.
+                Some(charged) if context.currency == "EUR" => {
+                    charges.push((*store, rate(charged)));
+                    charges.push((*store, rate(&context.country)));
+                }
+                Some(_) => {}
+            }
         }
-        if first.cross_border_policy == EuCrossBorderPricingPolicy::FixedGross {
-            return Self::Shelf;
+        Self(charges)
+    }
+
+    /// What makes this destination different from another for a price: the rates that apply when
+    /// the price before tax is kept, and when some rate exists at all otherwise (review P14I-080).
+    pub fn key(&self, context: &ContextFact, tax: &[TaxFact], from: i64) -> String {
+        let mut key = String::new();
+        for store in &context.stores {
+            let mut nets = BTreeSet::new();
+            // By product class, customer class and whether the product is delivered.
+            let mut covered: BTreeMap<(Uuid, &str, bool), Spans> = BTreeMap::new();
+            for (_, charge) in self.0.iter().filter(|(charged, _)| charged == store) {
+                match charge {
+                    Charge::Exempt => {
+                        nets.insert("exempt".to_owned());
+                    }
+                    Charge::Export => {
+                        nets.insert("export".to_owned());
+                    }
+                    Charge::Rate {
+                        country,
+                        own,
+                        apart,
+                        net: true,
+                    } => {
+                        // The address only matters where the country has rates of its own.
+                        let regional = tax.iter().any(|rate| {
+                            rate.country.eq_ignore_ascii_case(country) && rate.local.is_some()
+                        });
+                        nets.insert(if regional {
+                            format!("{country}:{own}:{apart}")
+                        } else {
+                            country.clone()
+                        });
+                    }
+                    Charge::Rate { net: false, .. } => {
+                        for rate in tax.iter().filter(|rate| charge.covers(rate)) {
+                            let class = (rate.product, rate.customer.as_str());
+                            let own = spans(std::iter::once(rate), from);
+                            let delivery =
+                                spans(tax.iter().filter(|other| ships(context, rate, other)), from);
+                            covered
+                                .entry((class.0, class.1, true))
+                                .or_default()
+                                .extend(overlap(&own, &delivery));
+                            covered
+                                .entry((class.0, class.1, false))
+                                .or_default()
+                                .extend(own);
+                        }
+                    }
+                }
+            }
+            for net in nets {
+                key.push_str(&net);
+                key.push(';');
+            }
+            for ((product, customer, delivered), periods) in covered {
+                let periods = union(periods);
+                if !periods.is_empty() {
+                    key.push_str(&format!("{product}:{customer}:{delivered}:{periods:?};"));
+                }
+            }
+            key.push('/');
         }
-        // A fixed net price follows the rate of the address.
-        if tax.iter().any(|rule| {
-            rule.country.eq_ignore_ascii_case(effective)
-                && !(rule.region.trim().is_empty() && rule.postcode.trim().is_empty())
-        }) {
-            return Self::Uncertain(effective.to_owned());
-        }
-        if effective.eq_ignore_ascii_case(&context.country) {
-            Self::Shelf
-        } else if first.oss_opted_in {
-            Self::Destination(effective.to_owned())
-        } else {
-            // Origin or destination rate, depending on the yearly threshold and the basket.
-            Self::Uncertain(effective.to_owned())
-        }
+        key
     }
 }
 
-fn tax_rate(
-    tax: &[TaxFact],
-    product_class: Uuid,
-    customer_class: &str,
-    country: &str,
-    at: i64,
-) -> Option<(Decimal, VatCategoryCode)> {
-    tax.iter()
-        .filter(|rule| {
-            rule.product == product_class
-                && rule.customer == customer_class
-                && rule.country.eq_ignore_ascii_case(country)
-                && rule.period().contains(at)
-        })
-        .filter_map(|rule| {
-            let order =
-                tax_rule_order(rule.priority, &rule.region, &rule.postcode, rule.id, "", "")?;
-            Some((order, rule))
-        })
-        .min_by_key(|(order, _)| *order)
-        .map(|(_, rule)| {
-            let category = match rule.category.as_deref().map(str::trim) {
-                _ if rule.rate > Decimal::ZERO => VatCategoryCode::S,
-                Some("E") => VatCategoryCode::E,
-                _ => VatCategoryCode::Z,
-            };
-            (rule.rate, category)
-        })
+/// Half-open periods in microseconds, sorted and apart.
+type Spans = Vec<(i64, i64)>;
+
+/// Whether `other` is the rate of a delivery to the addresses of `rate`.
+fn ships(context: &ContextFact, rate: &TaxFact, other: &TaxFact) -> bool {
+    Some(other.product) == context.shipping_class
+        && other.customer == rate.customer
+        && other.country == rate.country
+        && other.local == rate.local
+        && other.area == rate.area
+}
+
+/// Periods of `rates` from `from` on.
+fn spans<'t>(rates: impl Iterator<Item = &'t TaxFact>, from: i64) -> Spans {
+    union(
+        rates
+            .flat_map(TaxFact::periods)
+            .map(|period| {
+                let start = period.from.unwrap_or(i64::MIN).max(from);
+                (start, period.to.unwrap_or(i64::MAX))
+            })
+            .filter(|(start, end)| start < end)
+            .collect(),
+    )
+}
+
+fn union(mut periods: Spans) -> Spans {
+    periods.sort_unstable();
+    let mut merged = Spans::new();
+    for (start, end) in periods {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
+fn overlap(a: &[(i64, i64)], b: &[(i64, i64)]) -> Spans {
+    a.iter()
+        .flat_map(|x| b.iter().map(move |y| (x.0.max(y.0), x.1.min(y.1))))
+        .filter(|(start, end)| start < end)
+        .collect()
 }
 
 /// Public catalogue price of one unit.
@@ -735,6 +857,28 @@ pub(super) struct ShelfPrice {
     pub on_sale: bool,
     /// Recorded amount the cart asks carriers to quote, and whether it includes tax.
     pub quoted: (Decimal, bool),
+}
+
+/// Store and addresses the cart charges one price for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Place {
+    pub store: Uuid,
+    charge: Charge,
+    area: String,
+}
+
+/// A price of one unit, with every place that pays it.
+#[derive(Debug, Clone)]
+pub(super) struct PlacedPrice {
+    pub price: ShelfPrice,
+    pub places: BTreeSet<Place>,
+}
+
+impl PlacedPrice {
+    pub fn stores(&self) -> Vec<Uuid> {
+        let stores: BTreeSet<Uuid> = self.places.iter().map(|place| place.store).collect();
+        stores.into_iter().collect()
+    }
 }
 
 /// Recorded price the cart asks carriers to quote for one unit at `at`.
@@ -753,21 +897,51 @@ fn quoted_price(
     Some(quoted_unit_price(lowest(prices)?, lowest(promotions)))
 }
 
-/// Price of one unit for a consumer group and a destination, with the arithmetic of the cart.
-/// `None` when the product has no price or a VAT rate is missing.
-pub(super) fn shelf_price(
+/// Prices of one unit for a consumer group in `stores` and a destination, lowest first, with the
+/// arithmetic of the cart. Several when the address, the store or the yearly threshold of distance
+/// sales decides. Empty when the product has no price, or wherever the cart misses a VAT rate for it
+/// or for its delivery.
+pub(super) fn shelf_prices(
     context: &ContextFact,
     tax: &[TaxFact],
     product: &ProductFact,
     customer_class: &str,
     regime: &Regime,
+    stores: &[Uuid],
     at: i64,
-) -> Option<ShelfPrice> {
+) -> Vec<PlacedPrice> {
     let units = context.minor_units;
+    let delivered = crate::cart::product_requires_shipping(&product.product_type);
+    // Addresses whose delivery has a rate now.
+    let served: BTreeSet<(&str, Option<bool>, &str)> = tax
+        .iter()
+        .filter(|rate| {
+            delivered
+                && Some(rate.product) == context.shipping_class
+                && rate.customer == customer_class
+                && rate.contains(at)
+        })
+        .map(|rate| (rate.country.as_str(), rate.local, rate.area.as_str()))
+        .collect();
+    let usable = |rate: &&TaxFact| {
+        rate.product == product.tax_class
+            && rate.customer == customer_class
+            && rate.contains(at)
+            && (!delivered || served.contains(&(&rate.country, rate.local, &rate.area)))
+    };
     let origin_rate = if context.vat_exempt {
         Decimal::ZERO
     } else {
-        tax_rate(tax, product.tax_class, customer_class, &context.country, at)?.0
+        let origin = tax
+            .iter()
+            .filter(|rate| {
+                rate.local != Some(true) && rate.country.eq_ignore_ascii_case(&context.country)
+            })
+            .find(usable);
+        let Some(origin) = origin else {
+            return Vec::new();
+        };
+        origin.rate
     };
     let comparable = |price: &PriceFact| {
         if price.incl == context.tax_included {
@@ -785,17 +959,14 @@ pub(super) fn shelf_price(
             .map(|price| (comparable(price), price.amount, price.incl))
             .min_by_key(|(comparison, _, _)| *comparison)
     };
-    let base = lowest(&product.prices)?;
+    let Some((base, quoted)) =
+        lowest(&product.prices).zip(quoted_price(&product.prices, &product.promotions, at))
+    else {
+        return Vec::new();
+    };
     let promotion = lowest(&product.promotions).filter(|promotion| promotion.0 < base.0);
     let (_, shown, incl) = promotion.unwrap_or(base);
 
-    let seller = |policy| SellerTaxProfile {
-        origin_country: context.country.clone(),
-        origin_is_eu_vat_territory: true,
-        is_vat_exempt: context.vat_exempt,
-        vat_exemption_mention: None,
-        cross_border_policy: policy,
-    };
     let price_with = |rate: Decimal, category, policy| {
         let dest_tax = ResolvedTaxRate {
             vat_category_code: category,
@@ -804,6 +975,13 @@ pub(super) fn shelf_price(
             exemption_reason_code: None,
             exemption_mention: None,
         };
+        let seller = SellerTaxProfile {
+            origin_country: context.country.clone(),
+            origin_is_eu_vat_territory: true,
+            is_vat_exempt: context.vat_exempt,
+            vat_exemption_mention: None,
+            cross_border_policy: policy,
+        };
         round_currency(
             effective_unit_price(
                 shown,
@@ -811,43 +989,53 @@ pub(super) fn shelf_price(
                 context.tax_included,
                 origin_rate,
                 &dest_tax,
-                &seller(policy),
+                &seller,
                 units,
             ),
             units,
         )
     };
-    let shelf = || {
-        price_with(
-            origin_rate,
-            VatCategoryCode::S,
-            EuCrossBorderPricingPolicy::FixedGross,
-        )
+    let mut placed: BTreeMap<Decimal, BTreeSet<Place>> = BTreeMap::new();
+    let mut place = |amount: Decimal, store: Uuid, charge: &Charge, area: &str| {
+        placed.entry(amount).or_default().insert(Place {
+            store,
+            charge: charge.clone(),
+            area: area.to_owned(),
+        });
     };
-    let at_destination = |country: &str| {
-        let (rate, category) = tax_rate(tax, product.tax_class, customer_class, country, at)?;
-        Some(price_with(
-            rate,
-            category,
-            EuCrossBorderPricingPolicy::FixedNet,
-        ))
-    };
-    let amount = match regime {
-        Regime::Shelf => shelf(),
-        Regime::Export => price_with(
-            Decimal::ZERO,
-            VatCategoryCode::G,
-            EuCrossBorderPricingPolicy::FixedGross,
-        ),
-        Regime::Destination(country) => at_destination(country)?,
-        // Either price may be charged: the history keeps the lower one.
-        Regime::Uncertain(country) => {
-            at_destination(country).map_or_else(shelf, |other| shelf().min(other))
+    for (store, charge) in regime.0.iter().filter(|(store, _)| stores.contains(store)) {
+        match charge {
+            Charge::Exempt | Charge::Export => {
+                let amount = price_with(
+                    Decimal::ZERO,
+                    VatCategoryCode::G,
+                    EuCrossBorderPricingPolicy::FixedGross,
+                );
+                place(amount, *store, charge, "");
+            }
+            Charge::Rate { net, .. } => {
+                let policy = if *net {
+                    EuCrossBorderPricingPolicy::FixedNet
+                } else {
+                    EuCrossBorderPricingPolicy::FixedGross
+                };
+                for rate in tax.iter().filter(|rate| charge.covers(rate)).filter(usable) {
+                    // Only an export category changes the price, and it never comes from a rate.
+                    let amount = price_with(rate.rate, VatCategoryCode::S, policy);
+                    place(amount, *store, charge, &rate.area);
+                }
+            }
         }
-    };
-    Some(ShelfPrice {
-        amount,
-        on_sale: promotion.is_some(),
-        quoted: quoted_price(&product.prices, &product.promotions, at)?,
-    })
+    }
+    placed
+        .into_iter()
+        .map(|(amount, places)| PlacedPrice {
+            price: ShelfPrice {
+                amount,
+                on_sale: promotion.is_some(),
+                quoted,
+            },
+            places,
+        })
+        .collect()
 }

@@ -122,7 +122,7 @@ pub struct OfferEngine {
 #[derive(Default)]
 struct StartupDefaults {
     recorded: AtomicBool,
-    /// Clock of the history at the first publication that needed them and could not record them.
+    /// Clock of the history at the first attempt that could not record them, whoever made it.
     uncertain_since: Mutex<Option<OffsetDateTime>>,
 }
 
@@ -446,8 +446,13 @@ impl OfferEngine {
     /// values recorded then (review P14I-038); an unchanged start writes nothing. Returns the
     /// modules recorded.
     pub async fn record_runtime_defaults(&self, pool: &PgPool) -> Result<i32, GelyanError> {
+        self.record_defaults_from(pool, true).await
+    }
+
+    async fn record_defaults_from(&self, pool: &PgPool, serving: bool) -> Result<i32, GelyanError> {
         let mut conn = pool.acquire().await.map_err(db_err)?;
-        self.record_defaults(&mut conn, None).await
+        let mut since = self.defaults.uncertain_since.lock().await;
+        self.record_defaults(&mut conn, &mut since, serving).await
     }
 
     /// [`Self::record_runtime_defaults`] for a server that serves nobody yet, tried `attempts`
@@ -460,7 +465,7 @@ impl OfferEngine {
         let mut delay = Duration::from_millis(100);
         let mut attempt = 1;
         loop {
-            match self.record_runtime_defaults(pool).await {
+            match self.record_defaults_from(pool, false).await {
                 Err(err) if attempt < attempts => {
                     tracing::warn!(error = %err, attempt, "startup defaults not recorded, retrying");
                     tokio::time::sleep(delay).await;
@@ -487,10 +492,9 @@ impl OfferEngine {
 
     /// [`Self::require_defaults`] on a connection of the caller, outside any transaction: the
     /// defaults must be committed on their own, whatever happens to the output prepared next.
-    /// Returns whether this call changed the recorded ones.
-    async fn require_defaults_on(&self, conn: &mut PgConnection) -> Result<bool, GelyanError> {
+    async fn require_defaults_on(&self, conn: &mut PgConnection) -> Result<(), GelyanError> {
         if self.defaults.recorded.load(Ordering::Acquire) {
-            return Ok(false);
+            return Ok(());
         }
         if conn.is_in_transaction() {
             return Err(internal(
@@ -499,24 +503,21 @@ impl OfferEngine {
         }
         let mut since = self.defaults.uncertain_since.lock().await;
         if self.defaults.recorded.load(Ordering::Acquire) {
-            return Ok(false);
+            return Ok(());
         }
-        let uncertain_since = *since;
-        if since.is_none() {
-            *since = Some(
-                sqlx::query_scalar("SELECT cart_offer_clock()")
-                    .fetch_one(&mut *conn)
-                    .await
-                    .map_err(db_err)?,
-            );
-        }
-        Ok(self.record_defaults(conn, uncertain_since).await? > 0)
+        self.record_defaults(conn, &mut since, true).await?;
+        Ok(())
     }
 
+    /// The only way the defaults are recorded, by an explicit call or by a publication: `since` is
+    /// the instant of the first attempt that failed, whichever it was, and is only forgotten once
+    /// they are recorded (review P14I-086). A server that is not `serving` yet leaves no such
+    /// period behind, but keeps the one an earlier attempt opened.
     async fn record_defaults(
         &self,
         conn: &mut PgConnection,
-        uncertain_since: Option<OffsetDateTime>,
+        since: &mut Option<OffsetDateTime>,
+        serving: bool,
     ) -> Result<i32, GelyanError> {
         let mut defaults = serde_json::Map::new();
         let described = self
@@ -533,6 +534,15 @@ impl OfferEngine {
             self.defaults.recorded.store(true, Ordering::Release);
             return Ok(0);
         }
+        let uncertain_since = *since;
+        if serving && since.is_none() {
+            *since = Some(
+                sqlx::query_scalar("SELECT cart_offer_clock()")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .map_err(db_err)?,
+            );
+        }
         let mut tx = conn.begin().await.map_err(db_err)?;
         let changed: i32 = sqlx::query_scalar("SELECT cart_offer_record_defaults($1, $2)")
             .bind(Value::Object(defaults))
@@ -541,6 +551,7 @@ impl OfferEngine {
             .await
             .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
+        *since = None;
         self.defaults.recorded.store(true, Ordering::Release);
         Ok(changed)
     }
@@ -768,10 +779,10 @@ impl OfferEngine {
     ) -> Result<Vec<PreparedOutput>, GelyanError> {
         // Every preparation comes through here, the ones published later by another caller included
         // (review P14I-072).
-        if self.require_defaults_on(conn).await? {
-            // Other settings can split the markets: the output must describe the new ones.
-            self.sync_markets(conn, channel_id).await?;
-        }
+        self.require_defaults_on(conn).await?;
+        // Other settings can split the markets: the output must describe the new ones, whoever
+        // recorded the change (review P14I-087). Nothing is written while they are up to date.
+        self.sync_markets(conn, channel_id).await?;
         let Some(pin) = Pin::take(conn, channel_id).await? else {
             return Ok(Vec::new());
         };

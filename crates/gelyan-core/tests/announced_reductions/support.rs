@@ -199,6 +199,57 @@ impl ShippingCarrier for EuOnlyCarrier {
     }
 }
 
+/// Delivers for free, only the orders of the listed stores.
+#[derive(Default)]
+pub struct StoreCarrier(pub Arc<std::sync::RwLock<Vec<Uuid>>>);
+
+impl StoreCarrier {
+    fn quote(&self, req: &ShippingRateRequest) -> Vec<ShippingRateQuote> {
+        if self.0.read().expect("stores").contains(&req.store_id) {
+            FlatCarrier(Decimal::ZERO).quote(req)
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[async_trait]
+impl ShippingCarrier for StoreCarrier {
+    fn code(&self) -> &'static str {
+        "flat_test"
+    }
+
+    fn title(&self) -> &'static str {
+        "Livraison"
+    }
+
+    async fn quote_rates(
+        &self,
+        req: &ShippingRateRequest,
+    ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
+        Ok(self.quote(req))
+    }
+
+    fn quote_rates_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        req: &ShippingRateRequest,
+    ) -> Option<Vec<ShippingRateQuote>> {
+        Some(self.quote(req))
+    }
+
+    fn destination_key_in_record(
+        &self,
+        _settings: &RecordedSettings,
+        _channel_id: Uuid,
+        _store_id: Uuid,
+        _country_code: &str,
+        _is_eu_vat_territory: bool,
+    ) -> String {
+        "everywhere".to_owned()
+    }
+}
+
 pub async fn connect_as_app(migrator: &PgPool, max_connections: u32) -> PgPool {
     connect_as_app_named(migrator, max_connections, "gelyan-test").await
 }

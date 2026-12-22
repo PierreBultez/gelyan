@@ -191,7 +191,11 @@ pub(super) struct PartitionChange {
     members_open: Vec<MemberChange>,
 }
 
-/// What makes two destinations different for a public price.
+/// What makes two destinations different for a public price from `from` on.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one private call site, the arguments are the recorded conditions of a revision"
+)]
 fn conditions_key(
     context: &ContextFact,
     tax: &[TaxFact],
@@ -200,9 +204,9 @@ fn conditions_key(
     carriers: &[Arc<dyn ShippingCarrier>],
     channel_id: Uuid,
     token: &str,
+    from: i64,
 ) -> String {
     let (country, postcode) = sample_address(token);
-    let regime = Regime::resolve(context, tax, settings, channel_id, token);
     let eu_vat = crate::tax::resolve_vat_territory(
         country,
         postcode,
@@ -210,7 +214,7 @@ fn conditions_key(
         context.country(country).is_some_and(|c| c.eu_vat),
     )
     .is_inside_eu_vat();
-    let mut key = format!("{regime:?}");
+    let mut key = Regime::resolve(context, settings, channel_id, token).key(context, tax, from);
     for store in &context.stores {
         for carrier in carriers {
             key.push('|');
@@ -245,6 +249,12 @@ pub(super) fn plan(
         .context
         .at(revision)
         .ok_or_else(|| internal("price history without channel context"))?;
+    // Rates that ended before this revision make no difference any more.
+    let from = history
+        .revisions
+        .get(&revision)
+        .copied()
+        .unwrap_or(i64::MIN);
     let no_tax = Vec::new();
     let no_settings = SettingsFact::default();
     let tax = history.tax.at(revision).unwrap_or(&no_tax);
@@ -274,7 +284,9 @@ pub(super) fn plan(
     for zone in zones {
         let mut parts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for token in zone.intersection(&wanted) {
-            let key = conditions_key(context, tax, settings, &rules, carriers, channel_id, token);
+            let key = conditions_key(
+                context, tax, settings, &rules, carriers, channel_id, token, from,
+            );
             parts.entry(key).or_default().insert(token.clone());
         }
         next_zones.extend(parts.into_values());

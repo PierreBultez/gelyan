@@ -3759,7 +3759,12 @@ async fn publication_preview_tx(
         None => None,
     };
     let classification = classify_draft_tx(tx, draft, &conditions, running).await?;
-    if classification != OfferClass::Announced || !draft.is_active {
+    let over: bool = sqlx::query_scalar("SELECT COALESCE($1 <= cart_offer_clock(), FALSE)")
+        .bind(draft.valid_to)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db_err)?;
+    if classification != OfferClass::Announced || !draft.is_active || over {
         return Ok(PublicationPreview::new(
             classification,
             DraftScope::default(),
@@ -3775,9 +3780,11 @@ async fn publication_preview_tx(
         &draft_audience(draft, running),
     )
     .await?;
+    // A saved campaign that is over announces nothing any more (review P14I-082).
     let saved: Option<(bool, String, Value, Vec<Uuid>)> = match saved_rule_id {
         Some(rule_id) => sqlx::query_as(
-            "SELECT r.is_active, r.offer_class, r.conditions,
+            "SELECT r.is_active AND COALESCE(upper(r.valid_period) > cart_offer_clock(), TRUE),
+                    r.offer_class, r.conditions,
                     ARRAY(SELECT g.customer_group_id FROM sales_rule_customer_groups g
                           WHERE g.rule_id = r.id ORDER BY g.customer_group_id)
              FROM sales_rules r
@@ -3917,8 +3924,10 @@ fn draft_audience(draft: &ValidatedRulePayload, running: Option<(Uuid, i64)>) ->
     }
 }
 
-/// The saved rule and its generation when it is active with the same commercial terms as the
-/// draft: publishing keeps its frozen references and its generation.
+/// The saved rule and its generation when it is active, not over, with the same commercial terms as
+/// the draft and no interruption: publishing keeps its frozen references and its generation. A
+/// campaign that ended, or that the draft stops until later, launches again from other references
+/// (review P14I-082).
 async fn running_with_same_terms(
     tx: &mut Transaction<'_, Postgres>,
     rule_id: Uuid,
@@ -3927,6 +3936,8 @@ async fn running_with_same_terms(
     sqlx::query_as(
         "SELECT r.id, r.offer_generation FROM sales_rules r
              WHERE r.id = $1 AND r.is_active AND r.action_type = $2 AND r.action_value = $3
+               AND COALESCE(upper(r.valid_period) > cart_offer_clock(), TRUE)
+               AND (lower(r.valid_period) > cart_offer_clock() OR $11 <= cart_offer_clock())
                AND r.max_discounted_units IS NOT DISTINCT FROM $4 AND r.applies_to_shipping = $5
                AND r.coupon_mode = $6 AND r.announcement = $7
                AND ($8::text IS NULL OR EXISTS (
@@ -3966,6 +3977,7 @@ async fn running_with_same_terms(
             .map(|step| step.ends_at)
             .collect::<Vec<_>>(),
     )
+    .bind(draft.valid_from)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db_err)

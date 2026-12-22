@@ -16,9 +16,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::facts::{
-    Availability, ContextFact, History, ProductFact, Regime, RuleFact, SettingsFact, ShelfPrice,
-    TaxFact, coverage_at, instant, internal, sample_address, shelf_price, window_clears,
-    window_start,
+    Availability, ContextFact, History, Period, PlacedPrice, ProductFact, Regime, RuleFact,
+    SettingsFact, ShelfPrice, TaxFact, coverage_at, instant, internal, sample_address,
+    shelf_prices, window_clears, window_start,
 };
 use super::partition::{Market, stable_id};
 use crate::cart::QuotedSubtotal;
@@ -94,6 +94,9 @@ pub(super) struct Campaign {
     pub suspended: bool,
     /// Lowest price the rule gave on its own since the launch.
     pub low: Option<Decimal>,
+    /// The same where it costs the most, when the address decides the price.
+    #[serde(default)]
+    pub high: Option<Decimal>,
     /// Unit price right after the rule on its path.
     pub offered: Option<Decimal>,
     pub reason: Option<OfferBlock>,
@@ -140,6 +143,10 @@ pub(super) struct KeyState {
     /// The market closed or the group left it: nothing changes here any more.
     #[serde(default)]
     pub done: bool,
+    /// The address, the store or the yearly threshold decides the price: no launch can start
+    /// (review P14I-083).
+    #[serde(default)]
+    pub several_prices: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -419,6 +426,8 @@ struct Companion<'a> {
     id: Uuid,
     product: &'a ProductFact,
     price: ShelfPrice,
+    /// Stores that sell it beside the free line, to an address that pays this price.
+    stores: Vec<Uuid>,
     line: PromotionLineInput,
     /// Rules in force that reach it on the tested path.
     rules: Vec<(&'a RuleFact, PromotionRuleInput)>,
@@ -684,7 +693,7 @@ struct Evaluator<'a, 'm> {
     env: &'a Environment<'a>,
     product: Uuid,
     recorded: Vec<Recorded>,
-    routes: HashMap<(i64, Shipment), Routes>,
+    routes: HashMap<(i64, Vec<Uuid>, Shipment), Routes>,
     /// Traces of the companions, `None` while a companion is itself traced.
     memo: Option<&'m mut Memo>,
 }
@@ -1086,14 +1095,21 @@ impl<'a> Evaluator<'a, '_> {
             .iter()
             .flat_map(|(_, p)| p.prices.iter().chain(&p.promotions))
             .flat_map(|price| price.period().edges());
-        let classes: BTreeSet<Uuid> = involved.iter().map(|(_, p)| p.tax_class).collect();
+        // A delivered product also needs the rate of its delivery.
+        let shipping = history.context.at(revision).and_then(|c| c.shipping_class);
+        let classes: BTreeSet<Uuid> = involved
+            .iter()
+            .map(|(_, p)| p.tax_class)
+            .chain(shipping)
+            .collect();
         let taxes = history
             .tax
             .at(revision)
             .into_iter()
             .flatten()
             .filter(|rule| classes.contains(&rule.product))
-            .flat_map(|rule| rule.period().edges());
+            .flat_map(TaxFact::periods)
+            .flat_map(Period::edges);
         let rules = history
             .rules
             .values()
@@ -1195,26 +1211,22 @@ impl<'a> Evaluator<'a, '_> {
             .iter()
             .find(|g| g.id == group)
             .map(|g| g.tax_class.as_str());
-        let regime = Regime::resolve(
-            moment.context,
-            moment.tax,
-            moment.settings,
-            env.channel_id,
-            token,
-        );
-        let price = match (moment.product, customer_class) {
-            (Some(product), Some(class)) if !moment.stores.is_empty() => shelf_price(
+        let regime = Regime::resolve(moment.context, moment.settings, env.channel_id, token);
+        let sold = moment.product.zip(customer_class).map(|(product, class)| {
+            let prices = shelf_prices(
                 moment.context,
                 moment.tax,
                 product,
                 class,
                 &regime,
+                &moment.stores,
                 moment.at,
-            )
-            .map(|price| (product, class, price)),
-            _ => None,
-        };
-        let Some((product, class, price)) = price else {
+            );
+            (product, class, prices)
+        });
+        item.state.several_prices = false;
+        let Some((product, class, mut prices)) = sold.filter(|(_, _, prices)| !prices.is_empty())
+        else {
             for campaign in item.state.rules.values_mut() {
                 end_launch(campaign, None, None);
             }
@@ -1228,10 +1240,19 @@ impl<'a> Evaluator<'a, '_> {
         // module cannot tell, the amount is recorded as uncertain (review P14I-047): it never
         // proves a reference, and while it is lower than the proven minimum of a window, that
         // minimum is unknown and no reduction is announced. Back-orders count as available.
+        // Where the address decides, the lowest price somebody can order counts (review P14I-076).
+        let mut orderable = Vec::with_capacity(prices.len());
+        for placed in &prices {
+            orderable.push(self.orderable(moment, product, placed, token)?);
+        }
         let mut desired = Vec::new();
-        let orderable = self.orderable(moment, product, price, token)?;
-        if product.stock == Availability::Available && orderable != Some(false) {
-            let kind = if orderable == Some(true) {
+        let practised = prices
+            .iter()
+            .zip(&orderable)
+            .find(|(_, answer)| **answer != Some(false))
+            .filter(|_| product.stock == Availability::Available);
+        if let Some((placed, answer)) = practised {
+            let kind = if *answer == Some(true) {
                 "published"
             } else {
                 UNCERTAIN
@@ -1239,7 +1260,7 @@ impl<'a> Evaluator<'a, '_> {
             desired.push((
                 PathKind::Catalogue,
                 stable_id(&[&"path", &"catalogue"]),
-                price.amount,
+                placed.price.amount,
                 Vec::new(),
                 Witness {
                     kind: kind.to_owned(),
@@ -1247,7 +1268,14 @@ impl<'a> Evaluator<'a, '_> {
                 },
             ));
         }
-        let offers = self.offers(moment, item, market, token, &regime, product, class, price)?;
+        if orderable.iter().any(|answer| *answer != Some(false)) {
+            let mut answers = orderable.iter();
+            prices.retain(|_| answers.next() != Some(&Some(false)));
+        }
+        item.state.several_prices = prices.len() > 1;
+        let offers = self.offers(
+            moment, item, market, token, &regime, product, class, &prices,
+        )?;
         desired.extend(offers);
         self.apply_paths(item, moment, desired);
         // Only a rule that launched here has to be remembered once it leaves the product.
@@ -1326,10 +1354,14 @@ impl<'a> Evaluator<'a, '_> {
         regime: &Regime,
         product: &ProductFact,
         class: &str,
-        price: ShelfPrice,
+        prices: &[PlacedPrice],
     ) -> Result<Vec<DesiredPath>, GelyanError> {
         let (country, postcode) = sample_address(token);
-        let line = unit_line(self.product, product, price);
+        let Some(first) = prices.first() else {
+            return Ok(Vec::new());
+        };
+        // Only the amount tells the prices apart: any of them says which rules reach the product.
+        let line = unit_line(self.product, product, first.price);
         let mut basket =
             self.basket(moment, country, vec![line.clone()], needs_delivery(product))?;
 
@@ -1400,12 +1432,15 @@ impl<'a> Evaluator<'a, '_> {
                 continue;
             }
             if let Some(launch) = &campaign.launch {
-                let alone = self.alone(&basket, input, launch.reference)?;
-                if campaign.low.is_some_and(|low| alone > low) {
+                let (low, high) = self.alone(&basket, input, launch.reference, prices)?;
+                if campaign.low.is_some_and(|before| low > before)
+                    || campaign.high.is_some_and(|before| high > before)
+                {
                     end_launch(campaign, Some(OfferBlock::Gap), None);
                     continue;
                 }
-                campaign.low = Some(campaign.low.map_or(alone, |low| low.min(alone)));
+                campaign.low = Some(campaign.low.map_or(low, |before| before.min(low)));
+                campaign.high = Some(campaign.high.map_or(high, |before| before.min(high)));
                 running.insert(*id, launch.reference);
                 continue;
             }
@@ -1413,7 +1448,8 @@ impl<'a> Evaluator<'a, '_> {
             if campaign.reason == Some(OfferBlock::Gap) {
                 continue;
             }
-            if matches!(regime, Regime::Uncertain(_)) {
+            // No single prior price can be announced to customers who do not pay the same one.
+            if prices.len() > 1 {
                 end_launch(campaign, Some(OfferBlock::UnsupportedMarket), None);
                 continue;
             }
@@ -1465,84 +1501,92 @@ impl<'a> Evaluator<'a, '_> {
             let mut unpayable: BTreeSet<Uuid> = BTreeSet::new();
             let mut note = |test: &PathTest| {
                 for (id, amount) in &test.reached {
-                    reached.entry(*id).or_insert(*amount);
+                    let lowest = reached.entry(*id).or_insert(*amount);
+                    *lowest = (*lowest).min(*amount);
                 }
                 unpayable.extend(&test.unpayable);
             };
             let tested = !running.is_empty();
-            let automatic = if tested {
+            // The lowest price of each path, wherever the address leads.
+            let mut automatic: Option<Path> = None;
+            let mut codes: BTreeMap<Uuid, Path> = BTreeMap::new();
+            for placed in prices.iter().filter(|_| tested) {
+                let amount = placed.price.amount;
+                basket.lines[0].eff_unit_price = amount;
+                basket.lines[0].raw_line_total = amount;
                 let prefer = preferred(&automatic_path(), &item.state);
-                self.test_path(
+                let test = self.test_path(
                     moment,
                     item,
                     &mut basket,
                     regime,
                     product,
                     class,
-                    price,
+                    placed,
                     &shared,
                     None,
                     prefer,
                     postcode,
-                )?
-            } else {
-                PathTest::default()
-            };
-            note(&automatic);
-            let mut codes = Vec::new();
-            for id in running.keys() {
-                let Some((rule, input)) = announced.get(id).copied() else {
-                    continue;
-                };
-                if !rule.is_automatic() {
-                    let mut rules = shared.clone();
-                    rules.push(input.clone());
-                    let prefer = preferred(id, &item.state);
-                    let test = self.test_path(
-                        moment,
-                        item,
-                        &mut basket,
-                        regime,
-                        product,
-                        class,
-                        price,
-                        &rules,
-                        Some(*id),
-                        prefer,
-                        postcode,
-                    )?;
-                    note(&test);
-                    codes.push((*id, test));
-                }
-                // One unit stays below the minimum: several units can still use the offer, so its
-                // reference is needed although no unit price is announced.
-                let units = moment.context.minor_units;
-                if rule
-                    .conditions
-                    .min_subtotal
-                    .is_some_and(|min| price.amount < round_currency(min, units))
-                {
-                    let mut rules = shared.clone();
-                    rules.retain(|other| other.rule_id != *id);
-                    let mut relaxed = input.clone();
-                    relaxed.conditions.min_subtotal = None;
-                    rules.push(relaxed);
-                    let coupon = (!rule.is_automatic()).then_some(*id);
-                    let mut test = self.test_path(
-                        moment,
-                        item,
-                        &mut basket,
-                        regime,
-                        product,
-                        class,
-                        price,
-                        &rules,
-                        coupon,
-                        None,
-                        postcode,
-                    )?;
-                    test.reached.retain(|other, _| other == id);
-                    note(&test);
+                )?;
+                note(&test);
+                automatic =
+                    lower_path(automatic, test.path.filter(|path| !path.applied.is_empty()));
+                for id in running.keys() {
+                    let Some((rule, input)) = announced.get(id).copied() else {
+                        continue;
+                    };
+                    if !rule.is_automatic() {
+                        let mut rules = shared.clone();
+                        rules.push(input.clone());
+                        let prefer = preferred(id, &item.state);
+                        let test = self.test_path(
+                            moment,
+                            item,
+                            &mut basket,
+                            regime,
+                            product,
+                            class,
+                            placed,
+                            &rules,
+                            Some(*id),
+                            prefer,
+                            postcode,
+                        )?;
+                        note(&test);
+                        let applies = |path: &Path| path.applied.iter().any(|(rule, _)| rule == id);
+                        let path = lower_path(codes.remove(id), test.path.filter(applies));
+                        codes.extend(path.map(|path| (*id, path)));
+                    }
+                    // One unit stays below the minimum: several units can still use the offer, so
+                    // its reference is needed although no unit price is announced.
+                    let units = moment.context.minor_units;
+                    if rule
+                        .conditions
+                        .min_subtotal
+                        .is_some_and(|min| amount < round_currency(min, units))
+                    {
+                        let mut rules = shared.clone();
+                        rules.retain(|other| other.rule_id != *id);
+                        let mut relaxed = input.clone();
+                        relaxed.conditions.min_subtotal = None;
+                        rules.push(relaxed);
+                        let coupon = (!rule.is_automatic()).then_some(*id);
+                        let mut test = self.test_path(
+                            moment,
+                            item,
+                            &mut basket,
+                            regime,
+                            product,
+                            class,
+                            placed,
+                            &rules,
+                            coupon,
+                            None,
+                            postcode,
+                        )?;
+                        test.reached.retain(|other, _| other == id);
+                        note(&test);
+                    }
                 }
             }
             let lost: Vec<Uuid> = running
@@ -1609,7 +1653,9 @@ impl<'a> Evaluator<'a, '_> {
                 input_revision: moment.revision,
                 inherited_from: None,
             });
-            campaign.low = Some(self.alone(&basket, input, *reference)?);
+            let (low, high) = self.alone(&basket, input, *reference, prices)?;
+            campaign.low = Some(low);
+            campaign.high = Some(high);
             campaign.launch = Some(launch);
         }
 
@@ -1620,7 +1666,7 @@ impl<'a> Evaluator<'a, '_> {
                 .collect()
         };
         let mut desired = Vec::new();
-        if let Some(path) = automatic.path.filter(|path| !path.applied.is_empty()) {
+        if let Some(path) = automatic {
             let launches = launch_ids(&path);
             desired.push((
                 PathKind::Automatic,
@@ -1630,14 +1676,9 @@ impl<'a> Evaluator<'a, '_> {
                 path.witness,
             ));
         }
-        for (id, test) in codes {
-            if let Some(path) = test
-                .path
-                .filter(|path| path.applied.iter().any(|(applied, _)| *applied == id))
-            {
-                let launches = launch_ids(&path);
-                desired.push((PathKind::Code, id, path.amount, launches, path.witness));
-            }
+        for (id, path) in codes {
+            let launches = launch_ids(&path);
+            desired.push((PathKind::Code, id, path.amount, launches, path.witness));
         }
         Ok(desired)
     }
@@ -1665,13 +1706,14 @@ impl<'a> Evaluator<'a, '_> {
         })
     }
 
-    /// Unit price the rule alone gives from `reference`, whatever its minimum.
+    /// Lowest and highest unit price the rule alone gives from `reference`, whatever its minimum.
     fn alone(
         &self,
         basket: &PromotionCalcInput,
         rule: &PromotionRuleInput,
         reference: Decimal,
-    ) -> Result<Decimal, GelyanError> {
+        prices: &[PlacedPrice],
+    ) -> Result<(Decimal, Decimal), GelyanError> {
         let mut input = basket.clone();
         let mut rule = rule.clone();
         rule.conditions.min_subtotal = None;
@@ -1684,8 +1726,17 @@ impl<'a> Evaluator<'a, '_> {
             },
         )]);
         input.rules = vec![rule];
-        let out = evaluate_cart_promotions(&input)?;
-        Ok(input.lines[0].raw_line_total - out.line_discounts[0])
+        let mut bounds: Option<(Decimal, Decimal)> = None;
+        for placed in prices {
+            input.lines[0].eff_unit_price = placed.price.amount;
+            input.lines[0].raw_line_total = placed.price.amount;
+            let out = evaluate_cart_promotions(&input)?;
+            let amount = placed.price.amount - out.line_discounts[0];
+            bounds = Some(bounds.map_or((amount, amount), |(low, high)| {
+                (low.min(amount), high.max(amount))
+            }));
+        }
+        bounds.ok_or_else(|| internal("announced rule without a unit price"))
     }
 
     /// Run the cart engine on one unit, over every route.
@@ -1701,12 +1752,13 @@ impl<'a> Evaluator<'a, '_> {
         regime: &Regime,
         product: &ProductFact,
         class: &str,
-        price: ShelfPrice,
+        placed: &PlacedPrice,
         rules: &[PromotionRuleInput],
         coupon: Option<Uuid>,
         prefer: Option<String>,
         postcode: &'static str,
     ) -> Result<PathTest, GelyanError> {
+        let price = placed.price;
         basket.rules = rules.to_vec();
         basket.cart_coupon_rule_id = coupon;
         basket.cart_coupon_code = coupon.map(|_| SAMPLE_CODE.to_owned());
@@ -1724,7 +1776,7 @@ impl<'a> Evaluator<'a, '_> {
             delivered,
             items: 1,
         };
-        let routes = self.scan_routes(moment, shipment)?;
+        let routes = self.scan_routes(moment, placed.stores(), shipment)?;
         // Nobody can be delivered or pay one unit: the rules that would apply announce nothing,
         // unless they make the line free. It then only exists beside a paid one, and that basket
         // may be large enough for the carrier (review P14I-071). A country nobody serves has no
@@ -1748,28 +1800,27 @@ impl<'a> Evaluator<'a, '_> {
         // (reviews P14I-001, P14I-056, P14I-065).
         let mut dependent: Vec<Companion<'a>> = Vec::new();
         for id in self.env.companions {
-            let Some(companion) =
-                self.companion(moment, item.group, basket, regime, class, *id, coupon)?
-            else {
-                continue;
-            };
-            item.witnesses.insert(*id);
-            if companion.announced {
-                dependent.push(companion);
-                continue;
-            }
-            let paired = self.pair(
-                moment,
-                basket,
-                (product, price),
-                &companion,
-                &BTreeMap::new(),
-                postcode,
-                prefer.as_deref(),
-            )?;
-            if paired.proves(&test) {
-                test.prove_with(paired);
-                return Ok(test);
+            for companion in self.companions(
+                moment, item.group, basket, regime, class, *id, coupon, placed,
+            )? {
+                item.witnesses.insert(*id);
+                if companion.announced {
+                    dependent.push(companion);
+                    continue;
+                }
+                let paired = self.pair(
+                    moment,
+                    basket,
+                    (product, price),
+                    &companion,
+                    &BTreeMap::new(),
+                    postcode,
+                    prefer.as_deref(),
+                )?;
+                if paired.proves(&test) {
+                    test.prove_with(paired);
+                    return Ok(test);
+                }
             }
         }
         // The announced offers of the other candidates depend on their own history, which is only
@@ -1838,12 +1889,13 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     /// Product `id` as the possible paid companion of a free line, when a shopper of `group` can
-    /// buy it at this instant.
+    /// buy it at this instant in one of the stores and at one of the addresses of `placed`: a cart
+    /// belongs to one store (review P14I-084). One candidate for each price it has there.
     #[expect(
         clippy::too_many_arguments,
         reason = "private helper of one evaluation step"
     )]
-    fn companion(
+    fn companions(
         &self,
         moment: &Moment<'_>,
         group: Uuid,
@@ -1852,9 +1904,10 @@ impl<'a> Evaluator<'a, '_> {
         class: &str,
         id: Uuid,
         coupon: Option<Uuid>,
-    ) -> Result<Option<Companion<'a>>, GelyanError> {
+        placed: &PlacedPrice,
+    ) -> Result<Vec<Companion<'a>>, GelyanError> {
         if id == self.product {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let env = self.env;
         let Some(product) = env
@@ -1863,31 +1916,38 @@ impl<'a> Evaluator<'a, '_> {
             .get(&id)
             .and_then(|v| v.at(moment.revision))
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let stores = published_stores(moment.context, Some(product));
-        let price = shelf_price(
+        let deliverable = !needs_delivery(product) || product.weight.is_some_and(|w| w > 0);
+        if !deliverable || product.stock != Availability::Available {
+            return Ok(Vec::new());
+        }
+        let prices = shelf_prices(
             moment.context,
             moment.tax,
             product,
             class,
             regime,
+            &published_stores(moment.context, Some(product)),
             moment.at,
         );
-        let deliverable = !needs_delivery(product) || product.weight.is_some_and(|w| w > 0);
-        let Some(price) = price.filter(|price| {
-            price.amount > Decimal::ZERO
-                && deliverable
-                && product.stock == Availability::Available
-                && moment.stores.iter().any(|store| stores.contains(store))
-        }) else {
-            return Ok(None);
+        let shared: Vec<PlacedPrice> = prices
+            .into_iter()
+            .filter(|other| other.price.amount > Decimal::ZERO)
+            .map(|other| PlacedPrice {
+                places: &other.places & &placed.places,
+                ..other
+            })
+            .filter(|other| !other.places.is_empty())
+            .collect();
+        let Some(first) = shared.first() else {
+            return Ok(Vec::new());
         };
         // The rules in force at this instant, read from the history: a rule recorded later never
         // removes a companion from an earlier instant (review P14I-039). A path holds one code at
         // most (decision 20): the rules of another code can never apply in it (review P14I-049).
         // Neither can those of another destination (review P14I-057).
-        let line = unit_line(id, product, price);
+        let line = unit_line(id, product, first.price);
         let mut rules = Vec::new();
         for (rule_id, versions) in &env.history.rules {
             let Some(rule) = versions.at(moment.revision) else {
@@ -1905,14 +1965,18 @@ impl<'a> Evaluator<'a, '_> {
                 rules.push((rule, rule_input(*rule_id, rule, moment.at)?));
             }
         }
-        Ok(Some(Companion {
-            id,
-            product,
-            price,
-            line,
-            announced: rules.iter().any(|(rule, _)| rule.is_announced()),
-            rules,
-        }))
+        Ok(shared
+            .iter()
+            .map(|other| Companion {
+                id,
+                product,
+                price: other.price,
+                stores: other.stores(),
+                line: unit_line(id, product, other.price),
+                announced: rules.iter().any(|(rule, _)| rule.is_announced()),
+                rules: rules.clone(),
+            })
+            .collect())
     }
 
     /// Run the cart engine on the free line and one unit of `companion`, whose announced offers
@@ -1941,6 +2005,7 @@ impl<'a> Evaluator<'a, '_> {
         };
         let routes = self.routes(
             moment,
+            companion.stores.clone(),
             Shipment {
                 country: basket.destination_country.clone(),
                 postcode,
@@ -2004,7 +2069,7 @@ impl<'a> Evaluator<'a, '_> {
         &mut self,
         moment: &Moment<'_>,
         product: &ProductFact,
-        price: ShelfPrice,
+        placed: &PlacedPrice,
         token: &str,
     ) -> Result<Option<bool>, GelyanError> {
         let (country, postcode) = sample_address(token);
@@ -2015,10 +2080,11 @@ impl<'a> Evaluator<'a, '_> {
         };
         let routes = self.scan_routes(
             moment,
+            placed.stores(),
             Shipment {
                 country: country.to_owned(),
                 postcode,
-                subtotal: quoted_subtotal(moment.context, &[price]),
+                subtotal: quoted_subtotal(moment.context, &[placed.price]),
                 weight,
                 delivered,
                 items: 1,
@@ -2033,22 +2099,24 @@ impl<'a> Evaluator<'a, '_> {
         })
     }
 
-    /// Delivery and payment routes of a basket under the recorded settings.
+    /// Delivery and payment routes of a basket in one of `stores`, under the recorded settings.
     fn routes(
         &mut self,
         moment: &Moment<'_>,
+        stores: Vec<Uuid>,
         shipment: Shipment,
     ) -> Result<Vec<Route>, GelyanError> {
-        Ok(self.scan_routes(moment, shipment)?.found)
+        Ok(self.scan_routes(moment, stores, shipment)?.found)
     }
 
     /// [`Self::routes`], with whether a module could not tell.
     fn scan_routes(
         &mut self,
         moment: &Moment<'_>,
+        stores: Vec<Uuid>,
         shipment: Shipment,
     ) -> Result<Routes, GelyanError> {
-        let cache_key = (moment.revision, shipment);
+        let cache_key = (moment.revision, stores, shipment);
         if let Some(routes) = self.routes.get(&cache_key) {
             return Ok(routes.clone());
         }
@@ -2059,7 +2127,7 @@ impl<'a> Evaluator<'a, '_> {
             weight,
             delivered,
             items,
-        } = cache_key.1.clone();
+        } = cache_key.2.clone();
         let country = country.as_str();
         let env = self.env;
         let flags = moment.context.country(country);
@@ -2067,7 +2135,7 @@ impl<'a> Evaluator<'a, '_> {
         let mut routes = Vec::new();
         let mut unknown = false;
         let mut payable = false;
-        for store in &moment.stores {
+        for store in &cache_key.1 {
             let answers: Vec<Option<bool>> = env
                 .payments
                 .iter()
@@ -2337,6 +2405,14 @@ pub(super) fn prove(
     })
 }
 
+/// The path that gives the lower price; the first one when they are equal.
+fn lower_path(first: Option<Path>, second: Option<Path>) -> Option<Path> {
+    match (first, second) {
+        (Some(first), Some(second)) if second.amount < first.amount => Some(second),
+        (first, second) => first.or(second),
+    }
+}
+
 type DesiredPath = (PathKind, Uuid, Decimal, Vec<Uuid>, Witness);
 
 fn automatic_path() -> Uuid {
@@ -2359,6 +2435,7 @@ fn end_launch(campaign: &mut Campaign, reason: Option<OfferBlock>, retry: Option
     campaign.launch = None;
     campaign.suspended = false;
     campaign.low = None;
+    campaign.high = None;
     campaign.offered = None;
     campaign.reason = reason;
     campaign.retry = retry;

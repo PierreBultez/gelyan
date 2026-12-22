@@ -1422,3 +1422,171 @@ async fn a13_a_prepared_output_waits_for_the_defaults(owner: PgPool) {
     .expect("launches");
     assert_eq!(running, 0, "nobody can pay the reduction");
 }
+
+/// P14I-082: PULL20 ended on day 34. Starting it again on day 36 is another launch, from 80 €: the
+/// merchant confirms it, and nothing is written with the token of an earlier preview.
+#[sqlx::test(migrations = "./migrations")]
+async fn a28_a_relaunch_after_the_end_needs_a_confirmation(owner: PgPool) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open_with_shipping(owner, dec("0")).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut draft = shop.draft("PULL20", 10, Some("PULL20"), RuleActionType::Percent, "20");
+    draft.valid_from = shop.day(32);
+    draft.valid_to = Some(shop.day(34));
+    let rule = shop.create(&draft).await.id;
+    shop.project().await;
+    let preview = async |draft: &gelyan_core::promotions::UpsertSalesRuleInput| {
+        preview_sales_rule_publication(&shop.app, Some(rule), draft, &shop.carriers)
+            .await
+            .expect("preview")
+    };
+    // Control: a longer period while it runs, or another name, is the same campaign.
+    shop.at_day(33).await;
+    let mut longer = draft.clone();
+    longer.valid_to = Some(shop.day(35));
+    let early = preview(&longer).await;
+    assert!(!early.needs_confirmation);
+
+    shop.at_day(36).await;
+    shop.project().await;
+    // Another name alone publishes nothing: the campaign stays over.
+    let mut renamed = draft.clone();
+    renamed.name = "Pull d’hiver".to_owned();
+    assert!(!preview(&renamed).await.needs_confirmation);
+
+    draft.valid_from = shop.day(36);
+    draft.valid_to = Some(shop.day(48));
+    let relaunch = preview(&draft).await;
+    assert!(relaunch.needs_confirmation);
+    assert_eq!(relaunch.new_count, 1);
+    draft.publication_token = Some(early.confirmation_token);
+    let current = gelyan_core::promotions::get_sales_rule(&shop.app, rule)
+        .await
+        .expect("rule");
+    draft.expected_updated_at = Some(current.updated_at);
+    let refused =
+        gelyan_core::promotions::update_sales_rule(&shop.app, rule, &draft, &shop.carriers)
+            .await
+            .expect_err("not confirmed");
+    assert!(
+        matches!(&refused, gelyan_types::GelyanError::Conflict { code, .. }
+            if code == "sales_rule_publication_changed"),
+        "{refused:?}"
+    );
+    shop.project().await;
+    assert_eq!(shop.references(rule, product).await, vec![dec("100")]);
+
+    draft.publication_token = Some(relaunch.confirmation_token);
+    shop.update(rule, &draft).await;
+    shop.project().await;
+    assert_eq!(
+        shop.references(rule, product).await,
+        vec![dec("100"), dec("80")]
+    );
+    assert_eq!(shop.pays(product, Some("PULL20")).await, dec("64"));
+}
+
+/// P14I-086: transfer is switched off by a restart whose defaults are refused once; AVANT20 is
+/// created an hour later. The defaults are then recorded by an explicit call or by the next pass.
+/// Returns the health of the channel and the number of prices at 80 €.
+async fn defaults_recorded_after_a_refusal(owner: PgPool, explicit: bool) -> (String, i64) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    shop.project().await;
+    refuse_defaults(&shop, 1).await;
+    let after = bank_transfer_engine(&shop, false);
+    let mut conn = shop.app.acquire().await.expect("connection");
+    after
+        .prepare_products(&mut conn, shop.channel, &[product])
+        .await
+        .expect_err("refused once");
+    drop(conn);
+    shop.at_hour(32 * 24 + 1).await;
+    shop.percent(10, Some("AVANT20"), "20").await;
+    shop.at_day(33).await;
+    if explicit {
+        let recorded = after.record_runtime_defaults(&shop.app).await;
+        assert!(recorded.expect("recorded") > 0);
+    }
+    after
+        .project_channel(&shop.app, shop.channel)
+        .await
+        .expect("projection");
+    let reduced =
+        sqlx::query_scalar("SELECT count(*) FROM cart_offer_intervals WHERE unit_amount = 80")
+            .fetch_one(&shop.owner)
+            .await
+            .expect("intervals");
+    let restarted: bool = sqlx::query_scalar(
+        "SELECT trusted_since > cart_offer_clock() - interval '1 hour'
+         FROM cart_offer_channels WHERE channel_id = $1",
+    )
+    .bind(shop.channel)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("epoch");
+    assert!(restarted, "the coverage starts again");
+    (channel_health(&shop).await, reduced)
+}
+
+/// P14I-086: both ways to recover give the same history.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_an_explicit_recovery_keeps_the_uncertain_period(owner: PgPool) {
+    assert_eq!(
+        defaults_recorded_after_a_refusal(owner, true).await,
+        ("warming".to_owned(), 0)
+    );
+}
+
+/// P14I-086, control: the next pass records them.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_an_implicit_recovery_keeps_the_uncertain_period(owner: PgPool) {
+    assert_eq!(
+        defaults_recorded_after_a_refusal(owner, false).await,
+        ("warming".to_owned(), 0)
+    );
+}
+
+/// P14I-087: a restart switches transfer off. Preparing products right after the defaults were
+/// recorded gives an output that can be published, twice without a second effect.
+async fn prepared_after_a_start(owner: PgPool, recorded_first: bool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    shop.project().await;
+    shop.at_hour(32 * 24 + 1).await;
+    shop.percent(10, Some("AVANT20"), "20").await;
+    shop.at_day(33).await;
+    let after = bank_transfer_engine(&shop, false);
+    if recorded_first {
+        let recorded = after.record_startup_defaults(&shop.app, 1).await;
+        assert!(recorded.expect("recorded") > 0);
+    }
+    let mut conn = shop.app.acquire().await.expect("connection");
+    let output = after
+        .prepare_products(&mut conn, shop.channel, &[product])
+        .await
+        .expect("prepared")
+        .expect("something to publish");
+    let (published, skipped) = output.publish(&mut conn).await.expect("published");
+    assert!(published > 0 && skipped == 0);
+    let again = output.publish(&mut conn).await.expect("again");
+    assert_eq!(again, (0, published), "idempotent");
+}
+
+/// P14I-087: the defaults were recorded by the start of the server.
+#[sqlx::test(migrations = "./migrations")]
+async fn a14_a_preparation_after_a_start_can_be_published(owner: PgPool) {
+    prepared_after_a_start(owner, true).await;
+}
+
+/// P14I-087, control: the preparation records them itself.
+#[sqlx::test(migrations = "./migrations")]
+async fn a14_a_preparation_that_records_the_defaults_can_be_published(owner: PgPool) {
+    prepared_after_a_start(owner, false).await;
+}

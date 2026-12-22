@@ -544,6 +544,26 @@ impl<'m> Proofs<'m> {
     }
 }
 
+/// Keys (product, market, customer group) whose customers do not all pay one price now, as the last
+/// evaluation found it with the delivery and payment methods of the channel.
+async fn several_prices(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    products: &[Uuid],
+) -> Result<BTreeSet<(Uuid, Uuid, Uuid)>, GelyanError> {
+    let keys: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT product_id, market_id, customer_group_id FROM cart_offer_progress
+         WHERE channel_id = $1 AND product_id = ANY ($2)
+           AND (state ->> 'several_prices')::boolean",
+    )
+    .bind(channel_id)
+    .bind(products)
+    .fetch_all(conn)
+    .await
+    .map_err(db_err)?;
+    Ok(keys.into_iter().collect())
+}
+
 /// References a campaign launched now would freeze, for a simulation. Nothing is written.
 pub(crate) async fn provisional_references(
     conn: &mut PgConnection,
@@ -579,11 +599,16 @@ pub(crate) async fn provisional_references(
     .await
     .map_err(db_err)?;
     let proofs = Proofs::read(&mut *conn, channel_id, &pin, targets, products).await?;
+    let several = several_prices(&mut *conn, channel_id, products).await?;
     let mut references = BTreeMap::new();
     for product in products.iter().filter(|p| !perishable.contains(p)) {
         let mut states = Vec::with_capacity(proofs.markets.len());
         for market in proofs.markets.values() {
-            states.push(Some(match proofs.of(*product, market)? {
+            let key = (*product, market.id, customer_group_id);
+            let proof = proofs.of(*product, market)?;
+            states.push(Some(match proof {
+                // No launch starts while the address decides the price (review P14I-083).
+                Some(_) if several.contains(&key) => LineReference::Blocked,
                 Some(Proof::Found { reference, .. }) => LineReference::Frozen {
                     launch_id: Uuid::nil(),
                     unit_amount: reference,
@@ -796,6 +821,7 @@ async fn verify_scope(
         .collect(),
         None => BTreeSet::new(),
     };
+    let several = several_prices(&mut *conn, channel_id, &products).await?;
     let mut verified = 0;
     for (product_id, sku) in reached {
         let mut found = false;
@@ -803,8 +829,16 @@ async fn verify_scope(
         let mut next: Option<i64> = None;
         for (market, groups) in targets {
             let kept = |group: &Uuid| frozen.contains(&(product_id, market.id, *group));
-            match proofs.of(product_id, market)? {
-                Some(Proof::Found { .. }) => found = true,
+            let proof = proofs.of(product_id, market)?;
+            let split = |group: &Uuid| several.contains(&(product_id, market.id, *group));
+            match proof {
+                // The minimum is known, but no launch starts from it while the address decides the
+                // price (review P14I-083).
+                Some(Proof::Found { .. }) => {
+                    let waits = |group: &Uuid| split(group) && !kept(group);
+                    missing |= groups.iter().any(waits);
+                    found |= !groups.iter().all(waits);
+                }
                 Some(Proof::Missing { retry, .. }) => {
                     found |= groups.iter().any(kept);
                     if !groups.iter().all(kept) {

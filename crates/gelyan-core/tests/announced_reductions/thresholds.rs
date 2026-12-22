@@ -1425,3 +1425,107 @@ async fn a21_a_running_campaign_keeps_its_class_when_renamed(owner: PgPool) {
     shop.update(rule, &code).await;
     assert_eq!(rule_state(&shop, rule).await.1, "conditional");
 }
+
+/// P14I-077: PULL20 (-20 % from 150 €) ran on days 32 to 34 while GANTS cost 300 €. GANTS is on
+/// sale at 200 € on days 33 to 50, so no single unit reaches the minimum from day 36 on. Returns
+/// the class of the relaunch on day 36 and the total of two jumpers on day 37.
+async fn relaunch(owner: PgPool, same_rule: bool) -> (String, rust_decimal::Decimal) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open(owner).await;
+    let jumper = shop.product("PULL", "100").await;
+    let gloves = shop.product("GANTS", "300").await;
+    shop.at_day(20).await;
+    shop.price(jumper, "50").await;
+    shop.at_day(22).await;
+    shop.price(jumper, "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut code = code_without_sales(&shop, 32);
+    code.valid_to = Some(shop.day(34));
+    let first = shop.create(&code).await.id;
+    assert_eq!(rule_state(&shop, first).await.1, "announced");
+    shop.project().await;
+    shop.sale(gloves, "200", 33, 50).await;
+    shop.at_day(36).await;
+    shop.project().await;
+    code.valid_from = shop.day(36);
+    code.valid_to = Some(shop.day(48));
+    let saved = same_rule.then_some(first);
+    if !same_rule {
+        shop.delete(first).await;
+    }
+    let preview = preview_sales_rule_publication(&shop.app, saved, &code, &shop.carriers)
+        .await
+        .expect("preview");
+    code.publication_token = Some(preview.confirmation_token);
+    let rule = match saved {
+        Some(rule) => shop.update(rule, &code).await.id,
+        None => shop.create(&code).await.id,
+    };
+    let class = rule_state(&shop, rule).await.1;
+    assert_eq!(preview.classification.as_str(), class);
+    shop.at_day(37).await;
+    shop.project().await;
+    let pair = shop.basket(&[(jumper, 2)], Some("SEUIL20")).await;
+    let pair = shop.ship(&pair).await;
+    let placed = shop.place(&shop.checkout(&pair)).await.expect("order");
+    (class, placed.grand_total.amount)
+}
+
+/// P14I-077: an expired campaign started again is judged like a new one. 165 €, never 85 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_an_expired_campaign_is_judged_again(owner: PgPool) {
+    assert_eq!(
+        relaunch(owner, true).await,
+        ("conditional".to_owned(), dec("165"))
+    );
+}
+
+/// P14I-077, control: the same campaign created again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_campaign_created_again_gives_the_same_price(owner: PgPool) {
+    assert_eq!(
+        relaunch(owner, false).await,
+        ("conditional".to_owned(), dec("165"))
+    );
+}
+
+/// P14I-077, P14I-082: a campaign ending on day 40, saved again 1 minute before its end, at its
+/// exact end, and later. Only the first is the same campaign.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_campaign_is_continuous_until_its_end(owner: PgPool) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open(owner).await;
+    shop.product("PULL", "100").await;
+    let gloves = shop.product("GANTS", "300").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut code = code_without_sales(&shop, 32);
+    code.valid_to = Some(shop.day(40));
+    let rule = shop.create(&code).await.id;
+    shop.project().await;
+    shop.sale(gloves, "200", 34, 60).await;
+    code.valid_to = Some(shop.day(50));
+    for (minutes, class, confirm) in [
+        (-1, "announced", false),
+        (0, "conditional", false),
+        (60, "conditional", false),
+    ] {
+        // A frozen clock: the exact end is an instant like another.
+        shop.sql(&format!(
+            "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ
+             LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp
+             AS $$ SELECT '{}'::timestamptz + interval '{minutes} minutes' $$",
+            shop.day(40)
+        ))
+        .await;
+        let preview = preview_sales_rule_publication(&shop.app, Some(rule), &code, &shop.carriers)
+            .await
+            .expect("preview");
+        assert_eq!(
+            (preview.classification.as_str(), preview.needs_confirmation),
+            (class, confirm),
+            "{minutes} minutes"
+        );
+    }
+}

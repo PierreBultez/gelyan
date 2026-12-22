@@ -789,6 +789,177 @@ AS $$
             AND p_path NOT LIKE 'label.%')
 $$;
 
+-- ----------------------------------------------------------------------------
+-- Tax rates really charged
+-- ----------------------------------------------------------------------------
+-- One resolution for the class of an offer and for the price history: which rate wins, for which
+-- addresses and when, by the precedence of the cart (`tax::tax_rule_order`) and inside the VAT
+-- territory it reads (`tax::resolve_vat_territory`).
+-- `offers::facts::tests` and the acceptance tests compare it with the cart on random settings.
+
+-- Postcodes that leave the VAT territory of their country, or join another one: the longest prefix
+-- wins, `whole` for one exact postcode. Mirrors `tax::POSTAL_ZONES`.
+CREATE FUNCTION tax_postal_zones() RETURNS TABLE (country TEXT, prefix TEXT, whole BOOLEAN, apart BOOLEAN)
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$
+    VALUES ('FR', '97', FALSE, TRUE), ('FR', '98', FALSE, TRUE), ('FR', '980', FALSE, FALSE),
+           ('ES', '35', FALSE, TRUE), ('ES', '38', FALSE, TRUE), ('ES', '51', FALSE, TRUE),
+           ('ES', '52', FALSE, TRUE), ('IT', '23041', TRUE, TRUE), ('IT', '22061', TRUE, TRUE),
+           ('DE', '27498', TRUE, TRUE), ('DE', '78266', TRUE, TRUE), ('GR', '63086', TRUE, TRUE),
+           ('FI', '22', FALSE, TRUE), ('FI', 'AX', FALSE, TRUE), ('GB', 'BT', FALSE, TRUE)
+$$;
+
+-- Digits of a postcode, for the countries of the EU whose postcodes are digits only.
+CREATE FUNCTION tax_postcode_digits(p_country TEXT) RETURNS INTEGER
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$
+    SELECT CASE WHEN p_country IN ('AT', 'BE', 'BG', 'CY', 'DK', 'HU', 'SI') THEN 4
+                WHEN p_country IN ('CZ', 'DE', 'EE', 'ES', 'FR', 'GR', 'HR', 'IT', 'PL', 'SE', 'SK') THEN 5
+                WHEN p_country = 'RO' THEN 6 END
+$$;
+
+-- A postcode that starts with `p_prefix` and with no longer prefix of `p_prefixes`, and is none of
+-- `p_exact`: NULL when they cover every one of them, so that `p_prefix` never decides anything.
+CREATE FUNCTION tax_sample_postcode(p_prefix TEXT, p_prefixes TEXT[], p_exact TEXT[], p_digits INTEGER)
+RETURNS TEXT
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+    symbol TEXT;
+    found  TEXT;
+BEGIN
+    IF p_digits IS NULL THEN
+        IF p_prefix <> '' AND p_prefix <> ALL (p_exact) THEN RETURN p_prefix; END IF;
+        IF length(p_prefix) > 32 THEN RETURN NULL; END IF;
+    ELSE
+        IF p_prefix !~ '^[0-9]*$' OR length(p_prefix) > p_digits THEN RETURN NULL; END IF;
+        IF length(p_prefix) = p_digits THEN
+            RETURN CASE WHEN p_prefix <> ALL (p_exact) THEN p_prefix END;
+        END IF;
+    END IF;
+    FOREACH symbol IN ARRAY string_to_array(CASE WHEN p_digits IS NULL
+            THEN '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ' ELSE '0123456789' END, NULL) LOOP
+        CONTINUE WHEN p_prefix || symbol = ANY (p_prefixes);
+        found := tax_sample_postcode(p_prefix || symbol, p_prefixes, p_exact, p_digits);
+        IF found IS NOT NULL THEN RETURN found; END IF;
+    END LOOP;
+    RETURN NULL;
+END;
+$$;
+
+-- Winning rates by class, country, set of addresses and period, for `p_countries` or all of them.
+-- `local` tells whose rates they are: TRUE for the addresses of the country itself, each `area` an
+-- example of those the same rules cover; FALSE for an address of elsewhere taxed in this country
+-- (the origin rate, Monaco), whose region and postcode select nothing; NULL for both, in a country
+-- without any regional rule. `apart` marks the areas under other VAT rules (`tax_postal_zones`).
+-- A rate that never wins has no row, nor has a rate whose category the cart refuses.
+CREATE FUNCTION tax_effective_rates(p_countries TEXT[])
+RETURNS TABLE (product_class UUID, customer_class UUID, country TEXT, local BOOLEAN, area TEXT,
+               apart BOOLEAN, rate NUMERIC, during TSTZMULTIRANGE)
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    WITH rules AS MATERIALIZED (
+        SELECT tr.id, tr.product_tax_class_id AS product_class,
+               tr.customer_tax_class_id AS customer_class, btrim(tr.country_code) AS country,
+               upper(btrim(tr.region_code)) AS region,
+               upper(regexp_replace(tr.postcode_pattern, '[[:space:]-]', '', 'g')) AS pattern,
+               tr.rate, tr.priority, tr.valid_period,
+               CASE WHEN tr.rate > 0 THEN ptc.vat_category_code NOT IN ('E', 'Z')
+                    ELSE ptc.vat_category_code IN ('E', 'Z') END AS usable
+        FROM tax_rules tr JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id
+        WHERE p_countries IS NULL OR btrim(tr.country_code) = ANY (p_countries)
+    ),
+    countries AS MATERIALIZED (
+        SELECT r.country, bool_or(r.region <> '' OR r.pattern <> '') AS regional
+        FROM rules r GROUP BY r.country
+    ),
+    -- Every pattern and postal zone cuts the postcodes of the country.
+    cuts AS (
+        SELECT c.country, rtrim(r.pattern, '*') AS prefix, r.pattern <> '' AND r.pattern NOT LIKE '%*' AS whole
+        FROM countries c JOIN rules r USING (country) WHERE c.regional
+        UNION
+        SELECT c.country, z.prefix, z.whole FROM countries c JOIN tax_postal_zones() z USING (country)
+        WHERE c.regional
+        UNION
+        SELECT c.country, '', FALSE FROM countries c WHERE c.regional
+    ),
+    borders AS MATERIALIZED (
+        SELECT k.country, COALESCE(array_agg(k.prefix) FILTER (WHERE NOT k.whole), '{}') AS prefixes,
+               COALESCE(array_agg(k.prefix) FILTER (WHERE k.whole), '{}') AS exact
+        FROM cuts k GROUP BY k.country
+    ),
+    postcodes AS (
+        SELECT DISTINCT k.country, CASE
+                   WHEN NOT k.whole
+                       THEN tax_sample_postcode(k.prefix, b.prefixes, b.exact, tax_postcode_digits(k.country))
+                   WHEN tax_postcode_digits(k.country) IS NULL
+                        OR k.prefix ~ '^[0-9]+$' AND length(k.prefix) = tax_postcode_digits(k.country)
+                       THEN k.prefix END AS postcode
+        FROM cuts k JOIN borders b USING (country)
+    ),
+    areas AS MATERIALIZED (
+        SELECT c.country, CASE WHEN c.regional THEN FALSE END AS local, '' AS region, '' AS postcode,
+               FALSE AS apart
+        FROM countries c
+        UNION ALL
+        SELECT p.country, TRUE, g.region, p.postcode, COALESCE((
+                   SELECT z.apart FROM tax_postal_zones() z
+                   WHERE z.country = p.country
+                     AND CASE WHEN z.whole THEN z.prefix = p.postcode
+                              ELSE starts_with(p.postcode, z.prefix) END
+                   ORDER BY length(z.prefix) DESC LIMIT 1), FALSE)
+        FROM postcodes p
+        JOIN (SELECT r.country, r.region FROM rules r
+              UNION SELECT c.country, '' FROM countries c) g USING (country)
+        WHERE p.postcode IS NOT NULL
+    ),
+    ranked AS (
+        SELECT a.country, a.local, a.region, a.postcode, a.apart, r.product_class, r.customer_class,
+               r.rate, r.usable, r.valid_period,
+               range_agg(r.valid_period) OVER (
+                   PARTITION BY a.country, a.local, a.region, a.postcode, r.product_class, r.customer_class
+                   ORDER BY r.priority DESC,
+                            CASE WHEN r.pattern = '' THEN 0
+                                 WHEN r.pattern LIKE '%*' THEN length(r.pattern)
+                                 ELSE 1000000 + length(r.pattern) END DESC,
+                            (r.region <> '') DESC, r.id
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS masked
+        FROM areas a
+        JOIN rules r ON r.country = a.country AND (r.region = '' OR r.region = a.region)
+             AND CASE WHEN r.pattern = '' THEN TRUE
+                      WHEN r.pattern LIKE '%*'
+                          THEN a.postcode <> '' AND starts_with(a.postcode, rtrim(r.pattern, '*'))
+                      ELSE r.pattern = a.postcode END
+    )
+    SELECT w.product_class, w.customer_class, w.country, w.local, w.region || '/' || w.postcode,
+           w.apart, w.rate, range_agg(w.during)
+    FROM (SELECT k.*, tstzmultirange(k.valid_period) - COALESCE(k.masked, '{}'::tstzmultirange) AS during
+          FROM ranked k) w
+    WHERE w.usable AND NOT isempty(w.during)
+    GROUP BY w.product_class, w.customer_class, w.country, w.local, w.region, w.postcode, w.apart, w.rate
+$$;
+
+-- Winning rates as the price history records them, those already over left out.
+CREATE FUNCTION cart_offer_tax_fact() RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+               'product', t.product_class, 'customer', ctc.code, 'country', t.country,
+               'local', t.local, 'area', t.area, 'apart', t.apart, 'rate', t.rate::text,
+               'during', (SELECT jsonb_agg(jsonb_build_array(cart_offer_us(lower(d)), cart_offer_us(upper(d)))
+                                           ORDER BY lower(d))
+                          FROM unnest(t.during) d
+                          WHERE upper_inf(d) OR upper(d) > now.at))
+               ORDER BY t.country, t.local, t.area, t.product_class, ctc.code, t.rate), '[]')
+    FROM (SELECT cart_offer_clock() AS at) now
+    CROSS JOIN tax_effective_rates(NULL) t
+    JOIN tax_classes ctc ON ctc.id = t.customer_class
+    WHERE upper_inf(t.during) OR upper(t.during) > now.at
+$$;
+
 -- Only plain commercial settings are copied. Any other value is recorded as present, never read.
 CREATE FUNCTION cart_offer_entity_fact(p_channel UUID, p_kind TEXT, p_key TEXT) RETURNS JSONB
 LANGUAGE plpgsql STABLE
@@ -805,6 +976,8 @@ BEGIN
             'minor_units', cur.minor_units, 'tax_included', ch.default_tax_included,
             'country', btrim(ch.default_country), 'legal_entity', le.id,
             'timezone', le.timezone, 'vat_exempt', le.is_vat_exempt,
+            -- Tax class of a delivery, as the cart resolves it.
+            'shipping_class', (SELECT t.id FROM tax_classes t WHERE t.code = 'product_standard'),
             'stores', (SELECT COALESCE(jsonb_agg(s.id ORDER BY s.id), '[]') FROM stores s
                        WHERE s.channel_id = ch.id AND s.is_active),
             'groups', (SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -821,18 +994,7 @@ BEGIN
         JOIN legal_entities le ON le.id = ch.legal_entity_id
         WHERE ch.id = p_channel;
     ELSIF p_kind = 'tax' THEN
-        SELECT COALESCE(jsonb_agg(jsonb_build_object(
-                   'product', tr.product_tax_class_id, 'customer', ctc.code,
-                   'country', btrim(tr.country_code), 'region', tr.region_code,
-                   'postcode', tr.postcode_pattern, 'rate', tr.rate::text,
-                   'priority', tr.priority, 'category', ptc.vat_category_code,
-                   'from', cart_offer_us(lower(tr.valid_period)),
-                   'to', cart_offer_us(upper(tr.valid_period)), 'id', tr.id) ORDER BY tr.id), '[]')
-        INTO result
-        FROM tax_rules tr
-        JOIN tax_classes ptc ON ptc.id = tr.product_tax_class_id
-        JOIN tax_classes ctc ON ctc.id = tr.customer_tax_class_id
-        WHERE upper_inf(tr.valid_period) OR upper(tr.valid_period) > cart_offer_clock();
+        result := cart_offer_tax_fact();
     ELSIF p_kind = 'config' THEN
         SELECT jsonb_agg(jsonb_build_object(
                    'scope', cv.scope_type, 'scope_id', cv.scope_id, 'path', cv.path,
@@ -907,7 +1069,8 @@ BEGIN
     -- Nobody could use the offer before it is published: only the instants from now on count,
     -- whatever start it declares (review P14I-067). An offer already over keeps its own period. A
     -- campaign announced and in force, saved again with the same terms, groups and conditions, keeps
-    -- the class its launches rely on: the instants that made it announced may be behind.
+    -- the class its launches rely on: the instants that made it announced may be behind. Once it ended
+    -- its launches are over, and starting it again is judged like a new campaign (review P14I-077).
     clock := cart_offer_clock();
     useful := p_rule.valid_period * tstzrange(clock, NULL);
     IF isempty(useful) THEN
@@ -919,6 +1082,7 @@ BEGIN
           AND f.payload ->> 'class' = 'announced'
           AND (f.payload ->> 'generation')::bigint = p_rule.offer_generation
           AND (f.payload ->> 'from')::bigint <= cart_offer_us(clock)
+          AND COALESCE((f.payload ->> 'to')::bigint > cart_offer_us(clock), TRUE)
           AND f.payload -> 'conditions' = p_rule.conditions
           AND f.payload -> 'groups' = (SELECT COALESCE(jsonb_agg(g ORDER BY g), '[]')
                                        FROM (SELECT DISTINCT unnest(p_groups)) reached (g))
@@ -929,17 +1093,18 @@ BEGIN
     -- One unit reaches the minimum at an instant of the campaign when, under a tax treatment the
     -- cart applies at that instant to a group and a destination of the offer, it has a base price
     -- there and neither a base price nor a catalogue promotion below the minimum: the effective unit
-    -- price of the cart, rounded like it. Every rate counts only during its own period, less the
-    -- periods where a rate of a higher precedence always wins, and no price exists where none is in
-    -- force (reviews P14I-040, P14I-046). Only a unit the offer can reduce counts (review P14I-054): a
-    -- product sold in no store of the channel is left out, and with `exclude_on_sale` so are the
-    -- periods when a promotion beats every base price, the test the cart makes. Stock is not read: a
-    -- restock is no change of the offer.
+    -- price of the cart, rounded like it. A rate counts only where and while it wins
+    -- (`tax_effective_rates`, reviews P14I-040, P14I-078, P14I-079), and no price exists where the
+    -- product or its delivery has none (reviews P14I-046, P14I-080). Only a unit the offer can reduce
+    -- counts (review P14I-054): a product sold in no store of the channel is left out, and with
+    -- `exclude_on_sale` so are the periods when a promotion beats every base price, the test the cart
+    -- makes. Stock is not read: a restock is no change of the offer.
     IF EXISTS (
         WITH channel AS MATERIALIZED (
             SELECT ch.id, ch.default_country AS origin, ch.default_tax_included AS included,
                    ch.base_currency AS currency, le.is_vat_exempt AS exempt,
-                   c.is_eu_vat_territory AS origin_in_eu
+                   c.is_eu_vat_territory AS origin_in_eu,
+                   (SELECT t.id FROM tax_classes t WHERE t.code = 'product_standard') AS shipping_class
             FROM channels ch
             JOIN legal_entities le ON le.id = ch.legal_entity_id
             JOIN countries c ON c.code = ch.default_country
@@ -988,82 +1153,104 @@ BEGIN
                                     WHERE upper(btrim(wanted.code)) = btrim(c.code)) END
         ),
         territories AS MATERIALIZED (
-            SELECT DISTINCT z.country, z.own, z.always
+            SELECT DISTINCT z.country, z.own, z.apart, z.always
             FROM reached r CROSS JOIN channel ch
             CROSS JOIN LATERAL (
-                SELECT 'FR' AS country, FALSE AS own, TRUE AS always WHERE r.code = 'MC'
+                SELECT 'FR' AS country, FALSE AS own, FALSE AS apart, TRUE AS always WHERE r.code = 'MC'
                 UNION ALL
-                SELECT 'XI', r.code = 'XI', ch.origin = 'XI' WHERE r.code IN ('XI', 'GB')
+                SELECT 'XI', r.code = 'XI', FALSE, btrim(ch.origin) = 'XI' WHERE r.code IN ('XI', 'GB')
                 UNION ALL
-                SELECT CASE WHEN r.in_eu THEN r.code END, TRUE, ch.origin = r.code
+                SELECT CASE WHEN r.in_eu THEN r.code END, r.in_eu OR btrim(ch.origin) = r.code, FALSE,
+                       btrim(ch.origin) = r.code
                 WHERE r.code NOT IN ('MC', 'XI')
                 UNION ALL
                 -- Overseas departments, Canary Islands, Livigno and the like, told by a postcode.
-                SELECT NULL, TRUE, FALSE WHERE r.code IN ('FR', 'ES', 'IT', 'DE', 'GR', 'FI')) z
+                SELECT NULL, btrim(ch.origin) = r.code, TRUE, FALSE
+                WHERE r.code IN (SELECT x.country FROM tax_postal_zones() x WHERE x.country <> 'GB')) z
         ),
-        -- Rates of the customer groups, `general` when any address of the country gets them.
+        -- Countries whose rate the cart may charge there. Without the OSS option the yearly threshold,
+        -- counted in euros, decides between origin and destination: either may apply. An origin
+        -- outside the EU charges its own rate abroad.
+        charged AS (
+            SELECT DISTINCT t.own, t.apart, s.fixed_net, a.country, a.home
+            FROM territories t CROSS JOIN settings s CROSS JOIN channel ch
+            CROSS JOIN LATERAL (
+                SELECT btrim(ch.origin) AS country, FALSE AS home
+                WHERE t.country IS NULL AND NOT ch.origin_in_eu
+                UNION ALL
+                SELECT t.country, FALSE
+                WHERE t.country IS NOT NULL AND (t.always OR s.opted_in OR btrim(ch.currency) = 'EUR')
+                UNION ALL
+                SELECT btrim(ch.origin), TRUE
+                WHERE t.country IS NOT NULL AND NOT (t.always OR s.opted_in) AND btrim(ch.currency) = 'EUR') a
+        ),
         rates AS MATERIALIZED (
-            SELECT tr.product_tax_class_id AS product_class, tr.customer_tax_class_id AS customer_class,
-                   btrim(tr.country_code) AS country, tr.rate, general.yes AS general,
-                   tstzmultirange(tr.valid_period) - COALESCE((
-                       SELECT range_agg(w.valid_period) FROM tax_rules w
-                       WHERE w.product_tax_class_id = tr.product_tax_class_id
-                         AND w.customer_tax_class_id = tr.customer_tax_class_id
-                         AND w.country_code = tr.country_code AND btrim(w.region_code) = ''
-                         AND regexp_replace(w.postcode_pattern, '[[:space:]-]', '', 'g') = ''
-                         AND (w.priority > tr.priority
-                              OR (general.yes AND w.priority = tr.priority AND w.id < tr.id))),
-                       '{}'::tstzmultirange) AS during
-            FROM tax_rules tr
-            CROSS JOIN LATERAL (
-                SELECT btrim(tr.region_code) = ''
-                       AND regexp_replace(tr.postcode_pattern, '[[:space:]-]', '', 'g') = '' AS yes) general
-            WHERE tr.customer_tax_class_id IN (SELECT g.tax_class_id FROM customer_groups g
-                                               WHERE g.id = ANY(p_groups))
-        ),
-        -- Rate charged on a price that includes the origin rate. An uncertain one is every rate it
-        -- can be: with no OSS option the threshold decides between origin and destination, and an
-        -- origin outside the EU charges its own rate abroad. An export is charged zero.
-        candidates AS (
-            SELECT o.product_class, o.rate AS origin, applied.rate AS applied,
-                   o.during * applied.during AS during
-            FROM channel ch
-            JOIN rates o ON o.country = btrim(ch.origin) AND o.general
-            CROSS JOIN territories t
-            CROSS JOIN settings s
-            CROSS JOIN LATERAL (
-                SELECT 0::numeric AS rate, o.during WHERE t.country IS NULL AND ch.origin_in_eu
-                UNION ALL
-                SELECT o.rate, o.during
-                WHERE (t.country IS NOT NULL OR NOT ch.origin_in_eu)
-                  AND (NOT s.fixed_net OR t.country IS NULL OR NOT (t.always OR s.opted_in))
-                UNION ALL
-                SELECT d.rate, d.during FROM rates d
-                WHERE s.fixed_net AND d.product_class = o.product_class
-                  AND d.customer_class = o.customer_class
-                  AND d.country = COALESCE(t.country, CASE WHEN NOT ch.origin_in_eu
-                                                           THEN btrim(ch.origin) END)
-                  AND (d.general OR t.own)) applied
+            SELECT r.* FROM channel ch
+            CROSS JOIN LATERAL tax_effective_rates(ARRAY(
+                SELECT c.country FROM charged c UNION SELECT btrim(ch.origin))) r
             WHERE NOT ch.exempt
+              AND r.customer_class IN (SELECT g.tax_class_id FROM customer_groups g
+                                       WHERE g.id = ANY(p_groups))
+        ),
+        -- Rate charged on a price that includes the origin rate: the destination rate when the price
+        -- before tax is kept, the origin rate when the price including tax is, zero for an export. A
+        -- delivered product also needs the rates of its delivery (`delivery` tells which it is).
+        origins AS MATERIALIZED (
+            SELECT o.product_class, o.customer_class, o.rate, kind.delivery,
+                   CASE WHEN kind.delivery THEN o.during * ship.during ELSE o.during END AS during
+            FROM channel ch
+            JOIN rates o ON o.country = btrim(ch.origin) AND o.local IS NOT TRUE
+            CROSS JOIN (VALUES (TRUE), (FALSE)) AS kind (delivery)
+            CROSS JOIN LATERAL (
+                SELECT range_agg(s.during) AS during FROM rates s
+                WHERE s.product_class = ch.shipping_class AND s.customer_class = o.customer_class
+                  AND s.country = o.country AND s.local IS NOT TRUE) ship
+        ),
+        destinations AS MATERIALIZED (
+            SELECT DISTINCT c.fixed_net, d.product_class, d.customer_class, d.rate, kind.delivery,
+                   CASE WHEN kind.delivery THEN d.during * ship.during ELSE d.during END AS during
+            FROM channel ch CROSS JOIN charged c
+            JOIN rates d ON d.country = c.country
+                 AND CASE WHEN c.own AND NOT c.home THEN d.local IS NOT FALSE AND d.apart = c.apart
+                          ELSE d.local IS NOT TRUE END
+            CROSS JOIN (VALUES (TRUE), (FALSE)) AS kind (delivery)
+            CROSS JOIN LATERAL (
+                SELECT range_agg(s.during) AS during FROM rates s
+                WHERE s.product_class = ch.shipping_class AND s.customer_class = d.customer_class
+                  AND s.country = d.country AND s.local IS NOT DISTINCT FROM d.local
+                  AND s.area = d.area) ship
+        ),
+        candidates AS (
+            SELECT o.product_class, o.delivery, o.rate AS origin, 0::numeric AS applied, o.during
+            FROM origins o CROSS JOIN channel ch
+            WHERE ch.origin_in_eu AND EXISTS (SELECT 1 FROM territories t WHERE t.country IS NULL)
+            UNION ALL
+            SELECT o.product_class, o.delivery, o.rate, CASE WHEN d.fixed_net THEN d.rate ELSE o.rate END,
+                   o.during * d.during
+            FROM origins o
+            JOIN destinations d USING (product_class, customer_class, delivery)
         ),
         -- A higher rate over the same periods reaches every minimum a lower one does.
         treatments AS MATERIALIZED (
-            SELECT DISTINCT c.product_class, c.origin, c.applied, c.during
+            SELECT DISTINCT c.product_class, c.delivery, c.origin, c.applied, c.during
             FROM candidates c
             WHERE NOT isempty(c.during) AND NOT EXISTS (
                 SELECT 1 FROM candidates higher
-                WHERE higher.product_class = c.product_class AND higher.origin = c.origin
+                WHERE higher.product_class = c.product_class AND higher.delivery = c.delivery
+                  AND higher.origin = c.origin
                   AND higher.applied > c.applied AND higher.during @> c.during)
             UNION ALL
             -- A channel exempt from VAT takes its catalogue prices at face value.
-            SELECT NULL, 0, 0, tstzmultirange(tstzrange(NULL, NULL)) FROM channel WHERE exempt
+            SELECT NULL, NULL, 0, 0, tstzmultirange(tstzrange(NULL, NULL)) FROM channel WHERE exempt
         )
         SELECT 1
         FROM channel ch
         JOIN product_channels pc ON pc.channel_id = ch.id
         JOIN products p ON p.id = pc.product_id
         JOIN LATERAL cart_offer_product_facts(pc.channel_id, ARRAY[pc.product_id]) f ON TRUE
-        JOIN treatments t ON t.product_class = p.tax_class_id OR t.product_class IS NULL
+        JOIN treatments t ON t.product_class IS NULL
+             OR (t.product_class = p.tax_class_id
+                 AND t.delivery = (p.product_type NOT IN ('virtual', 'downloadable', 'configurable')))
         CROSS JOIN LATERAL (
             SELECT range_agg(pp.valid_period) AS priced,
                    range_agg(pp.valid_period) FILTER (WHERE cart_offer_unit_amount(
@@ -1940,9 +2127,14 @@ AS $$
                    'promotions', (SELECT COALESCE(jsonb_agg(e ORDER BY n), '[]'::jsonb)
                                   FROM jsonb_array_elements(p_payload -> 'promotions') WITH ORDINALITY AS a(e, n)
                                   WHERE jsonb_typeof(e -> 'to') <> 'number' OR (e ->> 'to')::bigint > t.now_us))
-        WHEN p_kind = 'tax' THEN (SELECT COALESCE(jsonb_agg(e ORDER BY n), '[]'::jsonb)
-                                  FROM jsonb_array_elements(p_payload) WITH ORDINALITY AS a(e, n)
-                                  WHERE jsonb_typeof(e -> 'to') <> 'number' OR (e ->> 'to')::bigint > t.now_us)
+        WHEN p_kind = 'tax' THEN (
+            SELECT COALESCE(jsonb_agg(jsonb_set(e, '{during}', left_over.during) ORDER BY n), '[]'::jsonb)
+            FROM jsonb_array_elements(p_payload) WITH ORDINALITY AS a(e, n)
+            CROSS JOIN LATERAL (
+                SELECT jsonb_agg(d ORDER BY m) AS during
+                FROM jsonb_array_elements(e -> 'during') WITH ORDINALITY AS b(d, m)
+                WHERE jsonb_typeof(d -> 1) <> 'number' OR (d ->> 1)::bigint > t.now_us) left_over
+            WHERE left_over.during IS NOT NULL)
         WHEN p_kind = 'rule' AND jsonb_typeof(p_payload -> 'to') = 'number'
              AND (p_payload ->> 'to')::bigint <= t.now_us THEN NULL
         ELSE p_payload END
@@ -2284,6 +2476,8 @@ BEGIN
         END IF;
         starting := TG_OP = 'INSERT' OR NOT OLD.is_active OR OLD.offer_class <> 'announced'
                     OR lower(OLD.valid_period) <> lower(NEW.valid_period)
+                    OR (upper(OLD.valid_period) <= cart_offer_clock()
+                        AND COALESCE(upper(NEW.valid_period) > cart_offer_clock(), TRUE))
                     OR OLD.offer_generation <> NEW.offer_generation;
         IF NEW.is_active AND starting THEN
             SELECT * INTO ch FROM cart_offer_channels WHERE channel_id = NEW.channel_id;
@@ -2385,7 +2579,8 @@ BEGIN
     FOR item IN SELECT p.oid::regprocedure::text FROM pg_proc p
                 WHERE p.pronamespace = 'public'::regnamespace
                   AND (p.proname LIKE 'cart\_offer\_%'
-                       OR p.proname IN ('enforce_sales_rule_code_integrity', 'enforce_personal_rule_codes'))
+                       OR p.proname IN ('tax_postal_zones', 'tax_postcode_digits', 'tax_sample_postcode',
+                                        'tax_effective_rates', 'enforce_sales_rule_code_integrity', 'enforce_personal_rule_codes'))
     LOOP
         EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', item);
     END LOOP;
@@ -2407,6 +2602,8 @@ BEGIN
             cart_offer_rule_availability(UUID, TEXT), cart_offer_classify(sales_rules),
             cart_offer_classify(sales_rules, UUID[]),
             cart_offer_unit_amount(NUMERIC, BOOLEAN, BOOLEAN, NUMERIC, NUMERIC, SMALLINT),
+            tax_postal_zones(), tax_postcode_digits(TEXT),
+            tax_sample_postcode(TEXT, TEXT[], TEXT[], INTEGER), tax_effective_rates(TEXT[]),
             cart_offer_universal_free(sales_rules) TO gelyan_app;
         GRANT EXECUTE ON FUNCTION cart_offer_take_guard(UUID[]),
             cart_offer_guard_products(UUID[], UUID[]), cart_offer_guard_order(TEXT, UUID),

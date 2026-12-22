@@ -10,7 +10,9 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::support::{EuOnlyCarrier, FlatCarrier, Shop, SmallOrderCarrier, dec, merchandise};
+use crate::support::{
+    EuOnlyCarrier, FlatCarrier, Shop, SmallOrderCarrier, StoreCarrier, dec, merchandise,
+};
 
 fn only(skus: &[&str]) -> RuleConditions {
     RuleConditions {
@@ -1831,4 +1833,123 @@ async fn a23_the_preview_turns_at_the_local_edge_in_spring(owner: PgPool) {
         code_at_a_clock_change(owner, time::Month::March, 72).await,
         ([(0, Some(0), 1); 2], Vec::new(), dec("100"))
     );
+}
+
+/// P14I-084: stores A and B share a channel. PULL is sold in both, GANTS only in B, the store its
+/// parent is translated in. Delivery is free in A, and in B when `served`. OFFERT gives PULL for
+/// free on days 32 to 34. `gants_first` gives GANTS the lower key. Returns the free prices recorded
+/// and what an order of PULL costs with a -10 % code from day 40.
+async fn free_line_across_stores(
+    owner: PgPool,
+    served: bool,
+    gants_first: bool,
+) -> (i64, Result<Decimal, String>) {
+    let stores = Arc::new(std::sync::RwLock::new(Vec::new()));
+    let carrier = StoreCarrier(Arc::clone(&stores));
+    let shop = Shop::open_with_carriers(owner, vec![Arc::new(carrier)]).await;
+    let first: Uuid = sqlx::query_scalar("SELECT id FROM stores WHERE channel_id = $1")
+        .bind(shop.channel)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("store");
+    let second = Uuid::now_v7();
+    let mut products = Vec::new();
+    let mut skus = ["PULL", "GANTS"];
+    if gants_first {
+        skus.reverse();
+    }
+    for sku in skus {
+        products.push(shop.product(sku, "100").await);
+    }
+    if gants_first {
+        products.reverse();
+    }
+    let (pull, gants) = (products[0], products[1]);
+    let parent = Uuid::now_v7();
+    shop.sql(&format!(
+        "BEGIN;
+         SELECT cart_offer_take_guard(NULL);
+         INSERT INTO stores (id, channel_id, code, name, locale, base_url, is_active, is_default)
+         SELECT '{second}', channel_id, 'second', 'Seconde boutique', locale, base_url, TRUE,
+                FALSE
+         FROM stores WHERE id = '{first}';
+         INSERT INTO products (id, sku, product_type, attribute_set_id, status, tax_class_id,
+                               attributes)
+         SELECT '{parent}', 'GANTS-PARENT', 'configurable', attribute_set_id, 'active',
+                tax_class_id, '{{}}'
+         FROM products WHERE id = '{gants}';
+         INSERT INTO product_translations (product_id, store_id, name, slug, short_description)
+         VALUES ('{parent}', '{second}', 'Gants', 'gants-parent', '');
+         INSERT INTO product_channels (product_id, channel_id)
+         VALUES ('{parent}', '{channel}');
+         UPDATE products SET parent_id = '{parent}', visibility = 'not_visible',
+                             variant_combination_key = 'taille=m'
+         WHERE id = '{gants}';
+         COMMIT;",
+        channel = shop.channel,
+    ))
+    .await;
+    stores.write().expect("stores").push(first);
+    if served {
+        stores.write().expect("stores").push(second);
+    }
+    let sold: Vec<bool> = sqlx::query_scalar(
+        "SELECT storefront_product_is_available($1, $2, s) FROM unnest($3::uuid[]) s",
+    )
+    .bind(gants)
+    .bind(shop.channel)
+    .bind(vec![first, second])
+    .fetch_all(&shop.owner)
+    .await
+    .expect("availability");
+    assert_eq!(sold, vec![false, true]);
+
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut free = shop.draft("Offert", 10, Some("OFFERT"), RuleActionType::Percent, "100");
+    free.conditions = only(&["PULL"]);
+    let free = shop.create(&free).await.id;
+    shop.project().await;
+    shop.at_day(34).await;
+    shop.deactivate(free).await;
+    shop.project().await;
+    let zeros = free_intervals(&shop, pull).await;
+    shop.at_day(40).await;
+    shop.project().await;
+    shop.percent(10, Some("DIX10"), "10").await;
+    shop.project().await;
+    let basket = shop.basket(&[(pull, 1)], Some("DIX10")).await;
+    let basket = shop.ship(&basket).await;
+    let placed = match shop.place(&shop.checkout(&basket)).await {
+        Ok(placed) => Ok(placed.grand_total.amount),
+        Err(gelyan_types::GelyanError::Conflict { code, .. }) => Err(code),
+        Err(err) => panic!("{err:?}"),
+    };
+    (zeros, placed)
+}
+
+/// P14I-084: nobody could put GANTS beside the free PULL in the store that delivers. 90 €.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_pair_needs_one_store_that_sells_both(owner: PgPool) {
+    assert_eq!(
+        free_line_across_stores(owner, false, false).await,
+        (0, Ok(dec("90")))
+    );
+}
+
+/// P14I-084: the same with GANTS first in key order.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_pair_needs_one_store_whatever_the_order(owner: PgPool) {
+    assert_eq!(
+        free_line_across_stores(owner, false, true).await,
+        (0, Ok(dec("90")))
+    );
+}
+
+/// P14I-084, control: once B delivers, the pair can be ordered there: 0 € was a price.
+#[sqlx::test(migrations = "./migrations")]
+async fn a18_a_pair_one_store_delivers_is_a_proof(owner: PgPool) {
+    let (zeros, order) = free_line_across_stores(owner, true, false).await;
+    assert!(zeros > 0);
+    assert_eq!(order, Err("cart_changed".to_owned()));
 }
