@@ -1008,6 +1008,308 @@ async fn a13_restart_off_projected_before_gives_the_same_prices(owner: PgPool) {
     );
 }
 
+/// How often recording the startup defaults fails before it succeeds.
+const ALWAYS: i64 = i64::MAX;
+
+/// Make the first `failures` calls of `cart_offer_record_defaults` fail like a serialization
+/// conflict. A sequence counts them, since a refused transaction keeps nothing else.
+async fn refuse_defaults(shop: &Shop, failures: i64) {
+    shop.sql(&format!(
+        "ALTER FUNCTION cart_offer_record_defaults(JSONB, TIMESTAMPTZ) RENAME TO real_record_defaults;
+         CREATE SEQUENCE refused_defaults;
+         CREATE FUNCTION cart_offer_record_defaults(p_defaults JSONB, p_uncertain_since TIMESTAMPTZ)
+         RETURNS INTEGER LANGUAGE plpgsql SECURITY DEFINER
+         SET search_path = pg_catalog, public, pg_temp AS $$
+         BEGIN
+             IF nextval('refused_defaults') <= {failures} THEN
+                 RAISE EXCEPTION 'test: serialization conflict' USING ERRCODE = '40001';
+             END IF;
+             RETURN real_record_defaults(p_defaults, p_uncertain_since);
+         END $$;
+         GRANT EXECUTE ON FUNCTION cart_offer_record_defaults(JSONB, TIMESTAMPTZ) TO gelyan_app;"
+    ))
+    .await;
+}
+
+/// The failing recording of [`refuse_defaults`] works again.
+async fn accept_defaults(shop: &Shop) {
+    shop.sql(
+        "DROP FUNCTION cart_offer_record_defaults(JSONB, TIMESTAMPTZ);
+         DROP SEQUENCE refused_defaults;
+         ALTER FUNCTION real_record_defaults(JSONB, TIMESTAMPTZ) RENAME TO cart_offer_record_defaults;",
+    )
+    .await;
+}
+
+/// A shop whose only payment method is bank transfer, `enabled` at startup.
+fn bank_transfer_engine(shop: &Shop, enabled: bool) -> gelyan_core::offers::OfferEngine {
+    use gelyan_payment_bank_transfer::{BankTransferConfig, BankTransferProvider};
+    let config = BankTransferConfig {
+        enabled,
+        ..BankTransferConfig::demo_defaults()
+    };
+    let provider = BankTransferProvider::new_with_demo_mode(config, true).expect("provider");
+    gelyan_core::offers::OfferEngine::from_parts(
+        shop.carriers.clone(),
+        vec![std::sync::Arc::new(provider)],
+    )
+}
+
+/// Wait until the running projector has nothing left.
+async fn drained(shop: &Shop) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !gelyan_core::offers::pending_channels(&shop.app)
+        .await
+        .expect("pending")
+        .is_empty()
+    {
+        assert!(tokio::time::Instant::now() < deadline, "projector is late");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// P14I-055: PULL at 100 €, bank transfer only, `!enabled` at startup and `enabled` after a restart
+/// on day 32, whose first recording of the defaults is refused once. PREMIER, -20 %, runs from one
+/// hour later to day 33. On day 34 the channel switches bank transfer on; SECOND, -10 %, starts on
+/// day 35. The projector runs all along. Returns the references of SECOND and the price with it.
+async fn restart_refused_once(owner: PgPool, enabled: bool) -> (Vec<Decimal>, Decimal) {
+    use gelyan_core::offers::ProjectionWorker;
+    let shop = Shop::open(owner).await;
+    let before = bank_transfer_engine(&shop, !enabled);
+    let switch_on = format!(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('channel', '{}', 'bank_transfer', 'enabled', 'true')",
+        shop.channel
+    );
+    shop.sql(&switch_on).await;
+    before
+        .record_runtime_defaults(&shop.app)
+        .await
+        .expect("startup defaults");
+    let product = shop.product("PULL", "100").await;
+    before.project_pending(&shop.app).await.expect("projection");
+    shop.at_day(31).await;
+    shop.sql("DELETE FROM config_values WHERE module_id = 'bank_transfer'")
+        .await;
+    before.project_pending(&shop.app).await.expect("projection");
+
+    shop.at_day(32).await;
+    refuse_defaults(&shop, 1).await;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = ProjectionWorker::new(shop.app.clone(), bank_transfer_engine(&shop, enabled));
+    let task = tokio::spawn(worker.run(stopped));
+    let recorded = || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT (startup ->> 'enabled')::boolean FROM cart_offer_runtime_defaults
+             WHERE module_id = 'bank_transfer'",
+        )
+        .fetch_one(&shop.owner)
+        .await
+        .expect("defaults")
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while recorded().await != enabled {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the refused defaults were never recorded again"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    drained(&shop).await;
+    shop.at_hour(32 * 24 + 1).await;
+    let first = shop.percent(10, Some("PREMIER"), "20").await;
+    drained(&shop).await;
+    shop.at_day(33).await;
+    shop.deactivate(first).await;
+    drained(&shop).await;
+    shop.at_day(34).await;
+    shop.sql(&switch_on).await;
+    drained(&shop).await;
+    shop.at_day(35).await;
+    let second = shop.percent(10, Some("SECOND"), "10").await;
+    drained(&shop).await;
+    stop.send(true).expect("stop");
+    task.await.expect("worker");
+    (
+        shop.references(second, product).await,
+        shop.pays(product, Some("SECOND")).await,
+    )
+}
+
+/// P14I-055: transfer switched off by the restart: nobody could use PREMIER.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_defaults_refused_once_are_recorded_before_projecting(owner: PgPool) {
+    assert_eq!(
+        restart_refused_once(owner, false).await,
+        (vec![dec("100")], dec("90"))
+    );
+}
+
+/// P14I-055: transfer switched on by the restart: PREMIER was a practised price.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_defaults_switched_on_after_a_refusal_count(owner: PgPool) {
+    assert_eq!(
+        restart_refused_once(owner, true).await,
+        (vec![dec("80")], dec("72"))
+    );
+}
+
+/// P14I-055: while the defaults of the process cannot be recorded, neither the projector nor the
+/// catch-up of a cart publishes anything. Once they are, the period in between was served with
+/// values nobody recorded: a code ran in it, so the coverage starts again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_nothing_is_published_before_the_defaults_are_recorded(owner: PgPool) {
+    use gelyan_core::offers::{ProjectionWorker, projection_lag};
+    use std::time::Duration;
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    shop.project().await;
+    refuse_defaults(&shop, ALWAYS).await;
+    let after = bank_transfer_engine(&shop, false);
+    assert!(
+        after.record_startup_defaults(&shop.app, 2).await.is_err(),
+        "the server does not start"
+    );
+    assert!(
+        after
+            .project_pending(&shop.app)
+            .await
+            .expect("idle")
+            .is_none()
+    );
+
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = ProjectionWorker::new(shop.app.clone(), after.clone());
+    let task = tokio::spawn(worker.run(stopped));
+    shop.at_hour(32 * 24 + 1).await;
+    let evidence = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT (SELECT count(*) FROM cart_offer_intervals),
+                    (SELECT count(*) FROM cart_offer_launches),
+                    (SELECT max(applied_revision) FROM cart_offer_progress)",
+        )
+        .fetch_one(&shop.owner)
+        .await
+        .expect("evidence")
+    };
+    let refusals = || async {
+        sqlx::query_scalar::<_, i64>("SELECT last_value FROM refused_defaults")
+            .fetch_one(&shop.owner)
+            .await
+            .expect("refusals")
+    };
+    let untouched = evidence().await;
+    let first = shop.percent(10, Some("PREMIER"), "20").await;
+    let basket = shop.basket(&[(product, 1)], Some("PREMIER")).await;
+    let seen = refusals().await;
+    after
+        .catch_up_cart(&shop.app, Some(&basket.token), None, Duration::from_secs(5))
+        .await;
+    assert!(
+        after.project_pending(&shop.app).await.is_err(),
+        "a direct pass is refused too"
+    );
+    // The projector keeps trying: more refusals than the two calls above explain.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while refusals().await < seen + 4 {
+        assert!(tokio::time::Instant::now() < deadline, "no retry");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(evidence().await, untouched, "nothing was published");
+    assert_eq!(shop.pays(product, Some("PREMIER")).await, dec("100"));
+    let lag = projection_lag(&shop.app).await.expect("lag");
+    assert!(lag.iter().any(|l| l.pending_revisions > 0), "{lag:?}");
+
+    shop.at_day(33).await;
+    shop.deactivate(first).await;
+    accept_defaults(&shop).await;
+    // Waiting for the backoff of the projector is not needed: the barrier is shared.
+    after.project_pending(&shop.app).await.expect("recovered");
+    drained(&shop).await;
+    assert_eq!(channel_health(&shop).await, "warming", "a new coverage");
+    shop.at_day(34).await;
+    shop.sql(&format!(
+        "INSERT INTO config_values (scope_type, scope_id, module_id, path, value_json)
+         VALUES ('channel', '{}', 'bank_transfer', 'enabled', 'true')",
+        shop.channel
+    ))
+    .await;
+    after.project_pending(&shop.app).await.expect("projection");
+    shop.at_day(35).await;
+    let second = shop.draft("SECOND", 10, Some("SECOND"), RuleActionType::Percent, "10");
+    let refused = gelyan_core::promotions::create_sales_rule(&shop.app, &second, &shop.carriers)
+        .await
+        .expect_err("30 more days are needed before anything is announced");
+    assert!(
+        matches!(&refused, gelyan_types::GelyanError::Validation { fields, .. }
+            if fields.contains_key("valid_from")),
+        "{refused:?}"
+    );
+    stop.send(true).expect("stop");
+    task.await.expect("worker");
+}
+
+/// P14I-055: the new coverage never lifts a block an operator has to look at.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_an_uncertain_period_keeps_a_block(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    shop.project().await;
+    sqlx::query("SELECT cart_offer_block_channel($1, 'test')")
+        .bind(shop.channel)
+        .execute(&shop.app)
+        .await
+        .expect("block");
+    refuse_defaults(&shop, 1).await;
+    let after = bank_transfer_engine(&shop, false);
+    after
+        .project_channel(&shop.app, shop.channel)
+        .await
+        .expect_err("refused once");
+    shop.at_day(33).await;
+    shop.price(product, "90").await;
+    after
+        .project_channel(&shop.app, shop.channel)
+        .await
+        .expect("recorded");
+    assert_eq!(channel_health(&shop).await, "blocked");
+    let restarted: bool = sqlx::query_scalar(
+        "SELECT trusted_since > cart_offer_clock() - interval '1 hour'
+         FROM cart_offer_channels WHERE channel_id = $1",
+    )
+    .bind(shop.channel)
+    .fetch_one(&shop.owner)
+    .await
+    .expect("epoch");
+    assert!(restarted);
+}
+
+/// P14I-055: a refusal during which nothing changed leaves the history as it is.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_a_quiet_refusal_keeps_the_coverage(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let product = shop.product("PULL", "100").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    shop.project().await;
+    refuse_defaults(&shop, 1).await;
+    let after = bank_transfer_engine(&shop, false);
+    after
+        .catch_up_products(&shop.app, shop.channel, &[product])
+        .await
+        .expect_err("refused once");
+    after
+        .catch_up_products(&shop.app, shop.channel, &[product])
+        .await
+        .expect("recorded");
+    after.project_pending(&shop.app).await.expect("projection");
+    assert_eq!(channel_health(&shop).await, "ready");
+}
+
 /// P14I-014: a store that changes channel takes its saved delivery settings from one history to
 /// the other.
 #[sqlx::test(migrations = "./migrations")]

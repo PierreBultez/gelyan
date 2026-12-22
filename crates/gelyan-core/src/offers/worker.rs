@@ -56,10 +56,6 @@ impl ProjectionWorker {
     /// Run until `shutdown` becomes `true`. The batch in progress is finished first.
     pub async fn run(self, mut shutdown: watch::Receiver<bool>) {
         tracing::info!("price history projector started");
-        // Recorded before the first pass: every later evaluation uses these defaults.
-        if let Err(err) = self.engine.record_runtime_defaults(&self.pool).await {
-            tracing::error!(error = %err, "price history: startup defaults not recorded");
-        }
         // The lag is watched on its own clock, whatever a pass is doing (review P14I-032).
         let monitor = {
             let pool = self.pool.clone();
@@ -78,6 +74,7 @@ impl ProjectionWorker {
                 }
             })
         };
+        self.record_defaults(&mut shutdown).await;
         let mut listener = None;
         let mut retries: BTreeMap<Uuid, Retry> = BTreeMap::new();
         while !*shutdown.borrow() {
@@ -118,6 +115,24 @@ impl ProjectionWorker {
             tracing::warn!(error = %err, "price history lag monitor ended abnormally");
         }
         tracing::info!("price history projector stopped");
+    }
+
+    /// Every evaluation uses the startup defaults of the process: no pass starts before they are
+    /// recorded, however long that takes (review P14I-055).
+    async fn record_defaults(&self, shutdown: &mut watch::Receiver<bool>) {
+        let mut delay = FIRST_RETRY;
+        while let Err(err) = self.engine.require_defaults(&self.pool).await {
+            tracing::error!(
+                error = %err,
+                retry_ms = millis(delay),
+                "price history: startup defaults not recorded, nothing is projected"
+            );
+            tokio::select! {
+                _ = shutdown.wait_for(|stop| *stop) => return,
+                () = tokio::time::sleep(delay) => {}
+            }
+            delay = (delay * 2).min(LAST_RETRY);
+        }
     }
 
     async fn listen(&self) -> Result<PgListener, GelyanError> {

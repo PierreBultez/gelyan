@@ -6,12 +6,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gelyan_ext::{GelyanRegistry, PaymentProvider, ShippingCarrier};
 use gelyan_types::GelyanError;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, PgPool};
+use time::OffsetDateTime;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use super::evaluate::{
@@ -108,6 +111,18 @@ const DAY_US: i64 = 86_400_000_000;
 pub struct OfferEngine {
     carriers: Vec<Arc<dyn ShippingCarrier>>,
     payments: Vec<Arc<dyn PaymentProvider>>,
+    /// Shared by the clones of one engine: the projector and the storefront of a process.
+    defaults: Arc<StartupDefaults>,
+}
+
+/// Whether the startup defaults of this process are part of the price history. Nothing is
+/// published before (review P14I-055): an evaluation reads the recorded values, which would be
+/// those of an earlier process.
+#[derive(Default)]
+struct StartupDefaults {
+    recorded: AtomicBool,
+    /// Clock of the history at the first publication that needed them and could not record them.
+    uncertain_since: Mutex<Option<OffsetDateTime>>,
 }
 
 impl std::fmt::Debug for OfferEngine {
@@ -300,7 +315,11 @@ impl OfferEngine {
         carriers: Vec<Arc<dyn ShippingCarrier>>,
         payments: Vec<Arc<dyn PaymentProvider>>,
     ) -> Self {
-        Self { carriers, payments }
+        Self {
+            carriers,
+            payments,
+            defaults: Arc::default(),
+        }
     }
 
     /// Records the startup defaults that carriers and payment methods fall back to under recorded
@@ -309,6 +328,61 @@ impl OfferEngine {
     /// values recorded then (review P14I-038); an unchanged start writes nothing. Returns the
     /// modules recorded.
     pub async fn record_runtime_defaults(&self, pool: &PgPool) -> Result<i32, GelyanError> {
+        self.record_defaults(pool, None).await
+    }
+
+    /// [`Self::record_runtime_defaults`] for a server that serves nobody yet, tried `attempts`
+    /// times: a server that cannot record its own values must not start (review P14I-055).
+    pub async fn record_startup_defaults(
+        &self,
+        pool: &PgPool,
+        attempts: u32,
+    ) -> Result<i32, GelyanError> {
+        let mut delay = Duration::from_millis(100);
+        let mut attempt = 1;
+        loop {
+            match self.record_defaults(pool, None).await {
+                Err(err) if attempt < attempts => {
+                    tracing::warn!(error = %err, attempt, "startup defaults not recorded, retrying");
+                    tokio::time::sleep(delay).await;
+                    delay *= 2;
+                    attempt += 1;
+                }
+                outcome => return outcome,
+            }
+        }
+    }
+
+    /// Barrier of every publication: the startup defaults are recorded first, or the caller gets
+    /// the error and publishes nothing. When an earlier call failed, the shop may have been served
+    /// since with values the history does not hold: `cart_offer_record_defaults` then restarts the
+    /// coverage of the channels where something changed meanwhile (review P14I-055).
+    pub(super) async fn require_defaults(&self, pool: &PgPool) -> Result<(), GelyanError> {
+        if self.defaults.recorded.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut since = self.defaults.uncertain_since.lock().await;
+        if self.defaults.recorded.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let uncertain_since = *since;
+        if since.is_none() {
+            *since = Some(
+                sqlx::query_scalar("SELECT cart_offer_clock()")
+                    .fetch_one(pool)
+                    .await
+                    .map_err(db_err)?,
+            );
+        }
+        self.record_defaults(pool, uncertain_since).await?;
+        Ok(())
+    }
+
+    async fn record_defaults(
+        &self,
+        pool: &PgPool,
+        uncertain_since: Option<OffsetDateTime>,
+    ) -> Result<i32, GelyanError> {
         let mut defaults = serde_json::Map::new();
         let described = self
             .carriers
@@ -321,16 +395,19 @@ impl OfferEngine {
             }
         }
         if defaults.is_empty() {
+            self.defaults.recorded.store(true, Ordering::Release);
             return Ok(0);
         }
         let mut conn = pool.acquire().await.map_err(db_err)?;
         let mut tx = conn.begin().await.map_err(db_err)?;
-        let changed: i32 = sqlx::query_scalar("SELECT cart_offer_record_defaults($1)")
+        let changed: i32 = sqlx::query_scalar("SELECT cart_offer_record_defaults($1, $2)")
             .bind(Value::Object(defaults))
+            .bind(uncertain_since)
             .fetch_one(&mut *tx)
             .await
             .map_err(db_err)?;
         tx.commit().await.map_err(db_err)?;
+        self.defaults.recorded.store(true, Ordering::Release);
         Ok(changed)
     }
 
@@ -615,6 +692,7 @@ impl OfferEngine {
         channel_id: Uuid,
         products: &[Uuid],
     ) -> Result<(), GelyanError> {
+        self.require_defaults(pool).await?;
         let mut conn = pool.acquire().await.map_err(db_err)?;
         self.sync_markets(&mut conn, channel_id).await?;
         // The same bound on keys as the projector: a long cart is several short publications,
@@ -695,6 +773,7 @@ impl OfferEngine {
         channel_id: Uuid,
         deadline: Option<Instant>,
     ) -> Result<ProjectionReport, GelyanError> {
+        self.require_defaults(pool).await?;
         let mut report = ProjectionReport::default();
         let mut conn = pool.acquire().await.map_err(db_err)?;
         self.sync_markets(&mut conn, channel_id).await?;

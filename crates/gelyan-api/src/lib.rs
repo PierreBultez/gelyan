@@ -290,6 +290,13 @@ impl AppState {
         self
     }
 
+    /// Price history engine of this process. The server records its startup defaults before it
+    /// listens, and the projector runs with a clone (review P14I-055).
+    #[must_use]
+    pub const fn offer_engine(&self) -> &gelyan_core::offers::OfferEngine {
+        &self.offers
+    }
+
     /// Give the projector a short head start on the products of a cart before it is priced
     /// (`cart-announced-reductions.md` decision 18). Whatever is left is shown as pending.
     pub(crate) async fn catch_up_cart(

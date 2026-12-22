@@ -1002,6 +1002,7 @@ DECLARE
     reaches  UUID[];
     rec      RECORD;
     fiscal   BOOLEAN;
+    lifts    BOOLEAN;
 BEGIN
     IF EXISTS (SELECT 1 FROM cart_offer_dirty WHERE writer = me AND channel_id = target) THEN
         IF EXISTS (SELECT 1 FROM cart_offer_dirty
@@ -1167,8 +1168,15 @@ BEGIN
             -- A restarted history is trusted from this change set on, dated under the guard.
             IF EXISTS (SELECT 1 FROM cart_offer_dirty
                        WHERE writer = me AND channel_id = target AND kind = 'epoch') THEN
-                UPDATE cart_offer_channels SET trusted_since = stamp, health = 'warming',
-                                               health_reason = NULL
+                -- Only a restart by an operator lifts a block.
+                lifts := ch.health <> 'blocked' OR EXISTS (
+                    SELECT 1 FROM cart_offer_dirty
+                    WHERE writer = me AND channel_id = target AND kind = 'epoch'
+                      AND entity_key = 'restart');
+                UPDATE cart_offer_channels
+                   SET trusted_since = stamp,
+                       health = CASE WHEN lifts THEN 'warming' ELSE health END,
+                       health_reason = CASE WHEN lifts THEN NULL ELSE health_reason END
                  WHERE channel_id = target;
             END IF;
             -- Only wakes the projector sooner: the stream itself is what it reads.
@@ -1848,9 +1856,13 @@ BEGIN
 END;
 $$;
 
--- Records the startup defaults hash of each module, at server start. Only a changed hash takes the
--- guard of every channel and becomes a dated change of their price history.
-CREATE FUNCTION cart_offer_record_defaults(p_defaults JSONB) RETURNS INTEGER
+-- Records the startup defaults of each module, before the server publishes anything. Only a changed
+-- value takes the guard of every channel and becomes a dated change of their price history.
+-- `p_uncertain_since` is set when an earlier attempt failed: from then on the process may have served
+-- orders with values the history does not hold. A channel where a price input changed or fell due
+-- since starts a new epoch, so nothing recorded in between proves a reference (review P14I-055).
+CREATE FUNCTION cart_offer_record_defaults(p_defaults JSONB, p_uncertain_since TIMESTAMPTZ DEFAULT NULL)
+RETURNS INTEGER
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
@@ -1866,6 +1878,13 @@ BEGIN
         RETURN 0;
     END IF;
     PERFORM cart_offer_take_guard(NULL);
+    PERFORM cart_offer_touch(ARRAY[c.channel_id], 'epoch', 'uncertain')
+    FROM cart_offer_channels c
+    WHERE EXISTS (SELECT 1 FROM cart_offer_changes x
+                  WHERE x.channel_id = c.channel_id AND x.effective_at >= p_uncertain_since)
+       OR EXISTS (SELECT 1 FROM cart_offer_progress p
+                  WHERE p.channel_id = c.channel_id
+                    AND p.next_boundary BETWEEN p_uncertain_since AND cart_offer_clock());
     FOR item IN
         SELECT x.module_id, x.startup FROM jsonb_each(p_defaults) AS x(module_id, startup)
         LEFT JOIN cart_offer_runtime_defaults d USING (module_id)
@@ -2241,7 +2260,7 @@ BEGIN
             cart_offer_publish_markets(UUID, BIGINT, BIGINT, JSONB),
             cart_offer_publish_keys(UUID, JSONB), cart_offer_mark_swept(UUID, BIGINT, BIGINT),
             cart_offer_block_channel(UUID, TEXT), cart_offer_set_steps(UUID, JSONB),
-            cart_offer_record_defaults(JSONB) TO gelyan_app;
+            cart_offer_record_defaults(JSONB, TIMESTAMPTZ) TO gelyan_app;
         GRANT SELECT ON cart_offer_runtime_defaults TO gelyan_app;
     END IF;
     -- `gelyan_privacy` is a member of `gelyan_app` (P1.3c): it reads what the application reads
