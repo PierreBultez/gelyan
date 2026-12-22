@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { AdminExcludedProductDto } from './adminExcludedProductDto';
+import type { AdminUnverifiedProductDto } from './adminUnverifiedProductDto';
 
 /**
  * What saving the draft would publish, computed by the server before any write.
@@ -36,4 +37,12 @@ export interface AdminPublicationPreviewDto {
      * lifts the limit, reaching every other country.
      */
   opens_all_destination_countries: boolean;
+  /** First products without one, by SKU. */
+  unverified: AdminUnverifiedProductDto[];
+  /**
+     * Among them, products whose reference price is verified now for every customer the offer
+     * reaches. Absent when the offer does not start now: it is verified at its launch.
+     * @nullable
+     */
+  verified_count?: number | null;
 }

@@ -1283,3 +1283,166 @@ async fn a7_the_end_of_an_unconfirmed_dip_wakes_the_code(owner: PgPool) {
 async fn a7_the_end_of_an_unconfirmed_dip_projected_late(owner: PgPool) {
     dip_during_the_campaign(owner, "10", true).await;
 }
+
+/// P14I-062: the preview of an immediate activation tells a verified reference from one an
+/// unconfirmed dip leaves unknown, with the date it can be verified. What it says is what the cart
+/// then does, and the token given while the reference was unknown no longer serves once it is known.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_the_preview_tells_an_uncertain_minimum(owner: PgPool) {
+    use gelyan_core::promotions::{create_sales_rule, preview_sales_rule_publication};
+    let shop =
+        Shop::open_with_carriers(owner, vec![Arc::new(SmallOrderCarrier { unknown: true })]).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(10).await;
+    shop.price(product, "10").await;
+    shop.project().await;
+    shop.at_day(15).await;
+    shop.price(product, "100").await;
+    shop.project().await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut input = shop.draft("Noël", 10, Some("NOEL10"), RuleActionType::Percent, "10");
+    let seen = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(seen.scope.affected_count, 1);
+    assert_eq!(seen.scope.verified_count, Some(0), "{seen:?}");
+    assert_eq!(seen.scope.unverified.len(), 1, "{seen:?}");
+    let waiting = &seen.scope.unverified[0];
+    assert_eq!((waiting.sku.as_str(), waiting.partial), ("PULL", false));
+    let days = (waiting.next_check_at.expect("date") - shop.started).whole_hours();
+    assert!((44 * 24..=46 * 24).contains(&days), "{days} hours");
+
+    // Same draft, scheduled: nothing is said of references only its launch can verify.
+    let mut later = input.clone();
+    later.valid_from = "2099-01-01T00:00:00Z".to_owned();
+    let scheduled = preview_sales_rule_publication(&shop.app, None, &later, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(scheduled.scope.verified_count, None);
+    assert!(scheduled.scope.unverified.is_empty());
+
+    shop.at_day(47).await;
+    shop.project().await;
+    input.publication_token = Some(seen.confirmation_token);
+    let refused = create_sales_rule(&shop.app, &input, &shop.carriers).await;
+    assert!(
+        matches!(&refused, Err(gelyan_types::GelyanError::Conflict { code, .. })
+            if code == "sales_rule_publication_changed"),
+        "{refused:?}"
+    );
+    let again = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(again.scope.verified_count, Some(1), "{again:?}");
+    assert!(again.scope.unverified.is_empty());
+    input.publication_token = Some(again.confirmation_token);
+    let rule = shop.create(&input).await.id;
+    shop.project().await;
+    assert_eq!(shop.references(rule, product).await, [dec("100")]);
+    assert_eq!(shop.pays(product, Some("NOEL10")).await, dec("90"));
+
+    // Another dip changes nothing for a running campaign that keeps its terms and its reference.
+    let kept = preview_sales_rule_publication(&shop.app, Some(rule), &input, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(kept.scope.verified_count, Some(1), "{kept:?}");
+}
+
+/// P14I-062: a token given while the reference is unknown is enough to publish at that moment, and
+/// the cart then does what the preview said: no reference, the current price.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_an_uncertain_minimum_can_be_published_knowingly(owner: PgPool) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop =
+        Shop::open_with_carriers(owner, vec![Arc::new(SmallOrderCarrier { unknown: true })]).await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(10).await;
+    shop.price(product, "10").await;
+    shop.project().await;
+    shop.at_day(15).await;
+    shop.price(product, "100").await;
+    shop.at_day(32).await;
+    // The end of the dip is not projected yet: the reference is unknown, without a date.
+    let mut input = shop.draft("Noël", 10, Some("NOEL10"), RuleActionType::Percent, "10");
+    let late = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(late.scope.verified_count, Some(0));
+    assert_eq!(late.scope.unverified[0].next_check_at, None);
+    shop.project().await;
+    let seen = preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+        .await
+        .expect("preview");
+    input.publication_token = Some(seen.confirmation_token);
+    let rule = shop.create(&input).await.id;
+    shop.project().await;
+    assert!(shop.references(rule, product).await.is_empty());
+    assert_eq!(shop.pays(product, Some("NOEL10")).await, dec("100"));
+}
+
+/// P14I-062: the dip is confirmed in the EU VAT territory only. A draft for Belgium alone has a
+/// verified reference; the same draft for every country has one for a part of its customers.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_the_preview_tells_a_partly_verified_product(owner: PgPool) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open_with_carriers(
+        owner,
+        vec![
+            Arc::new(SmallOrderCarrier { unknown: true }),
+            Arc::new(EuOnlyCarrier(dec("5"))),
+        ],
+    )
+    .await;
+    let product = shop.product("PULL", "100").await;
+    shop.at_day(10).await;
+    shop.price(product, "10").await;
+    shop.project().await;
+    shop.at_day(15).await;
+    shop.price(product, "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let everywhere = shop.draft("Noël", 10, Some("NOEL10"), RuleActionType::Percent, "10");
+    let seen = preview_sales_rule_publication(&shop.app, None, &everywhere, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(seen.scope.affected_count, 1);
+    assert_eq!(seen.scope.verified_count, Some(0), "{seen:?}");
+    assert!(seen.scope.unverified[0].partial, "{seen:?}");
+    let mut belgium = everywhere;
+    belgium.conditions.destination_countries = vec!["BE".to_owned()];
+    let seen = preview_sales_rule_publication(&shop.app, None, &belgium, &shop.carriers)
+        .await
+        .expect("preview");
+    assert_eq!(seen.scope.verified_count, Some(1), "{seen:?}");
+}
+
+/// P14I-063: the confirmation names the products left out: renaming one of them asks for a new
+/// confirmation, renaming a product outside the scope does not.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_renamed_excluded_product_needs_a_new_confirmation(owner: PgPool) {
+    use gelyan_core::promotions::preview_sales_rule_publication;
+    let shop = Shop::open(owner).await;
+    shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.product("GANT", "100").await;
+    shop.product("AUTRE", "100").await;
+    shop.project().await;
+    let mut input = shop.draft("Noël", 10, Some("NOEL10"), RuleActionType::Percent, "10");
+    input.conditions.exclude_skus = vec!["AUTRE".to_owned(), "DIVERS".to_owned()];
+    let token = || async {
+        preview_sales_rule_publication(&shop.app, None, &input, &shop.carriers)
+            .await
+            .expect("preview")
+            .confirmation_token
+    };
+    let first = token().await;
+    shop.sql("UPDATE products SET sku = 'DIVERS' WHERE sku = 'AUTRE'")
+        .await;
+    shop.project().await;
+    assert_eq!(token().await, first, "outside the scope");
+    shop.sql("UPDATE products SET sku = 'BONNET' WHERE sku = 'GANT'")
+        .await;
+    shop.project().await;
+    assert_ne!(token().await, first, "the dialog named GANT");
+}

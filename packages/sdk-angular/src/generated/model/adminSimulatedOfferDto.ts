@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { AdminExcludedProductDto } from './adminExcludedProductDto';
+import type { AdminUnverifiedProductDto } from './adminUnverifiedProductDto';
 
 /**
  * How the simulated draft would be published.
@@ -25,4 +26,12 @@ export interface AdminSimulatedOfferDto {
   indicative: boolean;
   /** Same vocabulary as the publication status of a saved rule. */
   status: string;
+  /** First products without one, by SKU. */
+  unverified: AdminUnverifiedProductDto[];
+  /**
+     * Among them, products whose reference price is verified now for every customer the offer
+     * reaches. Absent when the offer does not start now: it is verified at its launch.
+     * @nullable
+     */
+  verified_count?: number | null;
 }

@@ -17,7 +17,8 @@ pub(crate) use guard::{
 };
 
 pub(crate) use read::{
-    CartPrices, cart_references, catalogue_cart_prices, draft_scope, provisional_references,
+    CartPrices, DraftAudience, cart_references, catalogue_cart_prices, draft_scope,
+    provisional_references,
 };
 
 pub use evaluate::OfferBlock;
@@ -30,7 +31,7 @@ pub use worker::ProjectionWorker;
 
 pub use read::{
     DraftScope, ExcludedProduct, PaginatedRuleReferences, PublicationStatus, RulePublication,
-    RuleReference, list_rule_references, rule_publications,
+    RuleReference, UnverifiedProduct, list_rule_references, rule_publications,
 };
 
 use gelyan_types::GelyanError;

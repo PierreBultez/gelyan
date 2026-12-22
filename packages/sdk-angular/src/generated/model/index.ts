@@ -173,6 +173,7 @@ export * from './adminTaxClassesResponseDto';
 export * from './adminTaxRuleDto';
 export * from './adminTaxRulesResponseDto';
 export * from './adminTermsDto';
+export * from './adminUnverifiedProductDto';
 export * from './adminUserDto';
 export * from './adminVariantAxesResponseDto';
 export * from './adminVariantAxisDto';

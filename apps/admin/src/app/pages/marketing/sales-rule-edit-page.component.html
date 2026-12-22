@@ -1011,6 +1011,7 @@
                   {{ publicationBadge(offer.status).label }}.
                   @if (offer.classification === 'announced') {
                     {{ offer.affected_count }} produit(s) concerné(s), {{ offer.excluded_count }} exclu(s).
+                    <span data-testid="sim-references">{{ referenceText(offer) }}</span>
                   }
                   @if (offer.indicative) {
                     Les prix de référence affichés sont ceux d’un lancement maintenant ; les vrais sont figés à la

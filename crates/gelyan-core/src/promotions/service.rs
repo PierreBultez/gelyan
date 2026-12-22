@@ -21,7 +21,8 @@ use uuid::Uuid;
 use crate::accounts::{ThrottleKey, throttle};
 use crate::catalog::parse_currency;
 use crate::offers::{
-    DraftScope, PublicationStatus, cart_references, draft_scope, provisional_references,
+    DraftAudience, DraftScope, PublicationStatus, cart_references, draft_scope,
+    provisional_references,
 };
 use crate::tax::{
     CalculationLineInput, CalculationShippingInput, CartCalculationInput, ResolvedTaxRate,
@@ -3561,7 +3562,18 @@ async fn simulate_offer_tx(
         return Ok((offer, BTreeMap::new()));
     }
 
-    let scope = draft_scope(tx, draft.channel_id, &conditions).await?;
+    // A saved campaign with the same terms keeps the reference prices it froze.
+    let running = match saved_rule_id {
+        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
+        None => None,
+    };
+    let scope = draft_scope(
+        tx,
+        draft.channel_id,
+        &conditions,
+        &draft_audience(draft, running),
+    )
+    .await?;
     let mut references = provisional_references(
         tx,
         draft.channel_id,
@@ -3570,11 +3582,6 @@ async fn simulate_offer_tx(
         products,
     )
     .await?;
-    // A saved campaign with the same terms keeps the reference prices it froze.
-    let running = match saved_rule_id {
-        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
-        None => None,
-    };
     let mut frozen = 0_usize;
     if let Some(rule) = running {
         let current = cart_references(
@@ -3649,14 +3656,35 @@ impl PublicationPreview {
         audience: AddedAudience,
         needs_confirmation: bool,
     ) -> Self {
-        let excluded: Vec<(Uuid, &str)> = scope
+        // The SKU is what the merchant read in the confirmation (review P14I-063).
+        let excluded: Vec<(Uuid, &str, &str)> = scope
             .excluded
             .iter()
-            .map(|product| (product.product_id, product.reason.as_str()))
+            .map(|product| {
+                (
+                    product.product_id,
+                    product.sku.as_str(),
+                    product.reason.as_str(),
+                )
+            })
+            .collect();
+        let unverified: Vec<(Uuid, &str, bool, Option<i64>)> = scope
+            .unverified
+            .iter()
+            .map(|product| {
+                (
+                    product.product_id,
+                    product.sku.as_str(),
+                    product.partial,
+                    product.next_check_at.map(OffsetDateTime::unix_timestamp),
+                )
+            })
             .collect();
         let canonical = json!([
             classification.as_str(),
             scope.affected_count,
+            scope.verified_count,
+            unverified,
             scope.excluded_count,
             excluded,
             new_count,
@@ -3734,7 +3762,17 @@ async fn publication_preview_tx(
             false,
         ));
     }
-    let scope = draft_scope(tx, draft.channel_id, &conditions).await?;
+    let running = match saved_rule_id {
+        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
+        None => None,
+    };
+    let scope = draft_scope(
+        tx,
+        draft.channel_id,
+        &conditions,
+        &draft_audience(draft, running),
+    )
+    .await?;
     let saved: Option<(bool, String, Value, Vec<Uuid>)> = match saved_rule_id {
         Some(rule_id) => sqlx::query_as(
             "SELECT r.is_active, r.offer_class, r.conditions,
@@ -3748,10 +3786,6 @@ async fn publication_preview_tx(
         .fetch_optional(&mut **tx)
         .await
         .map_err(db_err)?,
-        None => None,
-    };
-    let running = match saved_rule_id {
-        Some(rule_id) => running_with_same_terms(tx, rule_id, draft).await?,
         None => None,
     };
     let mut audience = AddedAudience::default();
@@ -3867,6 +3901,17 @@ impl AddedAudience {
 
     fn is_wider(&self) -> bool {
         !self.groups.is_empty() || !self.countries.is_empty() || self.all_countries
+    }
+}
+
+fn draft_audience(draft: &ValidatedRulePayload, running: Option<(Uuid, i64)>) -> DraftAudience<'_> {
+    DraftAudience {
+        groups: &draft.customer_group_ids,
+        countries: &draft.conditions.destination_countries,
+        is_active: draft.is_active,
+        from: draft.valid_from,
+        to: draft.valid_to,
+        running,
     }
 }
 

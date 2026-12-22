@@ -14,8 +14,8 @@ use super::db_err;
 use super::evaluate::{
     ANY_PRODUCT, Campaign, OfferBlock, Proof, Recorded, RecordedRow, prove, recorded_by_product,
 };
-use super::facts::{destination_tokens, internal};
-use super::partition::load_markets;
+use super::facts::{destination_tokens, instant, internal};
+use super::partition::{Market, load_markets};
 use super::project::{Pin, RECORDED_DAYS, stale_products};
 use crate::pricing::PriceInterval;
 use crate::promotions::LineReference;
@@ -467,6 +467,79 @@ fn common_reference(states: &[Option<LineReference>]) -> Option<LineReference> {
     }
 }
 
+/// Minimum of the last 30 days of each product in each market of `targets`, for a campaign launched
+/// now. The simulation and the preview of a publication read the same (review P14I-062).
+struct Proofs<'m> {
+    markets: BTreeMap<Uuid, &'m Market>,
+    recorded: BTreeMap<Uuid, Vec<Recorded>>,
+    /// Products whose history is not brought up to now: it cannot tell the minimum (review
+    /// P14I-007).
+    late: BTreeSet<Uuid>,
+    timezone: String,
+    now: i64,
+    trusted_since: Option<i64>,
+}
+
+impl<'m> Proofs<'m> {
+    async fn read(
+        conn: &mut PgConnection,
+        channel_id: Uuid,
+        pin: &Pin,
+        targets: Vec<&'m Market>,
+        products: &[Uuid],
+    ) -> Result<Self, GelyanError> {
+        let timezone: String = sqlx::query_scalar(
+            "SELECT le.timezone FROM channels ch JOIN legal_entities le ON le.id = ch.legal_entity_id
+             WHERE ch.id = $1",
+        )
+        .bind(channel_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let history: BTreeSet<Uuid> = targets
+            .iter()
+            .flat_map(|market| market.history.iter().copied())
+            .collect();
+        let rows: Vec<RecordedRow> = sqlx::query_as(
+            "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
+                    cart_offer_us(upper(validity)), unit_amount, witness_kind <> 'uncertain'
+             FROM cart_offer_intervals
+             WHERE product_id = ANY ($1) AND market_id = ANY ($2)
+               AND validity && tstzrange(cart_offer_clock() - make_interval(days => $3), NULL)",
+        )
+        .bind(products)
+        .bind(history.into_iter().collect::<Vec<_>>())
+        .bind(RECORDED_DAYS)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let late = stale_products(&mut *conn, channel_id, products).await?;
+        Ok(Self {
+            markets: targets.into_iter().map(|m| (m.id, m)).collect(),
+            recorded: recorded_by_product(rows),
+            late: late.into_iter().collect(),
+            timezone,
+            now: pin.now,
+            trusted_since: pin.healthy.then_some(pin.trusted_since),
+        })
+    }
+
+    /// `None` while the history of the product is late.
+    fn of(&self, product: Uuid, market: &Market) -> Result<Option<Proof>, GelyanError> {
+        if self.late.contains(&product) {
+            return Ok(None);
+        }
+        let past: Vec<&Recorded> = self
+            .recorded
+            .get(&product)
+            .into_iter()
+            .flatten()
+            .filter(|r| market.history.contains(&r.market))
+            .collect();
+        prove(&past, self.now, self.trusted_since, &self.timezone).map(Some)
+    }
+}
+
 /// References a campaign launched now would freeze, for a simulation. Nothing is written.
 pub(crate) async fn provisional_references(
     conn: &mut PgConnection,
@@ -478,17 +551,9 @@ pub(crate) async fn provisional_references(
     let Some(pin) = Pin::read(&mut *conn, channel_id).await? else {
         return Ok(BTreeMap::new());
     };
-    let timezone: String = sqlx::query_scalar(
-        "SELECT le.timezone FROM channels ch JOIN legal_entities le ON le.id = ch.legal_entity_id
-         WHERE ch.id = $1",
-    )
-    .bind(channel_id)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(db_err)?;
     let tokens = destination_tokens(destination);
     let markets = load_markets(&mut *conn, channel_id).await?;
-    let targets: Vec<_> = markets
+    let targets = markets
         .values()
         .filter(|market| {
             market.members.iter().any(|member| {
@@ -509,64 +574,25 @@ pub(crate) async fn provisional_references(
     .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
-    let history: BTreeSet<Uuid> = targets
-        .iter()
-        .flat_map(|market| market.history.iter().copied())
-        .collect();
-    let rows: Vec<RecordedRow> = sqlx::query_as(
-        "SELECT product_id, id, market_id, cart_offer_us(lower(validity)),
-                cart_offer_us(upper(validity)), unit_amount,
-                        witness_kind <> 'uncertain'
-         FROM cart_offer_intervals
-         WHERE product_id = ANY ($1) AND market_id = ANY ($2)
-           AND validity && tstzrange(cart_offer_clock() - make_interval(days => $3), NULL)",
-    )
-    .bind(products)
-    .bind(history.into_iter().collect::<Vec<_>>())
-    .bind(RECORDED_DAYS)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(db_err)?;
-    let recorded = recorded_by_product(rows);
-
-    // A history not yet brought up to now cannot tell the minimum: the simulation waits instead
-    // of quoting the published intervals (review P14I-007).
-    let late: BTreeSet<Uuid> = stale_products(&mut *conn, channel_id, products)
-        .await?
-        .into_iter()
-        .collect();
+    let proofs = Proofs::read(&mut *conn, channel_id, &pin, targets, products).await?;
     let mut references = BTreeMap::new();
-    for product in products {
-        if perishable.contains(product) {
-            continue;
-        }
-        if late.contains(product) {
-            references.insert(*product, LineReference::Pending);
-            continue;
-        }
-        let mut states = Vec::with_capacity(targets.len());
-        for market in &targets {
-            let past: Vec<&Recorded> = recorded
-                .get(product)
-                .into_iter()
-                .flatten()
-                .filter(|r| market.history.contains(&r.market))
-                .collect();
-            let proof = prove(
-                &past,
-                pin.now,
-                pin.healthy.then_some(pin.trusted_since),
-                &timezone,
-            )?;
-            states.push(Some(match proof {
-                Proof::Found { reference, .. } => LineReference::Frozen {
+    for product in products.iter().filter(|p| !perishable.contains(p)) {
+        let mut states = Vec::with_capacity(proofs.markets.len());
+        for market in proofs.markets.values() {
+            states.push(Some(match proofs.of(*product, market)? {
+                Some(Proof::Found { reference, .. }) => LineReference::Frozen {
                     launch_id: Uuid::nil(),
                     unit_amount: reference,
                 },
-                Proof::Missing { .. } => LineReference::Blocked,
+                Some(Proof::Missing { .. }) => LineReference::Blocked,
+                None => LineReference::Pending,
             }));
         }
-        let reference = common_reference(&states).unwrap_or(LineReference::Blocked);
+        let reference = if proofs.late.contains(product) {
+            LineReference::Pending
+        } else {
+            common_reference(&states).unwrap_or(LineReference::Blocked)
+        };
         references.insert(*product, reference);
     }
     Ok(references)
@@ -582,29 +608,90 @@ pub struct ExcludedProduct {
     pub reason: String,
 }
 
+/// A product an announced draft reaches, but whose reference price nothing proves now for some of
+/// its customers: they pay the current price until it is (review P14I-062).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedProduct {
+    pub product_id: Uuid,
+    pub sku: String,
+    /// Other customer groups or destinations do have a verified reference.
+    pub partial: bool,
+    /// First instant at which one of the missing references can be verified, when it is known.
+    pub next_check_at: Option<OffsetDateTime>,
+}
+
 /// Products an announced draft would reach.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DraftScope {
     pub affected_count: i64,
+    /// Among them, those with a verified reference price for every customer the draft reaches.
+    /// `None` for a draft that does not start now: its references are verified at its launch.
+    pub verified_count: Option<i64>,
+    /// First products without one, by SKU.
+    pub unverified: Vec<UnverifiedProduct>,
     pub excluded_count: i64,
     /// First excluded products, by SKU.
     pub excluded: Vec<ExcludedProduct>,
 }
 
+/// Whom a draft reaches, and when.
+pub(crate) struct DraftAudience<'a> {
+    pub groups: &'a [Uuid],
+    /// Empty for every country.
+    pub countries: &'a [String],
+    pub is_active: bool,
+    pub from: OffsetDateTime,
+    pub to: Option<OffsetDateTime>,
+    /// The saved campaign and its generation, when the draft keeps its frozen references.
+    pub running: Option<(Uuid, i64)>,
+}
+
+impl DraftAudience<'_> {
+    /// Groups of `market` the draft reaches.
+    fn groups_in(&self, market: &Market) -> BTreeSet<Uuid> {
+        market
+            .members
+            .iter()
+            .filter(|member| {
+                let country = member.destination.trim_end_matches('!');
+                member.to.is_none()
+                    && self.groups.contains(&member.group)
+                    && (self.countries.is_empty()
+                        || self
+                            .countries
+                            .iter()
+                            .any(|c| c.eq_ignore_ascii_case(country)))
+            })
+            .map(|member| member.group)
+            .collect()
+    }
+}
+
 const MAX_EXCLUDED_SHOWN: usize = 20;
 
-/// Products covered by the filters of a draft, read from the recorded catalogue.
+/// Products covered by the filters of a draft, read from the recorded catalogue, and those whose
+/// reference price a launch now would freeze.
 pub(crate) async fn draft_scope(
     conn: &mut PgConnection,
     channel_id: Uuid,
     conditions: &Value,
+    audience: &DraftAudience<'_>,
 ) -> Result<DraftScope, GelyanError> {
+    let markets = load_markets(&mut *conn, channel_id).await?;
+    let targets: Vec<(&Market, BTreeSet<Uuid>)> = markets
+        .values()
+        .map(|market| (market, audience.groups_in(market)))
+        .filter(|(_, groups)| !groups.is_empty())
+        .collect();
+    let history: BTreeSet<Uuid> = targets
+        .iter()
+        .flat_map(|(market, _)| market.history.iter().copied())
+        .collect();
     let rows: Vec<(Uuid, String, bool, bool, bool)> = sqlx::query_as(
         "SELECT f.entity_key::uuid, f.payload ->> 'sku', (f.payload ->> 'perishable')::boolean,
                 f.payload ->> 'stock' = 'available',
                 EXISTS (SELECT 1 FROM cart_offer_intervals i
-                        JOIN cart_offer_markets m ON m.id = i.market_id AND m.channel_id = $1
-                        WHERE i.product_id = f.entity_key::uuid
+                        WHERE i.product_id = f.entity_key::uuid AND i.market_id = ANY ($3)
                           AND lower(i.validity) <= cart_offer_clock() - INTERVAL '30 days')
          FROM cart_offer_facts f
          WHERE f.channel_id = $1 AND f.kind = 'product' AND f.to_revision IS NULL
@@ -614,10 +701,12 @@ pub(crate) async fn draft_scope(
     )
     .bind(channel_id)
     .bind(conditions)
-    .fetch_all(conn)
+    .bind(history.into_iter().collect::<Vec<_>>())
+    .fetch_all(&mut *conn)
     .await
     .map_err(db_err)?;
     let mut scope = DraftScope::default();
+    let mut reached = Vec::new();
     for (product_id, sku, perishable, available, recorded) in rows {
         // A product nobody can order has no public price to freeze: it waits for its stock, whatever
         // its history (P14I-003), and its history is not what it lacks.
@@ -627,6 +716,7 @@ pub(crate) async fn draft_scope(
             (false, true, false) => "coverage",
             (false, true, true) => {
                 scope.affected_count += 1;
+                reached.push((product_id, sku));
                 continue;
             }
         };
@@ -639,7 +729,89 @@ pub(crate) async fn draft_scope(
             });
         }
     }
+    let Some(pin) = Pin::read(&mut *conn, channel_id).await? else {
+        return Ok(scope);
+    };
+    let now = instant(pin.now)?;
+    if audience.is_active && audience.from <= now && audience.to.is_none_or(|to| to > now) {
+        verify_scope(
+            conn, channel_id, &pin, &targets, audience, reached, &mut scope,
+        )
+        .await?;
+    }
     Ok(scope)
+}
+
+/// Tell apart the `reached` products whose reference is proven now for the whole audience.
+async fn verify_scope(
+    conn: &mut PgConnection,
+    channel_id: Uuid,
+    pin: &Pin,
+    targets: &[(&Market, BTreeSet<Uuid>)],
+    audience: &DraftAudience<'_>,
+    reached: Vec<(Uuid, String)>,
+    scope: &mut DraftScope,
+) -> Result<(), GelyanError> {
+    let products: Vec<Uuid> = reached.iter().map(|(product, _)| *product).collect();
+    let proofs = Proofs::read(
+        &mut *conn,
+        channel_id,
+        pin,
+        targets.iter().map(|(market, _)| *market).collect(),
+        &products,
+    )
+    .await?;
+    // A campaign that keeps its terms keeps the references it froze.
+    let frozen: BTreeSet<(Uuid, Uuid, Uuid)> = match audience.running {
+        Some((rule, generation)) => sqlx::query_as(
+            "SELECT product_id, market_id, customer_group_id FROM cart_offer_progress
+             WHERE channel_id = $1 AND product_id = ANY ($2)
+               AND jsonb_typeof(state -> 'rules' -> $3 -> 'launch') = 'object'
+               AND (state -> 'rules' -> $3 ->> 'generation')::bigint = $4",
+        )
+        .bind(channel_id)
+        .bind(&products)
+        .bind(rule.to_string())
+        .bind(generation)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?
+        .into_iter()
+        .collect(),
+        None => BTreeSet::new(),
+    };
+    let mut verified = 0;
+    for (product_id, sku) in reached {
+        let mut found = false;
+        let mut missing = false;
+        let mut next: Option<i64> = None;
+        for (market, groups) in targets {
+            let kept = |group: &Uuid| frozen.contains(&(product_id, market.id, *group));
+            match proofs.of(product_id, market)? {
+                Some(Proof::Found { .. }) => found = true,
+                Some(Proof::Missing { retry, .. }) => {
+                    found |= groups.iter().any(kept);
+                    if !groups.iter().all(kept) {
+                        missing = true;
+                        next = [next, retry].into_iter().flatten().min();
+                    }
+                }
+                None => missing = true,
+            }
+        }
+        if !missing {
+            verified += 1;
+        } else if scope.unverified.len() < MAX_EXCLUDED_SHOWN {
+            scope.unverified.push(UnverifiedProduct {
+                product_id,
+                sku,
+                partial: found,
+                next_check_at: next.map(instant).transpose()?,
+            });
+        }
+    }
+    scope.verified_count = Some(verified);
+    Ok(())
 }
 
 /// Evidence of one rule on one product, for one group and one set of destinations.

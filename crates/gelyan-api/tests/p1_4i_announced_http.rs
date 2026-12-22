@@ -230,8 +230,39 @@ async fn p1_4i_announced_reduction_http_contract(owner: PgPool) {
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
     assert_eq!(refused.code(), "sales_rule_publication_changed");
 
+    // Neither does one whose dialog named a product since renamed (review P14I-063).
+    let excluded = preview.body["excluded"][0]["product_id"]
+        .as_str()
+        .expect("an excluded product")
+        .to_owned();
+    let original = preview.body["excluded"][0]["sku"]
+        .as_str()
+        .expect("sku")
+        .to_owned();
+    let rename = async |sku: &str| {
+        sqlx::query("UPDATE products SET sku = $2 WHERE id = $1::uuid")
+            .bind(&excluded)
+            .bind(sku)
+            .execute(&pool)
+            .await
+            .expect("rename");
+        engine.project_pending(&pool).await.expect("pass");
+    };
+    rename(&format!("{original}-BIS")).await;
     let mut confirmed = draft;
     confirmed["publication_token"] = json!(token);
+    let refused = send(
+        &app,
+        Method::POST,
+        "/api/admin/v1/marketing/sales-rules",
+        Some(&admin),
+        None,
+        Some(confirmed.clone()),
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.code(), "sales_rule_publication_changed");
+    rename(&original).await;
     let created = send(
         &app,
         Method::POST,

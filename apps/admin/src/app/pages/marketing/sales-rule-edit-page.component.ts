@@ -25,6 +25,7 @@ import {
   type AdminCouponBatchDto,
   type AdminFreeShippingMethodDto,
   type AdminPublicationPreviewDto,
+  type AdminUnverifiedProductDto,
   type AdminSalesRuleDetailDto,
   type AdminSimulationResultDto,
   type CartCouponStatusDto,
@@ -439,6 +440,37 @@ const EXCLUSION_REASON_LABELS: Record<string, string> = {
   unavailable: 'indisponible à la commande pour l’instant',
 };
 
+/** Why a reached product has no verified reference price yet, and when it is checked again. */
+function unverifiedText(product: AdminUnverifiedProductDto): string {
+  const who = product.partial ? 'pour une partie des clients, ' : '';
+  return product.next_check_at
+    ? `${product.sku} (${who}vérifiable à partir du ${formatAdminDateTime(product.next_check_at)})`
+    : `${product.sku} (${who}date encore inconnue)`;
+}
+
+/**
+ * What the offer does now for the products it reaches (review P14I-062): those whose reference
+ * price is verified are reduced, the others stay at their current price until it is.
+ */
+export function announcedReferenceText(
+  scope: Pick<AdminPublicationPreviewDto, 'affected_count' | 'verified_count' | 'unverified'>,
+): string {
+  const { affected_count: affected, verified_count: verified } = scope;
+  if (affected === 0) return '';
+  if (verified === undefined || verified === null) {
+    return 'Les prix de référence seront vérifiés au lancement de l’offre.';
+  }
+  const waiting = affected - verified;
+  if (waiting <= 0) return 'Prix de référence vérifié pour tous les produits concernés.';
+  const listed = scope.unverified.map(unverifiedText).join(', ');
+  const more = waiting - scope.unverified.length;
+  return (
+    `Prix de référence vérifié pour ${frenchCount(verified, 'produit', 'produits')} sur ${new Intl.NumberFormat('fr-FR').format(affected)}. ` +
+    `Sans prix de référence vérifié, un produit reste vendu à son prix courant : ` +
+    `${listed}${more > 0 ? ` et ${frenchCount(more, 'autre', 'autres')}` : ''}.`
+  );
+}
+
 function frenchCount(count: number, one: string, many: string): string {
   return `${new Intl.NumberFormat('fr-FR').format(count)} ${count > 1 ? many : one}`;
 }
@@ -461,6 +493,8 @@ export function announcedScopeConfirmation(
         ? `, ${frenchCount(preview.excluded_count, 'produit exclu', 'produits exclus')}.`
         : '.'),
   );
+  const references = announcedReferenceText(preview);
+  if (references) parts.push(references);
   if (!isNew && preview.new_count > 0) {
     parts.push(
       `Cette modification étend la campagne à ${frenchCount(preview.new_count, 'nouveau produit', 'nouveaux produits')}.`,
@@ -656,6 +690,7 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
   protected readonly publicationBadge = publicationStatusLabel;
   protected readonly classificationBadge = ruleClassificationLabel;
   protected readonly blockLabel = offerBlockLabel;
+  protected readonly referenceText = announcedReferenceText;
   protected readonly reviewLabel = reviewReasonLabel;
   protected readonly actionOptions: readonly { value: AdminRuleActionType; label: string }[] = [
     { value: 'percent', label: RULE_ACTION_LABELS.percent },

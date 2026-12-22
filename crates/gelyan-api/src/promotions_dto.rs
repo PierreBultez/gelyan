@@ -1198,6 +1198,35 @@ pub struct AdminExcludedProductDto {
     pub reason: String,
 }
 
+/// A product an announced draft reaches without a reference price verified now for all its
+/// customers. Those without one pay the current price until it is.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AdminUnverifiedProductDto {
+    pub product_id: Uuid,
+    pub sku: String,
+    /// `true` when other customer groups or destinations do have a verified reference.
+    pub partial: bool,
+    /// First instant at which a missing reference can be verified. Absent when it is not known: the
+    /// history is being brought up to date, or a price that cannot be confirmed still applies.
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub next_check_at: Option<OffsetDateTime>,
+}
+
+impl From<gelyan_core::offers::UnverifiedProduct> for AdminUnverifiedProductDto {
+    fn from(v: gelyan_core::offers::UnverifiedProduct) -> Self {
+        Self {
+            product_id: v.product_id,
+            sku: v.sku,
+            partial: v.partial,
+            next_check_at: v.next_check_at,
+        }
+    }
+}
+
 /// A draft to preview before it is saved.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PreviewAdminSalesRulePublicationRequestDto {
@@ -1214,6 +1243,12 @@ pub struct AdminPublicationPreviewDto {
     pub classification: String,
     /// Products the announced reduction reaches. Zero for any other offer or an inactive draft.
     pub affected_count: i64,
+    /// Among them, products whose reference price is verified now for every customer the offer
+    /// reaches. Absent when the offer does not start now: it is verified at its launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_count: Option<i64>,
+    /// First products without one, by SKU.
+    pub unverified: Vec<AdminUnverifiedProductDto>,
     pub excluded_count: i64,
     /// First excluded products, by SKU.
     pub excluded: Vec<AdminExcludedProductDto>,
@@ -1238,6 +1273,8 @@ impl From<gelyan_core::promotions::PublicationPreview> for AdminPublicationPrevi
         Self {
             classification: v.classification.as_str().to_owned(),
             affected_count: v.scope.affected_count,
+            verified_count: v.scope.verified_count,
+            unverified: v.scope.unverified.into_iter().map(Into::into).collect(),
             excluded_count: v.scope.excluded_count,
             excluded: v
                 .scope
@@ -1271,6 +1308,12 @@ pub struct AdminSimulatedOfferDto {
     pub indicative: bool,
     /// Products the announced reduction reaches. Zero for any other offer.
     pub affected_count: i64,
+    /// Among them, products whose reference price is verified now for every customer the offer
+    /// reaches. Absent when the offer does not start now: it is verified at its launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_count: Option<i64>,
+    /// First products without one, by SKU.
+    pub unverified: Vec<AdminUnverifiedProductDto>,
     pub excluded_count: i64,
     /// First excluded products, by SKU.
     pub excluded: Vec<AdminExcludedProductDto>,
@@ -1283,6 +1326,8 @@ impl From<SimulatedOffer> for AdminSimulatedOfferDto {
             status: v.status.as_str().to_owned(),
             indicative: v.indicative,
             affected_count: v.scope.affected_count,
+            verified_count: v.scope.verified_count,
+            unverified: v.scope.unverified.into_iter().map(Into::into).collect(),
             excluded_count: v.scope.excluded_count,
             excluded: v
                 .scope

@@ -51,6 +51,8 @@ function announcedPreview(overrides: Record<string, unknown> = {}) {
   return {
     classification: 'announced',
     affected_count: 37,
+    verified_count: 37,
+    unverified: [],
     excluded_count: 0,
     excluded: [],
     new_count: 37,
@@ -759,6 +761,34 @@ describe('Announced scope confirmation text (P14I-008, P14I-015)', () => {
     expect(message).toContain('NEUF (moins de 30 jours d’historique de prix) et 1 autre.');
     expect(message).not.toContain('perishable');
     expect(announcedScopeConfirmation(announcedPreview() as never, true)).not.toContain('étend');
+  });
+
+  it('tells verified reference prices from those still unknown (P14I-062)', () => {
+    const message = announcedScopeConfirmation(
+      announcedPreview({
+        affected_count: 4,
+        verified_count: 1,
+        unverified: [
+          { product_id: 'p1', sku: 'PULL', partial: false, next_check_at: '2027-02-14T09:00:00Z' },
+          { product_id: 'p2', sku: 'GANT', partial: true },
+        ],
+      }) as never,
+      true,
+    );
+    expect(message).toContain('Prix de référence vérifié pour 1 produit sur 4.');
+    expect(message).toContain('reste vendu à son prix courant');
+    expect(message).toContain('PULL (vérifiable à partir du 14 février 2027 à ');
+    expect(message).not.toContain('2027-02-14T');
+    expect(message).toContain('GANT (pour une partie des clients, date encore inconnue) et 1 autre.');
+    expect(announcedScopeConfirmation(announcedPreview() as never, true)).toContain(
+      'Prix de référence vérifié pour tous les produits concernés.',
+    );
+    const scheduled = announcedScopeConfirmation(
+      announcedPreview({ verified_count: undefined }) as never,
+      true,
+    );
+    expect(scheduled).toContain('seront vérifiés au lancement');
+    expect(scheduled).not.toContain('tous les produits');
   });
 
   it('tells added customer groups and destinations apart from new products (P14I-042)', () => {

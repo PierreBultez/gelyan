@@ -33653,6 +33653,7 @@
         "required": [
           "classification",
           "affected_count",
+          "unverified",
           "excluded_count",
           "excluded",
           "new_count",
@@ -33714,6 +33715,21 @@
           "opens_all_destination_countries": {
             "type": "boolean",
             "description": "`true` when the saved campaign was limited to some destination countries and the draft\nlifts the limit, reaching every other country."
+          },
+          "unverified": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminUnverifiedProductDto"
+            },
+            "description": "First products without one, by SKU."
+          },
+          "verified_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Among them, products whose reference price is verified now for every customer the offer\nreaches. Absent when the offer does not start now: it is verified at its launch."
           }
         }
       },
@@ -35101,6 +35117,7 @@
           "status",
           "indicative",
           "affected_count",
+          "unverified",
           "excluded_count",
           "excluded"
         ],
@@ -35132,6 +35149,21 @@
           "status": {
             "type": "string",
             "description": "Same vocabulary as the publication status of a saved rule."
+          },
+          "unverified": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminUnverifiedProductDto"
+            },
+            "description": "First products without one, by SKU."
+          },
+          "verified_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Among them, products whose reference price is verified now for every customer the offer\nreaches. Absent when the offer does not start now: it is verified at its launch."
           }
         }
       },
@@ -35607,6 +35639,36 @@
               "null"
             ],
             "description": "Current published version, `null` when no terms are registered."
+          }
+        }
+      },
+      "AdminUnverifiedProductDto": {
+        "type": "object",
+        "description": "A product an announced draft reaches without a reference price verified now for all its\ncustomers. Those without one pay the current price until it is.",
+        "required": [
+          "product_id",
+          "sku",
+          "partial"
+        ],
+        "properties": {
+          "next_check_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "First instant at which a missing reference can be verified. Absent when it is not known: the\nhistory is being brought up to date, or a price that cannot be confirmed still applies."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "`true` when other customer groups or destinations do have a verified reference."
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
           }
         }
       },
