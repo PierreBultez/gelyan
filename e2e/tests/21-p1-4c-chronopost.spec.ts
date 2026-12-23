@@ -99,6 +99,8 @@ async function switchTo(page: Page, name: RegExp): Promise<void> {
   await expect(radio).toBeEnabled();
   await radio.check({ force: true });
   await expect(radio).toBeChecked();
+  // The radios are enabled again once the API has applied the new method.
+  await expect(radio).toBeEnabled();
 }
 
 async function searchPoints(page: Page, postcode: string): Promise<void> {
@@ -236,6 +238,44 @@ test('R1 + R3: Chronopost search, keyboard, cache, 7 s delay with the other mode
   await expect(page.getByTestId('pickup-point-card')).toContainText(['RELAIS RIVOLI CENTRE']);
   await switchTo(page, HOME);
   expect(externalUrls).toEqual([]);
+});
+
+test('R3: no search reaches the carrier just left while the new one is being saved', async ({ page }) => {
+  await enableBothCarriers();
+  await openCheckout(page);
+  await switchTo(page, CHRONOPOST);
+  await page.getByTestId('pickup-postcode').fill('75001');
+
+  // Hold the answer of the next method change for as long as the pending state is checked.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/store/v1/cart/shipping', async (route) => {
+    await held;
+    await route.continue();
+  });
+  const searched: (string | null)[] = [];
+  page.on('request', (r) => {
+    const url = new URL(r.url());
+    if (url.pathname.endsWith('/pickup-points')) searched.push(url.searchParams.get('carrier'));
+  });
+  await page.getByRole('radio', { name: MONDIAL_RELAY }).check({ force: true });
+
+  const button = page.getByTestId('pickup-search-btn');
+  await expect(button).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByTestId('pickup-live-status')).toContainText('Changement de mode de livraison en cours');
+  await button.click({ force: true });
+  await page.getByTestId('pickup-postcode').press('Enter');
+  for (const vp of VIEWPORTS) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await expectNoAxeViolations(page, `checkout method change pending ${vp.name}`);
+  }
+  expect(searched).toEqual([]);
+
+  release();
+  await expect(button).not.toHaveAttribute('aria-disabled', 'true');
+  await searchPoints(page, '75001');
+  await expect(page.getByTestId('pickup-point-card')).toContainText(['RELAIS RIVOLI CENTRE']);
+  expect(searched).toEqual(['mondial_relay']);
 });
 
 adminTest(

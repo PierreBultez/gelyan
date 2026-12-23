@@ -481,6 +481,7 @@ const NOTHING_LEFT =
                           [countries]="countries()"
                           [selectedSnapshot]="confirmedPickupPoint()"
                           [allowedCountries]="activeRate.pickup_countries"
+                          [methodChanging]="selectingShipping()"
                           (selectingChange)="pickupSelecting.set($event)"
                           (pointSelected)="onPickupPointSelected()"
                           (searchUnavailable)="onPickupSearchUnavailable()"
