@@ -69,7 +69,7 @@
 | :--- | :--- | :---: | :--- |
 | Atomic Warehouse Stock (`inventory_items.reserved_qty`) + Append-Only `inventory_reservations` | `Magento_CatalogInventory` `[OSS]`, `Magento_Inventory*` `[OSS-SeparateRepo]` | **P0** | Ascending `product_id` lock order enforced on **every** reserve, cancel, expire, and shipment release (0 overselling, 0 deadlocks). |
 | EN 16931 VAT Engine, Art. 293 B Exemption & EU OSS €10,000 Tracking | `Magento_Tax` `[OSS]` `[FR/EU]` | **P0** | Spec **before Sprint 1**; `MidpointAwayFromZero` via `round_currency` & `Money::display()`; `is_eu_vat_territory`. |
-| Cart Price Rules & Coupon Codes (`SalesRule`) | `Magento_SalesRule` `[OSS]` | **P1** | EN 16931 proportional discount + remainder allocation. |
+| Cart Price Rules & Coupon Codes (`SalesRule`) | `Magento_SalesRule` `[OSS]` | **P1.4e and P1.4i delivered** | EN 16931 proportional discount + remainder allocation. [Rules and coupons](specs/cart-price-rules-and-coupons.md), then [announced reductions](specs/cart-announced-reductions.md) calculated from a frozen 30-day reference price. |
 | Tier Prices, Customer Group Pricing, Catalog Price Rules & DEEE (`Weee`) | `Magento_CatalogRule`, `Magento_Weee` `[OSS]` | **P2** | Pricing columns ready from P0. |
 | Multi-Source Inventory (MSI) Multi-Warehouse & Click & Collect | `Magento_Inventory*` `[OSS-SeparateRepo]` | **P2** | Reuses `source_code` and `inventory_reservations`. |
 
@@ -83,7 +83,7 @@
 | Guest Checkout (Art. L221-14 *« Commande avec obligation de paiement »*, CGV snapshot, buyer B2B SIREN/VAT fields) | `Magento_Checkout`, `Magento_CheckoutAgreements` `[OSS]` `[FR/EU]` | **P0** | Rejects total drift (`409 PRICE_CHANGED`); captures optional B2B buyer SIREN/VAT for 2027 e-invoicing. |
 | **Bank Transfer** (`gelyan-payment-bank-transfer`) & **Stripe** (`gelyan-payment-stripe` Checkout Sessions) | `Magento_Payment` `[OSS]` | **P0** | Bank Transfer manual fund confirmation; Stripe `attempt_number`, `expires_at >= 31 min`, prior-session expiration, `payment_refunds` guard in Sprint 4. *(No cash-register exemption claimed for Stripe.)* |
 | **Standard Shipping** (`gelyan-shipping-standard`: Flat Rate, Free Shipping, EU Table Rates) | `Magento_Shipping`, `Magento_OfflineShipping` `[OSS]` | **P0** | Declarative config schema rendered automatically in Admin. |
-| **French Pick-Up Point / Relay Delivery** (`PickupPoint` capability in `ShippingCarrier` + 1 relay crate) | `[FR/EU]` | **P1** | Essential for French market (~50% of parcels delivered out-of-home). |
+| **French Pick-Up Point / Relay Delivery** (`PickupPoint` capability in `ShippingCarrier` + 2 relay crates) and carrier labels | `[FR/EU]` | **P1.4b, c and h delivered** | Essential for French market (~50% of parcels delivered out-of-home). [Mondial Relay and Chronopost Pickup](specs/pickup-point-carriers.md). Live checks R4 and R5e stay open before production. |
 | **Immutable Hash-Chained Payment Journal** (anti-fraud ledger, Dolibarr model) | `[FR/EU]` (`BOI-TVA-DECLA-30-10-30`) | **P2** | Prepares for P3 gift cards/store credit and optional third-party certification. |
 | Adyen / Bank PSP Crates, PayPal, Vault Tokenization & Additional Carriers (Colissimo, DHL, UPS) | `Magento_Paypal`, `Magento_Vault`, `Magento_Dhl` `[OSS]` | **P2** | Open-source crates on `gelyan-ext` (note: Adyen & bank PSPs are *établissements de crédit* under BOFiP § 35). |
 | Persistent Cart, Gift Messages & Multishipping | `Magento_Persistent`, `Magento_GiftMessage`, `Magento_Multishipping` `[OSS]` | **P2 / P3** | Optional enhancements. |

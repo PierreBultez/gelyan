@@ -222,6 +222,16 @@ The code lives in `gelyan-core::mail::kulamail`. `gelyan-ext` knows only the tra
 5. **Discount & Credit-Memo Allocation**: Cart discounts calculated on totals and distributed proportionally with remainder allocation; credit memos track exact prorated discounts and `payment_refunds` records actual gateway refunds separately.
 6. **20% VAT-Inclusive Cent Reality**: ~16.7% of cent-rounded 20% TTC prices have no exact cent-rounded `HT + VAT = TTC` pair; `proptest` suites distinguish exact conservation invariants from bounded EN 16931 tolerances.
 
+### Announced cart reductions (P1.4i)
+
+A public code or automatic rule on products starts from the lowest price consumers could obtain during the previous 30 days, earlier cart reductions included. Migration 38 and `gelyan-core::offers` keep that evidence:
+
+1. **Capture.** Every write that can move a public price takes the guard of its channel and records one revision per transaction. Facts are immutable versions, readable as of any revision.
+2. **Projection.** A background projector in `gelyan-server` evaluates the changes outside locks with the cart engine, then publishes intervals and frozen references under the guard by compare-and-swap. A product whose history is behind is shown as pending, never with an unproved reference.
+3. **Checkout.** `PlaceOrder` takes the channel guard before it locks the cart. The client sends back the `pricing_revision` it was quoted. A changed quote returns `409 cart_changed`.
+
+The evidence holds no customer data, and `gelyan_app` cannot rewrite it. See the [specification](specs/cart-announced-reductions.md), the [implementation notes](specs/cart-announced-reductions-implementation.md) and the [data model](04-data-model.md#p14i-announced-cart-reductions).
+
 ---
 
 ## 7. Anti-Waterfall REST API & Error Contract

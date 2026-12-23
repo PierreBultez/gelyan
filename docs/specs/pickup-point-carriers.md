@@ -1,6 +1,6 @@
 # Pick-up point carriers: Mondial Relay, Chronopost Pickup and shipping labels
 
-**P1.4 proposal for owner review · 12 December 2026.** Implementation handoff for Sprints P1.4b (pick-up point foundation and Mondial Relay), P1.4c (Chronopost Pickup) and P1.4h (labels from the Admin). The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work. Carrier behaviour comes only from the carriers' published contracts listed in the [P1.4 evidence register](../../sources.md#p14-evidence-register). Everything else is a Gelyan design decision.
+**Delivered in [P1.4b](../manual-testing/sprint-p1-4b.md), [P1.4c](../manual-testing/sprint-p1-4c.md) and [P1.4h](../manual-testing/sprint-p1-4h.md), live checks R4 and R5e pending · Original specification of 12 December 2026.** Implementation handoff for Sprints P1.4b (pick-up point foundation and Mondial Relay), P1.4c (Chronopost Pickup) and P1.4h (labels from the Admin). The [delivery plan](../05-roadmap-and-sprints.md#p14-delivery-plan) assigns the work. Carrier behaviour comes only from the carriers' published contracts listed in the [P1.4 evidence register](../../sources.md#p14-evidence-register). Everything else is a Gelyan design decision.
 
 ## 1. What must work when the phase ships
 
