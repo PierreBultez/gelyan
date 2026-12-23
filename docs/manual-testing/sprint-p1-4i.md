@@ -827,3 +827,100 @@ Run everything from the repository root.
     ```
 
     ✅ Prints `DROP DATABASE` twice.
+
+## Retest after the seventh counter-review
+
+**Fix:** findings P14I-092 and P14I-093. A used-up campaign that is put off and given codes asks for a confirmation. A scheduled campaign launches with the class of that day. Migration 38 was changed again (it is not merged yet), so start from a fresh database. Impacted here:
+- a used-up code whose start is put off, then given a higher limit or a new batch (092);
+- a scheduled campaign with a minimum subtotal, when a price changes before its start (093).
+
+Run everything from the repository root.
+
+1. **Start the disposable stack (terminal 1).** Keep this terminal open until step 9.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_p14i GELYAN_DEV_LOG_FILE=.gelyan-dev/p14i.log RUST_LOG=info npm run dev -- --fresh
+   ```
+
+   ✅ The log contains `price history projector started`.
+
+2. **Move to day 32 (terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS \$\$ SELECT clock_timestamp() + interval '32 days' \$\$;"
+   ```
+
+   ✅ `CREATE FUNCTION`.
+
+3. **A code that can be used once (browser).** Sign in at `http://127.0.0.1:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026` and open `http://127.0.0.1:8090/admin/marketing/sales-rules/new`. Fill in name and label `Hiver -20 %`, priority `100`, *Pays de destination* `FR`, *SKU inclus* `KPG-HOODIE-001`, *Pourcentage* `20`, code `HIVER20`, and `1` in *Nombre total d’utilisations du code*. Click **Créer la règle**, then **Publier la réduction**.
+
+   ✅ The rule page shows *1 produit(s) avec un prix de référence figé sur 1 concerné(s)*.
+
+4. **Use it and pay (browser).** Open `http://127.0.0.1:4200/p/hoodie-essentiel-kopang-noir`, click **Ajouter au panier**, open `http://127.0.0.1:4200/cart`, enter `HIVER20` and click **Appliquer**. Click **Passer la commande** and fill in `recette-p14i@example.test`, `Camille`, `Recette`, `1 rue de Test`, `75001`, `Paris`, France. Choose **Livraison standard** and **Virement bancaire**, tick the terms of sale and click **Commande avec obligation de paiement**. In the Admin, open the order and confirm the bank transfer for its full amount.
+
+   ✅ Order `ORD-2026-000001` totals `78,82 €`: `71,92 €` and `6,90 €` shipping. Once it is paid, the rule page reads *Épuisée* and *Codes ou stock épuisés*.
+
+5. **Four days later, put the used-up campaign off (browser).** Terminal 2:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS \$\$ SELECT clock_timestamp() + interval '36 days' \$\$;"
+   ```
+
+   Wait about ten seconds and reload the rule page. Set *Début de validité* 38 days from today at 00:00 and click **Enregistrer les modifications**.
+
+   ✅ Saved without a dialog: the campaign has no code left, so nothing starts.
+
+6. **Give it uses again (092, browser).** Set *Nombre total d’utilisations du code* to `100` and save.
+
+   ✅ *Publier une réduction annoncée ?* opens, with *Les prix de référence seront vérifiés au lancement de l’offre.* Before the fix it was saved at once. Click **Publier la réduction**.
+
+7. **A scheduled campaign with a minimum (browser).** Create a rule: name and label `Printemps`, *Début de validité* 50 days from today at 00:00, priority `110`, *Pays de destination* `FR`, *Sous-total minimum éligible* `40`, *SKU inclus* `KP-PULL-LEGER-SABLE`, *Pourcentage* `10`, code `PRINTEMPS10`. Publish it.
+
+   ✅ The badge reads *Réduction annoncée*: one sweater at 49 € reaches 40 €.
+
+8. **A price change before the start judges it again (093, terminal 2).**
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "UPDATE product_prices SET price = 30 WHERE product_id = (SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE')"
+   ```
+
+   ✅ `UPDATE 1`. Reload the rule page: the badge reads *Offre conditionnelle*. Before the fix it stayed *Réduction annoncée*.
+
+   Now the other way round:
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i" -v ON_ERROR_STOP=1 -c "UPDATE product_prices SET price = 49 WHERE product_id = (SELECT id FROM products WHERE sku = 'KP-PULL-LEGER-SABLE')"
+   ```
+
+   ✅ `UPDATE 1`. Reload the page: *Règle suspendue*, *Suspendue pour vérification : le montant minimum ne s’applique plus comme prévu…* Nobody confirmed that announcement, so it waits for you.
+
+9. **Announced reductions suite on a fresh database (terminal 2).** Stop the stack first (`Ctrl+C` in terminal 1).
+
+   ```bash
+   psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "CREATE DATABASE gelyan_p14i_retest;"
+   ```
+
+   ```bash
+   RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions
+   ```
+
+   ✅ ``229 passed; 0 failed; 6 ignored``. The new tests are in `relaunch::*`:
+   - 092: `a28_a_used_up_code_put_off_needs_a_confirmation`, `a28_a_batch_for_a_used_up_campaign_put_off_needs_a_confirmation`, `a28_a_higher_limit_with_a_later_start_needs_a_confirmation`, `a28_the_codes_of_a_campaign_to_come_need_no_confirmation`.
+   - 093: `a21_a_scheduled_code_is_judged_at_its_launch`, `a21_scheduled_generated_codes_are_judged_at_their_launch` (165 €, never 85 €), `a21_only_what_holds_at_the_launch_counts`, `a21_a_scheduled_campaign_nobody_confirmed_waits_for_a_review`.
+
+10. **Automated gate (terminal 2).**
+
+    ```bash
+    RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest ./scripts/check-all.sh
+    ```
+
+    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,296 passed, 0 failed, 16 ignored (7 benches, 9 live carrier tests); Vitest storefront 298, Admin 479; Playwright + axe 153; Factur-X all PASS). Two tests can still fail by chance until their fixes are merged: the Chronopost log leak check ([PR 78](https://github.com/PierreBultez/gelyan/pull/78)) and the change of carrier in `21-p1-4c-chronopost.spec.ts` ([PR 79](https://github.com/PierreBultez/gelyan/pull/79)).
+
+11. **Clean up (terminal 2).**
+
+    ```bash
+    rm -f .gelyan-dev/p14i.log
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE IF EXISTS gelyan_p14i WITH (FORCE);" -c "DROP DATABASE IF EXISTS gelyan_p14i_retest WITH (FORCE);"
+    ```
+
+    ✅ Prints `DROP DATABASE` twice.
