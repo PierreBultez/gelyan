@@ -830,9 +830,10 @@ Run everything from the repository root.
 
 ## Retest after the seventh counter-review
 
-**Fix:** findings P14I-092 and P14I-093. A used-up campaign that is put off and given codes asks for a confirmation. A scheduled campaign launches with the class of that day. Migration 38 was changed again (it is not merged yet), so start from a fresh database. Impacted here:
+**Fix:** findings P14I-092 to P14I-095. A used-up campaign that is put off and given codes asks for a confirmation. A scheduled campaign launches with the class of that day. Migration 38 was changed again (it is not merged yet), so start from a fresh database. Impacted here:
 - a used-up code whose start is put off, then given a higher limit or a new batch (092);
-- a scheduled campaign with a minimum subtotal, when a price changes before its start (093).
+- a scheduled campaign with a minimum subtotal, when a price changes before its start (093);
+- a relaunch without 30 days of recorded prices (094) and a batch written after the last use (095), by the tests of step 9.
 
 Run everything from the repository root.
 
@@ -904,9 +905,11 @@ Run everything from the repository root.
    RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest cargo test -p gelyan-core --test announced_reductions
    ```
 
-   ✅ ``229 passed; 0 failed; 6 ignored``. The new tests are in `relaunch::*`:
+   ✅ ``231 passed; 0 failed; 6 ignored``. The new tests are in `relaunch::*`:
    - 092: `a28_a_used_up_code_put_off_needs_a_confirmation`, `a28_a_batch_for_a_used_up_campaign_put_off_needs_a_confirmation`, `a28_a_higher_limit_with_a_later_start_needs_a_confirmation`, `a28_the_codes_of_a_campaign_to_come_need_no_confirmation`.
    - 093: `a21_a_scheduled_code_is_judged_at_its_launch`, `a21_scheduled_generated_codes_are_judged_at_their_launch` (165 €, never 85 €), `a21_only_what_holds_at_the_launch_counts`, `a21_a_scheduled_campaign_nobody_confirmed_waits_for_a_review`.
+   - 094: `a13_a_relaunch_needs_the_history_of_any_start`.
+   - 095: `a28_a_batch_written_after_the_last_use_launches_nothing`.
 
 10. **Automated gate (terminal 2).**
 
@@ -914,7 +917,7 @@ Run everything from the repository root.
     RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p14i_retest ./scripts/check-all.sh
     ```
 
-    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,296 passed, 0 failed, 16 ignored (7 benches, 9 live carrier tests); Vitest storefront 298, Admin 479; Playwright + axe 153; Factur-X all PASS). Two tests can still fail by chance until their fixes are merged: the Chronopost log leak check ([PR 78](https://github.com/PierreBultez/gelyan/pull/78)) and the change of carrier in `21-p1-4c-chronopost.spec.ts` ([PR 79](https://github.com/PierreBultez/gelyan/pull/79)).
+    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,298 passed, 0 failed, 16 ignored (7 benches, 9 live carrier tests); Vitest storefront 298, Admin 479; Playwright + axe 153; Factur-X all PASS). Two tests can still fail by chance until their fixes are merged: the Chronopost log leak check ([PR 78](https://github.com/PierreBultez/gelyan/pull/78)) and the change of carrier in `21-p1-4c-chronopost.spec.ts` ([PR 79](https://github.com/PierreBultez/gelyan/pull/79)).
 
 11. **Clean up (terminal 2).**
 
