@@ -63,7 +63,7 @@ Separate from the merchant engine scope, Gelyan ships a **complete fictional ref
 - **Strict Demo Mode & Empty-DB Rules (`gelyan-cli demo install`)**:
   - **Refuses any non-empty database** (protects immutable accounting tables & real invoice sequences).
   - **Visible Demo Mode**: persistent top banner, `noindex, nofollow` (HTTP header & HTML meta), **Stripe test keys only** enforced at startup, **zero external emails sent**.
-  - **Edge-Case Dataset** *(canonical fixture for Playwright E2E & axe checks)*: ~100 Kopang Nordic apparel SKUs (simple & configurable with textile composition attribute) **+ at least one 5.5% reduced-VAT book/lookbook** (multi-rate EN 16931 VAT) **+ an active promotion with > 30 days of relative pricing history** (Omnibus) **+ a configurable product with an out-of-stock variant** **+ a withdrawal-excluded personalized item**.
+  - **Edge-Case Dataset** *(canonical fixture for Playwright E2E & axe checks)*: 100 Kopang products, 598 variants ([catalogue](specs/demo-storefront.md#5-demo-catalogue), textile composition attribute) **+ at least one 5.5% reduced-VAT book/lookbook** (multi-rate EN 16931 VAT) **+ an active promotion with > 30 days of relative pricing history** (Omnibus) **+ a configurable product with an out-of-stock variant** **+ a withdrawal-excluded personalized item**.
 
 ---
 
