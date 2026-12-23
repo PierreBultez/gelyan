@@ -744,6 +744,9 @@
                               <td class="px-3 py-2">
                                 @let bStatus = batchStatusBadge(batch.status);
                                 <gelyan-admin-status-badge [label]="bStatus.label" [family]="bStatus.family" />
+                                @if (batch.error_message; as reason) {
+                                  <p class="mt-1 max-w-xs text-xs text-text-muted" data-testid="batch-error-message">{{ reason }}</p>
+                                }
                               </td>
                               <td class="px-3 py-2 tabular-nums">
                                 {{ batch.generated_qty }} / {{ batch.requested_qty }}

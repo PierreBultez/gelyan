@@ -794,6 +794,22 @@ AS $$
       AND f.payload ->> 'availability' IN ('available', 'reserved')
 $$;
 
+-- False when an announced offer starting then, or now if that is behind, would lack 30 days of
+-- recorded prices, or when the history of the channel is blocked. Every way to start one asks this:
+-- a write of the rule, new codes after the last use, and a batch written later (review P14I-094).
+CREATE FUNCTION cart_offer_start_covered(p_channel UUID, p_start TIMESTAMPTZ) RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT NOT EXISTS (
+        SELECT 1 FROM cart_offer_channels o
+        JOIN channels c ON c.id = o.channel_id
+        JOIN legal_entities le ON le.id = c.legal_entity_id
+        WHERE o.channel_id = p_channel
+          AND (o.health = 'blocked' OR GREATEST(p_start, cart_offer_clock())
+                                       < cart_offer_coverage_at(o.trusted_since, le.timezone)))
+$$;
+
 -- True when a rule whose start is still to come only waits for it: it has a use left, or its terms
 -- have never been in force. A campaign that ran, used its last code and was then put off waits for
 -- nothing: whatever gives it codes is another launch, which the merchant confirms (review P14I-092).
@@ -1491,6 +1507,22 @@ BEGIN
         LOOP
             UPDATE sales_rules SET updated_at = updated_at WHERE id = rec.id;
         END LOOP;
+        -- What is still announced then starts now, with the history any start needs (P14I-094).
+        IF EXISTS (
+            SELECT 1 FROM cart_offer_dirty d
+            JOIN sales_rules r ON r.id::text = d.entity_key
+            JOIN cart_offer_facts f ON f.channel_id = target AND f.kind = 'rule'
+                 AND f.entity_key = d.entity_key AND f.to_revision IS NULL
+            WHERE d.writer = me AND d.channel_id = target AND d.kind = 'rule'
+              AND r.is_active AND r.offer_class = 'announced'
+              AND r.valid_period @> cart_offer_clock()
+              AND f.payload ->> 'availability' IN ('none', 'exhausted')
+              AND cart_offer_rule_availability(r.id, r.coupon_mode) IN ('available', 'reserved')
+              AND NOT cart_offer_start_covered(target, lower(r.valid_period))) THEN
+            RAISE EXCEPTION 'chk_sales_rules_announced_coverage: the price history does not cover the 30 days before the start'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_announced_coverage',
+                      TABLE = 'sales_rules';
+        END IF;
 
         -- A product leaving the reach of a 100 % rule with shipping, at any of its steps, can
         -- leave nothing to pay in any basket: suspend that rule for review too.
@@ -2520,14 +2552,11 @@ AS $$
 DECLARE
     units    SMALLINT;
     ttc      BOOLEAN;
-    zone     TEXT;
     minimum  NUMERIC;
-    ch       cart_offer_channels;
     starting BOOLEAN;
 BEGIN
-    SELECT cur.minor_units, c.default_tax_included, le.timezone INTO units, ttc, zone
+    SELECT cur.minor_units, c.default_tax_included INTO units, ttc
     FROM channels c JOIN currencies cur ON cur.code = c.base_currency
-    JOIN legal_entities le ON le.id = c.legal_entity_id
     WHERE c.id = NEW.channel_id;
     units := COALESCE(units, 2);
     minimum := COALESCE((NEW.conditions ->> 'min_subtotal')::numeric, 0);
@@ -2580,19 +2609,20 @@ BEGIN
                     OR (upper(OLD.valid_period) <= cart_offer_clock()
                         AND COALESCE(upper(NEW.valid_period) > cart_offer_clock(), TRUE))
                     OR OLD.offer_generation <> NEW.offer_generation;
-        IF NEW.is_active AND starting THEN
-            SELECT * INTO ch FROM cart_offer_channels WHERE channel_id = NEW.channel_id;
-            IF ch.health = 'blocked' OR GREATEST(lower(NEW.valid_period), cart_offer_clock())
-                                        < cart_offer_coverage_at(ch.trusted_since, zone) THEN
-                RAISE EXCEPTION 'chk_sales_rules_announced_coverage: the price history does not cover the 30 days before the start'
-                    USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_announced_coverage',
-                          TABLE = 'sales_rules';
-            END IF;
+        IF NEW.is_active AND starting
+           AND NOT cart_offer_start_covered(NEW.channel_id, lower(NEW.valid_period)) THEN
+            RAISE EXCEPTION 'chk_sales_rules_announced_coverage: the price history does not cover the 30 days before the start'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'chk_sales_rules_announced_coverage',
+                      TABLE = 'sales_rules';
         END IF;
     END IF;
     RETURN NEW;
 END;
 $$;
+
+-- A batch queued as more codes for a campaign in force, which nobody was asked to confirm, never
+-- launches another one if the last use goes before it is written (review P14I-095).
+ALTER TABLE sales_rule_coupon_batches ADD COLUMN may_launch BOOLEAN NOT NULL DEFAULT TRUE;
 
 -- A personal campaign only holds one-use codes, and replacing a shared code starts a new generation.
 CREATE FUNCTION enforce_sales_rule_code_integrity() RETURNS TRIGGER
@@ -2701,7 +2731,8 @@ BEGIN
             cart_offer_stock_state(BOOLEAN, BOOLEAN, NUMERIC, NUMERIC),
             cart_offer_product_facts(UUID, UUID[]), cart_offer_rule_covers(JSONB, JSONB),
             cart_offer_rule_availability(UUID, TEXT), cart_offer_running(UUID, UUID),
-            cart_offer_scheduled(UUID, UUID), cart_offer_classify(sales_rules),
+            cart_offer_scheduled(UUID, UUID), cart_offer_start_covered(UUID, TIMESTAMPTZ),
+            cart_offer_classify(sales_rules),
             cart_offer_classify(sales_rules, UUID[]),
             cart_offer_unit_amount(NUMERIC, BOOLEAN, BOOLEAN, NUMERIC, NUMERIC, SMALLINT),
             tax_postal_zones(), tax_postcode_digits(TEXT),

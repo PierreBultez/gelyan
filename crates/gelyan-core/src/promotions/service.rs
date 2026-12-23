@@ -2056,6 +2056,10 @@ fn rule_field_err(field: &str, message: &str) -> GelyanError {
     }
 }
 
+/// Refusal of an announced start without 30 days of recorded prices; `with_coverage_date` adds the date.
+const INCOMPLETE_HISTORY_FR: &str =
+    "Historique incomplet : 30 jours complets de prix enregistrés doivent précéder le lancement.";
+
 /// Constraints of `sales_rules` that depend on the catalogue or the price history, so only the
 /// database can check them, with the field the merchant has to change.
 const RULE_CONSTRAINT_FIELDS: [(&str, &str, &str); 9] = [
@@ -2082,7 +2086,7 @@ const RULE_CONSTRAINT_FIELDS: [(&str, &str, &str); 9] = [
     (
         "chk_sales_rules_announced_coverage",
         "valid_from",
-        "Historique incomplet : 30 jours complets de prix enregistrés doivent précéder le lancement.",
+        INCOMPLETE_HISTORY_FR,
     ),
     (
         "chk_sales_rules_personal_is_individual",
@@ -3276,6 +3280,29 @@ pub async fn enqueue_coupon_batch(
     rule_id: Uuid,
     input: &GenerateCouponsInput,
 ) -> Result<CouponBatchView, GelyanError> {
+    match queue_coupon_batch(pool, rule_id, input).await {
+        Ok(batch_id) => get_coupon_batch(pool, rule_id, batch_id).await,
+        Err(err @ GelyanError::Validation { .. }) => {
+            let channel_id: Option<Uuid> =
+                sqlx::query_scalar("SELECT channel_id FROM sales_rules WHERE id = $1")
+                    .bind(rule_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(db_err)?;
+            Err(match channel_id {
+                Some(channel_id) => with_coverage_date(pool, channel_id, err).await,
+                None => err,
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn queue_coupon_batch(
+    pool: &PgPool,
+    rule_id: Uuid,
+    input: &GenerateCouponsInput,
+) -> Result<Uuid, GelyanError> {
     let (quantity, code_length, prefix, suffix, dash_every, usage_limit) =
         validate_generate_coupons_input(input)?;
 
@@ -3305,7 +3332,8 @@ pub async fn enqueue_coupon_batch(
             )]),
         });
     }
-    check_new_codes_tx(&mut tx, rule_id, input.publication_token.as_deref()).await?;
+    let may_launch =
+        check_new_codes_tx(&mut tx, rule_id, input.publication_token.as_deref()).await?;
 
     // Guessing resistance holds for the whole channel, not batch by batch (review P14E-011): a
     // random guess of a given shape may hit a code of any batch with that shape, so the batches
@@ -3356,9 +3384,9 @@ pub async fn enqueue_coupon_batch(
         r#"
         INSERT INTO sales_rule_coupon_batches (
             rule_id, channel_id, requested_qty, code_length, format,
-            prefix, suffix, dash_every, usage_limit, status
+            prefix, suffix, dash_every, usage_limit, may_launch, status
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'queued')
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued')
         RETURNING id
         "#,
     )
@@ -3371,6 +3399,7 @@ pub async fn enqueue_coupon_batch(
     .bind(&suffix)
     .bind(dash_every)
     .bind(usage_limit)
+    .bind(may_launch)
     .fetch_one(&mut *tx)
     .await
     .map_err(|err| match map_rule_db_err(err) {
@@ -3403,7 +3432,7 @@ pub async fn enqueue_coupon_batch(
         .map_err(db_err)?;
 
     tx.commit().await.map_err(db_err)?;
-    get_coupon_batch(pool, rule_id, batch_id).await
+    Ok(batch_id)
 }
 
 /// Fetch status & progress of a coupon generation batch.
@@ -3847,14 +3876,16 @@ async fn saved_offer_tx(
 
 /// New codes start only what the merchant confirmed, like a write of the rule. A progressive
 /// reduction that would no longer be announced has no steps to follow: it needs another campaign.
+/// Returns whether the codes may still launch a campaign when they are written later: not when a
+/// client that confirms launches only added codes to a campaign in force (review P14I-095).
 async fn check_new_codes_tx(
     tx: &mut Transaction<'_, Postgres>,
     rule_id: Uuid,
     seen: Option<&str>,
-) -> Result<(), GelyanError> {
+) -> Result<bool, GelyanError> {
     let (terms, saved) = saved_offer_tx(tx, rule_id).await?;
     if saved.continues || !terms.is_active {
-        return Ok(());
+        return Ok(seen.is_none() || saved.running.is_none());
     }
     let preview = publication_preview_tx(tx, Some((rule_id, &saved)), &terms).await?;
     let progressive: bool = sqlx::query_scalar(
@@ -3872,7 +3903,40 @@ async fn check_new_codes_tx(
             "Plus aucun article seul n’atteint le montant minimum : cette réduction progressive ne peut pas repartir. Créez une nouvelle règle.",
         ));
     }
-    check_token(&preview, seen)
+    check_token(&preview, seen)?;
+    if preview.needs_confirmation {
+        let covered: bool = sqlx::query_scalar("SELECT cart_offer_start_covered($1, $2)")
+            .bind(terms.channel_id)
+            .bind(terms.valid_from)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db_err)?;
+        if !covered {
+            return Err(rule_field_err("valid_from", INCOMPLETE_HISTORY_FR));
+        }
+    }
+    Ok(true)
+}
+
+/// Why a queued batch can no longer be written, in French for the Admin, or `None`. The answers of
+/// `check_new_codes_tx` may have changed since the batch was queued.
+pub(super) async fn queued_codes_refusal_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    rule_id: Uuid,
+    may_launch: bool,
+) -> Result<Option<String>, GelyanError> {
+    // No preview has an empty token.
+    match check_new_codes_tx(tx, rule_id, (!may_launch).then_some("")).await {
+        Ok(_) => Ok(None),
+        Err(GelyanError::Conflict { .. }) => Ok(Some(
+            "La campagne s’est terminée avant l’écriture de ces codes : ils en lanceraient une nouvelle. Générez un nouveau lot pour la confirmer."
+                .to_owned(),
+        )),
+        Err(GelyanError::Validation { fields, .. }) => {
+            Ok(fields.into_values().flatten().next())
+        }
+        Err(other) => Err(other),
+    }
 }
 
 /// What publishing `draft` would do, read in `tx`: by the preview, and again by the write under

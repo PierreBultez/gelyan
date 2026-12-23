@@ -107,8 +107,8 @@ fn threshold(shop: &Shop, code: Option<&str>, uses: Option<i32>) -> UpsertSalesR
 }
 
 /// One code that can be used once.
-async fn batch(shop: &Shop, rule: Uuid, token: Option<String>) -> Result<String, GelyanError> {
-    let input = GenerateCouponsInput {
+fn one_code(token: Option<String>) -> GenerateCouponsInput {
+    GenerateCouponsInput {
         quantity: 1,
         code_length: None,
         format: CouponFormat::Alphanumeric,
@@ -117,8 +117,11 @@ async fn batch(shop: &Shop, rule: Uuid, token: Option<String>) -> Result<String,
         dash_every: None,
         usage_limit: Some(1),
         publication_token: token,
-    };
-    let batch = enqueue_coupon_batch(&shop.app, rule, &input).await?;
+    }
+}
+
+async fn batch(shop: &Shop, rule: Uuid, token: Option<String>) -> Result<String, GelyanError> {
+    let batch = enqueue_coupon_batch(&shop.app, rule, &one_code(token)).await?;
     run_coupon_batch_generation(&shop.app, batch.id)
         .await
         .expect("generated");
@@ -578,6 +581,146 @@ async fn a28_the_codes_of_a_campaign_to_come_need_no_confirmation(owner: PgPool)
     code.name = "Pull d’hiver".to_owned();
     code.valid_from = shop.day(41);
     assert!(!preview(&shop, Some(rule), &code).await.needs_confirmation);
+}
+
+/// P14I-094: the history restarts on day 36, after the last use. A higher limit or a new batch would
+/// launch without 30 days of prices: refused with the first possible date, like another campaign.
+#[sqlx::test(migrations = "./migrations")]
+async fn a13_a_relaunch_needs_the_history_of_any_start(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let pull = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut code = shop.draft("Pull", 10, Some("PULL20"), RuleActionType::Percent, "20");
+    code.single_coupon_usage_limit = Some(1);
+    let single = shop.create(&code).await.id;
+    let mut lot = shop.draft("Lot", 20, None, RuleActionType::Percent, "20");
+    lot.coupon_mode = CouponMode::Generated;
+    let generated = shop.create(&lot).await.id;
+    // Queued without a token, like a script: written once the history restarted, it fails.
+    let input = one_code(None);
+    let queued = enqueue_coupon_batch(&shop.app, generated, &input)
+        .await
+        .expect("queued");
+    shop.project().await;
+    shop.at_day(33).await;
+    use_code(&shop, pull, "PULL20", true).await;
+    shop.at_day(36).await;
+    shop.sql(&format!(
+        "BEGIN; SELECT cart_offer_restart_coverage('{}'); COMMIT;",
+        shop.channel
+    ))
+    .await;
+    shop.project().await;
+
+    let refusals = |err: GelyanError| match err {
+        GelyanError::Validation { fields, .. } => fields["valid_from"].concat(),
+        other => panic!("{other:?}"),
+    };
+    run_coupon_batch_generation(&shop.app, queued.id)
+        .await
+        .expect("no retry");
+    let failed = gelyan_core::promotions::get_coupon_batch(&shop.app, generated, queued.id)
+        .await
+        .expect("batch");
+    assert_eq!(
+        (failed.status.as_str(), failed.generated_qty),
+        ("failed", 0)
+    );
+    assert!(
+        failed
+            .error_message
+            .is_some_and(|m| m.starts_with("Historique incomplet"))
+    );
+    let refused = refusals(batch(&shop, generated, None).await.expect_err("no history"));
+    assert!(
+        refused.contains("Choisissez un début à partir du"),
+        "{refused}"
+    );
+
+    let current = gelyan_core::promotions::get_sales_rule(&shop.app, single)
+        .await
+        .expect("rule");
+    code.expected_updated_at = Some(current.updated_at);
+    code.name = "Pull d’hiver".to_owned();
+    let renamed =
+        gelyan_core::promotions::update_sales_rule(&shop.app, single, &code, &shop.carriers)
+            .await
+            .expect("a name starts nothing");
+    code.expected_updated_at = Some(renamed.updated_at);
+    code.single_coupon_usage_limit = Some(100);
+    let refused = refusals(
+        gelyan_core::promotions::update_sales_rule(&shop.app, single, &code, &shop.carriers)
+            .await
+            .expect_err("no history"),
+    );
+    assert!(
+        refused.contains("Choisissez un début à partir du"),
+        "{refused}"
+    );
+
+    shop.at_day(68).await;
+    shop.project().await;
+    shop.update(single, &code).await;
+    shop.project().await;
+    assert_eq!(times_launched(&shop, single).await, 2);
+}
+
+/// P14I-095: a second batch is queued while a code is left, so nothing is confirmed, and written
+/// after the last use. It fails instead of launching. One written while the last use is reserved, or
+/// queued by a client that never confirms, goes on.
+#[sqlx::test(migrations = "./migrations")]
+async fn a28_a_batch_written_after_the_last_use_launches_nothing(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let pull = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut code = shop.draft("Pull", 10, None, RuleActionType::Percent, "20");
+    code.coupon_mode = CouponMode::Generated;
+    let rule = shop.create(&code).await.id;
+    let seen = preview_coupon_batch_publication(&shop.app, rule)
+        .await
+        .expect("preview");
+    let first = batch(&shop, rule, Some(seen.confirmation_token))
+        .await
+        .expect("batch");
+    let mut queued = Vec::new();
+    for token in [Some(()), Some(()), None] {
+        let seen = preview_coupon_batch_publication(&shop.app, rule)
+            .await
+            .expect("preview");
+        assert!(!seen.needs_confirmation);
+        let input = one_code(token.map(|()| seen.confirmation_token));
+        let queue = enqueue_coupon_batch(&shop.app, rule, &input);
+        queued.push(queue.await.expect("queued").id);
+    }
+    let write = async |id: Uuid| {
+        run_coupon_batch_generation(&shop.app, id)
+            .await
+            .expect("written or failed");
+        shop.project().await;
+        let written = gelyan_core::promotions::get_coupon_batch(&shop.app, rule, id)
+            .await
+            .expect("batch");
+        (written.status.as_str(), written.generated_qty)
+    };
+    shop.at_day(33).await;
+    use_code(&shop, pull, &first, false).await;
+    assert_eq!(write(queued[0]).await, ("completed", 1), "reserved");
+    sqlx::query("DELETE FROM sales_rule_coupons WHERE batch_id = $1")
+        .bind(queued[0])
+        .execute(&shop.owner)
+        .await
+        .expect("removed");
+    shop.sql(
+        "UPDATE sales_rule_usages SET status = 'consumed'
+         WHERE status = 'reserved'",
+    )
+    .await;
+    shop.project().await;
+    assert_eq!(write(queued[1]).await, ("failed", 0));
+    assert_eq!(times_launched(&shop, rule).await, 1);
+    assert_eq!(write(queued[2]).await, ("completed", 1), "no token");
 }
 
 async fn state(shop: &Shop, rule: Uuid) -> (bool, String, Option<String>) {

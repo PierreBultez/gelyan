@@ -1542,10 +1542,12 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       this.batchError.set(BATCH_KEPT_CHANGING);
     } catch (err) {
       // A guessable keyspace is refused with a French explanation on `code_length` (review CR-08),
-      // a progressive reduction that cannot start again on `progressive_steps`.
+      // a progressive reduction that cannot start again on `progressive_steps`, a launch without
+      // 30 days of recorded prices on `valid_from` (review P14I-094).
       this.batchError.set(
         adminFieldError(err, 'code_length') ??
           adminFieldError(err, 'progressive_steps') ??
+          adminFieldError(err, 'valid_from') ??
           translateAdminApiError(err, 'Impossible de lancer la génération de codes.'),
       );
     } finally {
