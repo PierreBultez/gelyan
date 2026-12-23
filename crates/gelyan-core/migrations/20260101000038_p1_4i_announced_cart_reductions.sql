@@ -777,6 +777,23 @@ AS $$
       AND (upper_inf(r.valid_period) OR upper(r.valid_period) > cart_offer_clock())
 $$;
 
+-- The last recorded state of a rule in force at this instant: active, inside its period, with a use
+-- of a code available or only reserved. NULL when the campaign has not started, is over, or has no use
+-- left: whatever makes it usable again is another launch (decision 11, reviews P14I-088 to P14I-091).
+-- The class, the publication preview and its token all ask this one question. The state is the one
+-- before the current transaction, which records its own at commit.
+CREATE FUNCTION cart_offer_running(p_channel UUID, p_rule UUID) RETURNS JSONB
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT f.payload FROM cart_offer_facts f, cart_offer_us(cart_offer_clock()) AS now
+    WHERE f.channel_id = p_channel AND f.kind = 'rule' AND f.entity_key = p_rule::text
+      AND f.to_revision IS NULL
+      AND (f.payload ->> 'from')::bigint <= now
+      AND COALESCE((f.payload ->> 'to')::bigint > now, TRUE)
+      AND f.payload ->> 'availability' IN ('available', 'reserved')
+$$;
+
 -- Modules whose settings decide whether a basket can be delivered, paid or taxed: tax settings,
 -- the bundled delivery and payment modules, and every module that declared startup defaults.
 CREATE FUNCTION cart_offer_captures_config(p_module TEXT, p_path TEXT) RETURNS BOOLEAN
@@ -1055,6 +1072,7 @@ DECLARE
     minimum NUMERIC;
     clock   TIMESTAMPTZ;
     useful  TSTZRANGE;
+    running JSONB;
 BEGIN
     IF p_rule.action_type = 'fixed_cart' THEN RETURN 'basket'; END IF;
     IF p_rule.action_type = 'free_shipping' THEN RETURN 'shipping'; END IF;
@@ -1068,25 +1086,22 @@ BEGIN
 
     -- Nobody could use the offer before it is published: only the instants from now on count,
     -- whatever start it declares (review P14I-067). An offer already over keeps its own period. A
-    -- campaign announced and in force, saved again with the same terms, groups and conditions, keeps
-    -- the class its launches rely on: the instants that made it announced may be behind. Once it ended
-    -- its launches are over, and starting it again is judged like a new campaign (review P14I-077).
+    -- campaign announced and in force (`cart_offer_running`), saved again with the same terms, groups
+    -- and conditions, keeps the class its launches rely on: the instants that made it announced may be
+    -- behind. Once it ended or used its last code its launches are over, and starting it again is
+    -- judged like a new campaign (reviews P14I-077, P14I-088).
     clock := cart_offer_clock();
     useful := p_rule.valid_period * tstzrange(clock, NULL);
+    running := cart_offer_running(p_rule.channel_id, p_rule.id);
     IF isempty(useful) THEN
         useful := p_rule.valid_period;
-    ELSIF p_rule.is_active AND lower(p_rule.valid_period) <= clock AND EXISTS (
-        SELECT 1 FROM cart_offer_facts f
-        WHERE f.channel_id = p_rule.channel_id AND f.kind = 'rule'
-          AND f.entity_key = p_rule.id::text AND f.to_revision IS NULL
-          AND f.payload ->> 'class' = 'announced'
-          AND (f.payload ->> 'generation')::bigint = p_rule.offer_generation
-          AND (f.payload ->> 'from')::bigint <= cart_offer_us(clock)
-          AND COALESCE((f.payload ->> 'to')::bigint > cart_offer_us(clock), TRUE)
-          AND f.payload -> 'conditions' = p_rule.conditions
-          AND f.payload -> 'groups' = (SELECT COALESCE(jsonb_agg(g ORDER BY g), '[]')
-                                       FROM (SELECT DISTINCT unnest(p_groups)) reached (g))
-    ) THEN
+    ELSIF p_rule.is_active AND lower(p_rule.valid_period) <= clock
+        AND running ->> 'class' = 'announced'
+        AND (running ->> 'generation')::bigint = p_rule.offer_generation
+        AND running -> 'conditions' = p_rule.conditions
+        AND running -> 'groups' = (SELECT COALESCE(jsonb_agg(g ORDER BY g), '[]')
+                                   FROM (SELECT DISTINCT unnest(p_groups)) reached (g))
+    THEN
         RETURN 'announced';
     END IF;
 
@@ -1096,7 +1111,8 @@ BEGIN
     -- price of the cart, rounded like it. A rate counts only where and while it wins
     -- (`tax_effective_rates`, reviews P14I-040, P14I-078, P14I-079), and no price exists where the
     -- product or its delivery has none (reviews P14I-046, P14I-080). Only a unit the offer can reduce
-    -- counts (review P14I-054): a product sold in no store of the channel is left out, and with
+    -- counts (review P14I-054): a product is judged only under the settings of the active stores that
+    -- sell it (review P14I-089), and with
     -- `exclude_on_sale` so are the periods when a promotion beats every base price, the test the cart
     -- makes. Stock is not read: a restock is no change of the offer.
     IF EXISTS (
@@ -1110,11 +1126,12 @@ BEGIN
             JOIN countries c ON c.code = ch.default_country
             WHERE ch.id = p_rule.channel_id
         ),
-        -- Tax settings of the stores, resolved like the cart: store, then channel, then global.
+        -- Tax settings of the stores, resolved like the cart: store, then channel, then global. Stores
+        -- with the same settings are judged together; each keeps the products it sells.
         settings AS MATERIALIZED (
-            SELECT DISTINCT
-                   COALESCE(policy.value = '"fixed_net"'::jsonb, FALSE) AS fixed_net,
-                   COALESCE(oss.value = 'true'::jsonb, FALSE) AS opted_in
+            SELECT COALESCE(policy.value = '"fixed_net"'::jsonb, FALSE) AS fixed_net,
+                   COALESCE(oss.value = 'true'::jsonb, FALSE) AS opted_in,
+                   array_agg(store.id::text) AS stores
             FROM (SELECT s.id FROM stores s WHERE s.channel_id = p_rule.channel_id AND s.is_active
                   UNION ALL
                   SELECT NULL WHERE NOT EXISTS (
@@ -1138,6 +1155,7 @@ BEGIN
                        OR (cv.scope_type = 'store' AND cv.scope_id = store.id))
                 ORDER BY array_position(ARRAY['store', 'channel', 'global'], cv.scope_type::text)
                 LIMIT 1) oss ON TRUE
+            GROUP BY 1, 2
         ),
         -- Where the offer can be delivered, as `resolve_vat_territory` reads an address: the country
         -- whose rates apply, NULL outside the VAT territory of the EU. `own` when the region and the
@@ -1172,7 +1190,7 @@ BEGIN
         -- counted in euros, decides between origin and destination: either may apply. An origin
         -- outside the EU charges its own rate abroad.
         charged AS (
-            SELECT DISTINCT t.own, t.apart, s.fixed_net, a.country, a.home
+            SELECT DISTINCT t.own, t.apart, s.fixed_net, s.opted_in, a.country, a.home
             FROM territories t CROSS JOIN settings s CROSS JOIN channel ch
             CROSS JOIN LATERAL (
                 SELECT btrim(ch.origin) AS country, FALSE AS home
@@ -1207,7 +1225,7 @@ BEGIN
                   AND s.country = o.country AND s.local IS NOT TRUE) ship
         ),
         destinations AS MATERIALIZED (
-            SELECT DISTINCT c.fixed_net, d.product_class, d.customer_class, d.rate, kind.delivery,
+            SELECT DISTINCT c.fixed_net, c.opted_in, d.product_class, d.customer_class, d.rate, kind.delivery,
                    CASE WHEN kind.delivery THEN d.during * ship.during ELSE d.during END AS during
             FROM channel ch CROSS JOIN charged c
             JOIN rates d ON d.country = c.country
@@ -1221,27 +1239,29 @@ BEGIN
                   AND s.area = d.area) ship
         ),
         candidates AS (
-            SELECT o.product_class, o.delivery, o.rate AS origin, 0::numeric AS applied, o.during
-            FROM origins o CROSS JOIN channel ch
+            SELECT s.stores, o.product_class, o.delivery, o.rate AS origin, 0::numeric AS applied, o.during
+            FROM origins o CROSS JOIN channel ch CROSS JOIN settings s
             WHERE ch.origin_in_eu AND EXISTS (SELECT 1 FROM territories t WHERE t.country IS NULL)
             UNION ALL
-            SELECT o.product_class, o.delivery, o.rate, CASE WHEN d.fixed_net THEN d.rate ELSE o.rate END,
-                   o.during * d.during
+            SELECT s.stores, o.product_class, o.delivery, o.rate,
+                   CASE WHEN d.fixed_net THEN d.rate ELSE o.rate END, o.during * d.during
             FROM origins o
             JOIN destinations d USING (product_class, customer_class, delivery)
+            JOIN settings s USING (fixed_net, opted_in)
         ),
         -- A higher rate over the same periods reaches every minimum a lower one does.
         treatments AS MATERIALIZED (
-            SELECT DISTINCT c.product_class, c.delivery, c.origin, c.applied, c.during
+            SELECT DISTINCT c.stores, c.product_class, c.delivery, c.origin, c.applied, c.during
             FROM candidates c
             WHERE NOT isempty(c.during) AND NOT EXISTS (
                 SELECT 1 FROM candidates higher
-                WHERE higher.product_class = c.product_class AND higher.delivery = c.delivery
+                WHERE higher.stores = c.stores AND higher.product_class = c.product_class AND higher.delivery = c.delivery
                   AND higher.origin = c.origin
                   AND higher.applied > c.applied AND higher.during @> c.during)
             UNION ALL
             -- A channel exempt from VAT takes its catalogue prices at face value.
-            SELECT NULL, NULL, 0, 0, tstzmultirange(tstzrange(NULL, NULL)) FROM channel WHERE exempt
+            SELECT s.stores, NULL, NULL, 0, 0, tstzmultirange(tstzrange(NULL, NULL))
+            FROM channel CROSS JOIN settings s WHERE exempt
         )
         SELECT 1
         FROM channel ch
@@ -1279,7 +1299,7 @@ BEGIN
             FROM product_promotions pr
             WHERE pr.product_id = p.id AND pr.channel_id = pc.channel_id
               AND pr.customer_group_id IS NULL AND pr.currency_code = ch.currency) q
-        WHERE f.payload -> 'stores' <> '[]'::jsonb
+        WHERE (f.payload -> 'stores' = 'null'::jsonb OR f.payload -> 'stores' ?| t.stores)
           AND cart_offer_rule_covers(p_rule.conditions, f.payload)
           AND NOT isempty((b.priced * t.during * tstzmultirange(useful))
                           - COALESCE(b.low, '{}'::tstzmultirange)
@@ -1391,6 +1411,24 @@ BEGIN
                  WHERE id = rec.id;
             END LOOP;
         END IF;
+
+        -- New codes start a campaign that had none left again: it is judged like a new one, whatever
+        -- wrote them (review P14I-088).
+        FOR rec IN
+            SELECT r.id FROM cart_offer_dirty d
+            JOIN sales_rules r ON r.id::text = d.entity_key
+            JOIN cart_offer_facts f ON f.channel_id = target AND f.kind = 'rule'
+                 AND f.entity_key = d.entity_key AND f.to_revision IS NULL
+            WHERE d.writer = me AND d.channel_id = target AND d.kind = 'rule'
+              AND r.is_active AND r.offer_class = 'announced'
+              AND r.valid_period @> cart_offer_clock()
+              AND f.payload ->> 'availability' IN ('none', 'exhausted')
+              AND cart_offer_rule_availability(r.id, r.coupon_mode) IN ('available', 'reserved')
+              AND cart_offer_classify(r) <> 'announced'
+            ORDER BY r.id
+        LOOP
+            UPDATE sales_rules SET updated_at = updated_at WHERE id = rec.id;
+        END LOOP;
 
         -- A product leaving the reach of a 100 % rule with shipping, at any of its steps, can
         -- leave nothing to pay in any basket: suspend that rule for review too.
@@ -2599,7 +2637,8 @@ BEGIN
             cart_offer_window_start(TIMESTAMPTZ, TEXT), cart_offer_options(JSONB),
             cart_offer_stock_state(BOOLEAN, BOOLEAN, NUMERIC, NUMERIC),
             cart_offer_product_facts(UUID, UUID[]), cart_offer_rule_covers(JSONB, JSONB),
-            cart_offer_rule_availability(UUID, TEXT), cart_offer_classify(sales_rules),
+            cart_offer_rule_availability(UUID, TEXT), cart_offer_running(UUID, UUID),
+            cart_offer_classify(sales_rules),
             cart_offer_classify(sales_rules, UUID[]),
             cart_offer_unit_amount(NUMERIC, BOOLEAN, BOOLEAN, NUMERIC, NUMERIC, SMALLINT),
             tax_postal_zones(), tax_postcode_digits(TEXT),

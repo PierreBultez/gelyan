@@ -3723,6 +3723,41 @@ confirmed first.
   }
 
 /**
+ * @summary Preview what new codes for this rule would start (strictly read-only): a campaign whose last code
+is used, or that has none yet, launches with the first one it receives.
+ */
+ previewAdminSalesRuleCoupons<TData = AdminPublicationPreviewDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ previewAdminSalesRuleCoupons<TData = AdminPublicationPreviewDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ previewAdminSalesRuleCoupons<TData = AdminPublicationPreviewDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  previewAdminSalesRuleCoupons<TData = AdminPublicationPreviewDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/publication-preview`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/publication-preview`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/publication-preview`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Deactivate a cart price rule (`is_active = false`). Safe for rules already referenced by orders.
  */
  deactivateAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
@@ -10019,6 +10054,7 @@ export type ListAdminSalesRuleCouponBatchesClientResult = NonNullable<AdminCoupo
 export type GetAdminSalesRuleCouponBatchClientResult = NonNullable<AdminCouponBatchDto>
 export type ExportAdminSalesRuleCouponBatchCsvClientResult = NonNullable<Blob>
 export type GenerateAdminSalesRuleCouponsClientResult = NonNullable<AdminCouponBatchDto>
+export type PreviewAdminSalesRuleCouponsClientResult = NonNullable<AdminPublicationPreviewDto>
 export type DeactivateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
 export type ListAdminSalesRuleReferencesClientResult = NonNullable<AdminRuleReferenceListResponseDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>

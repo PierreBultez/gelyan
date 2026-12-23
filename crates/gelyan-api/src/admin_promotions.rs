@@ -14,7 +14,8 @@ use gelyan_core::promotions::{
     SimulationInput, UpsertSalesRuleInput, create_sales_rule, deactivate_sales_rule,
     delete_sales_rule, enqueue_coupon_batch, export_coupon_batch_csv, get_coupon_batch,
     get_sales_rule, list_customer_groups, list_rule_coupon_batches, list_rule_coupons,
-    list_sales_rules, preview_sales_rule_publication, simulate_cart_rules, update_sales_rule,
+    list_sales_rules, preview_coupon_batch_publication, preview_sales_rule_publication,
+    simulate_cart_rules, update_sales_rule,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use serde::Deserialize;
@@ -483,6 +484,7 @@ pub async fn list_sales_rule_coupon_batches_handler(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing CSRF header or insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Rule not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "These codes start a campaign that changed since its preview (`sales_rule_publication_changed`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Invalid generation parameters or rule is not in generated mode", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -500,6 +502,34 @@ pub async fn post_generate_sales_rule_coupons(
         .await
         .map_err(|err| ApiError::from(err).with_instance(instance))?;
     Ok((StatusCode::ACCEPTED, Json(batch.into())))
+}
+
+/// Preview what new codes for this rule would start (strictly read-only): a campaign whose last code
+/// is used, or that has none yet, launches with the first one it receives.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/marketing/sales-rules/{id}/coupons/publication-preview",
+    operation_id = "previewAdminSalesRuleCoupons",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Sales rule UUID")),
+    responses(
+        (status = 200, description = "Classification, scope and confirmation needed", body = AdminPublicationPreviewDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Rule not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_preview_sales_rule_coupons(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+) -> Result<Json<AdminPublicationPreviewDto>, ApiError> {
+    let instance = format!("/api/admin/v1/marketing/sales-rules/{id}/coupons/publication-preview");
+    require_marketing_role(&auth, &instance)?;
+    let preview = preview_coupon_batch_publication(&state.db, id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    Ok(Json(preview.into()))
 }
 
 /// Fetch status and progress of a single coupon generation batch.

@@ -549,6 +549,7 @@ mod tests {
             suffix: None,
             dash_every: None,
             usage_limit: None,
+            publication_token: None,
         };
         for (quantity, len, format) in [
             (100_000, 4, CouponFormat::Letters),

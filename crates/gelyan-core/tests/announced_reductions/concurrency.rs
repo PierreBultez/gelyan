@@ -531,6 +531,7 @@ async fn a27_generator_and_deletion_in_both_orders(owner: PgPool) {
                 suffix: None,
                 dash_every: None,
                 usage_limit: Some(1),
+                publication_token: None,
             },
         )
         .await

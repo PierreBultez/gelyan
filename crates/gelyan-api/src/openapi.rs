@@ -618,6 +618,7 @@ impl utoipa::Modify for AdminHttpContract {
         admin_promotions::list_sales_rule_coupons_handler,
         admin_promotions::list_sales_rule_coupon_batches_handler,
         admin_promotions::post_generate_sales_rule_coupons,
+        admin_promotions::get_preview_sales_rule_coupons,
         admin_promotions::get_sales_rule_coupon_batch_handler,
         admin_promotions::export_sales_rule_coupon_batch_csv,
         admin_promotions::post_simulate_sales_rules,

@@ -6353,6 +6353,11 @@ export type generateAdminSalesRuleCouponsResponse404 = {
   status: 404
 }
 
+export type generateAdminSalesRuleCouponsResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
 export type generateAdminSalesRuleCouponsResponse413 = {
   data: ProblemDetails
   status: 413
@@ -6376,7 +6381,7 @@ export type generateAdminSalesRuleCouponsResponse429 = {
 export type generateAdminSalesRuleCouponsResponseSuccess = (generateAdminSalesRuleCouponsResponse202) & {
   headers: Headers;
 };
-export type generateAdminSalesRuleCouponsResponseError = (generateAdminSalesRuleCouponsResponse400 | generateAdminSalesRuleCouponsResponse401 | generateAdminSalesRuleCouponsResponse403 | generateAdminSalesRuleCouponsResponse404 | generateAdminSalesRuleCouponsResponse413 | generateAdminSalesRuleCouponsResponse415 | generateAdminSalesRuleCouponsResponse422 | generateAdminSalesRuleCouponsResponse429) & {
+export type generateAdminSalesRuleCouponsResponseError = (generateAdminSalesRuleCouponsResponse400 | generateAdminSalesRuleCouponsResponse401 | generateAdminSalesRuleCouponsResponse403 | generateAdminSalesRuleCouponsResponse404 | generateAdminSalesRuleCouponsResponse409 | generateAdminSalesRuleCouponsResponse413 | generateAdminSalesRuleCouponsResponse415 | generateAdminSalesRuleCouponsResponse422 | generateAdminSalesRuleCouponsResponse429) & {
   headers: Headers;
 };
 
@@ -6410,6 +6415,77 @@ export const generateAdminSalesRuleCoupons = async (id: string,
 
   const data: generateAdminSalesRuleCouponsResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as generateAdminSalesRuleCouponsResponse
+}
+
+
+
+export type previewAdminSalesRuleCouponsResponse200 = {
+  data: AdminPublicationPreviewDto
+  status: 200
+}
+
+export type previewAdminSalesRuleCouponsResponse400 = {
+  data: ProblemDetails
+  status: 400
+}
+
+export type previewAdminSalesRuleCouponsResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type previewAdminSalesRuleCouponsResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type previewAdminSalesRuleCouponsResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type previewAdminSalesRuleCouponsResponse429 = {
+  data: ProblemDetails
+  status: 429
+}
+
+export type previewAdminSalesRuleCouponsResponseSuccess = (previewAdminSalesRuleCouponsResponse200) & {
+  headers: Headers;
+};
+export type previewAdminSalesRuleCouponsResponseError = (previewAdminSalesRuleCouponsResponse400 | previewAdminSalesRuleCouponsResponse401 | previewAdminSalesRuleCouponsResponse403 | previewAdminSalesRuleCouponsResponse404 | previewAdminSalesRuleCouponsResponse429) & {
+  headers: Headers;
+};
+
+export type previewAdminSalesRuleCouponsResponse = (previewAdminSalesRuleCouponsResponseSuccess | previewAdminSalesRuleCouponsResponseError)
+
+export const getPreviewAdminSalesRuleCouponsUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/marketing/sales-rules/${id}/coupons/publication-preview`
+}
+
+/**
+ * @summary Preview what new codes for this rule would start (strictly read-only): a campaign whose last code
+is used, or that has none yet, launches with the first one it receives.
+ */
+export const previewAdminSalesRuleCoupons = async (id: string, options?: RequestInit): Promise<previewAdminSalesRuleCouponsResponse> => {
+
+  const res = await fetch(getPreviewAdminSalesRuleCouponsUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: previewAdminSalesRuleCouponsResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as previewAdminSalesRuleCouponsResponse
 }
 
 

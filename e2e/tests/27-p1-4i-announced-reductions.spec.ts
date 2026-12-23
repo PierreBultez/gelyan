@@ -36,6 +36,7 @@ const CODE = 'E2E-NOEL20';
 const HOODIE = 'hoodie-essentiel-kopang-noir';
 let ruleId = '';
 let orderNumber = '';
+let batchRuleId = '';
 
 function sql(query: string): string {
   const password = process.env['GELYAN_DEV_MIGRATOR_PASSWORD'] ?? 'gelyan_migrator_dev';
@@ -44,6 +45,23 @@ function sql(query: string): string {
   return execFileSync('psql', [db, '-v', 'ON_ERROR_STOP=1', '-qAtc', query], {
     encoding: 'utf8',
   }).trim();
+}
+
+/**
+ * Wait until the projector recorded every change. Before that, the number of verified products can
+ * grow between a preview and its confirmation, and the Admin rightly asks again (P14I-050).
+ */
+async function historyCaughtUp(): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        sql(`SELECT count(*) FROM cart_offer_channels ch
+             WHERE swept_revision < head_revision OR partition_revision < partition_dirty_revision
+                OR EXISTS (SELECT 1 FROM cart_offer_progress p WHERE p.channel_id = ch.channel_id
+                             AND p.next_boundary <= cart_offer_clock() AND NOT p.blocked)`),
+      { timeout: 60_000 },
+    )
+    .toBe('0');
 }
 
 async function adminSignInContext(page: Page): Promise<void> {
@@ -111,10 +129,11 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  if (!ruleId) return;
   try {
     const api = await adminApi();
-    await api.post(`/api/admin/v1/marketing/sales-rules/${ruleId}/deactivate`);
+    for (const id of [ruleId, batchRuleId].filter(Boolean)) {
+      await api.post(`/api/admin/v1/marketing/sales-rules/${id}/deactivate`);
+    }
     await api.dispose();
   } catch {
     // Best-effort cleanup.
@@ -276,4 +295,35 @@ test.describe('with the campaign live again', () => {
       await expectNoAxeViolations(page, `Storefront checkout reduction ${viewport.width}px`);
     });
   }
+});
+
+adminTest('Admin confirms the campaign its first codes start, not the codes that follow', async ({ page }) => {
+  await adminSignInContext(page);
+  await page.goto(`${E2E.apiUrl}/admin/marketing/sales-rules/new`);
+  await page.getByTestId('rule-name-input').fill('E2E Lot public');
+  await page.getByTestId('rule-label-input').fill('Lot public (−10 %)');
+  await page.getByTestId('rule-priority-input').fill('530');
+  await page.getByTestId('action-value-input').fill('10');
+  await page.getByTestId('coupon-mode-select').click();
+  await page.getByRole('option', { name: 'Codes générés' }).click();
+  await historyCaughtUp();
+  await page.getByTestId('save-sales-rule-btn').click();
+  await page.getByRole('button', { name: 'Publier la réduction' }).click();
+  await expect(page.getByTestId('rule-save-success')).toContainText('créée');
+  batchRuleId = page.url().split('/').pop()!;
+
+  await page.getByRole('tab', { name: 'Codes' }).click();
+  await page.getByTestId('batch-qty-input').fill('2');
+  await historyCaughtUp();
+  await page.getByTestId('generate-batch-btn').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Lancer la réduction annoncée ?');
+  await expect(dialog).toContainText('Ces codes lancent la campagne.');
+  await page.getByRole('button', { name: 'Générer et lancer' }).click();
+  const batches = page.getByTestId('coupon-batches-table');
+  await expect(batches).toContainText('2 / 2');
+
+  await page.getByTestId('generate-batch-btn').click();
+  await expect(batches.getByRole('row').filter({ hasText: 'Terminé' })).toHaveCount(2);
+  await expect(dialog).toHaveCount(0);
 });

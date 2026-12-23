@@ -27,7 +27,8 @@ export interface AdminPublicationPreviewDto {
   excluded_count: number;
   /**
      * `true` when the merchant must confirm the scope before saving: first publication, new
-     * announcement, new commercial terms, a wider scope or a wider audience.
+     * announcement, new commercial terms, a wider scope, a wider audience, or a campaign that was
+     * over, used up or scheduled and would start now.
      */
   needs_confirmation: boolean;
   /** Products the draft reaches that the saved announced campaign does not reach yet. */

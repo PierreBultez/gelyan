@@ -1125,6 +1125,10 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
             post(admin_promotions::post_generate_sales_rule_coupons),
         )
         .route(
+            "/marketing/sales-rules/{id}/coupons/publication-preview",
+            get(admin_promotions::get_preview_sales_rule_coupons),
+        )
+        .route(
             "/marketing/sales-rules/{id}/coupons/batches/{batch_id}",
             get(admin_promotions::get_sales_rule_coupon_batch_handler),
         )

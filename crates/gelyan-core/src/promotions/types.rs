@@ -985,6 +985,10 @@ pub struct GenerateCouponsInput {
     pub suffix: Option<String>,
     pub dash_every: Option<i32>,
     pub usage_limit: Option<i32>,
+    /// `confirmation_token` of `preview_coupon_batch_publication`. When given, codes that would
+    /// start a campaign the merchant did not confirm are refused with
+    /// `sales_rule_publication_changed` (review P14I-090). `None`: no preview was shown.
+    pub publication_token: Option<String>,
 }
 
 #[derive(Debug, Clone)]

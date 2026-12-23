@@ -2920,6 +2920,7 @@ async fn cart_merge_gdpr_export_anonymisation_dst_and_batch_idempotence(migrator
             suffix: None,
             dash_every: Some(4),
             usage_limit: Some(1),
+            publication_token: None,
         },
     )
     .await
@@ -4120,6 +4121,7 @@ async fn cr13_overlapping_batch_runs_never_overshoot(migrator: PgPool) {
             suffix: None,
             dash_every: None,
             usage_limit: Some(1),
+            publication_token: None,
         },
     )
     .await
@@ -4341,6 +4343,7 @@ async fn p14e001_delete_waits_for_a_generation_chunk(migrator: PgPool) {
             suffix: None,
             dash_every: None,
             usage_limit: Some(1),
+            publication_token: None,
         },
     )
     .await
@@ -4669,6 +4672,7 @@ async fn p14e011_guessing_bound_counts_earlier_batches_of_the_channel(migrator: 
         suffix: None,
         dash_every: None,
         usage_limit: Some(1),
+        publication_token: None,
     };
     enqueue_coupon_batch(&app, first.id, &input(None))
         .await

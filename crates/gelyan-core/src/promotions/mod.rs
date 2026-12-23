@@ -77,9 +77,9 @@ pub use service::{
     create_sales_rule, deactivate_sales_rule, delete_sales_rule, enqueue_coupon_batch,
     evaluate_cart_promotions_in_tx, export_coupon_batch_csv, get_coupon_batch, get_sales_rule,
     list_customer_groups, list_rule_coupon_batches, list_rule_coupons, list_sales_rules,
-    lock_and_increment_usage_counters_tx, preview_sales_rule_publication,
-    record_reserved_usages_tx, release_order_usages_tx, simulate_cart_rules, update_sales_rule,
-    validate_and_resolve_storefront_coupon,
+    lock_and_increment_usage_counters_tx, preview_coupon_batch_publication,
+    preview_sales_rule_publication, record_reserved_usages_tx, release_order_usages_tx,
+    simulate_cart_rules, update_sales_rule, validate_and_resolve_storefront_coupon,
 };
 pub use types::{
     AnnouncedQualification, Announcement, AppliedRuleSnapshot, AttributeOptionCondition,

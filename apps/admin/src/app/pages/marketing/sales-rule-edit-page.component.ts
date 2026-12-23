@@ -537,6 +537,10 @@ export const DRAFT_KEPT_CHANGING =
 export const PUBLICATION_KEPT_CHANGING =
   'Ce que cette règle publierait a changé pendant l’enregistrement (prix ou catalogue modifiés entre-temps). Relisez-la puis enregistrez à nouveau : rien n’a été publié.';
 
+/** Shown when what new codes would start kept changing on the server. */
+export const BATCH_KEPT_CHANGING =
+  'Ce que ces codes lanceraient a changé entre-temps (prix ou catalogue modifiés). Réessayez : aucun code n’a été généré.';
+
 /** Shown when a field became invalid while the scope was being checked or confirmed. */
 export const FIELDS_TO_FIX = 'Corrigez les champs signalés avant d’enregistrer.';
 
@@ -1084,6 +1088,8 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
       } else if (!active && pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
+        // The new codes may have started the campaign: show its publication again.
+        this.ruleResource.reload();
       }
     });
     this.destroyRef.onDestroy(() => {
@@ -1496,26 +1502,50 @@ export class SalesRuleEditPageComponent implements HasUnsavedChanges {
     this.batchError.set(null);
     this.batchFeedback.set(null);
     try {
-      await firstValueFrom(
-        this.api.generateAdminSalesRuleCoupons(detail.id, {
-          quantity: parseStrictInt(m.quantity, 1, 100_000) ?? 1,
-          code_length: parseOptionalInt(m.codeLength) ?? 12,
-          format: m.format,
-          prefix: m.prefix.trim() || undefined,
-          suffix: m.suffix.trim() || undefined,
-          dash_every: parseOptionalInt(m.dashEvery),
-          usage_limit: parseOptionalInt(m.usageLimit) ?? 1,
-        }),
-      );
-      this.batchFeedback.set('Génération du lot lancée en arrière-plan.');
-      this.batchPage.set(1);
-      this.couponsRevision.update((n) => n + 1);
-      this.batchesResource.reload();
-      this.couponsResource.reload();
+      for (let attempt = 0; attempt < MAX_SCOPE_CHECKS; attempt++) {
+        // The first codes of a campaign, or those that follow its last use, launch it from the
+        // reference prices of that day: the merchant confirms them first (review P14I-090).
+        const preview = await firstValueFrom(this.api.previewAdminSalesRuleCoupons(detail.id));
+        if (preview.needs_confirmation) {
+          const confirmed = await this.confirm.confirm({
+            title: 'Lancer la réduction annoncée ?',
+            message: `Ces codes lancent la campagne.\n\n${announcedScopeConfirmation(preview, true)}`,
+            confirmLabel: 'Générer et lancer',
+          });
+          if (!confirmed) return;
+        }
+        try {
+          await firstValueFrom(
+            this.api.generateAdminSalesRuleCoupons(detail.id, {
+              quantity: parseStrictInt(m.quantity, 1, 100_000) ?? 1,
+              code_length: parseOptionalInt(m.codeLength) ?? 12,
+              format: m.format,
+              prefix: m.prefix.trim() || undefined,
+              suffix: m.suffix.trim() || undefined,
+              dash_every: parseOptionalInt(m.dashEvery),
+              usage_limit: parseOptionalInt(m.usageLimit) ?? 1,
+              publication_token: preview.confirmation_token,
+            }),
+          );
+        } catch (err) {
+          // What these codes start changed on the server since the preview: ask again.
+          if (adminProblemCode(err) === 'sales_rule_publication_changed') continue;
+          throw err;
+        }
+        this.batchFeedback.set('Génération du lot lancée en arrière-plan.');
+        this.batchPage.set(1);
+        this.couponsRevision.update((n) => n + 1);
+        this.batchesResource.reload();
+        this.couponsResource.reload();
+        return;
+      }
+      this.batchError.set(BATCH_KEPT_CHANGING);
     } catch (err) {
-      // A guessable keyspace is refused with a French explanation on `code_length` (review CR-08).
+      // A guessable keyspace is refused with a French explanation on `code_length` (review CR-08),
+      // a progressive reduction that cannot start again on `progressive_steps`.
       this.batchError.set(
         adminFieldError(err, 'code_length') ??
+          adminFieldError(err, 'progressive_steps') ??
           translateAdminApiError(err, 'Impossible de lancer la génération de codes.'),
       );
     } finally {

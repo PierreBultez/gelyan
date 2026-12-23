@@ -199,6 +199,7 @@ async fn p1_4i_announced_reduction_http_contract(owner: PgPool) {
         "applies_to_shipping": false, "free_shipping_methods": [], "conditions": {},
         "customer_group_ids": groups, "single_coupon_code": "NOEL20"
     });
+    let rule_body = draft.clone();
     let preview = send(
         &app,
         Method::POST,
@@ -328,6 +329,67 @@ async fn p1_4i_announced_reduction_http_contract(owner: PgPool) {
     ] {
         assert!(!text.contains(internal), "{internal} exposed: {text}");
     }
+
+    // A public campaign with generated codes starts with its first batch, which is confirmed too
+    // (review P14I-090).
+    let mut generated = rule_body.clone();
+    generated["name"] = json!("Lot");
+    generated["coupon_mode"] = json!("generated");
+    generated["priority"] = json!(11);
+    if let Some(fields) = generated.as_object_mut() {
+        fields.remove("single_coupon_code");
+    }
+    let lot = send(
+        &app,
+        Method::POST,
+        "/api/admin/v1/marketing/sales-rules",
+        Some(&admin),
+        None,
+        Some(generated),
+    )
+    .await;
+    assert_eq!(lot.status, StatusCode::CREATED, "{}", lot.body);
+    let coupons = format!(
+        "/api/admin/v1/marketing/sales-rules/{}/coupons",
+        lot.body["id"].as_str().expect("id")
+    );
+    let uri = format!("{coupons}/publication-preview");
+    let forbidden = send(&app, Method::GET, &uri, Some(&ops), None, None).await;
+    assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    let unknown = format!(
+        "/api/admin/v1/marketing/sales-rules/{}/coupons/publication-preview",
+        uuid::Uuid::now_v7()
+    );
+    let unknown = send(&app, Method::GET, &unknown, Some(&admin), None, None).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.body);
+    let start = send(&app, Method::GET, &uri, Some(&admin), None, None).await;
+    assert_eq!(start.status, StatusCode::OK, "{}", start.body);
+    assert_eq!(start.body["classification"], "announced");
+    assert_eq!(start.body["needs_confirmation"], true);
+    let uri = format!("{coupons}/generate");
+    for (seen, status) in [
+        (json!("0".repeat(64)), StatusCode::CONFLICT),
+        (
+            start.body["confirmation_token"].clone(),
+            StatusCode::ACCEPTED,
+        ),
+    ] {
+        let batch = send(
+            &app,
+            Method::POST,
+            &uri,
+            Some(&admin),
+            None,
+            Some(json!({ "quantity": 1, "publication_token": seen })),
+        )
+        .await;
+        assert_eq!(batch.status, status, "{}", batch.body);
+        if status == StatusCode::CONFLICT {
+            assert_eq!(batch.code(), "sales_rule_publication_changed");
+        }
+    }
+
+    engine.project_pending(&pool).await.expect("pass");
 
     // Storefront: the cart shows the frozen reference and an opaque revision.
     let added = send(

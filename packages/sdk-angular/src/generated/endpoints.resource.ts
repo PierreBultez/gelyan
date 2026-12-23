@@ -42,6 +42,7 @@ import type {
   AdminProductListResponseDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminPublicationPreviewDto,
   AdminRuleReferenceListResponseDto,
   AdminSalesRuleCouponListResponseDto,
   AdminSalesRuleDetailDto,
@@ -861,6 +862,18 @@ export function exportAdminSalesRuleCouponBatchCsvResource(id: Signal<string | u
     batchId: Signal<string | undefined>,
   options?: OrvalHttpResourceOptions<Blob, Blob>): HttpResourceRef<Blob | undefined> {
   return httpResource.blob<Blob>(() => (id() === undefined || batchId() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/marketing/sales-rules/${id()}/coupons/batches/${batchId()}/export.csv`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function previewAdminSalesRuleCouponsResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminPublicationPreviewDto, unknown> & { defaultValue: NoInfer<AdminPublicationPreviewDto> }): HttpResourceRef<AdminPublicationPreviewDto>;
+export function previewAdminSalesRuleCouponsResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminPublicationPreviewDto, unknown>): HttpResourceRef<AdminPublicationPreviewDto | undefined>;
+export function previewAdminSalesRuleCouponsResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminPublicationPreviewDto, unknown>): HttpResourceRef<AdminPublicationPreviewDto | undefined> {
+  return httpResource<AdminPublicationPreviewDto>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/marketing/sales-rules/${id()}/coupons/publication-preview`, options)), options);
 }
 
 /**
@@ -1734,6 +1747,7 @@ export type ListAdminSalesRuleCouponsResourceResult = NonNullable<AdminSalesRule
 export type ListAdminSalesRuleCouponBatchesResourceResult = NonNullable<AdminCouponBatchListResponseDto>
 export type GetAdminSalesRuleCouponBatchResourceResult = NonNullable<AdminCouponBatchDto>
 export type ExportAdminSalesRuleCouponBatchCsvResourceResult = NonNullable<Blob>
+export type PreviewAdminSalesRuleCouponsResourceResult = NonNullable<AdminPublicationPreviewDto>
 export type ListAdminSalesRuleReferencesResourceResult = NonNullable<AdminRuleReferenceListResponseDto>
 export type ListAdminOrdersResourceResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvResourceResult = NonNullable<Blob>

@@ -18,6 +18,8 @@ mod freshness;
 mod history;
 mod orderable;
 mod privacy;
+mod relaunch;
+
 mod sql;
 mod support;
 mod thresholds;

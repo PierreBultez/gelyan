@@ -38,6 +38,7 @@ import {
   mapServerFieldErrors,
   minSubtotalError,
   parseStrictInt,
+  BATCH_KEPT_CHANGING,
 } from './sales-rule-edit-page.component';
 import { SalesRuleReferencesComponent } from './sales-rule-references.component';
 import { SalesRulesListPageComponent } from './sales-rules-list-page.component';
@@ -1115,6 +1116,93 @@ describe('Announced scope confirmation before saving (P14I-008, P14I-015)', () =
     http.expectNone({ method: 'POST', url: '/api/admin/v1/marketing/sales-rules' });
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('[data-testid="rule-save-error"]')?.textContent).toContain('portée');
+  });
+});
+
+describe('New codes confirm the campaign they start (P14I-090)', () => {
+  const RULE_URL = '/api/admin/v1/marketing/sales-rules/rule-1';
+  const CODES_PREVIEW_URL = `${RULE_URL}/coupons/publication-preview`;
+  const GENERATE_URL = `${RULE_URL}/coupons/generate`;
+
+  /** The component with a saved rule whose codes are generated, without its other requests. */
+  function openCodes(confirm: ReturnType<typeof vi.fn>) {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: AdminAuthService, useValue: mockAdminAuth('admin') },
+        { provide: AdminScopeService, useValue: mockScope() },
+        { provide: ConfirmActionService, useValue: { confirm } },
+      ],
+    });
+    const comp = TestBed.createComponent(SalesRuleEditPageComponent).componentInstance as unknown as {
+      ruleDetail: () => unknown;
+      batchError: () => string | null;
+      batchFeedback: () => string | null;
+      generatingBatch: () => boolean;
+      generateBatch: () => Promise<void>;
+    };
+    Object.defineProperty(comp, 'ruleDetail', {
+      value: () => ({ id: 'rule-1', coupon_mode: 'generated' }),
+    });
+    return { http: TestBed.inject(HttpTestingController), comp };
+  }
+
+  const changed = {
+    type: 'urn:gelyan:error:sales_rule_publication_changed',
+    title: 'Conflict',
+    status: 409,
+  };
+
+  it('generates nothing when the merchant declines', async () => {
+    const confirm = vi.fn(async () => false);
+    const { http, comp } = openCodes(confirm);
+    const generating = comp.generateBatch();
+    http.expectOne({ method: 'GET', url: CODES_PREVIEW_URL }).flush(announcedPreview());
+    await generating;
+    expect(confirm.mock.calls[0]).toEqual([
+      expect.objectContaining({
+        title: 'Lancer la réduction annoncée ?',
+        message: expect.stringContaining('37 produits concernés'),
+      }),
+    ]);
+    http.expectNone({ method: 'POST', url: GENERATE_URL });
+    expect(comp.generatingBatch()).toBe(false);
+  });
+
+  it('adds codes to a running campaign without asking', async () => {
+    const confirm = vi.fn(async () => true);
+    const { http, comp } = openCodes(confirm);
+    const generating = comp.generateBatch();
+    http
+      .expectOne({ method: 'GET', url: CODES_PREVIEW_URL })
+      .flush(announcedPreview({ needs_confirmation: false, confirmation_token: 'jeton-vu' }));
+    await microtasks();
+    const write = http.expectOne({ method: 'POST', url: GENERATE_URL });
+    expect(write.request.body.publication_token).toBe('jeton-vu');
+    write.flush({ id: 'batch-1' });
+    await generating;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(comp.batchFeedback()).toContain('Génération');
+  });
+
+  it('asks again when what the codes start changed, then stops', async () => {
+    const confirm = vi.fn(async () => true);
+    const { http, comp } = openCodes(confirm);
+    const generating = comp.generateBatch();
+    for (let round = 0; round < 3; round++) {
+      await microtasks(10);
+      http.expectOne({ method: 'GET', url: CODES_PREVIEW_URL }).flush(announcedPreview());
+      await microtasks(10);
+      http
+        .expectOne({ method: 'POST', url: GENERATE_URL })
+        .flush(changed, { status: 409, statusText: 'Conflict' });
+    }
+    await generating;
+    expect(confirm).toHaveBeenCalledTimes(3);
+    http.expectNone({ method: 'GET', url: CODES_PREVIEW_URL });
+    expect(comp.batchError()).toBe(BATCH_KEPT_CHANGING);
   });
 });
 

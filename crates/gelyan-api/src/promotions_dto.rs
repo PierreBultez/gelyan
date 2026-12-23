@@ -994,6 +994,11 @@ pub struct GenerateAdminCouponsRequestDto {
     /// Max uses per generated code (defaults to `1`).
     #[serde(default)]
     pub usage_limit: Option<i32>,
+    /// `confirmation_token` of the preview of these codes. When given and the codes would start an
+    /// announced campaign that was not confirmed as shown, the answer is `409
+    /// sales_rule_publication_changed`.
+    #[serde(default)]
+    pub publication_token: Option<String>,
 }
 
 impl TryFrom<GenerateAdminCouponsRequestDto> for GenerateCouponsInput {
@@ -1012,6 +1017,7 @@ impl TryFrom<GenerateAdminCouponsRequestDto> for GenerateCouponsInput {
             suffix: v.suffix,
             dash_every: v.dash_every,
             usage_limit: v.usage_limit,
+            publication_token: v.publication_token,
         })
     }
 }
@@ -1262,7 +1268,8 @@ pub struct AdminPublicationPreviewDto {
     /// lifts the limit, reaching every other country.
     pub opens_all_destination_countries: bool,
     /// `true` when the merchant must confirm the scope before saving: first publication, new
-    /// announcement, new commercial terms, a wider scope or a wider audience.
+    /// announcement, new commercial terms, a wider scope, a wider audience, or a campaign that was
+    /// over, used up or scheduled and would start now.
     pub needs_confirmation: bool,
     /// Digest of this preview, sent back as `publication_token` by the write it was shown for.
     pub confirmation_token: String,

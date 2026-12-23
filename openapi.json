@@ -10348,6 +10348,24 @@
               }
             }
           },
+          "409": {
+            "description": "These codes start a campaign that changed since its preview (`sales_rule_publication_changed`)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Request body exceeds the allowed size",
             "headers": {
@@ -10386,6 +10404,148 @@
           },
           "422": {
             "description": "Invalid generation parameters or rule is not in generated mode",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/coupons/publication-preview": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Preview what new codes for this rule would start (strictly read-only): a campaign whose last code\nis used, or that has none yet, launches with the first one it receives.",
+        "operationId": "previewAdminSalesRuleCoupons",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Classification, scope and confirmation needed",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPublicationPreviewDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -33705,7 +33865,7 @@
           },
           "needs_confirmation": {
             "type": "boolean",
-            "description": "`true` when the merchant must confirm the scope before saving: first publication, new\nannouncement, new commercial terms, a wider scope or a wider audience."
+            "description": "`true` when the merchant must confirm the scope before saving: first publication, new\nannouncement, new commercial terms, a wider scope, a wider audience, or a campaign that was\nover, used up or scheduled and would start now."
           },
           "new_count": {
             "type": "integer",
@@ -39407,6 +39567,13 @@
               "string",
               "null"
             ]
+          },
+          "publication_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`confirmation_token` of the preview of these codes. When given and the codes would start an\nannounced campaign that was not confirmed as shown, the answer is `409\nsales_rule_publication_changed`."
           },
           "quantity": {
             "type": "integer",
