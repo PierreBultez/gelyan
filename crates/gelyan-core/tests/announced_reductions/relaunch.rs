@@ -1,6 +1,7 @@
 //! One answer to "is this campaign in force now?" for the class, the publication preview and its
 //! token (sixth review of PR #76, P14I-088, P14I-090 and P14I-091), and a threshold judged store by
-//! store (P14I-089).
+//! store (P14I-089). A used-up campaign put off is no scheduled one (seventh review, P14I-092), and a
+//! scheduled campaign launches with the class of that day (P14I-093).
 //!
 //! The regional rates below only tell the branches of the calculation apart: they are not legal
 //! rates.
@@ -427,6 +428,273 @@ async fn a28_a_campaign_put_off_then_taken_up_is_confirmed_twice(owner: PgPool) 
     assert_eq!(
         shop.references(rule, pull).await,
         vec![dec("100"), dec("80")]
+    );
+}
+
+/// Refuses `draft` with a token nobody was shown, then writes it with the one of its preview.
+async fn confirm(shop: &Shop, rule: Uuid, draft: &mut UpsertSalesRuleInput) {
+    let seen = preview(shop, Some(rule), draft).await;
+    assert!(seen.needs_confirmation);
+    assert_eq!(seen.new_count, 1);
+    let current = gelyan_core::promotions::get_sales_rule(&shop.app, rule)
+        .await
+        .expect("rule");
+    draft.expected_updated_at = Some(current.updated_at);
+    draft.publication_token = Some("0".repeat(64));
+    let refused =
+        gelyan_core::promotions::update_sales_rule(&shop.app, rule, draft, &shop.carriers)
+            .await
+            .expect_err("not confirmed");
+    assert!(is_unconfirmed(&refused), "{refused:?}");
+    draft.publication_token = Some(seen.confirmation_token);
+    shop.update(rule, draft).await;
+    shop.project().await;
+}
+
+/// P14I-092: PULL20 is used up on day 33. On day 36 its start is put off to day 38, and it gets new
+/// codes: in the same write, or by a batch afterwards. The second launch is confirmed either way.
+/// Put off without a code, or saved again once confirmed, it starts nothing more.
+async fn used_up_then_put_off(owner: PgPool, generated: bool) {
+    let shop = Shop::open(owner).await;
+    let pull = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let single = (!generated).then_some("PULL20");
+    let mut code = shop.draft("Pull", 10, single, RuleActionType::Percent, "20");
+    code.single_coupon_usage_limit = single.map(|_| 1);
+    if generated {
+        code.coupon_mode = CouponMode::Generated;
+    }
+    let rule = shop.create(&code).await.id;
+    let first = if generated {
+        batch(&shop, rule, None).await.expect("batch")
+    } else {
+        shop.project().await;
+        "PULL20".to_owned()
+    };
+    shop.at_day(33).await;
+    use_code(&shop, pull, &first, true).await;
+    shop.at_day(36).await;
+    shop.project().await;
+
+    code.valid_from = shop.day(38);
+    assert!(!preview(&shop, Some(rule), &code).await.needs_confirmation);
+    let again = if generated {
+        shop.update(rule, &code).await;
+        shop.project().await;
+        let seen = preview_coupon_batch_publication(&shop.app, rule)
+            .await
+            .expect("preview");
+        assert!(seen.needs_confirmation);
+        assert_eq!(seen.new_count, 1);
+        let refused = batch(&shop, rule, Some("0".repeat(64)))
+            .await
+            .expect_err("not confirmed");
+        assert!(is_unconfirmed(&refused), "{refused:?}");
+        let again = batch(&shop, rule, Some(seen.confirmation_token))
+            .await
+            .expect("batch");
+        let more = preview_coupon_batch_publication(&shop.app, rule)
+            .await
+            .expect("preview");
+        assert!(!more.needs_confirmation, "confirmed, waiting for its date");
+        again
+    } else {
+        // The start alone first, then the limit: the same launch, asked for once.
+        shop.update(rule, &code).await;
+        shop.project().await;
+        code.single_coupon_usage_limit = Some(100);
+        confirm(&shop, rule, &mut code).await;
+        first
+    };
+    let mut waiting = code.clone();
+    waiting.name = "Pull d’hiver".to_owned();
+    waiting.valid_from = shop.day(39);
+    assert!(
+        !preview(&shop, Some(rule), &waiting)
+            .await
+            .needs_confirmation
+    );
+    shop.at_day(40).await;
+    shop.project().await;
+    assert_eq!(
+        shop.references(rule, pull).await,
+        vec![dec("100"), dec("80")]
+    );
+    assert_eq!(shop.pays(pull, Some(&again)).await, dec("64"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a28_a_used_up_code_put_off_needs_a_confirmation(owner: PgPool) {
+    used_up_then_put_off(owner, false).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a28_a_batch_for_a_used_up_campaign_put_off_needs_a_confirmation(owner: PgPool) {
+    used_up_then_put_off(owner, true).await;
+}
+
+/// P14I-092: the limit and the start in one write. A projector that has not recorded the first
+/// launch changes nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a28_a_higher_limit_with_a_later_start_needs_a_confirmation(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    let pull = shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut code = shop.draft("Pull", 10, Some("PULL20"), RuleActionType::Percent, "20");
+    code.single_coupon_usage_limit = Some(1);
+    let rule = shop.create(&code).await.id;
+    shop.project().await;
+    shop.at_day(33).await;
+    use_code(&shop, pull, "PULL20", true).await;
+    shop.at_day(36).await;
+    code.single_coupon_usage_limit = Some(100);
+    code.valid_from = shop.day(37);
+    confirm(&shop, rule, &mut code).await;
+}
+
+/// P14I-092, control: a campaign that never started, with or without codes, waits for its date.
+#[sqlx::test(migrations = "./migrations")]
+async fn a28_the_codes_of_a_campaign_to_come_need_no_confirmation(owner: PgPool) {
+    let shop = Shop::open(owner).await;
+    shop.product("PULL", "100").await;
+    shop.at_day(32).await;
+    shop.project().await;
+    let mut code = shop.draft("Pull", 10, None, RuleActionType::Percent, "20");
+    code.coupon_mode = CouponMode::Generated;
+    code.valid_from = shop.day(40);
+    let rule = shop.create(&code).await.id;
+    shop.at_day(33).await;
+    for _ in 0..2 {
+        let seen = preview_coupon_batch_publication(&shop.app, rule)
+            .await
+            .expect("preview");
+        assert!(!seen.needs_confirmation);
+        batch(&shop, rule, Some(seen.confirmation_token))
+            .await
+            .expect("batch");
+    }
+    code.name = "Pull d’hiver".to_owned();
+    code.valid_from = shop.day(41);
+    assert!(!preview(&shop, Some(rule), &code).await.needs_confirmation);
+}
+
+async fn state(shop: &Shop, rule: Uuid) -> (bool, String, Option<String>) {
+    sqlx::query_as("SELECT is_active, offer_class, review_reason FROM sales_rules WHERE id = $1")
+        .bind(rule)
+        .fetch_one(&shop.owner)
+        .await
+        .expect("rule")
+}
+
+/// P14I-093: confirmed on day 32 for day 40, when GANTS reaches 150 € alone. A sale recorded before
+/// the start takes that away: the campaign launches as conditional, 165 € for two PULL, never 85 €.
+async fn judged_at_its_launch(owner: PgPool, generated: bool) {
+    let (shop, pull, gloves) = shop_with_gloves(owner).await;
+    let mut code = threshold(&shop, (!generated).then_some("SEUIL20"), None);
+    code.valid_from = shop.day(40);
+    if generated {
+        code.coupon_mode = CouponMode::Generated;
+    }
+    let rule = shop.create(&code).await.id;
+    assert_eq!(class(&shop, rule).await, "announced");
+    shop.sale(gloves, "200", 34, 70).await;
+    assert_eq!(state(&shop, rule).await, (true, "conditional".into(), None));
+    shop.at_day(35).await;
+    shop.project().await;
+    let used = if generated {
+        let seen = preview_coupon_batch_publication(&shop.app, rule)
+            .await
+            .expect("preview");
+        assert_eq!(seen.classification.as_str(), "conditional");
+        batch(&shop, rule, Some(seen.confirmation_token))
+            .await
+            .expect("batch")
+    } else {
+        "SEUIL20".to_owned()
+    };
+    shop.at_day(41).await;
+    shop.project().await;
+    assert_eq!(class(&shop, rule).await, "conditional");
+    assert_eq!(times_launched(&shop, rule).await, 0);
+    assert_eq!(pair(&shop, pull, &used).await, dec("165"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_scheduled_code_is_judged_at_its_launch(owner: PgPool) {
+    judged_at_its_launch(owner, false).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_scheduled_generated_codes_are_judged_at_their_launch(owner: PgPool) {
+    judged_at_its_launch(owner, true).await;
+}
+
+/// P14I-093, controls: a sale over before the start changes nothing, nor does one recorded after it.
+/// GANTS leaving the shop counts like its sale.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_only_what_holds_at_the_launch_counts(owner: PgPool) {
+    let (shop, pull, gloves) = shop_with_gloves(owner).await;
+    let mut code = threshold(&shop, Some("SEUIL20"), None);
+    code.valid_from = shop.day(40);
+    let rule = shop.create(&code).await.id;
+    let mut other = threshold(&shop, Some("AUTRE20"), None);
+    other.valid_from = shop.day(50);
+    other.priority = 20;
+    let later = shop.create(&other).await.id;
+    shop.sale(gloves, "200", 34, 39).await;
+    assert_eq!(class(&shop, rule).await, "announced");
+    shop.at_day(41).await;
+    shop.project().await;
+    assert_eq!(times_launched(&shop, rule).await, 1);
+    shop.sql(&format!(
+        "DELETE FROM product_channels WHERE product_id = '{gloves}'"
+    ))
+    .await;
+    shop.project().await;
+    assert_eq!(state(&shop, rule).await, (true, "announced".into(), None));
+    assert_eq!(
+        state(&shop, later).await,
+        (true, "conditional".into(), None)
+    );
+    assert_eq!(shop.references(rule, pull).await, vec![dec("50")]);
+}
+
+/// P14I-093: a progressive reduction has no steps without its announcement. The price is recorded
+/// and the campaign waits for a review. So does one that would become announced again.
+#[sqlx::test(migrations = "./migrations")]
+async fn a21_a_scheduled_campaign_nobody_confirmed_waits_for_a_review(owner: PgPool) {
+    use gelyan_core::promotions::ProgressiveStepInput;
+    let (shop, _, gloves) = shop_with_gloves(owner).await;
+    let mut plain = threshold(&shop, Some("SEUIL20"), None);
+    plain.valid_from = shop.day(40);
+    let plain = shop.create(&plain).await.id;
+    let mut stepped = threshold(&shop, Some("PALIER20"), None);
+    stepped.valid_from = shop.day(40);
+    stepped.priority = 20;
+    stepped.progressive_steps = [(40, 50, "20"), (50, 60, "30")]
+        .map(|(from, to, value)| ProgressiveStepInput {
+            starts_at: shop.day(from),
+            ends_at: shop.day(to),
+            action_value: dec(value),
+        })
+        .to_vec();
+    let stepped = shop.create(&stepped).await.id;
+    let review = Some("ambiguous_threshold".to_owned());
+    shop.price(gloves, "120").await;
+    assert_eq!(
+        state(&shop, plain).await,
+        (true, "conditional".into(), None)
+    );
+    assert_eq!(
+        state(&shop, stepped).await,
+        (false, "conditional".into(), review.clone())
+    );
+    shop.price(gloves, "300").await;
+    assert_eq!(
+        state(&shop, plain).await,
+        (false, "announced".into(), review)
     );
 }
 

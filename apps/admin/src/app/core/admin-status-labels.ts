@@ -1066,7 +1066,7 @@ export const REVIEW_REASON_LABELS: Readonly<Record<string, string>> = {
   personal_unconfirmed:
     'Suspendue pour vérification : indiquez le motif de l’offre personnelle et confirmez la remise individuelle des codes.',
   ambiguous_threshold:
-    'Suspendue pour vérification : le seuil de cette règle est inférieur au centime et ne peut pas être interprété.',
+    'Suspendue pour vérification : le montant minimum ne s’applique plus comme prévu, à cause d’un changement de prix, de taxe ou de produit, ou d’un seuil inférieur au centime. Vérifiez la règle avant de la réactiver.',
   universal_free:
     'Suspendue pour vérification : un code gratuit à 100 % livraison comprise ne peut pas être publié.',
 };

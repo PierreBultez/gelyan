@@ -3809,7 +3809,7 @@ async fn saved_offer_tx(
         "SELECT r.channel_id, r.action_type, r.announcement, r.conditions, r.is_active,
                 lower(r.valid_period) AS valid_from, upper(r.valid_period) AS valid_to,
                 r.offer_generation, now.running,
-                now.running OR lower(r.valid_period) > cart_offer_clock() AS continues,
+                now.running OR cart_offer_scheduled(r.channel_id, r.id) AS continues,
                 ARRAY(SELECT g.customer_group_id FROM sales_rule_customer_groups g
                       WHERE g.rule_id = r.id ORDER BY g.customer_group_id) AS groups
          FROM sales_rules r
@@ -3924,7 +3924,7 @@ async fn publication_preview_tx(
         Some((rule_id, _)) => sqlx::query_as(
             "SELECT r.is_active AND COALESCE(upper(r.valid_period) > cart_offer_clock(), TRUE)
                         AND ($3 OR cart_offer_running(r.channel_id, r.id) IS NOT NULL
-                             OR (lower(r.valid_period) > cart_offer_clock()
+                             OR (cart_offer_scheduled(r.channel_id, r.id)
                                  AND $4 > cart_offer_clock())),
                     r.offer_class, r.conditions,
                     ARRAY(SELECT g.customer_group_id FROM sales_rule_customer_groups g
@@ -4074,8 +4074,8 @@ struct SavedCampaign {
 impl SavedCampaign {
     /// The saved rule beside a draft with the same commercial terms. Any other terms, a rule that is
     /// inactive or over, a start brought forward to now, a start put off, and codes given back to a
-    /// used-up campaign all launch again from other references (reviews P14I-082, P14I-090,
-    /// P14I-091).
+    /// used-up campaign, whatever its new start, all launch again from other references (reviews
+    /// P14I-082, P14I-090, P14I-091, P14I-092).
     async fn under_draft(
         tx: &mut Transaction<'_, Postgres>,
         rule_id: Uuid,
@@ -4083,8 +4083,9 @@ impl SavedCampaign {
     ) -> Result<Self, GelyanError> {
         let row: Option<(Uuid, i64, bool, bool)> = sqlx::query_as(
             "SELECT r.id, r.offer_generation, now.running AND $11 <= cart_offer_clock(),
-                    CASE WHEN $11 > cart_offer_clock() THEN NOT now.running
-                         WHEN now.running THEN TRUE
+                    CASE WHEN now.running THEN $11 <= cart_offer_clock()
+                         WHEN $11 > cart_offer_clock()
+                              AND cart_offer_scheduled(r.channel_id, r.id) THEN TRUE
                          WHEN r.coupon_mode = 'single_code' THEN NOT EXISTS (
                              SELECT 1 FROM sales_rule_coupons c
                              WHERE c.rule_id = r.id AND ($12::int IS NULL OR c.times_used < $12))

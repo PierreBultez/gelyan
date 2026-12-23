@@ -794,6 +794,32 @@ AS $$
       AND f.payload ->> 'availability' IN ('available', 'reserved')
 $$;
 
+-- True when a rule whose start is still to come only waits for it: it has a use left, or its terms
+-- have never been in force. A campaign that ran, used its last code and was then put off waits for
+-- nothing: whatever gives it codes is another launch, which the merchant confirms (review P14I-092).
+-- Recorded states answer, not launches, which the projector may not have written yet.
+CREATE FUNCTION cart_offer_scheduled(p_channel UUID, p_rule UUID) RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM cart_offer_facts f, cart_offer_us(cart_offer_clock()) AS now
+        WHERE f.channel_id = p_channel AND f.kind = 'rule' AND f.entity_key = p_rule::text
+          AND f.to_revision IS NULL AND (f.payload ->> 'from')::bigint > now
+          AND (f.payload ->> 'availability' IN ('available', 'reserved') OR NOT EXISTS (
+              SELECT 1 FROM cart_offer_facts past
+              JOIN cart_offer_changes opened
+                ON opened.channel_id = past.channel_id AND opened.revision = past.from_revision
+              JOIN cart_offer_changes closed
+                ON closed.channel_id = past.channel_id AND closed.revision = past.to_revision
+              WHERE past.channel_id = p_channel AND past.kind = 'rule'
+                AND past.entity_key = p_rule::text
+                AND past.payload -> 'generation' = f.payload -> 'generation'
+                AND past.payload ->> 'availability' IN ('available', 'reserved')
+                AND GREATEST((past.payload ->> 'from')::bigint, cart_offer_us(opened.effective_at))
+                    < LEAST((past.payload ->> 'to')::bigint, cart_offer_us(closed.effective_at)))))
+$$;
+
 -- Modules whose settings decide whether a basket can be delivered, paid or taxed: tax settings,
 -- the bundled delivery and payment modules, and every module that declared startup defaults.
 CREATE FUNCTION cart_offer_captures_config(p_module TEXT, p_path TEXT) RETURNS BOOLEAN
@@ -1409,6 +1435,42 @@ BEGIN
                    SET is_active = FALSE, review_reason = 'ambiguous_threshold',
                        review_previous_active = TRUE, updated_at = transaction_timestamp()
                  WHERE id = rec.id;
+            END LOOP;
+        END IF;
+
+        -- An announced campaign that has not started takes the class it will launch with (review
+        -- P14I-093): until its start, only these changes can move it. A product counts by its old
+        -- state too, since losing the last one that reaches the threshold makes the offer
+        -- conditional. A progressive reduction has no steps to follow then: it waits for a review.
+        IF (cardinality(touched) > 0 OR fiscal) AND EXISTS (
+            SELECT 1 FROM sales_rules WHERE channel_id = target AND is_active
+              AND offer_class = 'announced' AND conditions ? 'min_subtotal'
+              AND lower(valid_period) > cart_offer_clock()) THEN
+            FOR rec IN
+                SELECT r.id, EXISTS (
+                           SELECT 1 FROM cart_offer_steps s
+                           WHERE s.campaign_id = r.id AND s.generation = r.offer_generation) AS stepped
+                FROM sales_rules r
+                WHERE r.channel_id = target AND r.is_active AND r.offer_class = 'announced'
+                  AND r.conditions ? 'min_subtotal' AND lower(r.valid_period) > cart_offer_clock()
+                  AND (fiscal OR EXISTS (
+                          SELECT 1 FROM cart_offer_dirty d
+                          LEFT JOIN cart_offer_facts f ON f.channel_id = target AND f.kind = 'product'
+                               AND f.entity_key = d.entity_key AND f.to_revision IS NULL
+                          WHERE d.writer = me AND d.channel_id = target AND d.kind = 'product'
+                            AND (cart_offer_rule_covers(r.conditions, d.payload)
+                                 OR cart_offer_rule_covers(r.conditions, f.payload))))
+                  AND cart_offer_classify(r) <> 'announced'
+                ORDER BY r.id
+            LOOP
+                IF rec.stepped THEN
+                    UPDATE sales_rules
+                       SET is_active = FALSE, review_reason = 'ambiguous_threshold',
+                           review_previous_active = TRUE, updated_at = transaction_timestamp()
+                     WHERE id = rec.id;
+                ELSE
+                    UPDATE sales_rules SET updated_at = updated_at WHERE id = rec.id;
+                END IF;
             END LOOP;
         END IF;
 
@@ -2353,7 +2415,8 @@ BEGIN
         WHERE campaign_id = rule.id AND generation = rule.offer_generation) THEN
         RETURN NULL;
     END IF;
-    IF rule.offer_class <> 'announced' OR EXISTS (
+    -- A campaign suspended because it stopped being announced keeps its steps until its review.
+    IF (rule.offer_class <> 'announced' AND rule.review_reason IS NULL) OR EXISTS (
         SELECT 1 FROM (
             SELECT ordinal, starts_at, action_value,
                    row_number() OVER w AS n, lag(ends_at) OVER w AS previous_end,
@@ -2638,7 +2701,7 @@ BEGIN
             cart_offer_stock_state(BOOLEAN, BOOLEAN, NUMERIC, NUMERIC),
             cart_offer_product_facts(UUID, UUID[]), cart_offer_rule_covers(JSONB, JSONB),
             cart_offer_rule_availability(UUID, TEXT), cart_offer_running(UUID, UUID),
-            cart_offer_classify(sales_rules),
+            cart_offer_scheduled(UUID, UUID), cart_offer_classify(sales_rules),
             cart_offer_classify(sales_rules, UUID[]),
             cart_offer_unit_amount(NUMERIC, BOOLEAN, BOOLEAN, NUMERIC, NUMERIC, SMALLINT),
             tax_postal_zones(), tax_postcode_digits(TEXT),
