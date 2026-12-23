@@ -92,7 +92,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
         class="kp-sm kp-muted"
         data-testid="pickup-live-status"
       >
-        {{ liveAnnouncement() }}
+        {{ methodChanging() ? 'Changement de mode de livraison en cours…' : liveAnnouncement() }}
       </p>
 
       @if (currentSnapshot(); as snap) {
@@ -168,7 +168,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
             type="button"
             class="self-end"
             data-testid="pickup-search-btn"
-            [loading]="searching()"
+            [loading]="searching() || methodChanging()"
             [disabled]="selecting()"
             (click)="search()"
           >
@@ -286,7 +286,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
                 kpButton="primary"
                 type="button"
                 data-testid="pickup-confirm-btn"
-                [loading]="selecting()"
+                [loading]="selecting() || methodChanging()"
                 [disabled]="!stagedPoint()"
                 (click)="confirmSelection()"
               >
@@ -311,6 +311,11 @@ export class PickupPointPickerComponent {
    * shipping-rate option). `null` or empty keeps the generic FR/BE/LU list.
    */
   readonly allowedCountries = input<readonly string[] | null>(null);
+  /**
+   * The shopper picked another delivery method and the API has not answered yet: `carrierCode` still
+   * names the carrier being left, so neither a search nor a point selection may start.
+   */
+  readonly methodChanging = input(false);
 
   readonly pointSelected = output<PickupPointSnapshotDto>();
   /** The carrier could not answer: the parent checks whether the method is still offered. */
@@ -481,6 +486,9 @@ export class PickupPointPickerComponent {
   }
 
   async search(): Promise<void> {
+    if (this.methodChanging()) {
+      return;
+    }
     const country = this.countryCode().trim().toUpperCase();
     const rawPostcode = this.postcode().trim();
     const validationErr = validatePickupPostcode(country, rawPostcode);
@@ -548,7 +556,7 @@ export class PickupPointPickerComponent {
   }
 
   protected async selectPoint(point: PickupPointSearchItemDto): Promise<void> {
-    if (this.selecting()) {
+    if (this.selecting() || this.methodChanging()) {
       return;
     }
     this.selecting.set(true);
