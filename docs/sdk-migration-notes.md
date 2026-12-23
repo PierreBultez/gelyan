@@ -3,6 +3,30 @@
 The generated SDKs follow the OpenAPI contract and may change a function signature when a new
 query parameter is added. This file records the breaking changes that need a consumer-side edit.
 
+## P1.4i — announced cart reductions
+
+No generated function changes its signature: the new fields and the new Admin endpoint are
+additive. One storefront behaviour needs a consumer-side edit:
+
+- **Send `pricing_revision` with place-order.** `CartDto.pricing_revision` is an opaque
+  fingerprint of the quoted prices. Pass the value of the cart the shopper confirmed as
+  `PlaceOrderRequestDto.pricing_revision`. It is required when a line carries an announced
+  reduction (`CartItemDto.cart_reductions` not empty): without it, or with an older value, the API
+  answers `409 cart_changed`. Reload the cart, show the new total and let the shopper confirm
+  again. Sending it for every cart is harmless and recommended.
+- **Show `cart_reductions`.** Cart lines, customer order lines and Admin order lines list each
+  announced reduction with `label`, `reference_unit_price_display` (the 30-day prior price of one
+  unit), `discount_amount_display` and `resulting_line_amount_display`. Render these strings as
+  they are; never compute them.
+- **Pending codes.** A code can be pending while a French postcode is unknown (overseas
+  departments have other prices; existing reason `pending_destination`) or while the shop records
+  the 30-day history of its products (new reason `reference_pending`). Show a "retry in a moment"
+  message for the new reason; an unknown reason should fall back to a generic message.
+- **Admin.** `GET /api/admin/v1/marketing/sales-rules/{id}/references` lists the frozen
+  references (marketing permission). Rules accept `personal_reason`,
+  `individual_distribution_confirmed` and `progressive_steps`, and return `classification`,
+  `publication` and `review_reason`.
+
 ## P1.4g — store-scoped sale terms
 
 `GET /api/store/v1/terms` accepts an optional `store` selector. The generated clients therefore

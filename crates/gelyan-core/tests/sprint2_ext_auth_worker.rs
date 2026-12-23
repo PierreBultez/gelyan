@@ -736,6 +736,7 @@ async fn skip_locked_worker_concurrency_retry_dead_letter_hooks_and_unpaid_order
     let placed = place_order_with_hooks(
         &app_pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart_res.cart_token.expect("token"),
             customer_email: "alice@example.invalid".to_owned(),
             customer_first_name: "Alice".to_owned(),

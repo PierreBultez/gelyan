@@ -72,6 +72,7 @@ async fn place_bank_order_custom(
     place_order(
         pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart.cart_token.expect("token"),
             customer_email: email.to_owned(),
             customer_first_name: first.to_owned(),

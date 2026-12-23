@@ -426,7 +426,8 @@ async fn admin_stock_update_does_not_deadlock_with_checkout_fk_lock(migrator_poo
         .await
     });
 
-    // Wait until the admin transaction holds its `products` lock and blocks on inventory_items.
+    // Wait until the admin transaction blocks, since P1.4i on the price history guard that every
+    // stock writer takes before any row lock.
     let mut blocked = false;
     for _ in 0..200 {
         let waiting: i64 = sqlx::query_scalar(
@@ -436,7 +437,7 @@ async fn admin_stock_update_does_not_deadlock_with_checkout_fk_lock(migrator_poo
         .await
         .expect("pg_locks");
         let waiting_tuple: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND locktype IN ('transactionid', 'tuple')",
+            "SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND locktype IN ('transactionid', 'tuple', 'advisory')",
         )
         .fetch_one(&pool)
         .await
@@ -449,7 +450,7 @@ async fn admin_stock_update_does_not_deadlock_with_checkout_fk_lock(migrator_poo
     }
     assert!(
         blocked,
-        "the admin update should be waiting on inventory_items"
+        "the admin update should be waiting for the checkout"
     );
 
     // Checkout phase 1 continues: the FK check of `order_items` takes FOR KEY SHARE on products.

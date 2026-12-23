@@ -237,6 +237,7 @@ async fn place_full(
     .await
     .expect("shipping");
     let input = PlaceOrderInput {
+        pricing_revision: None,
         cart_token,
         customer_email: email.to_owned(),
         customer_first_name: "Camille".to_owned(),
@@ -1536,6 +1537,7 @@ async fn e_signed_in_order_is_attached_and_guest_order_gets_a_link(pool: PgPool)
     let refused = place_order_for_storefront(
         &c.app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token.clone(),
             customer_email: "thief@example.test".to_owned(),
             customer_first_name: "X".to_owned(),

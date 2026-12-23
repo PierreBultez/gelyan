@@ -1,10 +1,12 @@
 import { Component, computed, input } from '@angular/core';
 
 import type { OrderSnapshot } from '../core/cart-state.service';
+import { CartReductionsComponent } from '../ui/cart-reductions.component';
 
 /** « Votre commande » summary from an order snapshot (confirmation and Stripe retry screens). */
 @Component({
   selector: 'kp-order-summary',
+  imports: [CartReductionsComponent],
   template: `
     <h2 [id]="headingId()" class="kp-h4">Votre commande</h2>
     <ul class="kp-stack gap-2">
@@ -18,6 +20,9 @@ import type { OrderSnapshot } from '../core/cart-state.service';
           </span>
           <span>{{ line.totalDisplay }}</span>
         </li>
+        @if (line.cartReductions?.length) {
+          <li><kp-cart-reductions [reductions]="line.cartReductions ?? []" [lineQuantity]="line.qty" /></li>
+        }
       }
       @if (order().shippingDisplay) {
         <li class="kp-sum kp-sm">

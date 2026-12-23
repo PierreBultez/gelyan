@@ -18,6 +18,7 @@ import {
   DEGRADED_LISTING_HTML_CACHE_CONTROL,
   RETRY_AFTER_SECONDS,
   acceptsHtml,
+  cacheControlForHtml,
   computeEtag,
   htmlCacheControl,
   ifNoneMatchSatisfied,
@@ -497,6 +498,9 @@ async function writeHtmlResponse(
       : response.status === 200 && listingCache === 'no-store'
         ? 'no-store'
         : cacheControl;
+  if (isHtml && response.status === 200) {
+    headers['cache-control'] = cacheControlForHtml(headers['cache-control'], body.toString('utf8'));
+  }
   if (trackerMeta) headers['referrer-policy'] = 'strict-origin';
   if (capability) {
     headers['referrer-policy'] = 'no-referrer';

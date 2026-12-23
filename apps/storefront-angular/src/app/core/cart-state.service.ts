@@ -4,6 +4,7 @@ import {
   type BankTransferInstructionsDto,
   type CartCouponStatusDto,
   type CartDto,
+  type CartReductionDto,
   type CartResponseDto,
   GelyanAPIService,
   type PaymentAttemptResponseDto,
@@ -41,6 +42,8 @@ export function couponNotApplicableMessage(
       return `Code ${status.code} non applicable pour le pays de livraison sélectionné.`;
     case 'pending_destination':
       return `Code ${status.code} en attente : renseignez votre pays de livraison à l’étape suivante pour vérifier son application.`;
+    case 'reference_pending':
+      return `Code ${status.code} en attente : le prix de référence sur 30 jours de ces articles est en cours de vérification. Réessayez dans un instant.`;
     case 'not_combinable':
       return `Code ${status.code} non applicable : il ne se cumule pas avec une offre déjà appliquée à votre panier.`;
     default:
@@ -80,6 +83,8 @@ export interface OrderSnapshot {
     totalDisplay: string;
     withdrawalExcluded: boolean;
     requiresShipping?: boolean;
+    /** Announced reductions of the line, as quoted by the cart the order was placed from. */
+    cartReductions?: readonly CartReductionDto[];
   }[];
   shippingLabel: string | null;
   shippingDisplay: string | null;
@@ -583,6 +588,7 @@ export class CartStateService {
             totalDisplay: item.row_total_incl_tax_display,
             withdrawalExcluded: item.is_withdrawal_excluded,
             requiresShipping: item.requires_shipping,
+            cartReductions: item.cart_reductions ?? [],
           };
         }),
       shippingLabel: cart?.shipping_method_code ? context.shippingLabel : null,

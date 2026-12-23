@@ -1303,6 +1303,7 @@ pub async fn create_admin_product(
     input: &CreateAdminProductInput,
 ) -> Result<AdminProductDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let product_id = create_admin_product_tx(&mut tx, None, input).await?;
     tx.commit().await.map_err(db_err)?;
     get_admin_product(pool, product_id).await
@@ -1692,6 +1693,7 @@ pub async fn update_admin_product(
     input: &UpdateAdminProductInput,
 ) -> Result<AdminProductDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     update_admin_product_tx(&mut tx, product_id, input).await?;
     tx.commit().await.map_err(db_err)?;
     get_admin_product(pool, product_id).await
@@ -2330,6 +2332,7 @@ pub async fn delete_draft_product(
     product_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     let row = sqlx::query!(
         r#"

@@ -25,5 +25,7 @@ export type CouponNotApplicableReasonDto = {
 } | {
   code: 'pending_destination';
 } | {
+  code: 'reference_pending';
+} | {
   code: 'not_combinable';
 };

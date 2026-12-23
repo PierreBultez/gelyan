@@ -485,6 +485,7 @@ async fn setup_cart_and_input(pool: &PgPool, qty: i64) -> (Uuid, PlaceOrderInput
     let cart_token = cart.cart_token.expect("cart token");
 
     let input = PlaceOrderInput {
+        pricing_revision: None,
         cart_token,
         customer_email: "stripe.shopper@example.test".to_owned(),
         customer_first_name: "Camille".to_owned(),

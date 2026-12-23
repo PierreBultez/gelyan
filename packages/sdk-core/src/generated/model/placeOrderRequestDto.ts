@@ -48,6 +48,12 @@ export interface PlaceOrderRequestDto {
   payment_provider_code: string;
   pickup_recipient?: PickupRecipientDto | null;
   /**
+     * `pricing_revision` of the cart shown to the buyer. Required when the cart holds an announced
+     * reduction; `409 cart_changed` when it is missing or no longer current.
+     * @nullable
+     */
+  pricing_revision?: string | null;
+  /**
      * Signed-in customers only: save the entered shipping (else billing) address to the
      * address book once the order is placed. Ignored for guests.
      */

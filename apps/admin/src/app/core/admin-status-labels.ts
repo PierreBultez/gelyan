@@ -999,6 +999,97 @@ export function ruleAnnouncementLabel(code: string): string {
     : 'Portée inconnue';
 }
 
+// ============================================================================
+// P1.4i — Réductions panier annoncées
+// ============================================================================
+
+export type AdminPersonalReason = 'birthday' | 'after_purchase' | 'individual_goodwill';
+
+export const PERSONAL_REASON_LABELS: Readonly<Record<AdminPersonalReason, string>> = {
+  birthday: 'Anniversaire du client',
+  after_purchase: 'Remerciement après un achat',
+  individual_goodwill: 'Geste commercial individuel',
+};
+
+export const RULE_CLASSIFICATION_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  announced: { label: 'Réduction annoncée', family: 'info' },
+  conditional: { label: 'Offre conditionnelle', family: 'neutral' },
+  personal: { label: 'Offre personnelle', family: 'neutral' },
+  basket: { label: 'Remise sur le panier', family: 'neutral' },
+  shipping: { label: 'Livraison', family: 'neutral' },
+};
+
+export function ruleClassificationLabel(code: string): AdminStatusLabel {
+  return Object.prototype.hasOwnProperty.call(RULE_CLASSIFICATION_LABELS, code)
+    ? RULE_CLASSIFICATION_LABELS[code]
+    : { label: 'Type inconnu', family: 'neutral' };
+}
+
+export const PUBLICATION_STATUS_LABELS: Readonly<Record<string, AdminStatusLabel>> = {
+  inactive: { label: 'Inactive', family: 'neutral' },
+  scheduled: { label: 'Programmée', family: 'info' },
+  warming: { label: 'Prix de référence en préparation', family: 'todo' },
+  partially_ready: { label: 'Partiellement prête', family: 'warn' },
+  ready: { label: 'Prix de référence figé', family: 'done' },
+  blocked: { label: 'Bloquée', family: 'danger' },
+  exhausted: { label: 'Épuisée', family: 'neutral' },
+  ended: { label: 'Terminée', family: 'neutral' },
+};
+
+export function publicationStatusLabel(code: string): AdminStatusLabel {
+  return Object.prototype.hasOwnProperty.call(PUBLICATION_STATUS_LABELS, code)
+    ? PUBLICATION_STATUS_LABELS[code]
+    : { label: 'État inconnu', family: 'neutral' };
+}
+
+/** Why a product does not receive the announced reduction yet (decision 24). */
+export const OFFER_BLOCK_LABELS: Readonly<Record<string, string>> = {
+  coverage: 'Historique incomplet',
+  destination: 'En attente du pays de livraison',
+  unsupported_market: 'Marché non pris en charge',
+  not_payable: 'Panier impossible à commander',
+  priority: 'Écartée par une règle prioritaire',
+  quota: 'Codes ou stock épuisés',
+  gap: 'Prix remonté pendant la campagne',
+  perishable: 'Produit périssable (toujours au prix courant)',
+};
+
+export function offerBlockLabel(code: string): string {
+  return Object.prototype.hasOwnProperty.call(OFFER_BLOCK_LABELS, code)
+    ? OFFER_BLOCK_LABELS[code]
+    : 'Raison inconnue';
+}
+
+export const REVIEW_REASON_LABELS: Readonly<Record<string, string>> = {
+  personal_shared_code:
+    'Suspendue pour vérification : une offre « personnelle » ne peut pas utiliser un code partagé ou une règle automatique.',
+  personal_unconfirmed:
+    'Suspendue pour vérification : indiquez le motif de l’offre personnelle et confirmez la remise individuelle des codes.',
+  ambiguous_threshold:
+    'Suspendue pour vérification : le montant minimum ne s’applique plus comme prévu, à cause d’un changement de prix, de taxe ou de produit, ou d’un seuil inférieur au centime. Vérifiez la règle avant de la réactiver.',
+  universal_free:
+    'Suspendue pour vérification : un code gratuit à 100 % livraison comprise ne peut pas être publié.',
+};
+
+export function reviewReasonLabel(code: string): string {
+  return Object.prototype.hasOwnProperty.call(REVIEW_REASON_LABELS, code)
+    ? REVIEW_REASON_LABELS[code]
+    : 'Suspendue pour vérification.';
+}
+
+export const PRICE_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  catalogue: 'Prix catalogue',
+  automatic: 'Remise automatique',
+  code: 'Code promo',
+};
+
+export function priceSourceLabel(code: string | null | undefined): string {
+  if (!code) return '—';
+  return Object.prototype.hasOwnProperty.call(PRICE_SOURCE_LABELS, code)
+    ? PRICE_SOURCE_LABELS[code]
+    : 'Source inconnue';
+}
+
 export const COUPON_BATCH_STATUS_LABELS: Readonly<Record<AdminCouponBatchStatus, AdminStatusLabel>> = {
   queued: { label: 'En file d’attente', family: 'todo' },
   running: { label: 'Génération en cours', family: 'info' },

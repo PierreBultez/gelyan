@@ -1040,7 +1040,7 @@ async fn concurrent_attach_and_idempotent_generate(migrator_pool: PgPool) {
                     let blocked: i64 = sqlx::query_scalar(
                         "SELECT count(*) FROM pg_stat_activity
                          WHERE datname = current_database() AND wait_event_type = 'Lock'
-                           AND query LIKE '%FOR UPDATE%'",
+                           AND (query LIKE '%FOR UPDATE%' OR query LIKE '%cart_offer_take_guard%')",
                     )
                     .fetch_one(waiter_pool)
                     .await
@@ -1831,6 +1831,7 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
     let placed = place_order(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: "buyer@example.fr".to_owned(),
             customer_first_name: "Jean".to_owned(),
@@ -2105,6 +2106,7 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
     assert_eq!(recorder.0.load(Ordering::Relaxed), -1);
 
     let virtual_checkout = PlaceOrderInput {
+        pricing_revision: None,
         cart_token: virt_cart.cart_token.expect("token"),
         customer_email: "virtual@example.fr".to_owned(),
         customer_first_name: "Alice".to_owned(),

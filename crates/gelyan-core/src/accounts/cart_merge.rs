@@ -183,6 +183,7 @@ pub async fn merge_at_sign_in(
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<MergeOutcome, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::share_store_channel(&mut tx, store_id).await?;
     // Serialise merges of one account in one store (concurrent sign-ins).
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 42))")
         .bind(format!("cart-merge:{customer_id}:{store_id}"))

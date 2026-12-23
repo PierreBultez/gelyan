@@ -541,6 +541,7 @@ pub async fn update_seller_info(
 ) -> Result<SellerInfoUpdate, GelyanError> {
     validate_syntax(pool, input).await?;
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let public_row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SELLER_COLUMNS} FROM legal_entities WHERE id = $1 FOR UPDATE"
     )))

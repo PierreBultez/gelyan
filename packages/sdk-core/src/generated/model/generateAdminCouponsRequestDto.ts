@@ -24,6 +24,13 @@ export interface GenerateAdminCouponsRequestDto {
   format?: string | null;
   /** @nullable */
   prefix?: string | null;
+  /**
+     * `confirmation_token` of the preview of these codes. When given and the codes would start an
+     * announced campaign that was not confirmed as shown, the answer is `409
+     * sales_rule_publication_changed`.
+     * @nullable
+     */
+  publication_token?: string | null;
   /** Number of unique codes to generate (`1..=100_000`). */
   quantity: number;
   /** @nullable */

@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use gelyan_ext::{
-    ConfigResolver, DeliveryMethodSummary, GelyanModule, ShippingCarrier, ShippingRateQuote,
-    ShippingRateRequest,
+    ConfigResolver, DeliveryMethodSummary, GelyanModule, RecordedSettings, ShippingCarrier,
+    ShippingRateQuote, ShippingRateRequest,
 };
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
@@ -787,7 +787,14 @@ impl StandardShippingCarrier {
         &self,
         overrides: &BTreeMap<String, serde_json::Value>,
     ) -> Result<StandardShippingConfig, GelyanError> {
-        let mut cfg = self.config.clone();
+        Self::overrides_on(self.config.clone(), overrides)
+    }
+
+    /// `overrides` applied on top of `base`, then validated.
+    fn overrides_on(
+        mut cfg: StandardShippingConfig,
+        overrides: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<StandardShippingConfig, GelyanError> {
         let mut fields: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
         if let Some(v) = overrides.get(CONFIG_ENABLED) {
@@ -936,6 +943,20 @@ impl StandardShippingCarrier {
             .await?;
 
         self.apply_overrides(&overrides)
+    }
+
+    /// Settings recorded at one instant, on top of the startup values recorded with them (review
+    /// P14I-038). `None` when no startup values were recorded: the record cannot tell.
+    fn recorded_config(
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+    ) -> Option<Result<StandardShippingConfig, GelyanError>> {
+        let startup: StandardShippingConfig =
+            serde_json::from_value(settings.startup(SHIPPING_STANDARD_MODULE_ID)?.clone()).ok()?;
+        Some(Self::overrides_on(
+            startup,
+            &settings.values(SHIPPING_STANDARD_MODULE_ID, channel_id, None),
+        ))
     }
 
     /// Pure deterministic rate evaluation given an already-resolved [`StandardShippingConfig`].
@@ -1217,6 +1238,73 @@ impl ShippingCarrier for StandardShippingCarrier {
     ) -> Result<Vec<ShippingRateQuote>, GelyanError> {
         let cfg = self.resolve_config_for_channel(request.channel_id).await?;
         Self::evaluate_rates(&cfg, request)
+    }
+
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
+        // The startup configuration holds no credential.
+        serde_json::to_value(&self.config)
+            .ok()
+            .map(|defaults| (SHIPPING_STANDARD_MODULE_ID, defaults))
+    }
+
+    fn quote_rates_in_record(
+        &self,
+        settings: &RecordedSettings,
+        request: &ShippingRateRequest,
+    ) -> Option<Vec<ShippingRateQuote>> {
+        // Invalid settings refuse the checkout: no quote.
+        let Ok(cfg) = Self::recorded_config(settings, request.channel_id)? else {
+            return Some(Vec::new());
+        };
+        Some(Self::evaluate_rates(&cfg, request).unwrap_or_default())
+    }
+
+    fn destination_key_in_record(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+        _store_id: Uuid,
+        country_code: &str,
+        is_eu_vat_territory: bool,
+    ) -> String {
+        let Some(cfg) = Self::recorded_config(settings, channel_id) else {
+            // Unknown conditions: the country stays a market of its own.
+            return format!("?{country_code}");
+        };
+        let Ok(cfg) = cfg else {
+            return String::new();
+        };
+        if !cfg.enabled {
+            return String::new();
+        }
+        let reaches = |countries: &[String]| {
+            u8::from(matches_allowed_countries(
+                countries,
+                country_code,
+                is_eu_vat_territory,
+            ))
+        };
+        let mut key = format!(
+            "{}{}",
+            reaches(&cfg.flat_rate_allowed_countries),
+            reaches(&cfg.free_shipping_allowed_countries),
+        );
+        // Table rates rank an exact country above a group, so each match level is told apart.
+        for row in cfg.table_rates.iter().filter(|_| cfg.table_rates_enabled) {
+            let matcher = row.country_code.trim();
+            key.push(if matcher.eq_ignore_ascii_case(country_code) {
+                '3'
+            } else if matcher.eq_ignore_ascii_case("DOM") && is_french_dom(country_code) {
+                '2'
+            } else if matcher.eq_ignore_ascii_case("EU") && is_eu_vat_territory {
+                '1'
+            } else if matcher == "*" {
+                '0'
+            } else {
+                '-'
+            });
+        }
+        key
     }
 }
 

@@ -62,9 +62,9 @@ pub fn customer_subject_key(customer_id: Uuid) -> [u8; 32] {
 }
 
 pub use calc::{
-    AppliedRuleUsageTarget, PromotionCalcInput, PromotionCalcOutput, PromotionLineInput,
-    PromotionRuleInput, evaluate_cart_promotions, explain_announced_qualification,
-    is_announced_reduction,
+    AppliedRuleUsageTarget, LineReference, PromotionCalcInput, PromotionCalcOutput,
+    PromotionLineInput, PromotionRuleInput, evaluate_cart_promotions,
+    explain_announced_qualification,
 };
 pub use coupons::{
     CouponBatchGenerateHandler, DEFAULT_COUPON_CODE_LENGTH, JOB_TYPE_PROMOTIONS_GENERATE_COUPONS,
@@ -73,19 +73,22 @@ pub use coupons::{
 };
 pub use service::{
     COUPON_ATTEMPTS_PER_CART_HOUR, COUPON_ATTEMPTS_PER_IP_HOUR, EvaluatedCartPromotions,
-    PromotionsLineMeta, ReservedUsageRecord, consume_order_usages_tx, create_sales_rule,
-    deactivate_sales_rule, delete_sales_rule, enqueue_coupon_batch, evaluate_cart_promotions_in_tx,
-    export_coupon_batch_csv, get_coupon_batch, get_sales_rule, list_customer_groups,
-    list_rule_coupon_batches, list_rule_coupons, list_sales_rules,
-    lock_and_increment_usage_counters_tx, record_reserved_usages_tx, release_order_usages_tx,
+    PromotionsLineMeta, PublicationPreview, ReservedUsageRecord, consume_order_usages_tx,
+    create_sales_rule, deactivate_sales_rule, delete_sales_rule, enqueue_coupon_batch,
+    evaluate_cart_promotions_in_tx, export_coupon_batch_csv, get_coupon_batch, get_sales_rule,
+    list_customer_groups, list_rule_coupon_batches, list_rule_coupons, list_sales_rules,
+    lock_and_increment_usage_counters_tx, preview_coupon_batch_publication,
+    preview_sales_rule_publication, record_reserved_usages_tx, release_order_usages_tx,
     simulate_cart_rules, update_sales_rule, validate_and_resolve_storefront_coupon,
 };
 pub use types::{
     AnnouncedQualification, Announcement, AppliedRuleSnapshot, AttributeOptionCondition,
-    CartCouponStatus, CouponBatchStatus, CouponBatchView, CouponFormat, CouponMode,
+    CartCouponStatus, CartReduction, CouponBatchStatus, CouponBatchView, CouponFormat, CouponMode,
     CouponNotApplicableReason, CustomerGroupView, FreeShippingMethodRef, GenerateCouponsInput,
-    PaginatedCouponBatches, PaginatedCoupons, PaginatedSalesRules, RuleAction, RuleActionType,
-    RuleConditions, RuleLineShare, SalesRuleCouponView, SalesRuleDetailView, SalesRuleListFilter,
-    SalesRuleSort, SalesRuleStatus, SalesRuleSummaryView, SimulationInput, SimulationLineInput,
-    SimulationLineResult, SimulationResult, UpsertSalesRuleInput, UsageStatus,
+    OfferClass, PaginatedCouponBatches, PaginatedCoupons, PaginatedSalesRules, PersonalReason,
+    ProgressiveStepInput, ProgressiveStepView, RuleAction, RuleActionType, RuleConditions,
+    RuleLineReference, RuleLineShare, RuleReviewReason, SalesRuleCouponView, SalesRuleDetailView,
+    SalesRuleListFilter, SalesRuleSort, SalesRuleStatus, SalesRuleSummaryView, SimulatedOffer,
+    SimulationInput, SimulationLineInput, SimulationLineResult, SimulationResult,
+    UpsertSalesRuleInput, UsageStatus, line_reductions,
 };

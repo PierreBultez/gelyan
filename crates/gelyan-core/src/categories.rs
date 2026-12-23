@@ -241,6 +241,7 @@ pub async fn create_category(
     input: &CreateCategoryInput,
 ) -> Result<CategoryDetailView, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let out = create_category_tx(&mut tx, input).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(out)
@@ -373,6 +374,7 @@ pub async fn update_category(
     input: &UpdateCategoryInput,
 ) -> Result<CategoryDetailView, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let view = update_category_tx(&mut tx, category_id, input).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(view)
@@ -585,6 +587,7 @@ pub async fn move_category(
     input: &MoveCategoryInput,
 ) -> Result<CategoryDetailView, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     let is_root: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM stores WHERE root_category_id = $1) AS "exists!""#,
@@ -742,6 +745,7 @@ pub async fn move_category(
 /// Delete a leaf category (blocked if it has child categories or is assigned as a store root).
 pub async fn delete_category(pool: &PgPool, category_id: Uuid) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     let is_root: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM stores WHERE root_category_id = $1) AS "exists!""#,
@@ -816,6 +820,7 @@ pub async fn set_store_root_category(
     root_category_id: Uuid,
 ) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     let cat_exists: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM categories WHERE id = $1) AS "exists!""#,

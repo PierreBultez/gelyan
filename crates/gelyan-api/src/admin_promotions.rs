@@ -8,12 +8,14 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gelyan_core::can_manage_marketing_rules;
+use gelyan_core::offers::list_rule_references;
 use gelyan_core::promotions::{
     CouponMode, GenerateCouponsInput, SalesRuleListFilter, SalesRuleSort, SalesRuleStatus,
     SimulationInput, UpsertSalesRuleInput, create_sales_rule, deactivate_sales_rule,
     delete_sales_rule, enqueue_coupon_batch, export_coupon_batch_csv, get_coupon_batch,
     get_sales_rule, list_customer_groups, list_rule_coupon_batches, list_rule_coupons,
-    list_sales_rules, simulate_cart_rules, update_sales_rule,
+    list_sales_rules, preview_coupon_batch_publication, preview_sales_rule_publication,
+    simulate_cart_rules, update_sales_rule,
 };
 use gelyan_types::{GelyanError, ProblemDetails};
 use serde::Deserialize;
@@ -23,8 +25,10 @@ use uuid::Uuid;
 use crate::error::{AdminJson, AdminPath, AdminQuery};
 use crate::promotions_dto::{
     AdminCouponBatchDto, AdminCouponBatchListResponseDto, AdminCustomerGroupListResponseDto,
+    AdminPublicationPreviewDto, AdminRuleReferenceListResponseDto,
     AdminSalesRuleCouponListResponseDto, AdminSalesRuleDetailDto, AdminSalesRuleListResponseDto,
-    AdminSimulationResultDto, GenerateAdminCouponsRequestDto, SimulateAdminCartRulesRequestDto,
+    AdminSimulationResultDto, GenerateAdminCouponsRequestDto,
+    PreviewAdminSalesRulePublicationRequestDto, SimulateAdminCartRulesRequestDto,
     UpsertAdminSalesRuleRequestDto,
 };
 use crate::security::AuthenticatedAdmin;
@@ -74,6 +78,15 @@ pub struct SalesRuleListQuery {
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct SalesRuleCouponBatchesQuery {
+    pub page: Option<i64>,
+    pub per_page: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SalesRuleReferencesQuery {
+    /// Free-text search on SKU or product name.
+    pub q: Option<String>,
     pub page: Option<i64>,
     pub per_page: Option<i64>,
 }
@@ -209,7 +222,7 @@ pub async fn list_sales_rules_handler(
         (status = 201, description = "Created cart price rule", body = AdminSalesRuleDetailDto),
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing CSRF header or insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Active priority conflict (`sales_rule_priority_conflict`) or duplicate coupon code", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Active priority conflict (`sales_rule_priority_conflict`), duplicate coupon code, or a publication that changed since its preview (`sales_rule_publication_changed`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -256,6 +269,42 @@ pub async fn get_sales_rule_handler(
     Ok(Json(detail.into()))
 }
 
+/// List the 30-day reference prices of an announced reduction, by product, group and destination.
+/// Still answers after the rule was deleted.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/marketing/sales-rules/{id}/references",
+    operation_id = "listAdminSalesRuleReferences",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Sales rule UUID"), SalesRuleReferencesQuery),
+    responses(
+        (status = 200, description = "Paginated reference prices", body = AdminRuleReferenceListResponseDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Rule not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid pagination", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn list_sales_rule_references_handler(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+    AdminQuery(query): AdminQuery<SalesRuleReferencesQuery>,
+) -> Result<Json<AdminRuleReferenceListResponseDto>, ApiError> {
+    let instance = format!("/api/admin/v1/marketing/sales-rules/{id}/references");
+    require_marketing_role(&auth, &instance)?;
+    let page = list_rule_references(
+        &state.db,
+        id,
+        query.q.as_deref(),
+        query.page.unwrap_or(1),
+        query.per_page.unwrap_or(20),
+    )
+    .await
+    .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    Ok(Json(page.into()))
+}
+
 /// Update an existing cart price rule.
 #[utoipa::path(
     put,
@@ -269,7 +318,7 @@ pub async fn get_sales_rule_handler(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing CSRF header or insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Rule not found", body = ProblemDetails, content_type = "application/problem+json"),
-        (status = 409, description = "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, or immutable channel/code change", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, immutable channel/code change, or a publication that changed since its preview (`sales_rule_publication_changed`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Validation error", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -435,6 +484,7 @@ pub async fn list_sales_rule_coupon_batches_handler(
         (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 403, description = "Missing CSRF header or insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 404, description = "Rule not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 409, description = "These codes start a campaign that changed since its preview (`sales_rule_publication_changed`)", body = ProblemDetails, content_type = "application/problem+json"),
         (status = 422, description = "Invalid generation parameters or rule is not in generated mode", body = ProblemDetails, content_type = "application/problem+json"),
     )
 )]
@@ -452,6 +502,34 @@ pub async fn post_generate_sales_rule_coupons(
         .await
         .map_err(|err| ApiError::from(err).with_instance(instance))?;
     Ok((StatusCode::ACCEPTED, Json(batch.into())))
+}
+
+/// Preview what new codes for this rule would start (strictly read-only): a campaign whose last code
+/// is used, or that has none yet, launches with the first one it receives.
+#[utoipa::path(
+    get,
+    path = "/api/admin/v1/marketing/sales-rules/{id}/coupons/publication-preview",
+    operation_id = "previewAdminSalesRuleCoupons",
+    tag = "admin",
+    params(("id" = Uuid, Path, description = "Sales rule UUID")),
+    responses(
+        (status = 200, description = "Classification, scope and confirmation needed", body = AdminPublicationPreviewDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Rule not found", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn get_preview_sales_rule_coupons(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminPath(id): AdminPath<Uuid>,
+) -> Result<Json<AdminPublicationPreviewDto>, ApiError> {
+    let instance = format!("/api/admin/v1/marketing/sales-rules/{id}/coupons/publication-preview");
+    require_marketing_role(&auth, &instance)?;
+    let preview = preview_coupon_batch_publication(&state.db, id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    Ok(Json(preview.into()))
 }
 
 /// Fetch status and progress of a single coupon generation batch.
@@ -540,6 +618,39 @@ pub async fn export_sales_rule_coupon_batch_csv(
     headers.insert(header::CONTENT_DISPOSITION, disp_val);
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+/// Preview what saving a draft rule would publish (strictly read-only): its real classification,
+/// the products an announced reduction reaches and leaves out, and whether the scope must be
+/// confirmed first.
+#[utoipa::path(
+    post,
+    path = "/api/admin/v1/marketing/sales-rules/publication-preview",
+    operation_id = "previewAdminSalesRulePublication",
+    tag = "admin",
+    request_body = PreviewAdminSalesRulePublicationRequestDto,
+    responses(
+        (status = 200, description = "Classification, scope and confirmation needed", body = AdminPublicationPreviewDto),
+        (status = 401, description = "Authentication required", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 403, description = "Missing CSRF header or insufficient role", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 404, description = "Channel not found", body = ProblemDetails, content_type = "application/problem+json"),
+        (status = 422, description = "Invalid draft rule", body = ProblemDetails, content_type = "application/problem+json"),
+    )
+)]
+pub async fn post_preview_sales_rule_publication(
+    State(state): State<AppState>,
+    auth: AuthenticatedAdmin,
+    AdminJson(body): AdminJson<PreviewAdminSalesRulePublicationRequestDto>,
+) -> Result<Json<AdminPublicationPreviewDto>, ApiError> {
+    let instance = "/api/admin/v1/marketing/sales-rules/publication-preview";
+    require_marketing_role(&auth, instance)?;
+    let input = UpsertSalesRuleInput::try_from(body.rule)
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    let carriers = state.registry.shipping_carriers_vec();
+    let preview = preview_sales_rule_publication(&state.db, body.sales_rule_id, &input, &carriers)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance(instance))?;
+    Ok(Json(preview.into()))
 }
 
 /// Simulate cart price rules on a sample basket using the real server calculation engine (strictly read-only).

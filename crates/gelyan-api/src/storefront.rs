@@ -108,6 +108,28 @@ const PUBLIC_SSR_CACHE_CONTROL: &str = "public, max-age=60";
 /// Responses carrying the current terms version or terms text must be revalidated so a freshly
 /// published version is never hidden behind a previous public cache entry.
 const TERMS_SENSITIVE_CACHE_CONTROL: &str = "no-cache";
+/// A catalogue comparison (a prior price beside a promotion) can be withdrawn by the price
+/// history at any time, and no shared cache is told: a payload that shows one is revalidated on
+/// every use, still public and without cookies (review P14I-031). The `ETag` keeps it a cheap 304.
+pub(crate) const COMPARISON_CACHE_CONTROL: &str = "public, no-cache";
+/// Field present, set, only in a payload that shows a catalogue comparison.
+const COMPARISON_MARK: &[u8] = b"\"show_discount_badge\":true";
+
+/// `cache_control`, or [`COMPARISON_CACHE_CONTROL`] when the serialized payload shows a comparison.
+pub(crate) fn cache_control_for(body: &[u8], cache_control: &'static str) -> &'static str {
+    // Already revalidated on every use: nothing to add.
+    if cache_control.contains("no-cache") || cache_control.contains("no-store") {
+        return cache_control;
+    }
+    if body
+        .windows(COMPARISON_MARK.len())
+        .any(|window| window == COMPARISON_MARK)
+    {
+        COMPARISON_CACHE_CONTROL
+    } else {
+        cache_control
+    }
+}
 
 /// Strong entity tag for a serialized JSON body: `"<sha256-hex>"` (`m23`). Deterministic for
 /// identical bytes, so every API node and every revalidation of the same payload agree.
@@ -165,6 +187,7 @@ pub(crate) fn public_cacheable_json_with<T: serde::Serialize>(
             message: format!("failed to serialize cacheable storefront payload: {err}"),
         })
     })?;
+    let cache_control = cache_control_for(&body, cache_control);
     let etag = json_entity_tag(&body);
     let etag_value = HeaderValue::from_str(&etag).map_err(|err| {
         ApiError::from(GelyanError::Internal {
@@ -414,6 +437,7 @@ pub async fn get_cart(
     Query(query): Query<StoreQuery>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = extract_cart_token(&headers);
+    state.catch_up_cart(token, None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let cart = get_guest_cart_for_customer(
         &state.db,
@@ -449,6 +473,7 @@ pub async fn patch_cart_destination(
     Json(body): Json<UpdateCartDestinationRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = extract_cart_token(&headers);
+    state.catch_up_cart(token, None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let cart = update_cart_destination_for_customer(
         &state.db,
@@ -482,6 +507,7 @@ pub async fn get_cart_shipping_rates(
     headers: HeaderMap,
 ) -> Result<Json<CartShippingRatesResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let rates = quote_cart_shipping_rates(&state.db, token, &carriers)
         .await
@@ -841,6 +867,7 @@ pub async fn put_cart_shipping(
     Json(body): Json<SelectCartShippingRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let cart = select_cart_shipping_method_with_pickup_for_customer(
         &state.db,
@@ -883,6 +910,7 @@ pub async fn post_cart_item(
         .custom_options
         .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
     let token = extract_cart_token(&headers);
+    state.catch_up_cart(token, Some(body.product_id)).await;
 
     let carriers = state.registry.shipping_carriers_vec();
     let cart = add_cart_item_for_customer(
@@ -926,6 +954,7 @@ pub async fn patch_cart_item(
     Json(body): Json<UpdateCartItemRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let qty = parse_qty(&body.qty)?;
 
     let carriers = state.registry.shipping_carriers_vec();
@@ -967,6 +996,7 @@ pub async fn delete_cart_item(
     Path(item_id): Path<Uuid>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
 
     let carriers = state.registry.shipping_carriers_vec();
     let cart = remove_cart_item_for_customer(
@@ -1007,6 +1037,7 @@ pub async fn post_cart_coupon(
     Json(body): Json<ApplyCartCouponRequestDto>,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let client_ip = client_ip_from_request(peer_addr, &headers, &state.trusted_proxies)
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let throttle_key = state.config_service.account_keys().throttle;
@@ -1044,6 +1075,7 @@ pub async fn delete_cart_coupon(
     headers: HeaderMap,
 ) -> Result<Json<CartResponseDto>, ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     let carriers = state.registry.shipping_carriers_vec();
     let cart = remove_cart_coupon_with_services(
         &state.db,
@@ -1079,6 +1111,7 @@ pub async fn post_place_order(
     Json(body): Json<PlaceOrderRequestDto>,
 ) -> Result<(StatusCode, Json<PlaceOrderResponseDto>), ApiError> {
     let token = require_cart_token(&headers)?;
+    state.catch_up_cart(Some(token), None).await;
     // An account belongs to one channel: a session of another channel orders as a guest.
     let customer = match customer {
         Some(c) => {
@@ -1165,6 +1198,7 @@ pub async fn post_place_order(
         terms_accepted: body.terms_accepted,
         terms_version: body.terms_version,
         expected_grand_total: body.expected_grand_total,
+        pricing_revision: body.pricing_revision,
     };
 
     let explicit_shipping = match (
@@ -1301,4 +1335,29 @@ pub async fn post_order_payment_attempt(
         .map_err(|err| ApiError::from(err).with_instance(instance))?;
 
     Ok((StatusCode::CREATED, Json(output.into())))
+}
+
+#[cfg(test)]
+mod comparison_cache_tests {
+    use super::{COMPARISON_CACHE_CONTROL, PUBLIC_SSR_CACHE_CONTROL, cache_control_for};
+
+    /// Review P14I-031: a payload showing a comparison is revalidated on every use, still public.
+    #[test]
+    fn a_shown_comparison_is_always_revalidated() {
+        let shown =
+            br#"{"omnibus":{"reference_price_display":"80,00 EUR","show_discount_badge":true}}"#;
+        let hidden = br#"{"omnibus":{"reference_price_display":null,"show_discount_badge":false}}"#;
+        assert_eq!(
+            cache_control_for(shown, PUBLIC_SSR_CACHE_CONTROL),
+            COMPARISON_CACHE_CONTROL
+        );
+        assert_eq!(
+            cache_control_for(hidden, PUBLIC_SSR_CACHE_CONTROL),
+            PUBLIC_SSR_CACHE_CONTROL
+        );
+        assert_eq!(cache_control_for(shown, "no-cache"), "no-cache");
+        assert!(COMPARISON_CACHE_CONTROL.starts_with("public"));
+        assert!(!COMPARISON_CACHE_CONTROL.contains("no-store"));
+        assert!(!COMPARISON_CACHE_CONTROL.contains("private"));
+    }
 }

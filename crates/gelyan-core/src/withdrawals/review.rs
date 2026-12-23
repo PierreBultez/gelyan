@@ -459,6 +459,9 @@ impl Command {
             return Err(invalid_field("reason"));
         }
         let mut tx = pool.begin().await.map_err(db_error)?;
+        // P1.4i: completing a withdrawal can cancel the order, which gives back stock and uses.
+        let source = crate::offers::OrderSource::Withdrawal(self.id);
+        crate::offers::guard_order_tx(&mut tx, source).await?;
         let current = lock(&mut tx, self.id, self.channel).await?;
         if current.revision != self.revision {
             return Err(conflict("withdrawal_changed"));

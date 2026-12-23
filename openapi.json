@@ -8525,7 +8525,7 @@
             }
           },
           "409": {
-            "description": "Active priority conflict (`sales_rule_priority_conflict`) or duplicate coupon code",
+            "description": "Active priority conflict (`sales_rule_priority_conflict`), duplicate coupon code, or a publication that changed since its preview (`sales_rule_publication_changed`)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -8580,6 +8580,211 @@
           },
           "422": {
             "description": "Validation error",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/publication-preview": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Preview what saving a draft rule would publish (strictly read-only): its real classification,\nthe products an announced reduction reaches and leaves out, and whether the scope must be\nconfirmed first.",
+        "operationId": "previewAdminSalesRulePublication",
+        "parameters": [
+          {
+            "name": "X-Gelyan-Client",
+            "in": "header",
+            "description": "Client identifier required for Admin mutations",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewAdminSalesRulePublicationRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Classification, scope and confirmation needed",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPublicationPreviewDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing CSRF header or insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Channel not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid draft rule",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -9103,7 +9308,7 @@
             }
           },
           "409": {
-            "description": "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, or immutable channel/code change",
+            "description": "Priority conflict (`sales_rule_priority_conflict`), concurrent edit conflict, immutable channel/code change, or a publication that changed since its preview (`sales_rule_publication_changed`)",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -10143,6 +10348,24 @@
               }
             }
           },
+          "409": {
+            "description": "These codes start a campaign that changed since its preview (`sales_rule_publication_changed`)",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Request body exceeds the allowed size",
             "headers": {
@@ -10181,6 +10404,148 @@
           },
           "422": {
             "description": "Invalid generation parameters or rule is not in generated mode",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/coupons/publication-preview": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Preview what new codes for this rule would start (strictly read-only): a campaign whose last code\nis used, or that has none yet, launches with the first one it receives.",
+        "operationId": "previewAdminSalesRuleCoupons",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Classification, scope and confirmation needed",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPublicationPreviewDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -10350,6 +10715,193 @@
           },
           "413": {
             "description": "Request body exceeds the allowed size",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Seconds until retry"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "adminSession": []
+          }
+        ]
+      }
+    },
+    "/api/admin/v1/marketing/sales-rules/{id}/references": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the 30-day reference prices of an announced reduction, by product, group and destination.\nStill answers after the rule was deleted.",
+        "operationId": "listAdminSalesRuleReferences",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Sales rule UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Free-text search on SKU or product name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated reference prices",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRuleReferenceListResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient role",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Rule not found",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid pagination",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -29781,6 +30333,28 @@
           }
         }
       },
+      "AdminExcludedProductDto": {
+        "type": "object",
+        "description": "A product the simulated draft leaves out.",
+        "required": [
+          "product_id",
+          "sku",
+          "reason"
+        ],
+        "properties": {
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reason": {
+            "type": "string",
+            "description": "`\"perishable\"` (always sold at its current price), `\"unavailable\"` (no cart can order it\nnow) or `\"coverage\"` (fewer than 30 days of price history)."
+          },
+          "sku": {
+            "type": "string"
+          }
+        }
+      },
       "AdminFreeShippingMethodDto": {
         "type": "object",
         "required": [
@@ -31389,9 +31963,17 @@
           "row_total_excl_tax",
           "row_total_incl_tax",
           "row_total_incl_tax_display",
-          "selected_options"
+          "selected_options",
+          "cart_reductions"
         ],
         "properties": {
+          "cart_reductions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CartReductionDto"
+            },
+            "description": "Announced reductions frozen on this line, with the 30-day prior price they start from, in\nthe order they applied. Empty for any other line."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -33189,6 +33771,128 @@
           "needs_completion"
         ]
       },
+      "AdminProgressiveStepDto": {
+        "type": "object",
+        "description": "One declared step of a progressive reduction, as saved.",
+        "required": [
+          "starts_at",
+          "ends_at",
+          "starts_at_local",
+          "ends_at_local",
+          "action_value",
+          "action_value_display"
+        ],
+        "properties": {
+          "action_value": {
+            "type": "string"
+          },
+          "action_value_display": {
+            "type": "string",
+            "example": "20 %"
+          },
+          "ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ends_at_local": {
+            "type": "string"
+          },
+          "starts_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "starts_at_local": {
+            "type": "string",
+            "description": "Local wall-clock datetime in `channel_timezone` (`YYYY-MM-DDTHH:MM`)."
+          }
+        }
+      },
+      "AdminPublicationPreviewDto": {
+        "type": "object",
+        "description": "What saving the draft would publish, computed by the server before any write.",
+        "required": [
+          "classification",
+          "affected_count",
+          "unverified",
+          "excluded_count",
+          "excluded",
+          "new_count",
+          "added_customer_group_ids",
+          "added_destination_countries",
+          "opens_all_destination_countries",
+          "needs_confirmation",
+          "confirmation_token"
+        ],
+        "properties": {
+          "added_customer_group_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Customer groups the draft reaches that the saved announced campaign does not reach yet."
+          },
+          "added_destination_countries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "ISO 3166-1 alpha-2 destination countries the draft adds to those of the saved campaign."
+          },
+          "affected_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Products the announced reduction reaches. Zero for any other offer or an inactive draft."
+          },
+          "classification": {
+            "type": "string",
+            "description": "`\"announced\"`, `\"conditional\"`, `\"personal\"`, `\"basket\"`, or `\"shipping\"`."
+          },
+          "confirmation_token": {
+            "type": "string",
+            "description": "Digest of this preview, sent back as `publication_token` by the write it was shown for."
+          },
+          "excluded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminExcludedProductDto"
+            },
+            "description": "First excluded products, by SKU."
+          },
+          "excluded_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "needs_confirmation": {
+            "type": "boolean",
+            "description": "`true` when the merchant must confirm the scope before saving: first publication, new\nannouncement, new commercial terms, a wider scope, a wider audience, or a campaign that was\nover, used up or scheduled and would start now."
+          },
+          "new_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Products the draft reaches that the saved announced campaign does not reach yet."
+          },
+          "opens_all_destination_countries": {
+            "type": "boolean",
+            "description": "`true` when the saved campaign was limited to some destination countries and the draft\nlifts the limit, reaching every other country."
+          },
+          "unverified": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminUnverifiedProductDto"
+            },
+            "description": "First products without one, by SKU."
+          },
+          "verified_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Among them, products whose reference price is verified now for every customer the offer\nreaches. Absent when the offer does not start now: it is verified at its launch."
+          }
+        }
+      },
       "AdminRuleConditionsDto": {
         "type": "object",
         "properties": {
@@ -33254,6 +33958,181 @@
           }
         },
         "additionalProperties": false
+      },
+      "AdminRulePublicationDto": {
+        "type": "object",
+        "description": "Where an offer stands, apart from the activation the merchant asked for.",
+        "required": [
+          "status",
+          "affected_count",
+          "ready_count",
+          "reasons"
+        ],
+        "properties": {
+          "affected_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Products the announced reduction reaches. Zero for any other offer."
+          },
+          "next_check_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ready_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Products with a frozen reference price."
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`\"coverage\"`, `\"destination\"`, `\"unsupported_market\"`, `\"not_payable\"`, `\"priority\"`,\n`\"quota\"`, or `\"gap\"`."
+          },
+          "status": {
+            "type": "string",
+            "description": "`\"inactive\"`, `\"scheduled\"`, `\"warming\"`, `\"partially_ready\"`, `\"ready\"`, `\"blocked\"`,\n`\"exhausted\"`, or `\"ended\"`."
+          }
+        }
+      },
+      "AdminRuleReferenceDto": {
+        "type": "object",
+        "description": "Frozen reference price of one product, for one group in one set of destinations.",
+        "required": [
+          "product_id",
+          "sku",
+          "product_name",
+          "customer_group_name",
+          "destinations",
+          "status"
+        ],
+        "properties": {
+          "customer_group_name": {
+            "type": "string"
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Country codes. `CC!` is the part of a country under other VAT rules."
+          },
+          "launched_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "next_check_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "offered_unit_price": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offered_unit_price_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "64,00 €"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "product_name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reference_unit_price": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Money"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reference_unit_price_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "example": "80,00 €"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "source_kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the lowest price came from: `\"catalogue\"`, `\"automatic\"`, or `\"code\"`."
+          },
+          "status": {
+            "type": "string",
+            "description": "Same vocabulary as the publication status of the rule."
+          },
+          "window_start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "AdminRuleReferenceListResponseDto": {
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminRuleReferenceDto"
+            }
+          },
+          "page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "per_page": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "AdminSalesRuleCouponDto": {
         "type": "object",
@@ -33359,7 +34238,12 @@
           "conditions",
           "uses_count",
           "has_orders",
+          "individual_distribution_confirmed",
+          "progressive_steps",
           "announced_qualification",
+          "classification",
+          "publication",
+          "review_previous_active",
           "created_at",
           "updated_at"
         ],
@@ -33399,6 +34283,10 @@
           "channel_timezone": {
             "type": "string"
           },
+          "classification": {
+            "type": "string",
+            "description": "`\"announced\"`, `\"conditional\"`, `\"personal\"`, `\"basket\"`, or `\"shipping\"`."
+          },
           "conditions": {
             "$ref": "#/components/schemas/AdminRuleConditionsDto"
           },
@@ -33437,6 +34325,9 @@
             "type": "string",
             "format": "uuid"
           },
+          "individual_distribution_confirmed": {
+            "type": "boolean"
+          },
           "is_active": {
             "type": "boolean"
           },
@@ -33459,9 +34350,36 @@
           "name": {
             "type": "string"
           },
+          "personal_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`\"birthday\"`, `\"after_purchase\"`, or `\"individual_goodwill\"`."
+          },
           "priority": {
             "type": "integer",
             "format": "int32"
+          },
+          "progressive_steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminProgressiveStepDto"
+            }
+          },
+          "publication": {
+            "$ref": "#/components/schemas/AdminRulePublicationDto"
+          },
+          "review_previous_active": {
+            "type": "boolean",
+            "description": "Whether the rule was active before its suspension for review."
+          },
+          "review_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the rule was suspended for review: `\"personal_shared_code\"`,\n`\"personal_unconfirmed\"`, `\"ambiguous_threshold\"`, or `\"universal_free\"`. Cleared by the\nnext save."
           },
           "single_coupon_code": {
             "type": [
@@ -33578,7 +34496,8 @@
           "valid_from",
           "coupon_mode",
           "announcement",
-          "is_announced_reduction",
+          "classification",
+          "publication",
           "priority",
           "stop_further_rules",
           "action_type",
@@ -33615,6 +34534,10 @@
           "channel_name": {
             "type": "string"
           },
+          "classification": {
+            "type": "string",
+            "description": "`\"announced\"`, `\"conditional\"`, `\"personal\"`, `\"basket\"`, or `\"shipping\"`."
+          },
           "coupon_mode": {
             "type": "string",
             "description": "`\"automatic\"`, `\"single_code\"`, or `\"generated\"`."
@@ -33636,9 +34559,6 @@
           "is_active": {
             "type": "boolean"
           },
-          "is_announced_reduction": {
-            "type": "boolean"
-          },
           "label": {
             "type": "string"
           },
@@ -33648,6 +34568,16 @@
           "priority": {
             "type": "integer",
             "format": "int32"
+          },
+          "publication": {
+            "$ref": "#/components/schemas/AdminRulePublicationDto"
+          },
+          "review_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the rule was suspended for review: `\"personal_shared_code\"`,\n`\"personal_unconfirmed\"`, `\"ambiguous_threshold\"`, or `\"universal_free\"`. Cleared by the\nnext save."
           },
           "single_coupon_code": {
             "type": [
@@ -34339,6 +35269,64 @@
           }
         }
       },
+      "AdminSimulatedOfferDto": {
+        "type": "object",
+        "description": "How the simulated draft would be published.",
+        "required": [
+          "classification",
+          "status",
+          "indicative",
+          "affected_count",
+          "unverified",
+          "excluded_count",
+          "excluded"
+        ],
+        "properties": {
+          "affected_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Products the announced reduction reaches. Zero for any other offer."
+          },
+          "classification": {
+            "type": "string",
+            "description": "`\"announced\"`, `\"conditional\"`, `\"personal\"`, `\"basket\"`, or `\"shipping\"`."
+          },
+          "excluded": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminExcludedProductDto"
+            },
+            "description": "First excluded products, by SKU."
+          },
+          "excluded_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "indicative": {
+            "type": "boolean",
+            "description": "`true` when the reference prices shown are those of a launch made now. The real ones are\nfrozen at publication."
+          },
+          "status": {
+            "type": "string",
+            "description": "Same vocabulary as the publication status of a saved rule."
+          },
+          "unverified": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminUnverifiedProductDto"
+            },
+            "description": "First products without one, by SKU."
+          },
+          "verified_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Among them, products whose reference price is verified now for every customer the offer\nreaches. Absent when the offer does not start now: it is verified at its launch."
+          }
+        }
+      },
       "AdminSimulationItemInputDto": {
         "type": "object",
         "required": [
@@ -34375,9 +35363,17 @@
           "row_total_excl_tax_display",
           "row_total_incl_tax",
           "row_total_incl_tax_display",
-          "tax_rate_percent"
+          "tax_rate_percent",
+          "cart_reductions"
         ],
         "properties": {
+          "cart_reductions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CartReductionDto"
+            },
+            "description": "Announced reductions applied to this line, in the order they applied."
+          },
           "product_id": {
             "type": "string",
             "format": "uuid"
@@ -34501,6 +35497,17 @@
             "items": {
               "$ref": "#/components/schemas/AdminSimulationLineDto"
             }
+          },
+          "offer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminSimulatedOfferDto",
+                "description": "Present when a draft was simulated."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "shipping_excl_tax": {
             "$ref": "#/components/schemas/Money"
@@ -34792,6 +35799,36 @@
               "null"
             ],
             "description": "Current published version, `null` when no terms are registered."
+          }
+        }
+      },
+      "AdminUnverifiedProductDto": {
+        "type": "object",
+        "description": "A product an announced draft reaches without a reference price verified now for all its\ncustomers. Those without one pay the current price until it is.",
+        "required": [
+          "product_id",
+          "sku",
+          "partial"
+        ],
+        "properties": {
+          "next_check_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "First instant at which a missing reference can be verified. Absent when it is not known: the\nhistory is being brought up to date, or a price that cannot be confirmed still applies."
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "`true` when other customer groups or destinations do have a verified reference."
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
           }
         }
       },
@@ -35380,7 +36417,8 @@
           "grand_total",
           "grand_total_display",
           "tax_breakdown",
-          "expires_at"
+          "expires_at",
+          "pricing_revision"
         ],
         "properties": {
           "applied_rules": {
@@ -35470,6 +36508,10 @@
                 "type": "null"
               }
             ]
+          },
+          "pricing_revision": {
+            "type": "string",
+            "description": "Opaque fingerprint of the quoted prices. Send it back as `pricing_revision` with\n`place-order`: required when the cart holds an announced reduction."
           },
           "requires_shipping": {
             "type": "boolean",
@@ -35568,9 +36610,17 @@
           "row_total_incl_tax",
           "row_total_incl_tax_display",
           "is_withdrawal_excluded",
-          "requires_shipping"
+          "requires_shipping",
+          "cart_reductions"
         ],
         "properties": {
+          "cart_reductions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CartReductionDto"
+            },
+            "description": "Announced reductions applied to this line, with the 30-day prior price they start from, in\nthe order they applied. Empty for any other line."
+          },
           "custom_options": {
             "type": "object"
           },
@@ -35701,6 +36751,57 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "CartReductionDto": {
+        "type": "object",
+        "description": "One announced reduction on one line, calculated from the lowest price of the 30 days before its\nannouncement. Amounts are in the price mode of the shop, always tax-included for consumers.",
+        "required": [
+          "sales_rule_id",
+          "label",
+          "reference_unit_price",
+          "reference_unit_price_display",
+          "discounted_quantity",
+          "discount_amount",
+          "discount_amount_display",
+          "resulting_line_amount",
+          "resulting_line_amount_display"
+        ],
+        "properties": {
+          "discount_amount": {
+            "$ref": "#/components/schemas/Money"
+          },
+          "discount_amount_display": {
+            "type": "string",
+            "example": "36,00 €"
+          },
+          "discounted_quantity": {
+            "type": "string",
+            "example": "1"
+          },
+          "label": {
+            "type": "string"
+          },
+          "reference_unit_price": {
+            "$ref": "#/components/schemas/Money",
+            "description": "Prior price of one unit."
+          },
+          "reference_unit_price_display": {
+            "type": "string",
+            "example": "80,00 €"
+          },
+          "resulting_line_amount": {
+            "$ref": "#/components/schemas/Money",
+            "description": "Line amount right after this reduction."
+          },
+          "resulting_line_amount_display": {
+            "type": "string",
+            "example": "64,00 €"
+          },
+          "sales_rule_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -37158,6 +38259,7 @@
           },
           {
             "type": "object",
+            "description": "The delivery country is needed to know the prior price.",
             "required": [
               "code"
             ],
@@ -37166,6 +38268,21 @@
                 "type": "string",
                 "enum": [
                   "pending_destination"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The prior price is not established yet.",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "reference_pending"
                 ]
               }
             }
@@ -38075,9 +39192,17 @@
           "qty",
           "options",
           "unit_price_incl_tax_display",
-          "row_total_incl_tax_display"
+          "row_total_incl_tax_display",
+          "cart_reductions"
         ],
         "properties": {
+          "cart_reductions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CartReductionDto"
+            },
+            "description": "Announced reductions frozen on this line, with the 30-day prior price they start from, in\nthe order they applied. Empty for any other line."
+          },
           "options": {
             "type": "array",
             "items": {
@@ -38442,6 +39567,13 @@
               "string",
               "null"
             ]
+          },
+          "publication_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`confirmation_token` of the preview of these codes. When given and the codes would start an\nannounced campaign that was not confirmed as shown, the answer is `409\nsales_rule_publication_changed`."
           },
           "quantity": {
             "type": "integer",
@@ -39896,6 +41028,13 @@
               }
             ]
           },
+          "pricing_revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`pricing_revision` of the cart shown to the buyer. Required when the cart holds an announced\nreduction; `409 cart_changed` when it is missing or no longer current."
+          },
           "save_address": {
             "type": "boolean",
             "description": "Signed-in customers only: save the entered shipping (else billing) address to the\naddress book once the order is placed. Ignored for guests."
@@ -40027,6 +41166,26 @@
           "tracking_token": {
             "type": "string",
             "description": "One-time opaque guest order tracking token (stored hashed in PostgreSQL)."
+          }
+        }
+      },
+      "PreviewAdminSalesRulePublicationRequestDto": {
+        "type": "object",
+        "description": "A draft to preview before it is saved.",
+        "required": [
+          "rule"
+        ],
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/UpsertAdminSalesRuleRequestDto"
+          },
+          "sales_rule_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The saved rule the draft replaces, if any."
           }
         }
       },
@@ -44799,6 +45958,29 @@
           }
         }
       },
+      "UpsertAdminProgressiveStepDto": {
+        "type": "object",
+        "description": "One step of a progressive reduction to save.",
+        "required": [
+          "starts_at",
+          "ends_at",
+          "action_value"
+        ],
+        "properties": {
+          "action_value": {
+            "type": "string",
+            "description": "Decimal string."
+          },
+          "ends_at": {
+            "type": "string"
+          },
+          "starts_at": {
+            "type": "string",
+            "description": "Local wall-clock datetime (`YYYY-MM-DDTHH:MM` or RFC 3339 instant) in the store timezone."
+          }
+        },
+        "additionalProperties": false
+      },
       "UpsertAdminSalesRuleRequestDto": {
         "type": "object",
         "required": [
@@ -44828,7 +46010,7 @@
               "string",
               "null"
             ],
-            "description": "Optional `\"public\"` or `\"personal\"` (defaults to `public` for automatic/single_code, `personal` for generated)."
+            "description": "`\"public\"` (default) or `\"personal\"`. Only generated single-use codes can be personal."
           },
           "applies_to_shipping": {
             "type": "boolean"
@@ -44865,6 +46047,10 @@
               "$ref": "#/components/schemas/AdminFreeShippingMethodDto"
             }
           },
+          "individual_distribution_confirmed": {
+            "type": "boolean",
+            "description": "The merchant gives each code to one chosen customer. Required for a personal offer."
+          },
           "is_active": {
             "type": "boolean"
           },
@@ -44887,9 +46073,30 @@
           "name": {
             "type": "string"
           },
+          "personal_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required for a personal offer: `\"birthday\"`, `\"after_purchase\"`, or\n`\"individual_goodwill\"`."
+          },
           "priority": {
             "type": "integer",
             "format": "int32"
+          },
+          "progressive_steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UpsertAdminProgressiveStepDto"
+            },
+            "description": "Adjacent steps filling the whole period, with a benefit that only grows. Empty for a\nconstant reduction."
+          },
+          "publication_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`confirmation_token` of the publication preview shown to the merchant. When given, the\nwrite recomputes the preview under the channel guard and answers `409\nsales_rule_publication_changed` if it needs a confirmation that was not given for that\nexact classification, scope and audience."
           },
           "single_coupon_code": {
             "type": [

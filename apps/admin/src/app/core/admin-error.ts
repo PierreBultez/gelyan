@@ -92,6 +92,8 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
     'Une autre règle active de ce canal utilise déjà cette priorité.',
   sales_rule_changed:
     'Cette règle a été modifiée entre-temps. Rechargez la fiche avant d’enregistrer.',
+  sales_rule_publication_changed:
+    'Ce que cette règle publierait a changé depuis la vérification de sa portée. Vérifiez-la à nouveau avant d’enregistrer : rien n’a été publié.',
   sales_rule_in_use:
     'Cette règle a déjà été utilisée sur une commande : elle ne peut pas être supprimée, seulement désactivée.',
   coupon_code_exists: 'Ce code promo existe déjà sur ce canal.',

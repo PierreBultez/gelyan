@@ -4,7 +4,9 @@ import {
   DEGRADED_LISTING_HTML_CACHE_CONTROL,
   isListingPath,
   CATALOG_HTML_CACHE_CONTROL,
+  COMPARISON_HTML_CACHE_CONTROL,
   acceptsHtml,
+  cacheControlForHtml,
   computeEtag,
   htmlCacheControl,
   ifNoneMatchSatisfied,
@@ -23,6 +25,17 @@ describe('SSR HTML cache policy', () => {
     expect(htmlCacheControl('/nope', 404)).toBe('public, max-age=60');
     expect(htmlCacheControl('/', 503)).toBe('no-store');
     expect(CATALOG_HTML_CACHE_CONTROL).not.toMatch(/private|no-store/);
+  });
+
+  it('P14I-031: revalidates a cacheable page showing a prior price, still publicly', () => {
+    const shown = '<main><p data-testid="omnibus-ref">Prix antérieur (30 j.) : <s>80,00 €</s></p></main>';
+    const hidden = '<main><p data-testid="price">70,00 €</p></main>';
+    expect(cacheControlForHtml(CATALOG_HTML_CACHE_CONTROL, shown)).toBe(COMPARISON_HTML_CACHE_CONTROL);
+    expect(cacheControlForHtml(CATALOG_HTML_CACHE_CONTROL, hidden)).toBe(CATALOG_HTML_CACHE_CONTROL);
+    expect(cacheControlForHtml(DEGRADED_LISTING_HTML_CACHE_CONTROL, shown)).toBe(COMPARISON_HTML_CACHE_CONTROL);
+    expect(cacheControlForHtml('no-store', shown)).toBe('no-store');
+    expect(cacheControlForHtml('no-cache', shown)).toBe('no-cache');
+    expect(COMPARISON_HTML_CACHE_CONTROL).toMatch(/^public, no-cache$/);
   });
 
   it('computes the same weak ETag when only the TransferState key order differs', () => {

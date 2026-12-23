@@ -80,6 +80,8 @@ import type {
   AdminProductPromotionDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
+  AdminPublicationPreviewDto,
+  AdminRuleReferenceListResponseDto,
   AdminSalesRuleCouponListResponseDto,
   AdminSalesRuleDetailDto,
   AdminSalesRuleListResponseDto,
@@ -198,6 +200,7 @@ import type {
   ListAdminProductsParams,
   ListAdminSalesRuleCouponBatchesParams,
   ListAdminSalesRuleCouponsParams,
+  ListAdminSalesRuleReferencesParams,
   ListAdminSalesRulesParams,
   ListAdminTaxClassesParams,
   ListAdminTaxRulesParams,
@@ -215,6 +218,7 @@ import type {
   PickupPointSearchResponseDto,
   PlaceOrderRequestDto,
   PlaceOrderResponseDto,
+  PreviewAdminSalesRulePublicationRequestDto,
   PrivacyAccessDto,
   PrivacyAcknowledgementDto,
   PrivacyAssistedVerificationDto,
@@ -3337,6 +3341,45 @@ in the body so that a customer address never appears in a URL.
   }
 
 /**
+ * @summary Preview what saving a draft rule would publish (strictly read-only): its real classification,
+the products an announced reduction reaches and leaves out, and whether the scope must be
+confirmed first.
+ */
+ previewAdminSalesRulePublication<TData = AdminPublicationPreviewDto>(previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ previewAdminSalesRulePublication<TData = AdminPublicationPreviewDto>(previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ previewAdminSalesRulePublication<TData = AdminPublicationPreviewDto>(previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  previewAdminSalesRulePublication<TData = AdminPublicationPreviewDto>(
+    previewAdminSalesRulePublicationRequestDto: PreviewAdminSalesRulePublicationRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/publication-preview`,
+      previewAdminSalesRulePublicationRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/publication-preview`,
+      previewAdminSalesRulePublicationRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/marketing/sales-rules/publication-preview`,
+      previewAdminSalesRulePublicationRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Simulate cart price rules on a sample basket using the real server calculation engine (strictly read-only).
  */
  simulateAdminSalesRules<TData = AdminSimulationResultDto>(simulateAdminCartRulesRequestDto: SimulateAdminCartRulesRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
@@ -3680,6 +3723,41 @@ in the body so that a customer address never appears in a URL.
   }
 
 /**
+ * @summary Preview what new codes for this rule would start (strictly read-only): a campaign whose last code
+is used, or that has none yet, launches with the first one it receives.
+ */
+ previewAdminSalesRuleCoupons<TData = AdminPublicationPreviewDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ previewAdminSalesRuleCoupons<TData = AdminPublicationPreviewDto>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ previewAdminSalesRuleCoupons<TData = AdminPublicationPreviewDto>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  previewAdminSalesRuleCoupons<TData = AdminPublicationPreviewDto>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/publication-preview`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/publication-preview`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/coupons/publication-preview`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Deactivate a cart price rule (`is_active = false`). Safe for rules already referenced by orders.
  */
  deactivateAdminSalesRule<TData = AdminSalesRuleDetailDto>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
@@ -3713,6 +3791,47 @@ in the body so that a customer address never appears in a URL.
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
+    );
+  }
+
+/**
+ * @summary List the 30-day reference prices of an announced reduction, by product, group and destination.
+Still answers after the rule was deleted.
+ */
+ listAdminSalesRuleReferences<TData = AdminRuleReferenceListResponseDto>(id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: HttpClientBodyOptions): Observable<TData>;
+ listAdminSalesRuleReferences<TData = AdminRuleReferenceListResponseDto>(id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listAdminSalesRuleReferences<TData = AdminRuleReferenceListResponseDto>(id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listAdminSalesRuleReferences<TData = AdminRuleReferenceListResponseDto>(
+    id: string,
+    params?: ListAdminSalesRuleReferencesParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/references`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/references`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/marketing/sales-rules/${id}/references`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
     );
   }
 
@@ -9925,6 +10044,7 @@ export type CloseAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDe
 export type RetryAdminMailOutboxItemClientResult = NonNullable<AdminMailOutboxDetailDto>
 export type ListAdminSalesRulesClientResult = NonNullable<AdminSalesRuleListResponseDto>
 export type CreateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
+export type PreviewAdminSalesRulePublicationClientResult = NonNullable<AdminPublicationPreviewDto>
 export type SimulateAdminSalesRulesClientResult = NonNullable<AdminSimulationResultDto>
 export type GetAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
 export type UpdateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
@@ -9934,7 +10054,9 @@ export type ListAdminSalesRuleCouponBatchesClientResult = NonNullable<AdminCoupo
 export type GetAdminSalesRuleCouponBatchClientResult = NonNullable<AdminCouponBatchDto>
 export type ExportAdminSalesRuleCouponBatchCsvClientResult = NonNullable<Blob>
 export type GenerateAdminSalesRuleCouponsClientResult = NonNullable<AdminCouponBatchDto>
+export type PreviewAdminSalesRuleCouponsClientResult = NonNullable<AdminPublicationPreviewDto>
 export type DeactivateAdminSalesRuleClientResult = NonNullable<AdminSalesRuleDetailDto>
+export type ListAdminSalesRuleReferencesClientResult = NonNullable<AdminRuleReferenceListResponseDto>
 export type ListAdminOrdersClientResult = NonNullable<AdminOrderListResponseDto>
 export type ExportAdminOrdersCsvClientResult = NonNullable<Blob>
 export type CreateAdminOrderLabelsBulkClientResult = NonNullable<BulkOrderLabelsResponseDto>

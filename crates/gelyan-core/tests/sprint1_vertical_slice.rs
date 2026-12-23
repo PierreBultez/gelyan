@@ -61,6 +61,7 @@ fn sample_address() -> Address {
 
 fn make_checkout_input(cart_token: String, expected_amount: &str) -> PlaceOrderInput {
     PlaceOrderInput {
+        pricing_revision: None,
         cart_token,
         customer_email: "camille@example.invalid".to_owned(),
         customer_first_name: "Camille".to_owned(),

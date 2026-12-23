@@ -1242,6 +1242,30 @@ async fn process_stripe_webhook_event_transaction(
     tx: &mut Transaction<'_, Postgres>,
     event: &StripeWebhookEvent,
 ) -> Result<(WebhookProcessOutcome, Option<PaymentSettlementEvent>), GelyanError> {
+    // P1.4i: a capture consumes the coupon use, so it takes the price history guard first.
+    if let StripeWebhookEventKind::CheckoutSessionCompleted {
+        session_id,
+        order_id,
+        payment_intent_id,
+        ..
+    }
+    | StripeWebhookEventKind::CheckoutSessionAsyncPaymentSucceeded {
+        session_id,
+        order_id,
+        payment_intent_id,
+        ..
+    } = &event.kind
+        && let Some(order_id) = resolve_order_id_tx(
+            tx,
+            *order_id,
+            Some(session_id.as_str()),
+            payment_intent_id.as_deref(),
+        )
+        .await?
+    {
+        crate::offers::guard_order_tx(tx, crate::offers::OrderSource::Order(order_id)).await?;
+    }
+
     // Layer 1 — Idempotent webhook_events insert inside the SAME transaction (`§6.5`).
     let webhook_event_id: Option<Uuid> = sqlx::query_scalar!(
         r#"

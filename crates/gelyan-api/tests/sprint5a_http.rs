@@ -111,6 +111,7 @@ async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool
     let placed = place_order(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart.cart_token.expect("token"),
             customer_email: "csv.guard@example.test".to_owned(),
             customer_first_name: "Jean".to_owned(),

@@ -137,6 +137,7 @@ async fn paid_order(
     let placed = gelyan_core::orders::place_order_for_storefront(
         pool,
         &gelyan_core::PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: email.to_owned(),
             customer_first_name: "Camille".to_owned(),

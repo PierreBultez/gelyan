@@ -1,6 +1,6 @@
 # P1.4i — Announced cart reductions
 
-**Planned • 20 December 2026 • implementation handoff.** [P1.4e](cart-price-rules-and-coupons.md) §11 decisions 44–45 still govern production. This document replaces the earlier proposals in decisions 8, 30, 40 and 42 for the next implementation. Keep the refusal until the new gates pass. All numbered decisions are Gelyan proposals pending §10. The [evidence register](../../sources.md#p14i-evidence-register) defines the source labels below.
+**Built in P1.4i • specification of 20 December 2026.** This document replaces the earlier proposals in decisions 8, 30, 40 and 42 of [P1.4e](cart-price-rules-and-coupons.md) §11. The numbered decisions were Gelyan proposals. The owner adopted the §10 recommendations as product decisions, which are not a legal certification. The [implementation notes](cart-announced-reductions-implementation.md) record how the code meets each decision and A1–A28. The [evidence register](../../sources.md#p14i-evidence-register) defines the source labels below.
 
 A shirt costs €100 today. Its lowest public price was €80. With a public 20% code the shopper pays €64. The cart allowance is €36. The next independent 10% campaign within 30 days starts from €64 and offers €57.60, even if nobody bought the shirt. The merchant must be able to trace both calculations without retaining any customer's identity.
 

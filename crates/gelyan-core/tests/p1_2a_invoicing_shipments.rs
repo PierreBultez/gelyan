@@ -130,6 +130,7 @@ async fn place_and_pay_bank_order_on_store(
     let placed = place_order(
         app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart_token.expect("cart token"),
             customer_email: "camille@example.test".to_owned(),
             customer_first_name: "Camille".to_owned(),
@@ -1256,6 +1257,7 @@ async fn t4_shipments_lifecycle_and_virtual_orders(migrator: PgPool) {
         let placed = place_order(
             &app,
             &PlaceOrderInput {
+                pricing_revision: None,
                 cart_token: cart.cart_token.expect("token"),
                 customer_email: "virtual@example.test".to_owned(),
                 customer_first_name: "Camille".to_owned(),
@@ -1717,6 +1719,7 @@ async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
     let placed_stripe = place_order(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart.cart_token.expect("token"),
             customer_email: "stripe@example.test".to_owned(),
             customer_first_name: "Camille".to_owned(),
@@ -2152,6 +2155,7 @@ async fn t6_final_invoice_shipping_and_cumulative_shipping_credits(migrator: PgP
     let order = gelyan_core::place_order_with_services(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: "shipping@example.test".to_owned(),
             customer_first_name: "Camille".to_owned(),

@@ -7,6 +7,7 @@ import { discountLabel, parseQty } from '../core/format';
 import { problemMessage } from '../core/problem';
 import { SeoService } from '../core/seo.service';
 import { AlertComponent } from '../ui/alert.component';
+import { CartReductionsComponent } from '../ui/cart-reductions.component';
 import { SaleBadgeComponent, StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.component';
 import { IconComponent } from '../ui/icon.component';
 import { MediaImageComponent } from '../ui/media-image.component';
@@ -36,6 +37,7 @@ export function customOptionsLabel(options: unknown): string | null {
 @Component({
   selector: 'gelyan-cart-page',
   imports: [
+    CartReductionsComponent,
     MediaImageComponent,
     RouterLink,
     AlertComponent,
@@ -153,6 +155,7 @@ export function customOptionsLabel(options: unknown): string | null {
                       @if (hasRowDiscount(item.row_discount_amount.amount)) {
                         <p class="kp-xs text-sale" data-testid="line-discount">dont remise −{{ item.row_discount_amount_display }}</p>
                       }
+                      <kp-cart-reductions [reductions]="item.cart_reductions" [lineQuantity]="item.qty" />
                     }
                     <button
                       type="button"

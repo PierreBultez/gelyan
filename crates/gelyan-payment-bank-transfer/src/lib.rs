@@ -22,7 +22,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use gelyan_ext::{
     BankTransferInstructions, ConfigResolver, GelyanModule, PaymentInitiationContext,
-    PaymentInitiationResult, PaymentProvider,
+    PaymentInitiationResult, PaymentProvider, RecordedSettings,
 };
 use gelyan_types::{
     ConfigFieldSchemaWithMetadata, ConfigFieldType, ConfigI18nText, ConfigSectionCategory,
@@ -704,6 +704,33 @@ impl PaymentProvider for BankTransferProvider {
     ) -> Result<bool, GelyanError> {
         let cfg = self.resolve_config_for_channel(channel_id).await?;
         Ok(cfg.enabled)
+    }
+
+    fn recorded_defaults(&self) -> Option<(&'static str, serde_json::Value)> {
+        Some((
+            BANK_TRANSFER_CODE,
+            serde_json::json!({ "enabled": self.config.enabled }),
+        ))
+    }
+
+    /// A saved setting decides; otherwise the startup value recorded at that instant, never the
+    /// running one (review P14I-038).
+    fn is_enabled_in_record(
+        &self,
+        settings: &RecordedSettings,
+        channel_id: Uuid,
+        _store_id: Uuid,
+    ) -> Option<bool> {
+        let saved = settings
+            .values(BANK_TRANSFER_CODE, channel_id, None)
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool);
+        saved.or_else(|| {
+            settings
+                .startup(BANK_TRANSFER_CODE)?
+                .get("enabled")?
+                .as_bool()
+        })
     }
 
     async fn resolve_title(

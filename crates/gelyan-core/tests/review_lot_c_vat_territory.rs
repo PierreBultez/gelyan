@@ -147,6 +147,7 @@ async fn place_paid(pool: &PgPool, product_id: Uuid, country: &str, postcode: &s
     let placed = place_order(
         pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: "lotc@example.invalid".to_owned(),
             customer_first_name: "Claire".to_owned(),

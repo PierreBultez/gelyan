@@ -15,6 +15,12 @@
         @if (ruleDetail(); as detail) {
           @let detailBadge = statusBadge(detail.status);
           <gelyan-admin-status-badge [label]="detailBadge.label" [family]="detailBadge.family" />
+          @let kindBadge = classificationBadge(detail.classification);
+          <gelyan-admin-status-badge
+            [label]="kindBadge.label"
+            [family]="kindBadge.family"
+            data-testid="rule-classification-badge"
+          />
         }
       </div>
       @if (ruleDetail(); as detail) {
@@ -78,6 +84,44 @@
       </gelyan-admin-alert>
     }
 
+    @if (ruleDetail(); as detail) {
+      @if (detail.review_reason; as reason) {
+        <gelyan-admin-alert family="warn" title="Règle suspendue" data-testid="rule-review-reason">
+          {{ reviewLabel(reason) }}
+          @if (detail.review_previous_active) {
+            Elle était active avant sa suspension : pour la réactiver, corrigez-la si besoin, cochez « Règle active », puis enregistrez.
+          }
+        </gelyan-admin-alert>
+      }
+      @if (detail.classification === 'announced') {
+        <section
+          class="rounded-lg border border-line bg-surface p-5 space-y-3"
+          aria-labelledby="publication-title"
+          data-testid="rule-publication"
+        >
+          <div class="flex flex-wrap items-center gap-3">
+            <h2 id="publication-title" class="text-base font-semibold">Publication de la réduction annoncée</h2>
+            @let pubBadge = publicationBadge(detail.publication.status);
+            <gelyan-admin-status-badge [label]="pubBadge.label" [family]="pubBadge.family" />
+          </div>
+          <p class="text-sm" data-testid="rule-publication-counts">
+            {{ detail.publication.ready_count }} produit(s) avec un prix de référence figé sur
+            {{ detail.publication.affected_count }} concerné(s).
+          </p>
+          @if (detail.publication.reasons.length > 0) {
+            <ul class="list-disc space-y-1 pl-5 text-sm" aria-label="Raisons d’attente">
+              @for (reason of detail.publication.reasons; track reason) {
+                <li>{{ blockLabel(reason) }}</li>
+              }
+            </ul>
+          }
+          @if (detail.publication.next_check_at; as next) {
+            <p class="text-xs text-text-muted">Prochaine vérification : {{ formatDate(next) }}.</p>
+          }
+        </section>
+      }
+    }
+
     <mat-tab-group animationDuration="0ms" data-testid="sales-rule-tabs">
       <!-- ================================================================== -->
       <!-- Tab 1: Configuration (Signal Forms in 4 sections)                  -->
@@ -89,7 +133,7 @@
             <h2 id="sec-general" class="text-base font-semibold">1. Général</h2>
 
             <div class="grid gap-4 md:grid-cols-2">
-              <mat-form-field appearance="outline">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Nom interne (Admin)</mat-label>
                 <input matInput [formField]="ruleForm.name" data-testid="rule-name-input" />
                 @for (error of ruleForm.name().errors(); track error.kind) {
@@ -97,7 +141,7 @@
                 }
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Libellé client (fr-FR)</mat-label>
                 <input matInput [formField]="ruleForm.labelFr" data-testid="rule-label-input" />
                 <mat-hint>Affiché dans le panier, l’e-mail et la facture Factur-X.</mat-hint>
@@ -106,7 +150,7 @@
                 }
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Canal</mat-label>
                 <mat-select
                   [value]="model().channelId"
@@ -120,7 +164,7 @@
                 </mat-select>
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Groupes de clients éligibles</mat-label>
                 <mat-select
                   multiple
@@ -134,7 +178,7 @@
                 </mat-select>
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Début de validité (heure locale du magasin)</mat-label>
                 <input
                   matInput
@@ -148,7 +192,7 @@
                 }
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Fin de validité (facultatif)</mat-label>
                 <input
                   matInput
@@ -162,7 +206,7 @@
                 }
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Priorité (unique parmi les règles actives du canal)</mat-label>
                 <input
                   #priorityInput
@@ -183,7 +227,7 @@
                 }
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Portée de l’annonce (Omnibus)</mat-label>
                 <mat-select
                   [value]="model().announcement"
@@ -193,13 +237,43 @@
                   @for (opt of announcementOptions; track opt.value) {
                     <mat-option
                       [value]="opt.value"
-                      [disabled]="opt.value === 'personal' && model().couponMode === 'automatic'"
+                      [disabled]="opt.value === 'personal' && model().couponMode !== 'generated'"
                     >{{ opt.label }}</mat-option>
                   }
                 </mat-select>
+                <mat-hint>Une offre personnelle exige des codes générés à usage unique.</mat-hint>
               </mat-form-field>
 
-              <mat-form-field appearance="outline">
+              @if (model().announcement === 'personal') {
+                <mat-form-field appearance="outline" subscriptSizing="dynamic">
+                  <mat-label>Motif de l’offre personnelle</mat-label>
+                  <mat-select
+                    [value]="model().personalReason"
+                    (selectionChange)="model.update(m => ({ ...m, personalReason: $event.value }))"
+                    data-testid="rule-personal-reason-select"
+                  >
+                    @for (opt of personalReasonOptions; track opt.value) {
+                      <mat-option [value]="opt.value">{{ opt.label }}</mat-option>
+                    }
+                  </mat-select>
+                </mat-form-field>
+                <div class="md:col-span-2 space-y-1">
+                  <mat-checkbox
+                    [checked]="model().individualDistributionConfirmed"
+                    (change)="model.update(m => ({ ...m, individualDistributionConfirmed: $event.checked }))"
+                    data-testid="rule-individual-distribution-checkbox"
+                    aria-describedby="individual-distribution-help"
+                  >
+                    Je remets chaque code individuellement à un client choisi
+                  </mat-checkbox>
+                  <p id="individual-distribution-help" class="text-xs text-text-muted">
+                    Envoyer des codes uniques à toute une liste reste une offre publique. Gelyan ne peut pas
+                    vérifier une distribution faite hors de la boutique.
+                  </p>
+                </div>
+              }
+
+              <mat-form-field appearance="outline" subscriptSizing="dynamic">
                 <mat-label>Utilisations max par compte client (facultatif)</mat-label>
                 <input
                   matInput
@@ -214,7 +288,7 @@
 
               <!-- The guest email is only known at checkout: this limit needs a code (review CR-02). -->
               @if (model().couponMode !== 'automatic') {
-                <mat-form-field appearance="outline">
+                <mat-form-field appearance="outline" subscriptSizing="dynamic">
                   <mat-label>Utilisations max par e-mail invité (facultatif)</mat-label>
                   <input
                     matInput
@@ -437,12 +511,66 @@
             </div>
 
             <gelyan-admin-alert
-              [family]="announcedNotice().isAnnounced ? 'warn' : 'neutral'"
-              [title]="announcedNotice().isAnnounced ? 'Réduction annoncée : pas encore disponible' : 'Calcul sur le prix courant'"
+              [family]="announcedNotice().isAnnounced ? 'info' : 'neutral'"
+              [title]="announcedNotice().isAnnounced ? 'Réduction annoncée : prix de référence sur 30 jours' : 'Calcul sur le prix courant'"
               data-testid="announced-qualification-callout"
             >
               {{ announcedNotice().explanation }}
             </gelyan-admin-alert>
+
+            @if (announcedNotice().isAnnounced) {
+              <fieldset class="space-y-3" data-testid="progressive-steps">
+                <legend class="text-sm font-semibold">Paliers progressifs (facultatif)</legend>
+                <p class="text-xs text-text-muted">
+                  Pour des soldes en plusieurs étapes (−20 %, puis −30 %, puis −40 %) : les paliers couvrent toute
+                  la période de la règle, sans trou, et la remise augmente à chaque étape. Tous gardent le même
+                  prix de référence. Sans palier, une nouvelle remise est une nouvelle campagne.
+                </p>
+                @for (step of model().progressiveSteps; track $index; let i = $index) {
+                  <div class="grid gap-3 md:grid-cols-[1fr_1fr_10rem_auto] items-start" data-testid="progressive-step">
+                    <mat-form-field appearance="outline">
+                      <mat-label>Début du palier {{ i + 1 }}</mat-label>
+                      <input
+                        matInput
+                        type="datetime-local"
+                        [value]="step.startsLocal"
+                        (input)="updateProgressiveStep(i, { startsLocal: $any($event.target).value })"
+                      />
+                    </mat-form-field>
+                    <mat-form-field appearance="outline">
+                      <mat-label>Fin du palier {{ i + 1 }}</mat-label>
+                      <input
+                        matInput
+                        type="datetime-local"
+                        [value]="step.endsLocal"
+                        (input)="updateProgressiveStep(i, { endsLocal: $any($event.target).value })"
+                      />
+                    </mat-form-field>
+                    <mat-form-field appearance="outline">
+                      <mat-label>Remise du palier {{ i + 1 }}</mat-label>
+                      <input
+                        matInput
+                        inputmode="decimal"
+                        [value]="step.value"
+                        (input)="updateProgressiveStep(i, { value: $any($event.target).value })"
+                      />
+                    </mat-form-field>
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      class="mt-2"
+                      (click)="removeProgressiveStep(i)"
+                      [attr.aria-label]="'Retirer le palier ' + (i + 1)"
+                    >
+                      Retirer
+                    </button>
+                  </div>
+                }
+                <button matButton="outlined" type="button" (click)="addProgressiveStep()" data-testid="add-progressive-step">
+                  Ajouter un palier
+                </button>
+              </fieldset>
+            }
           </section>
 
           <!-- Section 4: Codes -->
@@ -616,6 +744,9 @@
                               <td class="px-3 py-2">
                                 @let bStatus = batchStatusBadge(batch.status);
                                 <gelyan-admin-status-badge [label]="bStatus.label" [family]="bStatus.family" />
+                                @if (batch.error_message; as reason) {
+                                  <p class="mt-1 max-w-xs text-xs text-text-muted" data-testid="batch-error-message">{{ reason }}</p>
+                                }
                               </td>
                               <td class="px-3 py-2 tabular-nums">
                                 {{ batch.generated_qty }} / {{ batch.requested_qty }}
@@ -704,6 +835,14 @@
                 }
               </section>
             </div>
+          </mat-tab>
+        }
+      }
+
+      @if (ruleDetail(); as detail) {
+        @if (detail.classification === 'announced') {
+          <mat-tab label="Prix de référence">
+            <gelyan-sales-rule-references [ruleId]="detail.id" [revision]="publicationRevision()" />
           </mat-tab>
         }
       }
@@ -865,6 +1004,32 @@
             <section class="rounded-lg border border-line bg-surface p-5 space-y-4" data-testid="sim-result">
               <h3 class="text-base font-semibold">Résultat de la simulation</h3>
 
+              @if (res.offer; as offer) {
+                <gelyan-admin-alert
+                  [family]="offer.classification === 'announced' ? 'info' : 'neutral'"
+                  [title]="offer.indicative ? 'Résultat provisoire' : 'Offre simulée'"
+                  data-testid="sim-offer"
+                >
+                  {{ classificationBadge(offer.classification).label }} —
+                  {{ publicationBadge(offer.status).label }}.
+                  @if (offer.classification === 'announced') {
+                    {{ offer.affected_count }} produit(s) concerné(s), {{ offer.excluded_count }} exclu(s).
+                    <span data-testid="sim-references">{{ referenceText(offer) }}</span>
+                  }
+                  @if (offer.indicative) {
+                    Les prix de référence affichés sont ceux d’un lancement maintenant ; les vrais sont figés à la
+                    publication.
+                  }
+                </gelyan-admin-alert>
+                @if (offer.excluded.length > 0) {
+                  <ul class="list-disc pl-5 text-sm" aria-label="Produits exclus" data-testid="sim-excluded">
+                    @for (item of offer.excluded; track item.product_id) {
+                      <li><span class="font-mono text-xs">{{ item.sku }}</span> : {{ blockLabel(item.reason) }}</li>
+                    }
+                  </ul>
+                }
+              }
+
               @if (simCouponStatusText(res.coupon_status); as statusText) {
                 <gelyan-admin-alert
                   [family]="res.coupon_status?.status === 'applied' ? 'done' : 'warn'"
@@ -896,6 +1061,12 @@
                         <td class="px-3 py-2">
                           <div class="font-medium">{{ line.product_name }}</div>
                           <div class="font-mono text-xs text-text-muted">{{ line.sku }}</div>
+                          @for (reduction of line.cart_reductions; track reduction.sales_rule_id) {
+                            <div class="text-xs" data-testid="sim-cart-reduction">
+                              {{ reduction.label }} · Prix de référence (30 jours) par article :
+                              {{ reduction.reference_unit_price_display }} · −{{ reduction.discount_amount_display }}
+                            </div>
+                          }
                         </td>
                         <td class="px-3 py-2 text-right tabular-nums">{{ line.qty }}</td>
                         <td class="px-3 py-2 text-right tabular-nums">

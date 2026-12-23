@@ -344,6 +344,7 @@ type CouponBatchDbRow = (
     String,
     Option<i32>,
     Option<i32>,
+    bool,
     String,
 );
 
@@ -352,7 +353,7 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
     let batch: Option<CouponBatchDbRow> = sqlx::query_as(
         r#"
         SELECT rule_id, channel_id, requested_qty, code_length, format,
-               prefix, suffix, dash_every, usage_limit, status
+               prefix, suffix, dash_every, usage_limit, may_launch, status
         FROM sales_rule_coupon_batches
         WHERE id = $1
         "#,
@@ -372,6 +373,7 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
         suffix,
         dash_every,
         usage_limit,
+        may_launch,
         status,
     )) = batch
     else {
@@ -401,6 +403,7 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
     let mut consecutive_empty_rounds = 0_u32;
     loop {
         let mut tx = pool.begin().await.map_err(db_err)?;
+        crate::offers::guard_rule_tx(&mut tx, rule_id).await?;
         let batch_still_exists: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM sales_rule_coupon_batches WHERE id = $1 FOR UPDATE")
                 .bind(batch_id)
@@ -421,6 +424,16 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
         if inserted_total >= requested_qty {
             tx.commit().await.map_err(db_err)?;
             break;
+        }
+
+        // The codes may start a campaign that was in force when they were queued: the batch then
+        // stops here, and no retry can change that (review P14I-095).
+        if let Some(refusal) =
+            super::service::queued_codes_refusal_tx(&mut tx, rule_id, may_launch).await?
+        {
+            drop(tx);
+            mark_batch_failed(pool, batch_id, &refusal).await;
+            return Ok(());
         }
 
         let remaining = (requested_qty - inserted_total) as usize;
@@ -447,7 +460,7 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
 
         if candidates.is_empty() {
             drop(tx);
-            mark_batch_failed(pool, batch_id, "exhausted code space during generation").await;
+            mark_batch_failed(pool, batch_id, "Plus assez de codes disponibles pour ce format. Allongez les codes ou changez de préfixe.").await;
             return Err(GelyanError::Internal {
                 message: "coupon batch exhausted code space".to_owned(),
             });
@@ -484,7 +497,7 @@ pub async fn run_coupon_batch_generation(pool: &PgPool, batch_id: Uuid) -> Resul
                 mark_batch_failed(
                     pool,
                     batch_id,
-                    "unable to allocate unique coupon codes after repeated collisions",
+                    "Impossible de trouver des codes encore libres. Allongez les codes ou changez de préfixe.",
                 )
                 .await;
                 return Err(GelyanError::Internal {
@@ -548,6 +561,7 @@ mod tests {
             suffix: None,
             dash_every: None,
             usage_limit: None,
+            publication_token: None,
         };
         for (quantity, len, format) in [
             (100_000, 4, CouponFormat::Letters),

@@ -35,6 +35,7 @@ import { SeoService } from '../core/seo.service';
 import { MediatorComponent } from '../ui/mediator.component';
 import { StoreContextService } from '../core/store-context.service';
 import { AlertComponent } from '../ui/alert.component';
+import { CartReductionsComponent } from '../ui/cart-reductions.component';
 import { ButtonComponent } from '../ui/button.component';
 import { FieldComponent, describedBy } from '../ui/field.component';
 import { IconComponent, type IconName } from '../ui/icon.component';
@@ -180,6 +181,9 @@ function addressLine(
 }
 
 const WITHDRAWN_SHIPPING = 'Ce mode de livraison n’est plus proposé. Choisissez-en un autre.';
+/** A refused order without delivery: only prices or reductions can have changed (P14I-018). */
+const CART_CHANGED_WITHOUT_SHIPPING =
+  'Le total ou les remises de votre panier ont changé entre-temps. Le récapitulatif est à jour : vérifiez-le, puis validez à nouveau. Vous pouvez aussi retirer le code promo depuis votre panier.';
 const RATES_FAILED = 'Les modes de livraison ne peuvent pas être chargés. Réessayez.';
 const NOTHING_LEFT =
   'Ce mode de livraison n’est plus proposé, et aucun autre n’est disponible pour cette commande. Réessayez plus tard.';
@@ -199,6 +203,7 @@ const NOTHING_LEFT =
 @Component({
   selector: 'gelyan-checkout-page',
   imports: [
+    CartReductionsComponent,
     FormRoot,
     FormField,
     RouterLink,
@@ -222,8 +227,12 @@ const NOTHING_LEFT =
         <p class="kp-sm kp-muted">Tous les champs sont obligatoires, sauf mention « facultatif ».</p>
       </div>
 
+      <!-- P14I-033: a reduction that starts, changes or stops applying while the shopper types is
+           announced once, politely, with the server total; never the whole recap at each keystroke. -->
+      <p class="sr-only" role="status" aria-live="polite" data-testid="checkout-reduction-announcement">{{ reductionAnnouncement() }}</p>
+
       @if (pageError()) {
-        <kp-alert class="mt-4" tone="error" data-testid="checkout-error">
+        <kp-alert class="mt-4" tone="error" data-testid="checkout-error" id="checkout-error" tabindex="-1">
           {{ pageError() }}
           @if (showCartLink()) {
             <a class="kp-link" routerLink="/cart">Modifier le panier</a>
@@ -589,6 +598,7 @@ const NOTHING_LEFT =
                             }
                           </span>
                         }
+                        <kp-cart-reductions [reductions]="item.cart_reductions" [lineQuantity]="item.qty" />
                       </span>
                       <span>{{ item.row_total_incl_tax_display }}</span>
                     </li>
@@ -1012,6 +1022,16 @@ export class CheckoutPageComponent implements OnInit {
     const cart = this.cartState.cart();
     return cart ? exemptionMention(cart) : null;
   });
+  /** The reductions of the recap, as one comparable text: changes only when a reduction does. */
+  private readonly reductionSignature = computed(() => {
+    const cart = this.cartState.cart();
+    if (!cart) return null;
+    const rules = (cart.applied_rules ?? [])
+      .map((rule) => `${rule.label} −${rule.total_discount_amount_display}`)
+      .join(', ');
+    return { rules, pending: this.couponNotApplicable() ?? '' };
+  });
+  protected readonly reductionAnnouncement = signal('');
   protected readonly couponNotApplicable = computed(() =>
     couponNotApplicableMessage(this.cartState.cart()?.coupon_status),
   );
@@ -1044,6 +1064,22 @@ export class CheckoutPageComponent implements OnInit {
       view.addEventListener('pageshow', onPageShow);
       inject(DestroyRef).onDestroy(() => view.removeEventListener('pageshow', onPageShow));
     }
+
+    // Announce a change of reductions, not the first reading of the cart (P14I-033).
+    let announced: { rules: string; pending: string } | null = null;
+    effect(() => {
+      const signature = this.reductionSignature();
+      if (!signature) return;
+      const previous = announced;
+      announced = signature;
+      if (!previous || (previous.rules === signature.rules && previous.pending === signature.pending)) return;
+      const total = this.cartState.cart()?.grand_total_display ?? '';
+      const reductions = signature.rules
+        ? `Remises appliquées : ${signature.rules}.`
+        : 'Aucune remise ne s’applique plus.';
+      const pending = signature.pending ? ` ${signature.pending}` : '';
+      this.reductionAnnouncement.set(`${reductions}${pending} Nouveau total : ${total}.`);
+    });
 
     // Offer only enabled payment modules; keep the shopper's choice while it stays available.
     effect(() => {
@@ -1508,6 +1544,8 @@ export class CheckoutPageComponent implements OnInit {
           terms_accepted: true,
           terms_version: termsVersion,
           expected_grand_total: { amount: cart.grand_total.amount, currency: cart.currency_code },
+          // Decision 25: the order must match the quote the shopper saw, reference prices included.
+          pricing_revision: cart.pricing_revision,
           save_address: !isPickup && !!this.account.customer() && !this.pickedAddress() && this.saveAddress(),
         },
         {
@@ -1580,9 +1618,17 @@ export class CheckoutPageComponent implements OnInit {
       case 'cart_changed':
         // Another tab (or a selection still in flight) changed the cart: show the current state.
         await this.cartState.loadCart().catch(() => undefined);
-        await this.refreshRates();
-        this.shippingError.set(problemMessage(err, ''));
-        setTimeout(() => this.document.getElementById(this.isPickupDelivery() ? 'pickup-picker' : 'shipping')?.focus());
+        if (this.cartState.cart()?.requires_shipping !== false) {
+          await this.refreshRates();
+          this.shippingError.set(problemMessage(err, ''));
+          setTimeout(() => this.document.getElementById(this.isPickupDelivery() ? 'pickup-picker' : 'shipping')?.focus());
+          return;
+        }
+        // Without a delivery, only the prices or the reductions can have changed (P14I-018): say
+        // so at the top of the page and move the focus there.
+        this.showCartLink.set(true);
+        this.pageError.set(CART_CHANGED_WITHOUT_SHIPPING);
+        setTimeout(() => this.document.getElementById('checkout-error')?.focus());
         return;
       case 'payment_initiation_failed': {
         const order = this.cartState.lastOrder();

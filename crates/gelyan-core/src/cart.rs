@@ -23,17 +23,18 @@ use uuid::Uuid;
 use crate::accounts::ThrottleKey;
 use crate::catalog::{parse_currency, resolve_active_store};
 use crate::pickup::{PickupPointSnapshot, is_closed_for_next_7_days, today_in_paris};
-use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_for_locale};
+use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_with_carts};
 use crate::promotions::{
-    AppliedRuleSnapshot, AppliedRuleUsageTarget, CartCouponStatus, PromotionsLineMeta,
-    evaluate_cart_promotions_in_tx, validate_and_resolve_storefront_coupon,
+    AppliedRuleSnapshot, AppliedRuleUsageTarget, CartCouponStatus, CartReduction,
+    PromotionsLineMeta, evaluate_cart_promotions_in_tx, line_reductions,
+    validate_and_resolve_storefront_coupon,
 };
 use crate::swatches::{CartThumbnailSource, load_store_swatch_settings_tx};
 use crate::tax::{
     CalculationLineInput, CalculationShippingInput, CartCalculationInput, CartCalculationOutput,
     ResolvedTaxRate, SellerTaxProfile, TaxBreakdownEntry,
     calculate_cart_totals_with_line_discounts, compute_oss_totals_tx, effective_unit_price,
-    load_channel_tax_settings_tx, lookup_tax_rule_tx, resolve_tax_rate_with_short_circuits,
+    load_channel_tax_settings_tx, lookup_tax_rule_at_tx, resolve_tax_rate_with_short_circuits,
     resolve_vat_territory,
 };
 
@@ -89,6 +90,8 @@ pub struct CartItemView {
     /// EU Omnibus 30-day reference of the product (same evaluation as the product page), filled for
     /// available lines by the `*_with_services` entry points; `None` otherwise.
     pub omnibus: Option<OmnibusReferenceView>,
+    /// Announced reductions applied to this line, with their reference price (P1.4i).
+    pub cart_reductions: Vec<CartReduction>,
 }
 
 /// Complete recalculated cart returned on every cart read and mutation.
@@ -136,6 +139,9 @@ pub struct CartView {
     pub grand_total_display: String,
     pub tax_breakdown: Vec<TaxBreakdownEntry>,
     pub extension_data: serde_json::Value,
+    /// Opaque mark of the prices and reductions quoted here. `PlaceOrder` requires it back when the
+    /// cart holds an announced reduction (P1.4i, decision 25).
+    pub pricing_revision: String,
     pub expires_at: OffsetDateTime,
 }
 
@@ -269,12 +275,11 @@ async fn get_guest_cart_inner(
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
     if let Some(token) = cart_token.map(str::trim).filter(|s| !s.is_empty()) {
-        let shipping_res =
-            resolve_selected_shipping_outside_tx(pool, token, None, None, None, shipping_carriers)
-                .await?;
-
         let token_hash = hash_opaque_token(token);
-        let mut tx = pool.begin().await.map_err(db_err)?;
+        let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+            resolve_selected_shipping_outside_tx(pool, token, None, None, None, shipping_carriers)
+        })
+        .await?;
         let existing = sqlx::query_scalar!(
             r#"
             SELECT id
@@ -384,6 +389,7 @@ async fn ephemeral_empty_cart(
             grand_total_display: zero_display,
             tax_breakdown: Vec::new(),
             extension_data: json!({}),
+            pricing_revision: pricing_revision(&[], &[]),
             expires_at: OffsetDateTime::now_utc() + Duration::days(DEFAULT_CART_TTL_DAYS),
         },
     })
@@ -410,6 +416,7 @@ async fn create_guest_cart_inner(
     let expires_at = OffsetDateTime::now_utc() + Duration::days(DEFAULT_CART_TTL_DAYS);
 
     let mut tx = pool.begin().await.map_err(db_err)?;
+    crate::offers::share_channel(&mut tx, store.channel_id).await?;
     let cart_id: Uuid = sqlx::query_scalar!(
         r#"
         INSERT INTO carts (
@@ -591,19 +598,19 @@ async fn update_cart_destination_inner(
 
     // Resolve updated shipping quote strictly OUTSIDE the mutation TX so we never commit
     // an intermediate `shipping = 0` state between two transactions.
-    let shipping_res = resolve_selected_shipping_projected_outside_tx(
-        pool,
-        &token,
-        CartShippingProjection::Destination {
-            country_code,
-            postcode,
-        },
-        None,
-        shipping_carriers,
-    )
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &hash_opaque_token(&token), || {
+        resolve_selected_shipping_projected_outside_tx(
+            pool,
+            &token,
+            CartShippingProjection::Destination {
+                country_code,
+                postcode,
+            },
+            None,
+            shipping_carriers,
+        )
+    })
     .await?;
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
 
     let cart_row = sqlx::query!(
         r#"
@@ -849,20 +856,20 @@ async fn add_cart_item_inner(
 
     let (token, cart_id) = resolve_or_create_active_cart(pool, cart_token, store_code).await?;
 
-    let shipping_res = resolve_selected_shipping_projected_outside_tx(
-        pool,
-        &token,
-        CartShippingProjection::AddItem {
-            product_id,
-            qty,
-            custom_options: &custom_options,
-        },
-        None,
-        shipping_carriers,
-    )
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &hash_opaque_token(&token), || {
+        resolve_selected_shipping_projected_outside_tx(
+            pool,
+            &token,
+            CartShippingProjection::AddItem {
+                product_id,
+                qty,
+                custom_options: &custom_options,
+            },
+            None,
+            shipping_carriers,
+        )
+    })
     .await?;
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
 
     // Serialize concurrent mutations on the same cart.
     let cart_row = sqlx::query!(
@@ -1042,18 +1049,17 @@ async fn update_cart_item_inner(
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
     validate_positive_qty(qty)?;
-    let shipping_res = resolve_selected_shipping_projected_outside_tx(
-        pool,
-        cart_token,
-        CartShippingProjection::UpdateItem { item_id, qty },
-        None,
-        shipping_carriers,
-    )
-    .await?;
-
     let token_hash = hash_opaque_token(cart_token.trim());
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+        resolve_selected_shipping_projected_outside_tx(
+            pool,
+            cart_token,
+            CartShippingProjection::UpdateItem { item_id, qty },
+            None,
+            shipping_carriers,
+        )
+    })
+    .await?;
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
 
     let updated = sqlx::query_scalar!(
@@ -1169,18 +1175,17 @@ async fn remove_cart_item_inner(
     shipping_carriers: &[Arc<dyn ShippingCarrier>],
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
-    let shipping_res = resolve_selected_shipping_projected_outside_tx(
-        pool,
-        cart_token,
-        CartShippingProjection::RemoveItem { item_id },
-        None,
-        shipping_carriers,
-    )
-    .await?;
-
     let token_hash = hash_opaque_token(cart_token.trim());
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+        resolve_selected_shipping_projected_outside_tx(
+            pool,
+            cart_token,
+            CartShippingProjection::RemoveItem { item_id },
+            None,
+            shipping_carriers,
+        )
+    })
+    .await?;
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
 
     let deleted = sqlx::query_scalar!(
@@ -1274,17 +1279,17 @@ pub async fn apply_cart_coupon_with_services(
     )
     .await?;
 
-    let shipping_res = resolve_selected_shipping_outside_tx(
-        pool,
-        trimmed_token,
-        None,
-        None,
-        None,
-        shipping_carriers,
-    )
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+        resolve_selected_shipping_outside_tx(
+            pool,
+            trimmed_token,
+            None,
+            None,
+            None,
+            shipping_carriers,
+        )
+    })
     .await?;
-
-    let mut tx = pool.begin().await.map_err(db_err)?;
     let locked_cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
     sqlx::query("UPDATE carts SET coupon_code = $2, updated_at = now() WHERE id = $1")
         .bind(locked_cart_id)
@@ -1339,18 +1344,18 @@ pub async fn remove_cart_coupon_with_services(
     cart_hooks: &[Arc<dyn CartHook>],
 ) -> Result<CartWithToken, GelyanError> {
     let trimmed_token = cart_token.trim();
-    let shipping_res = resolve_selected_shipping_outside_tx(
-        pool,
-        trimmed_token,
-        None,
-        None,
-        None,
-        shipping_carriers,
-    )
-    .await?;
-
     let token_hash = hash_opaque_token(trimmed_token);
-    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (mut tx, shipping_res) = begin_with_fresh_quote(pool, &token_hash, || {
+        resolve_selected_shipping_outside_tx(
+            pool,
+            trimmed_token,
+            None,
+            None,
+            None,
+            shipping_carriers,
+        )
+    })
+    .await?;
     let locked_cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
     sqlx::query("UPDATE carts SET coupon_code = NULL, updated_at = now() WHERE id = $1")
         .bind(locked_cart_id)
@@ -1644,147 +1649,150 @@ pub async fn select_cart_shipping_method_with_pickup_for_customer(
         });
     }
 
-    let (shipping_res, relay_dest_patch): (ShippingResolution, Option<(String, String)>) =
-        if let Some(point_id) = trimmed_point_id {
-            let carrier = matched_carrier.ok_or_else(|| GelyanError::Validation {
-                code: "invalid_shipping_method".to_owned(),
-                message: format!(
-                    "shipping method '{carrier_norm}/{method_norm}' is not available for this cart"
-                ),
-                fields: BTreeMap::new(),
-            })?;
-            let search_ctx = read_cart_pickup_search_context(pool, cart_token).await?;
-            if !search_ctx.has_physical_items {
-                return Err(GelyanError::Validation {
-                    code: "pickup_point_not_expected".to_owned(),
-                    message: "virtual carts do not require a pick-up point".to_owned(),
-                    fields: BTreeMap::new(),
-                });
-            }
-            let lookup_country = pickup_country_code
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_ascii_uppercase)
-                .unwrap_or_else(|| search_ctx.destination_country.clone());
+    let token_hash = hash_opaque_token(cart_token.trim());
+    let (mut tx, (shipping_res, relay_dest_patch)) =
+        begin_with_fresh_quote(pool, &token_hash, move || async move {
+            let quoted: (ShippingResolution, Option<(String, String)>) =
+                if let Some(point_id) = trimmed_point_id {
+                    let carrier = matched_carrier.ok_or_else(|| GelyanError::Validation {
+                        code: "invalid_shipping_method".to_owned(),
+                        message: format!(
+                            "shipping method '{carrier_norm}/{method_norm}' is not available for this cart"
+                        ),
+                        fields: BTreeMap::new(),
+                    })?;
+                    let search_ctx = read_cart_pickup_search_context(pool, cart_token).await?;
+                    if !search_ctx.has_physical_items {
+                        return Err(GelyanError::Validation {
+                            code: "pickup_point_not_expected".to_owned(),
+                            message: "virtual carts do not require a pick-up point".to_owned(),
+                            fields: BTreeMap::new(),
+                        });
+                    }
+                    let lookup_country = pickup_country_code
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_ascii_uppercase)
+                        .unwrap_or_else(|| search_ctx.destination_country.clone());
 
-            // The settings the proof below is obtained under, read first: a change during the call
-            // leaves an older version, which then never earns the outage tolerance (P14C-001).
-            let contract_version = crate::pickup::pickup_contract_version(
-                pool,
-                carrier.pickup_config_module_id(),
-                search_ctx.channel_id,
-                search_ctx.store_id,
-            )
-            .await?;
-            // Fetch point from carrier strictly OUTSIDE any SQL transaction.
-            let point_opt = match carrier
-                .get_pickup_point(
-                    search_ctx.channel_id,
-                    search_ctx.store_id,
-                    method_norm,
-                    &lookup_country,
-                    point_id,
-                    search_ctx.total_weight_grams,
-                )
-                .await
-            {
-                Ok(p) => p,
-                Err(err) => {
-                    return match classify_carrier_error(&err) {
-                        Some(CarrierErrorCategory::Rejected) => Err(GelyanError::Validation {
+                    // The settings the proof below is obtained under, read first: a change during the call
+                    // leaves an older version, which then never earns the outage tolerance (P14C-001).
+                    let contract_version = crate::pickup::pickup_contract_version(
+                        pool,
+                        carrier.pickup_config_module_id(),
+                        search_ctx.channel_id,
+                        search_ctx.store_id,
+                    )
+                    .await?;
+                    // Fetch point from carrier strictly OUTSIDE any SQL transaction.
+                    let point_opt = match carrier
+                        .get_pickup_point(
+                            search_ctx.channel_id,
+                            search_ctx.store_id,
+                            method_norm,
+                            &lookup_country,
+                            point_id,
+                            search_ctx.total_weight_grams,
+                        )
+                        .await
+                    {
+                        Ok(p) => p,
+                        Err(err) => {
+                            return match classify_carrier_error(&err) {
+                                Some(CarrierErrorCategory::Rejected) => Err(GelyanError::Validation {
+                                    code: "pickup_point_unavailable".to_owned(),
+                                    message: "the requested pick-up point is not available".to_owned(),
+                                    fields: BTreeMap::from([(
+                                        "pickup_point_id".to_owned(),
+                                        vec!["ce point relais n'est pas disponible".to_owned()],
+                                    )]),
+                                }),
+                                Some(
+                                    CarrierErrorCategory::Unavailable | CarrierErrorCategory::Misconfigured,
+                                )
+                                | None => Err(GelyanError::ServiceUnavailableCode {
+                                    code: "pickup_search_unavailable".to_owned(),
+                                    message: "pick-up point service is temporarily unavailable".to_owned(),
+                                }),
+                            };
+                        }
+                    };
+
+                    let now = clock_override.unwrap_or_else(OffsetDateTime::now_utc);
+                    let today_paris = today_in_paris(now);
+
+                    let Some(point) = point_opt else {
+                        return Err(GelyanError::Validation {
                             code: "pickup_point_unavailable".to_owned(),
-                            message: "the requested pick-up point is not available".to_owned(),
+                            message: "the requested pick-up point was not found or is inactive".to_owned(),
                             fields: BTreeMap::from([(
                                 "pickup_point_id".to_owned(),
-                                vec!["ce point relais n'est pas disponible".to_owned()],
+                                vec!["ce point relais n'est plus disponible".to_owned()],
                             )]),
-                        }),
-                        Some(
-                            CarrierErrorCategory::Unavailable | CarrierErrorCategory::Misconfigured,
-                        )
-                        | None => Err(GelyanError::ServiceUnavailableCode {
-                            code: "pickup_search_unavailable".to_owned(),
-                            message: "pick-up point service is temporarily unavailable".to_owned(),
-                        }),
+                        });
                     };
-                }
-            };
 
-            let now = clock_override.unwrap_or_else(OffsetDateTime::now_utc);
-            let today_paris = today_in_paris(now);
+                    if point.country_code != lookup_country
+                        || point
+                            .max_weight_grams
+                            .is_some_and(|max_w| search_ctx.total_weight_grams > max_w)
+                        || is_closed_for_next_7_days(&point.closures, today_paris)
+                    {
+                        return Err(GelyanError::Validation {
+                            code: "pickup_point_unavailable".to_owned(),
+                            message: "the selected pick-up point cannot accept this parcel right now"
+                                .to_owned(),
+                            fields: BTreeMap::from([(
+                                "pickup_point_id".to_owned(),
+                                vec![
+                                    "ce point relais ne peut pas recevoir ce colis actuellement".to_owned(),
+                                ],
+                            )]),
+                        });
+                    }
 
-            let Some(point) = point_opt else {
-                return Err(GelyanError::Validation {
-                    code: "pickup_point_unavailable".to_owned(),
-                    message: "the requested pick-up point was not found or is inactive".to_owned(),
-                    fields: BTreeMap::from([(
-                        "pickup_point_id".to_owned(),
-                        vec!["ce point relais n'est plus disponible".to_owned()],
-                    )]),
-                });
-            };
+                    let snapshot = PickupPointSnapshot::from_pickup_point(&point, now, Some(now))
+                        .with_checked_weight(search_ctx.total_weight_grams)
+                        .with_contract_version(contract_version);
+                    let base_res = resolve_selected_shipping_outside_tx(
+                        pool,
+                        cart_token,
+                        Some(&point.country_code),
+                        Some(&point.postcode),
+                        Some((carrier_norm, method_norm)),
+                        shipping_carriers,
+                    )
+                    .await?;
 
-            if point.country_code != lookup_country
-                || point
-                    .max_weight_grams
-                    .is_some_and(|max_w| search_ctx.total_weight_grams > max_w)
-                || is_closed_for_next_7_days(&point.closures, today_paris)
-            {
-                return Err(GelyanError::Validation {
-                    code: "pickup_point_unavailable".to_owned(),
-                    message: "the selected pick-up point cannot accept this parcel right now"
-                        .to_owned(),
-                    fields: BTreeMap::from([(
-                        "pickup_point_id".to_owned(),
-                        vec![
-                            "ce point relais ne peut pas recevoir ce colis actuellement".to_owned(),
-                        ],
-                    )]),
-                });
-            }
-
-            let snapshot = PickupPointSnapshot::from_pickup_point(&point, now, Some(now))
-                .with_checked_weight(search_ctx.total_weight_grams)
-                .with_contract_version(contract_version);
-            let base_res = resolve_selected_shipping_outside_tx(
-                pool,
-                cart_token,
-                Some(&point.country_code),
-                Some(&point.postcode),
-                Some((carrier_norm, method_norm)),
-                shipping_carriers,
-            )
-            .await?;
-
-            match base_res {
-                ShippingResolution::Selected(quote) => (
-                    ShippingResolution::SelectedWithPickup(quote, Box::new(snapshot)),
-                    Some((point.country_code, point.postcode)),
-                ),
-                _ => {
-                    return Err(GelyanError::Validation {
-                        code: "pickup_point_unavailable".to_owned(),
-                        message: "shipping method is not eligible for the selected pick-up point"
-                            .to_owned(),
-                        fields: BTreeMap::new(),
-                    });
-                }
-            }
-        } else {
-            let res = resolve_selected_shipping_outside_tx(
-                pool,
-                cart_token,
-                None,
-                None,
-                Some((carrier_norm, method_norm)),
-                shipping_carriers,
-            )
-            .await?;
-            (res, None)
-        };
-
-    let token_hash = hash_opaque_token(cart_token.trim());
-    let mut tx = pool.begin().await.map_err(db_err)?;
+                    match base_res {
+                        ShippingResolution::Selected(quote) => (
+                            ShippingResolution::SelectedWithPickup(quote, Box::new(snapshot)),
+                            Some((point.country_code, point.postcode)),
+                        ),
+                        _ => {
+                            return Err(GelyanError::Validation {
+                                code: "pickup_point_unavailable".to_owned(),
+                                message: "shipping method is not eligible for the selected pick-up point"
+                                    .to_owned(),
+                                fields: BTreeMap::new(),
+                            });
+                        }
+                    }
+                } else {
+                    let res = resolve_selected_shipping_outside_tx(
+                        pool,
+                        cart_token,
+                        None,
+                        None,
+                        Some((carrier_norm, method_norm)),
+                        shipping_carriers,
+                    )
+                    .await?;
+                    (res, None)
+                };
+            Ok(quoted)
+        })
+        .await?;
     let cart_id = lock_active_cart_by_token(&mut tx, &token_hash).await?;
 
     if let Some((ref country, ref postcode)) = relay_dest_patch {
@@ -2101,8 +2109,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
     }
 
     let mut total_weight_grams: i64 = 0;
-    let mut fresh_subtotal_incl = Decimal::ZERO;
-    let mut fresh_subtotal_excl = Decimal::ZERO;
+    let mut subtotal = QuotedSubtotal::default();
 
     for line in &projected_lines {
         let line_weight = round_currency(Decimal::from(line.weight_grams) * line.qty, 0);
@@ -2118,7 +2125,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND min_qty <= $4
-              AND valid_period @> now()
+              AND valid_period @> cart_offer_clock()
             ORDER BY price ASC, min_qty DESC, updated_at DESC
             LIMIT 1
             "#,
@@ -2143,7 +2150,7 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
               AND channel_id = $2
               AND customer_group_id IS NULL
               AND currency_code = $3
-              AND valid_period @> now()
+              AND valid_period @> cart_offer_clock()
             ORDER BY promotional_price ASC
             LIMIT 1
             "#,
@@ -2155,31 +2162,16 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
         .await
         .map_err(db_err)?;
 
-        let (unit_price, price_tax_included) = match promo_price {
-            Some(promo)
-                if promo.tax_included == base.tax_included
-                    && promo.promotional_price < base.price =>
-            {
-                (promo.promotional_price, promo.tax_included)
-            }
-            _ => (base.price, base.tax_included),
-        };
-
-        let line_total = round_currency(unit_price * line.qty, minor_units);
-        if price_tax_included {
-            fresh_subtotal_incl += line_total;
-        } else {
-            fresh_subtotal_excl += line_total;
-        }
+        let (unit_price, price_tax_included) = quoted_unit_price(
+            (base.price, base.tax_included),
+            promo_price.map(|promo| (promo.promotional_price, promo.tax_included)),
+        );
+        subtotal.add(
+            round_currency(unit_price * line.qty, minor_units),
+            price_tax_included,
+        );
     }
-
-    // Ensure both subtotal fields reflect live totals even if every catalog price uses only one
-    // tax mode (matching `channel_tax_included`).
-    if header.default_tax_included && fresh_subtotal_incl == Decimal::ZERO {
-        fresh_subtotal_incl = fresh_subtotal_excl;
-    } else if !header.default_tax_included && fresh_subtotal_excl == Decimal::ZERO {
-        fresh_subtotal_excl = fresh_subtotal_incl;
-    }
+    let subtotal = subtotal.on_channel_basis(header.default_tax_included, minor_units);
 
     let req = ShippingRateRequest {
         channel_id: header.channel_id,
@@ -2191,8 +2183,8 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
         destination_is_eu_vat_territory: dest_is_eu_vat_territory,
         currency,
         currency_minor_units: minor_units,
-        subtotal_excl_tax: round_currency(fresh_subtotal_excl, minor_units),
-        subtotal_incl_tax: round_currency(fresh_subtotal_incl, minor_units),
+        subtotal_excl_tax: subtotal.excl,
+        subtotal_incl_tax: subtotal.incl,
         total_weight_grams,
         item_count: projected_lines.len(),
         channel_tax_included: header.default_tax_included,
@@ -2209,6 +2201,52 @@ async fn quote_raw_shipping_rates_projected_outside_tx(
     }
 
     Ok((header.store_locale, minor_units, quotes, total_weight_grams))
+}
+
+/// Price of one unit in the subtotal carriers are asked to quote, with whether it includes tax. A
+/// catalogue promotion only replaces a base price recorded on the same tax basis. The cart and the
+/// price history share it: a price ordered with a delivery is a price the history can prove
+/// (review P14I-068).
+pub(crate) fn quoted_unit_price(
+    base: (Decimal, bool),
+    promotion: Option<(Decimal, bool)>,
+) -> (Decimal, bool) {
+    match promotion {
+        Some((amount, included)) if included == base.1 && amount < base.0 => (amount, included),
+        _ => base,
+    }
+}
+
+/// Subtotals carriers are asked to quote, each line on the tax basis of its recorded price.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub(crate) struct QuotedSubtotal {
+    pub excl: Decimal,
+    pub incl: Decimal,
+}
+
+impl QuotedSubtotal {
+    pub fn add(&mut self, line_total: Decimal, tax_included: bool) {
+        if tax_included {
+            self.incl += line_total;
+        } else {
+            self.excl += line_total;
+        }
+    }
+
+    /// The subtotal on the basis of the channel is never empty: when every price of the cart is
+    /// recorded on the other basis, it takes that one.
+    #[must_use]
+    pub fn on_channel_basis(mut self, channel_tax_included: bool, minor_units: u32) -> Self {
+        if channel_tax_included && self.incl == Decimal::ZERO {
+            self.incl = self.excl;
+        } else if !channel_tax_included && self.excl == Decimal::ZERO {
+            self.excl = self.incl;
+        }
+        Self {
+            excl: round_currency(self.excl, minor_units),
+            incl: round_currency(self.incl, minor_units),
+        }
+    }
 }
 
 /// Resolve the selected shipping quote strictly OUTSIDE any SQL transaction.
@@ -2360,10 +2398,58 @@ async fn resolve_selected_shipping_projected_with_basis_outside_tx(
     }
 }
 
+/// Quotes of one cart before its writer gives up and asks the shopper to refresh.
+const QUOTE_ATTEMPTS: usize = 3;
+
+/// Quotes the cart's shipping outside any transaction (carriers may call their API), then opens
+/// the transaction that writes the cart and locks it. A writer that committed on the cart in
+/// between (a method chosen, a line added, a new destination) makes the quote stale: every
+/// committed cart writer rewrites the `carts` row, so its `xmin` tells. The quote is then taken
+/// again, at most [`QUOTE_ATTEMPTS`] times, before a `cart_changed` conflict.
+async fn begin_with_fresh_quote<'p, T, F, Fut>(
+    pool: &'p PgPool,
+    token_hash: &[u8],
+    mut quote: F,
+) -> Result<(Transaction<'p, Postgres>, T), GelyanError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, GelyanError>>,
+{
+    const VERSION: &str = "SELECT xmin::text FROM carts WHERE guest_token_hash = $1";
+    const LOCKED_VERSION: &str =
+        "SELECT xmin::text FROM carts WHERE guest_token_hash = $1 FOR UPDATE";
+    for _ in 0..QUOTE_ATTEMPTS {
+        let seen: Option<String> = sqlx::query_scalar(VERSION)
+            .bind(token_hash)
+            .fetch_optional(pool)
+            .await
+            .map_err(db_err)?;
+        let quoted = quote().await?;
+        let mut tx = pool.begin().await.map_err(db_err)?;
+        // The price history comes before the cart, as in every writer (P1.4i, decision 16).
+        crate::offers::share_cart_channel(&mut tx, token_hash).await?;
+        let locked: Option<String> = sqlx::query_scalar(LOCKED_VERSION)
+            .bind(token_hash)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_err)?;
+        if locked == seen {
+            return Ok((tx, quoted));
+        }
+        tx.rollback().await.map_err(db_err)?;
+    }
+    Err(GelyanError::Conflict {
+        code: "cart_changed".to_owned(),
+        message: "the cart kept changing while its shipping was quoted; refresh it".to_owned(),
+    })
+}
+
 pub(crate) async fn lock_active_cart_by_token(
     tx: &mut Transaction<'_, Postgres>,
     token_hash: &[u8],
 ) -> Result<Uuid, GelyanError> {
+    // The price history comes before the cart, as in every writer (P1.4i, decision 16).
+    crate::offers::share_cart_channel(tx, token_hash).await?;
     let row = sqlx::query!(
         r#"
         SELECT id, status, expires_at
@@ -2437,6 +2523,12 @@ pub(crate) struct RecalculatedCartContext {
     pub applied_rules: Vec<AppliedRuleSnapshot>,
     /// Usage targets for `PlaceOrder` Phase 1 counter/coupon locking.
     pub usage_targets: Vec<AppliedRuleUsageTarget>,
+    /// Instant the promotions were evaluated at, read after the locks.
+    pub evaluated_at: OffsetDateTime,
+    /// An offer the shopper asked for, or an automatic one, has no proven reference price yet.
+    pub unresolved_announcement: bool,
+    /// First scheduled price change of the products under an announced reduction.
+    pub references_valid_until: Option<OffsetDateTime>,
 }
 
 /// Shipping weight of one unit (`m17`): `virtual` / `downloadable` products weigh 0 g; an active
@@ -2473,6 +2565,40 @@ pub(crate) fn product_requires_shipping(product_type: &str) -> bool {
     !matches!(product_type, "virtual" | "downloadable" | "configurable")
 }
 
+/// Opaque mark of the quoted prices: it changes with any line price, quantity, rule, code, label,
+/// share or frozen reference, even when the total stays the same.
+fn pricing_revision(items: &[CartItemView], rules: &[AppliedRuleSnapshot]) -> String {
+    let mut hasher = Sha256::new();
+    for item in items.iter().filter(|item| item.is_available) {
+        for part in [
+            item.id.to_string(),
+            item.product_id.to_string(),
+            item.qty.clone(),
+            item.unit_price_incl_tax_display.clone(),
+        ] {
+            hasher.update(part.as_bytes());
+            hasher.update([0]);
+        }
+    }
+    for rule in rules {
+        hasher.update(rule.rule_id.as_bytes());
+        hasher.update(rule.coupon_code.as_deref().unwrap_or_default().as_bytes());
+        hasher.update([0]);
+        hasher.update(rule.label.as_bytes());
+        hasher.update([0]);
+        hasher.update(rule.discount_amount_display.as_bytes());
+        hasher.update([0]);
+        for share in &rule.line_shares {
+            hasher.update(share.item_id.as_bytes());
+            hasher.update(share.amount.amount.normalize().serialize());
+            if let Some(reference) = &share.reference {
+                hasher.update(reference.launch_id.as_bytes());
+            }
+        }
+    }
+    URL_SAFE_NO_PAD.encode(hasher.finalize())
+}
+
 /// Storefront-facing finishing pass, run OUTSIDE any SQL transaction by every `*_with_services`
 /// entry point:
 /// - each available line gets the product's EU Omnibus reference (same evaluation as the product page).
@@ -2487,14 +2613,52 @@ async fn finalize_cart_for_storefront(
             .await
             .map_err(db_err)?;
         let eval_ts = OffsetDateTime::now_utc();
+        // The cart prices of the price history for every line at once: a fixed number of reads,
+        // whatever the number of lines on sale (review P14I-021).
+        let mut products: Vec<Uuid> = cart
+            .items
+            .iter()
+            .filter(|item| item.is_available)
+            .map(|item| item.product_id)
+            .collect();
+        products.sort_unstable();
+        products.dedup();
+        let mut conn = pool.acquire().await.map_err(db_err)?;
+        // Only the lines on a catalogue promotion compare against the cart prices.
+        let on_sale: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT product_id FROM offered_promotions
+             WHERE product_id = ANY($1) AND channel_id = $2 AND currency_code = $3
+               AND customer_group_id IS NULL AND valid_period @> $4::timestamptz",
+        )
+        .bind(&products)
+        .bind(cart.channel_id)
+        .bind(cart.currency_code.as_str())
+        .bind(eval_ts)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(db_err)?;
+        let carts = if on_sale.is_empty() {
+            BTreeMap::new()
+        } else {
+            crate::offers::catalogue_cart_prices(
+                &mut conn,
+                cart.channel_id,
+                cart.currency_code.as_str(),
+                &on_sale,
+                eval_ts,
+            )
+            .await?
+        };
+        drop(conn);
         for item in cart.items.iter_mut().filter(|item| item.is_available) {
-            item.omnibus = compute_omnibus_reference_for_locale(
+            item.omnibus = compute_omnibus_reference_with_carts(
                 pool,
                 item.product_id,
                 cart.channel_id,
                 cart.currency_code,
                 eval_ts,
                 &locale,
+                Some(&carts),
             )
             .await?
             .filter(|view| view.current_price == item.unit_price_incl_tax);
@@ -2688,7 +2852,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             le.vat_exemption_mention,
             origin_c.is_eu_vat_territory AS origin_is_eu_vat_territory,
             COALESCE(ctc.code, 'customer_retail') AS "customer_tax_class_code!",
-            now() AS "eval_now!"
+            cart_offer_clock() AS "eval_now!"
         FROM carts ca
         JOIN stores s ON s.id = ca.store_id
         JOIN channels ch ON ch.id = ca.channel_id
@@ -2917,13 +3081,14 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
         let origin_tax_rate = if header.is_vat_exempt {
             Decimal::ZERO
         } else {
-            let origin_rule = lookup_tax_rule_tx(
+            let origin_rule = lookup_tax_rule_at_tx(
                 tx,
                 row.tax_class_id,
                 customer_tax_class_code,
                 origin_country.as_str(),
                 "",
                 "",
+                Some(header.eval_now),
             )
             .await?;
             origin_rule
@@ -2947,7 +3112,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
               AND customer_group_id IS NULL
               AND currency_code = $3
               AND min_qty <= $4
-              AND valid_period @> now()
+              AND valid_period @> $7::timestamptz
             -- Degressive pricing: among every reached break (incl. the base `min_qty = 1` row)
             -- the LOWEST unit price wins, so buying more never costs more per unit even if a
             -- higher break was entered above a lower one. Mirrored by the storefront
@@ -2961,6 +3126,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             row.qty,
             header.default_tax_included,
             origin_tax_rate,
+            header.eval_now,
         )
         .fetch_optional(&mut **tx)
         .await
@@ -2979,7 +3145,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
               AND channel_id = $2
               AND customer_group_id IS NULL
               AND currency_code = $3
-              AND valid_period @> now()
+              AND valid_period @> $6::timestamptz
             ORDER BY "comparison_price!", id
             LIMIT 1
             "#,
@@ -2988,6 +3154,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             header.currency_code.trim(),
             header.default_tax_included,
             origin_tax_rate,
+            header.eval_now,
         )
         .fetch_optional(&mut **tx)
         .await
@@ -3108,13 +3275,14 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
         let orig_rate = if header.is_vat_exempt {
             Decimal::ZERO
         } else {
-            let origin_rule = lookup_tax_rule_tx(
+            let origin_rule = lookup_tax_rule_at_tx(
                 tx,
                 std_class_id,
                 customer_tax_class_code,
                 origin_country.as_str(),
                 "",
                 "",
+                Some(header.eval_now),
             )
             .await?;
             origin_rule
@@ -3240,13 +3408,14 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             let rule_candidate = if short_circuited {
                 None
             } else {
-                lookup_tax_rule_tx(
+                lookup_tax_rule_at_tx(
                     tx,
                     line.tax_class_id,
                     customer_tax_class_code,
                     &effective_tax_country,
                     effective_region,
                     effective_postcode,
+                    Some(header.eval_now),
                 )
                 .await?
             };
@@ -3285,13 +3454,14 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 let ship_candidate = if short_circuited {
                     None
                 } else {
-                    lookup_tax_rule_tx(
+                    lookup_tax_rule_at_tx(
                         tx,
                         ship_tax_class_id,
                         customer_tax_class_code,
                         &effective_tax_country,
                         effective_region,
                         effective_postcode,
+                        Some(header.eval_now),
                     )
                     .await?
                 };
@@ -3380,6 +3550,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             requires_shipping,
             has_explicit_destination,
             &dest_country,
+            dest_postcode,
             selected_shipping_pair,
             raw_shipping_amount,
             &promo_line_metas,
@@ -3631,6 +3802,12 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                     requires_shipping: product_requires_shipping(&meta.product_type),
                     image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                     omnibus: None,
+                    cart_reductions: line_reductions(
+                        &promo_eval.calc.applied_rules,
+                        meta.cart_item_id,
+                        locale,
+                        minor_units,
+                    ),
                 }
             }
             None => CartItemView {
@@ -3664,6 +3841,7 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
                 requires_shipping: product_requires_shipping(&meta.product_type),
                 image_url: meta.image_key.as_ref().map(|k| format!("/media/{k}")),
                 omnibus: None,
+                cart_reductions: Vec::new(),
             },
         })
         .collect();
@@ -3675,7 +3853,10 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
     let shipping_incl_tax = Money::rounded(calc_output.shipping_incl_tax, currency, minor_units);
     let tax_amount = Money::rounded(calc_output.tax_amount, currency, minor_units);
 
+    let unresolved_announcement = promo_eval.has_unresolved_announcement();
+    let pricing_revision = pricing_revision(&items_view, &promo_eval.calc.applied_rules);
     let view = CartView {
+        pricing_revision,
         id: header.id,
         channel_id: header.channel_id,
         store_id: header.store_id,
@@ -3745,6 +3926,9 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
         coupon_exhausted: promo_eval.coupon_exhausted,
         applied_rules: promo_eval.calc.applied_rules,
         usage_targets: promo_eval.calc.usage_targets,
+        evaluated_at: clock_override.unwrap_or(header.eval_now),
+        unresolved_announcement,
+        references_valid_until: promo_eval.references_valid_until,
     };
 
     Ok((view, ctx))

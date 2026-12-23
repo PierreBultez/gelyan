@@ -145,6 +145,7 @@ async fn mail_queue_is_role_restricted_and_searches_privately(owner: PgPool) {
     let placed = place_order(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: cart.cart_token.expect("token"),
             customer_email: "claire@example.test".to_owned(),
             customer_first_name: "Claire".to_owned(),

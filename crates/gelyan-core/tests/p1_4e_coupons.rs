@@ -5,7 +5,7 @@
 //! - SQL invariants, constraints, one-way usage ledger transitions, immutability guards, and grants;
 //! - **P1**: cent-exact TTC & HT vectors across all 4 actions + rule stacking + `stop_further_rules`
 //!   with `cart == order == invoice == simulation` parity;
-//! - **P2**: Omnibus 30-day prior-price calculation on announced reductions vs conditional/personal
+//! - **P2**: classification of announced reductions vs conditional/personal
 //!   rules, and zero coupon-derived strikethrough on product reads;
 //! - **P3**: 50 real concurrent PostgreSQL `PlaceOrder` calls against a 10-use coupon (0 deadlocks,
 //!   exact 10 orders, exact stock parity), concurrent cancel-vs-expiry release-once race,
@@ -29,12 +29,12 @@ use gelyan_core::accounts::{
 use gelyan_core::orders::{CheckoutAccount, place_order_for_storefront};
 use gelyan_core::promotions::{
     Announcement, AppliedRuleUsageTarget, CouponBatchStatus, CouponFormat, CouponMode,
-    CouponSubjectKey, GenerateCouponsInput, RuleActionType, RuleConditions, SalesRuleStatus,
-    SimulationInput, SimulationLineInput, UpsertSalesRuleInput, create_sales_rule,
-    customer_subject_key, deactivate_sales_rule, delete_sales_rule, enqueue_coupon_batch,
-    export_coupon_batch_csv, format_coupon_batch_csv, get_coupon_batch, get_sales_rule,
-    list_rule_coupons, lock_and_increment_usage_counters_tx, run_coupon_batch_generation,
-    simulate_cart_rules, update_sales_rule,
+    CouponSubjectKey, GenerateCouponsInput, OfferClass, PersonalReason, RuleActionType,
+    RuleConditions, SalesRuleStatus, SimulationInput, SimulationLineInput, UpsertSalesRuleInput,
+    create_sales_rule, customer_subject_key, deactivate_sales_rule, delete_sales_rule,
+    enqueue_coupon_batch, export_coupon_batch_csv, format_coupon_batch_csv, get_coupon_batch,
+    get_sales_rule, list_rule_coupons, lock_and_increment_usage_counters_tx,
+    run_coupon_batch_generation, simulate_cart_rules, update_sales_rule,
 };
 use gelyan_core::{
     AsyncWorker, ConfirmBankTransferInput, CreateAdminInput, CreateCreditMemoInput,
@@ -381,6 +381,12 @@ fn base_rule_input(
     label_i18n.insert("fr-FR".to_owned(), label_fr.to_owned());
     label_i18n.insert("en-US".to_owned(), label_fr.to_owned());
     UpsertSalesRuleInput {
+        // Generated single-use codes are given one by one to chosen customers here, so a plain
+        // percentage stays out of the announced reductions of P1.4i. A shared code is public.
+        personal_reason: (coupon_mode == CouponMode::Generated)
+            .then_some(PersonalReason::AfterPurchase),
+        individual_distribution_confirmed: coupon_mode == CouponMode::Generated,
+        progressive_steps: Vec::new(),
         channel_id,
         name: name.to_owned(),
         label_i18n,
@@ -388,11 +394,7 @@ fn base_rule_input(
         valid_from: "2020-01-01T00:00:00Z".to_owned(),
         valid_to: None,
         coupon_mode,
-        // Coded rules are personal by default so a plain percentage stays valid in tests that are
-        // not about announced reductions (refused until P1.4i, see
-        // `p2_announced_reductions_are_refused_until_p1_4i`). An automatic rule is always public
-        // (P14E-059).
-        announcement: (coupon_mode != CouponMode::Automatic).then_some(Announcement::Personal),
+        announcement: (coupon_mode == CouponMode::Generated).then_some(Announcement::Personal),
         priority,
         stop_further_rules: false,
         action_type,
@@ -407,6 +409,7 @@ fn base_rule_input(
         single_coupon_code: None,
         single_coupon_usage_limit: None,
         expected_updated_at: None,
+        publication_token: None,
     }
 }
 
@@ -427,8 +430,8 @@ async fn sql_invariants_enforced_under_gelyan_app(migrator: PgPool) {
         "Remise Invariant",
         10,
         CouponMode::SingleCode,
-        RuleActionType::Percent,
-        dec("10"),
+        RuleActionType::FixedCart,
+        dec("5"),
     );
     input.single_coupon_code = Some("INVARIANT10".to_owned());
     input.single_coupon_usage_limit = Some(5);
@@ -575,6 +578,7 @@ async fn sql_invariants_enforced_under_gelyan_app(migrator: PgPool) {
     let placed = place_order_for_storefront(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: "inv@example.test".to_owned(),
             customer_first_name: "Camille".to_owned(),
@@ -777,7 +781,8 @@ async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: 
             RuleActionType::Percent,
             dec("15"),
         );
-        r_pct.announcement = Some(Announcement::Personal);
+        // Two articles at least: not an announced reduction (P1.4i), same amounts.
+        r_pct.conditions.min_qty = Some(2);
         r_pct.applies_to_shipping = true;
         r_pct.single_coupon_code = Some(format!("PCT15{mode_tag}"));
         let rule_pct = create_sales_rule(&app, &r_pct, &carriers)
@@ -923,6 +928,7 @@ async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: 
         let placed = place_order_for_storefront(
             &app,
             &PlaceOrderInput {
+                pricing_revision: None,
                 cart_token: token,
                 customer_email: format!("p1-{mode_tag}@example.test"),
                 customer_first_name: "Camille".to_owned(),
@@ -1063,7 +1069,7 @@ async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: 
             RuleActionType::FixedPerItem,
             dec("4.00"),
         );
-        r_fpi.announcement = Some(Announcement::Personal);
+        r_fpi.conditions.min_qty = Some(2);
         r_fpi.max_discounted_units = Some(2);
         r_fpi.single_coupon_code = Some(format!("FPI4{mode_tag}"));
         let rule_fpi = create_sales_rule(&app, &r_fpi, &carriers)
@@ -1247,17 +1253,15 @@ async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: 
 }
 
 // ============================================================================
-// P2 — Announced reductions are deferred to P1.4i (spec §4, decision 44)
+// P2 — Classification of the offers (`cart-announced-reductions.md` decisions 3 and 4)
 // ============================================================================
 
 #[sqlx::test(migrations = "./migrations")]
-async fn p2_announced_reductions_are_refused_until_p1_4i(migrator: PgPool) {
+async fn p2_offers_are_classified_by_what_one_unit_gets(migrator: PgPool) {
     install_demo_data(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
 
-    // A public -20 % code without threshold is an announced reduction: refused on the
-    // `announcement` field, with or without a product filter, active or not.
     let mut announced = base_rule_input(
         channel_id,
         groups.clone(),
@@ -1268,149 +1272,160 @@ async fn p2_announced_reductions_are_refused_until_p1_4i(migrator: PgPool) {
         RuleActionType::Percent,
         dec("20"),
     );
-    announced.announcement = Some(Announcement::Public);
     announced.single_coupon_code = Some("SOLDES20".to_owned());
-    let refused = |input: UpsertSalesRuleInput| {
+    let refused_on = |input: UpsertSalesRuleInput, field: &'static str| {
         let app = app.clone();
         async move {
             match create_sales_rule(&app, &input, &[]).await {
                 Err(GelyanError::Validation { fields, .. }) => {
-                    assert!(fields.contains_key("announcement"), "{fields:?}");
+                    assert!(fields.contains_key(field), "{field}: {fields:?}");
                 }
-                other => panic!("expected an announced-reduction refusal, got {other:?}"),
+                other => panic!("expected a refusal on {field}, got {other:?}"),
             }
         }
     };
-    refused(announced.clone()).await;
-    let mut inactive = announced.clone();
-    inactive.is_active = false;
-    refused(inactive).await;
-    let mut per_item = announced.clone();
+    let saved = |input: UpsertSalesRuleInput, class: OfferClass| {
+        let app = app.clone();
+        async move {
+            let rule = create_sales_rule(&app, &input, &[])
+                .await
+                .unwrap_or_else(|err| panic!("{}: {err:?}", input.name));
+            assert_eq!(rule.classification, class, "{}", input.name);
+            rule
+        }
+    };
+
+    // An announced reduction cannot start before 30 full days of price history; its draft can be
+    // prepared meanwhile. P14E-058: a threshold every paid cart meets is no condition.
+    refused_on(announced.clone(), "valid_from").await;
+    let mut draft = announced.clone();
+    draft.is_active = false;
+    let mut per_item = draft.clone();
     per_item.action_type = RuleActionType::FixedPerItem;
     per_item.action_value = dec("5");
-    refused(per_item).await;
-    let mut one_item = announced.clone();
+    per_item.single_coupon_code = Some("MOINS5".to_owned());
+    let mut one_item = draft.clone();
     one_item.conditions.min_qty = Some(1);
     one_item.conditions.include_skus = vec!["KPG-HOODIE-001".to_owned()];
-    refused(one_item).await;
-    // The default announcement of an automatic rule is public.
-    let mut automatic = announced.clone();
-    automatic.announcement = None;
+    one_item.single_coupon_code = Some("SWEAT20".to_owned());
+    let mut one_cent = draft.clone();
+    one_cent.conditions.min_subtotal = Some(dec("0.01"));
+    one_cent.single_coupon_code = Some("CENTIME20".to_owned());
+    let mut automatic = draft.clone();
     automatic.coupon_mode = CouponMode::Automatic;
     automatic.single_coupon_code = None;
-    refused(automatic).await;
+    for input in [draft, per_item, one_item, one_cent, automatic] {
+        saved(input, OfferClass::Announced).await;
+    }
 
-    // Conditional, personal and whole-cart offers keep working.
+    // Conditional, personal and whole-cart offers need no history.
     let mut conditional = announced.clone();
     conditional.conditions.min_qty = Some(3);
-    let conditional_rule = create_sales_rule(&app, &conditional, &[])
-        .await
-        .expect("conditional offer");
-    let mut personal = announced.clone();
-    personal.priority = 11;
-    personal.announcement = Some(Announcement::Personal);
-    personal.single_coupon_code = Some("MERCI20".to_owned());
-    create_sales_rule(&app, &personal, &[])
-        .await
-        .expect("personal offer");
+    conditional.single_coupon_code = Some("TROIS20".to_owned());
+    let conditional_rule = saved(conditional.clone(), OfferClass::Conditional).await;
+    let mut personal = base_rule_input(
+        channel_id,
+        groups.clone(),
+        "Merci -20 %",
+        "Merci -20 %",
+        11,
+        CouponMode::Generated,
+        RuleActionType::Percent,
+        dec("20"),
+    );
+    saved(personal.clone(), OfferClass::Personal).await;
     let mut whole_cart = announced.clone();
     whole_cart.priority = 12;
     whole_cart.action_type = RuleActionType::FixedCart;
     whole_cart.action_value = dec("10");
     whole_cart.single_coupon_code = Some("PANIER10".to_owned());
-    create_sales_rule(&app, &whole_cart, &[])
-        .await
-        .expect("whole-cart offer");
+    saved(whole_cart, OfferClass::Basket).await;
+    let mut automatic_conditional = announced.clone();
+    automatic_conditional.priority = 13;
+    automatic_conditional.coupon_mode = CouponMode::Automatic;
+    automatic_conditional.single_coupon_code = None;
+    automatic_conditional.conditions.min_subtotal = Some(dec("5000"));
+    saved(automatic_conditional.clone(), OfferClass::Conditional).await;
 
-    // Removing the threshold of a saved rule is refused as well.
+    // Removing the threshold of a live rule makes it an announced reduction.
     let mut lifted = conditional.clone();
     lifted.conditions.min_qty = None;
     lifted.expected_updated_at = Some(conditional_rule.updated_at);
     match update_sales_rule(&app, conditional_rule.id, &lifted, &[]).await {
         Err(GelyanError::Validation { fields, .. }) => {
-            assert!(fields.contains_key("announcement"), "{fields:?}");
+            assert!(fields.contains_key("valid_from"), "{fields:?}");
         }
-        other => panic!("expected an announced-reduction refusal, got {other:?}"),
+        other => panic!("expected a missing-history refusal, got {other:?}"),
     }
 
-    // P14E-058: a minimum of one cent is met by every paid cart, so it is no condition.
-    let mut one_cent = announced.clone();
-    one_cent.conditions.min_subtotal = Some(dec("0.01"));
-    refused(one_cent).await;
+    // Personal means generated codes handed one by one, for a stated reason (P14E-059).
+    for mut input in [announced.clone(), automatic_conditional] {
+        input.priority = 14;
+        input.announcement = Some(Announcement::Personal);
+        input.personal_reason = Some(PersonalReason::Birthday);
+        input.individual_distribution_confirmed = true;
+        refused_on(input, "announcement").await;
+    }
+    personal.priority = 15;
+    let mut unexplained = personal.clone();
+    unexplained.personal_reason = None;
+    refused_on(unexplained, "personal_reason").await;
+    personal.individual_distribution_confirmed = false;
+    refused_on(personal, "individual_distribution_confirmed").await;
 
-    // P14E-059: an automatic rule reaches every cart of its groups without a code, so it can
-    // never be declared personal, even for guests only; a real condition keeps it acceptable.
-    let mut automatic_personal = announced.clone();
-    automatic_personal.coupon_mode = CouponMode::Automatic;
-    automatic_personal.single_coupon_code = None;
-    automatic_personal.announcement = Some(Announcement::Personal);
-    refused(automatic_personal.clone()).await;
-    let mut automatic_conditional = automatic_personal.clone();
-    automatic_conditional.priority = 13;
-    automatic_conditional.announcement = None;
-    automatic_conditional.conditions.min_subtotal = Some(dec("150"));
-    create_sales_rule(&app, &automatic_conditional, &[])
-        .await
-        .expect("automatic conditional offer");
-    let mut still_personal = automatic_conditional.clone();
-    still_personal.priority = 14;
-    still_personal.announcement = Some(Announcement::Personal);
-    refused(still_personal).await;
-
-    // The database refuses it too, whatever the writer.
-    for conditions in [
-        r#"{}"#,
-        r#"{"min_qty": 1}"#,
-        r#"{"min_subtotal": "0"}"#,
-        // P14E-060: compared like the engine, rounded to the channel currency's minor units.
-        r#"{"min_subtotal": "0.01"}"#,
-        r#"{"min_subtotal": "0.001"}"#,
-        r#"{"min_subtotal": "0.004"}"#,
+    // The database decides the class whatever the writer says, with the threshold compared like
+    // the engine, in minor units of the channel currency. Finer ones are refused (P14E-060).
+    for (conditions, class) in [
+        (r#"{}"#, "announced"),
+        (r#"{"min_qty": 1}"#, "announced"),
+        (r#"{"min_qty": 2}"#, "conditional"),
+        (r#"{"min_subtotal": "0"}"#, "announced"),
+        (r#"{"min_subtotal": "0.01"}"#, "announced"),
+        (r#"{"min_subtotal": "5000"}"#, "conditional"),
     ] {
-        let err = sqlx::query(
+        let mut tx = app.begin().await.expect("begin");
+        take_channel_guard(&mut tx, channel_id).await;
+        let found: String = sqlx::query_scalar(
             r#"
             INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period,
                                      coupon_mode, announcement, priority, action_type,
-                                     action_value, conditions)
+                                     action_value, conditions, offer_class)
             VALUES ($1, 'x', '{}'::jsonb, FALSE, tstzrange(now(), NULL, '[)'), 'automatic',
-                    'public', 952, 'percent', 10, $2::jsonb)
+                    'public', 952, 'percent', 10, $2::jsonb, 'basket')
+            RETURNING offer_class
             "#,
         )
         .bind(channel_id)
         .bind(conditions)
-        .execute(&app)
+        .fetch_one(&mut *tx)
         .await
-        .expect_err("CHECK must refuse an announced reduction");
-        assert!(
-            err.to_string()
-                .contains("chk_sales_rules_no_announced_reduction"),
-            "{conditions}: {err}"
-        );
+        .unwrap_or_else(|err| panic!("{conditions}: {err}"));
+        tx.rollback().await.expect("rollback");
+        assert_eq!(found, class, "{conditions}");
     }
-    sqlx::query(
+    let mut tx = app.begin().await.expect("begin");
+    take_channel_guard(&mut tx, channel_id).await;
+    let err = sqlx::query(
         r#"
         INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period,
                                  coupon_mode, announcement, priority, action_type,
                                  action_value, conditions)
         VALUES ($1, 'x', '{}'::jsonb, FALSE, tstzrange(now(), NULL, '[)'), 'automatic',
-                'public', 953, 'percent', 10, '{"min_subtotal": "50"}'::jsonb)
+                'public', 953, 'percent', 10, '{"min_subtotal": "0.004"}'::jsonb)
         "#,
     )
     .bind(channel_id)
-    .execute(&app)
+    .execute(&mut *tx)
     .await
-    .expect("a threshold keeps the offer conditional");
-    let err = sqlx::query(
-        r#"UPDATE sales_rules SET conditions = '{"min_subtotal": "0.004"}'::jsonb WHERE priority = 953"#,
-    )
-    .execute(&app)
-    .await
-    .expect_err("an update to a sub-cent threshold is refused");
+    .expect_err("a threshold finer than a cent is refused");
     assert!(
         err.to_string()
-            .contains("chk_sales_rules_no_announced_reduction"),
+            .contains("chk_sales_rules_threshold_precision"),
         "{err}"
     );
+    tx.rollback().await.expect("rollback");
+    let mut tx = app.begin().await.expect("begin");
+    take_channel_guard(&mut tx, channel_id).await;
     let err = sqlx::query(
         r#"
         INSERT INTO sales_rules (channel_id, name, label_i18n, is_active, valid_period,
@@ -1421,7 +1436,7 @@ async fn p2_announced_reductions_are_refused_until_p1_4i(migrator: PgPool) {
         "#,
     )
     .bind(channel_id)
-    .execute(&app)
+    .execute(&mut *tx)
     .await
     .expect_err("an automatic rule is never personal");
     assert!(
@@ -1534,6 +1549,7 @@ async fn p3_concurrent_50_place_orders_on_10_use_code_and_cancel_expiry_race(mig
             place_order_for_storefront(
                 &pool,
                 &PlaceOrderInput {
+                    pricing_revision: None,
                     cart_token: token,
                     customer_email: format!("buyer-{idx}@example.test"),
                     customer_first_name: "Buyer".to_owned(),
@@ -1840,6 +1856,7 @@ async fn p3_concurrent_50_place_orders_on_10_use_code_and_cancel_expiry_race(mig
     place_order_for_storefront(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: t1,
             customer_email: "Alice.Guest@Example.Test".to_owned(),
             customer_first_name: "Alice".to_owned(),
@@ -1910,6 +1927,7 @@ async fn p3_concurrent_50_place_orders_on_10_use_code_and_cancel_expiry_race(mig
     let err_guest2 = place_order_for_storefront(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: t2,
             customer_email: "  alice.guest@example.test ".to_owned(),
             customer_first_name: "Alice".to_owned(),
@@ -2026,6 +2044,7 @@ async fn p3_concurrent_50_place_orders_on_10_use_code_and_cancel_expiry_race(mig
     place_order_for_storefront(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: ct1,
             customer_email: "signedin.p3@example.test".to_owned(),
             customer_first_name: "Luc".to_owned(),
@@ -2135,7 +2154,7 @@ async fn p4_facturx_bg27_and_partial_then_final_credit_memo_exact(migrator: PgPo
         RuleActionType::Percent,
         dec("15"),
     );
-    rule_in.announcement = Some(Announcement::Personal);
+    rule_in.conditions.min_qty = Some(2);
     rule_in.applies_to_shipping = true;
     rule_in.single_coupon_code = Some("PRINTEMPS15".to_owned());
     create_sales_rule(&app, &rule_in, &carriers)
@@ -2202,6 +2221,7 @@ async fn p4_facturx_bg27_and_partial_then_final_credit_memo_exact(migrator: PgPo
     let placed = place_order_for_storefront(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: tok,
             customer_email: "p4@example.test".to_owned(),
             customer_first_name: "Camille".to_owned(),
@@ -2681,6 +2701,7 @@ async fn cart_merge_gdpr_export_anonymisation_dst_and_batch_idempotence(migrator
     let anon_order = place_order_for_storefront(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: anon_tok,
             customer_email: "gdpr.guest@example.test".to_owned(),
             customer_first_name: "Claire".to_owned(),
@@ -2899,6 +2920,7 @@ async fn cart_merge_gdpr_export_anonymisation_dst_and_batch_idempotence(migrator
             suffix: None,
             dash_every: Some(4),
             usage_limit: Some(1),
+            publication_token: None,
         },
     )
     .await
@@ -3131,6 +3153,7 @@ async fn p3_concurrent_per_subject_caps_rename_guard_and_simulation_order_indepe
             place_order_for_storefront(
                 &pool_c,
                 &PlaceOrderInput {
+                    pricing_revision: None,
                     cart_token: tok,
                     customer_email: "race.customer@example.test".to_owned(),
                     customer_first_name: "Claire".to_owned(),
@@ -3256,6 +3279,7 @@ async fn p3_concurrent_per_subject_caps_rename_guard_and_simulation_order_indepe
             place_order_for_storefront(
                 &pool_c,
                 &PlaceOrderInput {
+                    pricing_revision: None,
                     cart_token: tok,
                     customer_email: email,
                     customer_first_name: "Sam".to_owned(),
@@ -3489,7 +3513,7 @@ async fn p4_stacked_rules_emit_one_bg27_allowance_per_rule_share(migrator: PgPoo
         RuleActionType::Percent,
         dec("10"),
     );
-    cart_rule.announcement = Some(Announcement::Personal);
+    cart_rule.conditions.min_qty = Some(2);
     cart_rule.single_coupon_code = Some("AUTOMNE10".to_owned());
     create_sales_rule(&app, &cart_rule, &carriers)
         .await
@@ -3556,6 +3580,7 @@ async fn p4_stacked_rules_emit_one_bg27_allowance_per_rule_share(migrator: PgPoo
     let placed = place_order_for_storefront(
         &app,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: tok,
             customer_email: "p4-stacked@example.test".to_owned(),
             customer_first_name: "Camille".to_owned(),
@@ -3747,6 +3772,7 @@ async fn shipped_cart(
 
 fn guest_order_input(cart_token: String, expected: Money) -> PlaceOrderInput {
     PlaceOrderInput {
+        pricing_revision: None,
         cart_token,
         customer_email: "review@example.test".to_owned(),
         customer_first_name: "Camille".to_owned(),
@@ -3761,6 +3787,32 @@ fn guest_order_input(cart_token: String, expected: Money) -> PlaceOrderInput {
         terms_version: "v1.0-fr".to_owned(),
         expected_grand_total: expected,
     }
+}
+
+/// First lock of every transaction that can change what customers pay (P1.4i decision 16).
+async fn take_channel_guard(conn: &mut sqlx::PgConnection, channel_id: Uuid) {
+    sqlx::query("SELECT cart_offer_take_guard(ARRAY[$1])")
+        .bind(channel_id)
+        .execute(conn)
+        .await
+        .expect("channel guard");
+}
+
+/// Wait until `blocked` is held up by `holder`, both identified by their backend.
+async fn wait_until_blocked(observer: &PgPool, blocked: i32, holder: i32) {
+    for _ in 0..400 {
+        let waits: bool = sqlx::query_scalar("SELECT $1::int = ANY (pg_blocking_pids($2::int))")
+            .bind(holder)
+            .bind(blocked)
+            .fetch_one(observer)
+            .await
+            .expect("blocking pids");
+        if waits {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("backend {blocked} never waited for backend {holder}");
 }
 
 fn guest_account() -> CheckoutAccount {
@@ -3787,7 +3839,7 @@ async fn cr03_admin_rule_edit_and_delete_never_deadlock_with_checkout(migrator: 
             "Verrou -10 %",
             900 + attempt,
             CouponMode::SingleCode,
-            RuleActionType::Percent,
+            RuleActionType::FixedCart,
             dec("10"),
         );
         input.single_coupon_code = Some(format!("VERROU{attempt}"));
@@ -3905,7 +3957,23 @@ async fn cr07_zero_total_refused_and_cr09_unapplied_code_not_frozen(migrator: Pg
     )
     .await;
 
-    // CR-07: -100 % including shipping.
+    // CR-07: a voucher covering the goods, with free shipping.
+    create_sales_rule(
+        &app,
+        &base_rule_input(
+            channel_id,
+            groups.clone(),
+            "Free shipping",
+            "Port offert",
+            955,
+            CouponMode::Automatic,
+            RuleActionType::FreeShipping,
+            dec("0"),
+        ),
+        &carriers,
+    )
+    .await
+    .expect("free shipping");
     let mut full = base_rule_input(
         channel_id,
         groups.clone(),
@@ -3913,10 +3981,9 @@ async fn cr07_zero_total_refused_and_cr09_unapplied_code_not_frozen(migrator: Pg
         "Tout offert",
         960,
         CouponMode::SingleCode,
-        RuleActionType::Percent,
-        dec("100"),
+        RuleActionType::FixedCart,
+        dec("500"),
     );
-    full.applies_to_shipping = true;
     full.single_coupon_code = Some("TOUTOFFERT".to_owned());
     create_sales_rule(&app, &full, &carriers)
         .await
@@ -4054,6 +4121,7 @@ async fn cr13_overlapping_batch_runs_never_overshoot(migrator: PgPool) {
             suffix: None,
             dash_every: None,
             usage_limit: Some(1),
+            publication_token: None,
         },
     )
     .await
@@ -4097,7 +4165,7 @@ async fn cc06_admin_edit_and_delete_of_one_rule_never_deadlock(migrator: PgPool)
             "Course -5 %",
             1000 + attempt,
             CouponMode::SingleCode,
-            RuleActionType::Percent,
+            RuleActionType::FixedCart,
             dec("5"),
         );
         input.single_coupon_code = Some(format!("COURSE{attempt}"));
@@ -4118,14 +4186,13 @@ async fn cc06_admin_edit_and_delete_of_one_rule_never_deadlock(migrator: PgPool)
     }
 }
 
-/// CC-03: switching `coupon_mode` waits for a checkout still holding the rule through a usage
-/// foreign key, so the "already used" guard sees that order; a plain edit does not wait.
+/// CC-03: any Admin edit of a rule, mode switch included, waits for a checkout in flight on the
+/// same channel, so the "already used" guard sees that order and no price changes under it.
 #[sqlx::test(migrations = "./migrations")]
-async fn cc03_mode_switch_waits_for_in_flight_checkouts(migrator: PgPool) {
+async fn cc03_admin_edits_wait_for_in_flight_checkouts(migrator: PgPool) {
     install_demo_data(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 6).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
-    let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![];
     let input = base_rule_input(
         channel_id,
         groups,
@@ -4136,47 +4203,42 @@ async fn cc03_mode_switch_waits_for_in_flight_checkouts(migrator: PgPool) {
         RuleActionType::FixedCart,
         dec("5"),
     );
-    let rule = create_sales_rule(&app, &input, &carriers)
-        .await
-        .expect("rule");
-
-    let mut checkout = app.begin().await.expect("begin");
-    sqlx::query("SELECT 1 FROM sales_rules WHERE id = $1 FOR KEY SHARE")
-        .bind(rule.id)
-        .execute(&mut *checkout)
-        .await
-        .expect("key share");
-
-    // A plain edit goes through while the checkout is in flight.
+    let rule = create_sales_rule(&app, &input, &[]).await.expect("rule");
     let mut renamed = input.clone();
     renamed.name = "Automatic in flight (renamed)".to_owned();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        update_sales_rule(&app, rule.id, &renamed, &carriers),
-    )
-    .await
-    .expect("a plain edit must not wait for checkouts")
-    .expect("edit");
-
-    // A mode switch waits until the checkout ends.
     let mut switched = renamed.clone();
     switched.coupon_mode = CouponMode::SingleCode;
     switched.single_coupon_code = Some("ENVOL5".to_owned());
-    let admin_pool = app.clone();
-    let carriers_c = carriers.clone();
-    let switch = tokio::spawn(async move {
-        update_sales_rule(&admin_pool, rule.id, &switched, &carriers_c).await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-    assert!(
-        !switch.is_finished(),
-        "the mode switch must wait for the in-flight checkout"
-    );
-    checkout.commit().await.expect("commit");
-    switch
-        .await
-        .expect("join")
-        .expect("switch completes after the checkout");
+
+    for edited in [renamed, switched] {
+        let mut checkout = app.begin().await.expect("begin");
+        take_channel_guard(&mut checkout, channel_id).await;
+        let checkout_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *checkout)
+            .await
+            .expect("checkout pid");
+        sqlx::query("SELECT 1 FROM sales_rules WHERE id = $1 FOR KEY SHARE")
+            .bind(rule.id)
+            .execute(&mut *checkout)
+            .await
+            .expect("key share");
+
+        // A pool of one connection, so that its backend is known before the edit starts.
+        let admin_pool = connect_as_gelyan_app(&migrator, 1).await;
+        let admin_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&admin_pool)
+            .await
+            .expect("admin pid");
+        let edit =
+            tokio::spawn(
+                async move { update_sales_rule(&admin_pool, rule.id, &edited, &[]).await },
+            );
+        wait_until_blocked(&migrator, admin_pid, checkout_pid).await;
+        checkout.commit().await.expect("commit");
+        edit.await
+            .expect("join")
+            .expect("the edit completes after the checkout");
+    }
 }
 
 /// CC-04: only the code's own rule reports `coupon_usage_exhausted`; an automatic rule at its
@@ -4226,6 +4288,7 @@ async fn cc04_automatic_rule_exhaustion_has_its_own_code(migrator: PgPool) {
         .expect("counter at its limit");
 
         let mut tx = app.begin().await.expect("begin");
+        take_channel_guard(&mut tx, channel_id).await;
         let targets = [AppliedRuleUsageTarget {
             rule_id: rule.id,
             coupon_id,
@@ -4280,13 +4343,15 @@ async fn p14e001_delete_waits_for_a_generation_chunk(migrator: PgPool) {
             suffix: None,
             dash_every: None,
             usage_limit: Some(1),
+            publication_token: None,
         },
     )
     .await
     .expect("batch");
 
-    // The worker's chunk transaction: batch row first, as `run_coupon_batch_generation` does.
+    // The worker's chunk transaction: channel guard, then batch row, as `run_coupon_batch_generation` does.
     let mut chunk = app.begin().await.expect("begin");
+    take_channel_guard(&mut chunk, channel_id).await;
     sqlx::query("SELECT id FROM sales_rule_coupon_batches WHERE id = $1 FOR UPDATE")
         .bind(batch.id)
         .execute(&mut *chunk)
@@ -4337,7 +4402,7 @@ async fn p14e009_renamed_code_is_never_debited_for_the_old_one(migrator: PgPool)
         "Ancien -5 %",
         1310,
         CouponMode::SingleCode,
-        RuleActionType::Percent,
+        RuleActionType::FixedCart,
         dec("5"),
     );
     input.single_coupon_code = Some("ANCIEN5".to_owned());
@@ -4388,6 +4453,7 @@ async fn p14e009_renamed_code_is_never_debited_for_the_old_one(migrator: PgPool)
         ..priced
     };
     let mut tx = app.begin().await.expect("begin");
+    take_channel_guard(&mut tx, channel_id).await;
     lock_and_increment_usage_counters_tx(
         &mut tx,
         &[repriced],
@@ -4489,7 +4555,7 @@ async fn p14e030_oss_threshold_is_decided_after_discounts(migrator: PgPool) {
         RuleActionType::Percent,
         dec("20"),
     );
-    lot.announcement = Some(Announcement::Personal);
+    lot.conditions.min_qty = Some(2);
     lot.single_coupon_code = Some("LOT20".to_owned());
     create_sales_rule(&app, &lot, &[]).await.expect("rule");
 
@@ -4606,6 +4672,7 @@ async fn p14e011_guessing_bound_counts_earlier_batches_of_the_channel(migrator: 
         suffix: None,
         dash_every: None,
         usage_limit: Some(1),
+        publication_token: None,
     };
     enqueue_coupon_batch(&app, first.id, &input(None))
         .await
@@ -4738,8 +4805,8 @@ async fn p14e016_release_only_touches_its_own_window(migrator: PgPool) {
     );
 }
 
-/// P14E-033: an active, unrestricted automatic 100 % rule with shipping would make every cart
-/// free and unorderable; it is refused, while a code or a threshold keeps it acceptable.
+/// P14E-033: an active, unrestricted 100 % rule with shipping would make every cart it reaches
+/// free and unorderable; it is refused, with or without a code or a threshold.
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e033_universal_free_automatic_rule_is_refused(migrator: PgPool) {
     install_demo_data(&migrator).await.expect("demo");
@@ -4772,8 +4839,12 @@ async fn p14e033_universal_free_automatic_rule_is_refused(migrator: PgPool) {
     refused_on(all_free.clone(), "action_value").await;
     let mut cent = all_free.clone();
     cent.conditions.min_subtotal = Some(dec("0.01"));
-    refused_on(cent.clone(), "action_value").await;
-    refused_on(cent, "announcement").await;
+    refused_on(cent, "action_value").await;
+    // A code reaches every cart it is typed in: just as unpayable (P1.4i decision 21).
+    let mut coded = all_free.clone();
+    coded.coupon_mode = CouponMode::SingleCode;
+    coded.single_coupon_code = Some("TOUTGRATUIT".to_owned());
+    refused_on(coded, "action_value").await;
     let mut three_items = all_free.clone();
     three_items.conditions.min_subtotal = None;
     three_items.conditions.min_qty = Some(3);
@@ -4899,7 +4970,7 @@ async fn p14e041_rule_edit_committed_during_the_lock_wait_is_seen(migrator: PgPo
         "Ancien -5 %",
         1410,
         CouponMode::SingleCode,
-        RuleActionType::Percent,
+        RuleActionType::FixedCart,
         dec("5"),
     );
     input.single_coupon_code = Some("ANCIEN5".to_owned());
@@ -4926,6 +4997,7 @@ async fn p14e041_rule_edit_committed_during_the_lock_wait_is_seen(migrator: PgPo
         .fetch_one(&mut *admin)
         .await
         .expect("admin pid");
+    take_channel_guard(&mut admin, channel_id).await;
     sqlx::query("SELECT id FROM sales_rule_coupons WHERE id = $1 FOR UPDATE")
         .bind(coupon_id)
         .execute(&mut *admin)

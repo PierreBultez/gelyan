@@ -42,6 +42,8 @@ pub struct CustomerOrderLine {
     pub options: Vec<LineOption>,
     pub unit_price_incl_tax_display: String,
     pub row_total_incl_tax_display: String,
+    /// Announced reductions frozen with the order, in the order they applied (P1.4i).
+    pub cart_reductions: Vec<crate::promotions::CartReduction>,
 }
 
 /// A frozen variant option (`Couleur : Bleu`).
@@ -276,26 +278,41 @@ pub(crate) async fn load_order_detail(
     .fetch_optional(pool)
     .await?;
 
-    let lines: Vec<(String, String, Decimal, serde_json::Value, Decimal, Decimal)> =
-        sqlx::query_as(
-            "SELECT product_name, sku, qty_ordered, attributes_snapshot, unit_price_incl_tax,
+    let applied_rules: Vec<crate::promotions::AppliedRuleSnapshot> =
+        serde_json::from_value(applied_rules_snapshot).unwrap_or_default();
+    let lines: Vec<(
+        Uuid,
+        String,
+        String,
+        Decimal,
+        serde_json::Value,
+        Decimal,
+        Decimal,
+    )> = sqlx::query_as(
+        "SELECT id, product_name, sku, qty_ordered, attributes_snapshot, unit_price_incl_tax,
                     row_total_incl_tax
                FROM order_items WHERE order_id = $1 AND parent_item_id IS NULL
               ORDER BY id",
-        )
-        .bind(id)
-        .fetch_all(pool)
-        .await?;
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
     let items = lines
         .into_iter()
         .map(
-            |(product_name, sku, qty, snapshot, unit, row)| CustomerOrderLine {
+            |(item_id, product_name, sku, qty, snapshot, unit, row)| CustomerOrderLine {
                 product_name,
                 sku,
                 qty: qty.normalize().to_string(),
                 options: options_of(&snapshot),
                 unit_price_incl_tax_display: m(unit),
                 row_total_incl_tax_display: m(row),
+                cart_reductions: crate::promotions::line_reductions(
+                    &applied_rules,
+                    item_id,
+                    &locale,
+                    u32::try_from(minor).unwrap_or(2),
+                ),
             },
         )
         .collect();
@@ -402,7 +419,7 @@ pub(crate) async fn load_order_detail(
         shipping_incl_tax_display: m(shipping),
         discount_amount_display: m(discount),
         coupon_code,
-        applied_rules: serde_json::from_value(applied_rules_snapshot).unwrap_or_default(),
+        applied_rules,
         tax_amount_display: m(tax),
         grand_total_display: m(grand_total),
         shipments,

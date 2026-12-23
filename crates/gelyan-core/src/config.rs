@@ -771,6 +771,7 @@ impl ConfigService {
         let (channel_id, store_id) = self.resolve_scope_chain(scope).await?;
 
         let mut tx = self.pool.begin().await.map_err(db_err)?;
+        crate::offers::guard_all_tx(&mut tx).await?;
         // Saves of a module's settings wait for orders relying on its current version, and those
         // orders see this save once committed (P14C-001). Locked in sorted order.
         let modules: BTreeSet<&str> = updates.iter().map(|u| u.module_id.as_str()).collect();

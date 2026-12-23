@@ -5,12 +5,18 @@
  * Gelyan open-source e-commerce engine REST API (Storefront, Search, Admin Auth, Multi-Scope Config, Hybrid Catalog, Categories, Omnibus Pricing, Media, and Orders).
  * OpenAPI spec version: 0.1.0
  */
+import type { CartReductionDto } from './cartReductionDto';
 import type { CustomerLineOptionDto } from './customerLineOptionDto';
 
 /**
  * One order line.
  */
 export interface CustomerOrderLineDto {
+  /**
+     * Announced reductions frozen on this line, with the 30-day prior price they start from, in
+     * the order they applied. Empty for any other line.
+     */
+  cart_reductions: CartReductionDto[];
   options: CustomerLineOptionDto[];
   product_name: string;
   qty: string;

@@ -6,11 +6,17 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { CartItemDtoCustomOptions } from './cartItemDtoCustomOptions';
+import type { CartReductionDto } from './cartReductionDto';
 import type { Money } from './money';
 import type { OmnibusReferenceDto } from './omnibusReferenceDto';
 import type { SelectedVariantOptionDto } from './selectedVariantOptionDto';
 
 export interface CartItemDto {
+  /**
+     * Announced reductions applied to this line, with the 30-day prior price they start from, in
+     * the order they applied. Empty for any other line.
+     */
+  cart_reductions: CartReductionDto[];
   custom_options: CartItemDtoCustomOptions;
   id: string;
   /**

@@ -662,6 +662,39 @@ describe('OrderConfirmationPageComponent', () => {
     expect(el.querySelectorAll('button').length).toBe(3);
   });
 
+  it('P1.4i: shows the frozen reference of an announced reduction under its line', () => {
+    const el = open(
+      { order: 'ORD-2026-000042' },
+      snapshot({
+        lines: [
+          {
+            name: 'Hoodie',
+            qty: 1,
+            totalDisplay: `71,92${N}€`,
+            withdrawalExcluded: false,
+            cartReductions: [
+              {
+                sales_rule_id: 'rule-1',
+                label: 'Noël -20 %',
+                discount_amount: { amount: '17.98', currency: 'EUR' },
+                discount_amount_display: `17,98${N}€`,
+                discounted_quantity: '1',
+                reference_unit_price: { amount: '89.90', currency: 'EUR' },
+                reference_unit_price_display: `89,90${N}€`,
+                resulting_line_amount: { amount: '71.92', currency: 'EUR' },
+                resulting_line_amount_display: `71,92${N}€`,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    const block = el.querySelector('[data-testid=cart-reduction]')!;
+    expect(block.textContent).toContain('Prix de référence (30 jours) par article');
+    expect(block.querySelector('[data-testid=cart-reduction-reference]')?.textContent).toBe(`89,90${N}€`);
+    expect(block.textContent).toContain(`−17,98${N}€`);
+  });
+
   it('handles the Stripe success return without claiming the payment is confirmed; drops the tracking token', () => {
     const el = open({ order: 'ORD-2026-000042', payment: 'stripe_success' }, snapshot());
     expect(el.querySelector('[data-testid=payment-badge]')?.textContent).toContain('Paiement en cours de confirmation');

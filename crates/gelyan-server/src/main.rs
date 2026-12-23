@@ -364,6 +364,9 @@ fictives : aucun paiement n'est encaissé et aucun produit n'est expédié.
 
 /// Maximum size of `GELYAN_TERMS_FILE` (the `contract_documents.content_text` bound).
 const MAX_TERMS_FILE_CHARS: usize = 500_000;
+/// Tries to record the startup defaults of the carriers and payment methods, about six seconds in
+/// all, before the server gives up starting.
+const STARTUP_DEFAULTS_ATTEMPTS: u32 = 7;
 
 /// Text of the published CGV version, registered as an immutable contract document at start-up
 /// so every order freezes it (P1.3a review #1). Outside demo mode a published version
@@ -1280,6 +1283,13 @@ async fn serve() -> Result<(), GelyanError> {
     let stripe_webhook_ext = StripeWebhookExtension::new(stripe.clone());
     let extensions: [&dyn ApiModuleExtension; 1] = [&stripe_webhook_ext];
     let admin_static_dir = resolve_admin_static_dir(|k| std::env::var(k).ok());
+    // P1.4i: carriers and payment methods fall back to the values this process started with. They
+    // join the price history before the first request is served, or the server does not start:
+    // orders would follow values the reference prices ignore (review P14I-055).
+    let offer_engine = state.offer_engine().clone();
+    offer_engine
+        .record_startup_defaults(&pool, STARTUP_DEFAULTS_ATTEMPTS)
+        .await?;
     let app = gelyan_api::build_app_router(state, &extensions, admin_static_dir.clone());
 
     let listener = TcpListener::bind(bind_addr)
@@ -1416,10 +1426,26 @@ async fn serve() -> Result<(), GelyanError> {
             }
             Ok::<(), GelyanError>(())
         };
+        // P1.4i: the price history of announced cart reductions has its own task and
+        // connections, so maintenance never delays a reference price and the reverse.
+        let offers_pool = gelyan_core::connect_pool(&database_url, 3).await?;
+        let offers_worker = gelyan_core::offers::ProjectionWorker::new(offers_pool, offer_engine);
+        let offers_shutdown = shutdown_rx.clone();
+        let offers_task = async move {
+            offers_worker.run(offers_shutdown).await;
+            Ok::<(), GelyanError>(())
+        };
         let import_task = import_worker.run(shutdown_rx.clone());
         let reindex_task = reindex_worker.run(shutdown_rx.clone());
         let worker_task = worker.run(shutdown_rx);
-        tokio::try_join!(http_srv, worker_task, import_task, reindex_task, purge_task)?;
+        tokio::try_join!(
+            http_srv,
+            worker_task,
+            import_task,
+            reindex_task,
+            purge_task,
+            offers_task
+        )?;
     } else {
         http_srv.await?;
     }

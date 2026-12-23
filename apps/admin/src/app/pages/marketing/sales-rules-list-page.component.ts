@@ -25,6 +25,7 @@ import {
   couponModeLabel,
   ruleActionLabel,
   salesRuleStatusLabel,
+  publicationStatusLabel,
 } from '../../core/admin-status-labels';
 import { ConfirmActionService } from '../../core/confirm-action.service';
 import { AdminAlertComponent } from '../../ui/admin-alert.component';
@@ -232,6 +233,16 @@ const SORT_OPTIONS = [
                 <td mat-cell *matCellDef="let rule">
                   @let badge = statusBadge(rule.status);
                   <gelyan-admin-status-badge [label]="badge.label" [family]="badge.family" />
+                  @if (rule.classification === 'announced') {
+                    @let pub = publicationBadge(rule.publication.status);
+                    <div class="mt-1">
+                      <gelyan-admin-status-badge
+                        [label]="pub.label"
+                        [family]="pub.family"
+                        data-testid="sales-rule-publication"
+                      />
+                    </div>
+                  }
                 </td>
               </ng-container>
 
@@ -377,6 +388,7 @@ export class SalesRulesListPageComponent {
   );
 
   protected readonly statusBadge = salesRuleStatusLabel;
+  protected readonly publicationBadge = publicationStatusLabel;
   protected readonly modeLabel = couponModeLabel;
   protected readonly actionLabel = ruleActionLabel;
   protected readonly formatDate = formatAdminDateTime;

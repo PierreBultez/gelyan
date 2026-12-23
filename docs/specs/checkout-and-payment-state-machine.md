@@ -149,12 +149,14 @@ sequenceDiagram
 3. Selected `payment_provider_code` MUST be registered and enabled for the cart's channel (`bank_transfer` or `stripe`).
 4. `expected_grand_total: Money` MUST be present and match the cart's `currency_code`.
 5. Optional B2B buyer fields: if `buyer_siren` is provided, MUST be 9 ASCII digits (optional Luhn check warning/validation); if `buyer_vat_number` is provided, MUST match ISO country prefix + alphanumeric format.
+6. *(P1.4i)* `pricing_revision`, the opaque fingerprint of the quoted cart (`CartView::pricing_revision`), MUST be present when a cart line carries an announced reduction ([announced cart reductions](cart-announced-reductions.md), decision 25). Phase 1 compares it after the recalculation of step 2: a missing or different value returns **`409 cart_changed`** with zero stock locks, zero coupon uses and zero sequence numbers, even when the grand total happens to match.
 
 ### 2.2. Phase 1 — Short SQL Transaction (Exact Step Order)
 
 All steps below execute inside a single PostgreSQL `READ COMMITTED` transaction under `gelyan_app`:
 
 1. **Lock Cart**:
+   - *(P1.4i)* Take the price history guard of the cart's channel first (`cart_offer_guard_products`), then lock the cart; if the cart's products changed in between, return `409 cart_changed`. Inside the guard the lock order is unchanged.
    - `SELECT * FROM carts WHERE id = $1 FOR UPDATE`.
    - If not found → `ROLLBACK`, return `404 urn:gelyan:error:not_found`.
    - If `carts.status = 'converted'` → `ROLLBACK`, return **`409 Conflict` (`urn:gelyan:error:cart_already_converted`)** *(if an idempotent replay header matches the existing order for this cart, MAY return the existing order representation safely)*.
@@ -198,6 +200,7 @@ All steps below execute inside a single PostgreSQL `READ COMMITTED` transaction 
    - **(e) `INSERT INTO order_status_history`**: Initial row (`order_status = 'pending'`, `payment_status = 'pending'`, `fulfillment_status = 'unfulfilled'`).
    - **(f) `UPDATE carts SET status = 'converted', updated_at = now() WHERE id = $1`**.
    - **(g) `INSERT INTO async_jobs`**: Enqueue transactional outbox event `order.placed` (e.g., confirmation email / search stock sync).
+   - *(P1.4i)* Before `COMMIT`, if a scheduled change reached meanwhile may have moved a 30-day reference (`references_valid_until` is past by `cart_offer_clock()`), `ROLLBACK` and return `409 cart_changed`.
    - **`COMMIT`**.
 
 ### 2.3. Phase 2 — External PSP Call (Outside Any SQL Transaction)

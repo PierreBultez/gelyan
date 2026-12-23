@@ -254,6 +254,7 @@ async fn shipping_rates_selection_vat_threshold_drop_and_order_snapshot(migrator
     let placed = place_order_with_services(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token,
             customer_email: "shipping@example.invalid".to_owned(),
             customer_first_name: "Lucas".to_owned(),
@@ -374,6 +375,7 @@ async fn place_order_requires_shipping_for_physical_goods_and_flat_rate_is_domes
     let err = place_order_with_services(
         &pool,
         &PlaceOrderInput {
+            pricing_revision: None,
             cart_token: token.clone(),
             customer_email: "noship@example.invalid".to_owned(),
             customer_first_name: "Lucas".to_owned(),

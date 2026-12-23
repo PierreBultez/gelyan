@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = $1\n              AND channel_id = $2\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty <= $4\n              AND valid_period @> now()\n            ORDER BY price ASC, min_qty DESC, updated_at DESC\n            LIMIT 1\n            ",
+  "query": "\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = $1\n              AND channel_id = $2\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty <= $4\n              AND valid_period @> cart_offer_clock()\n            ORDER BY price ASC, min_qty DESC, updated_at DESC\n            LIMIT 1\n            ",
   "describe": {
     "columns": [
       {
@@ -39,5 +39,5 @@
       false
     ]
   },
-  "hash": "0101b731c9b5f4c20af311482d4551ffd8e331e6aac02649699bf3b809772c64"
+  "hash": "7b54b04ff65c7b7c14571cca6b35ed90a941c4c736ac9ac506b8a35c33b073a0"
 }

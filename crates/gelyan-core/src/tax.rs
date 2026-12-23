@@ -5,6 +5,7 @@
 //! floor truncation for remainder allocation uses [`gelyan_types::floor_minor_units`],
 //! and display serialization uses [`gelyan_types::Money::display_with_minor_units`].
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 use gelyan_types::{
@@ -1151,6 +1152,32 @@ pub fn postcode_matches_pattern(postcode: &str, pattern: &str) -> Option<usize> 
     }
 }
 
+/// Rank of a tax rule for a destination, lowest first, or `None` when it does not cover it.
+pub(crate) type TaxRuleOrder = (Reverse<i32>, Reverse<usize>, Reverse<bool>, Uuid);
+
+/// Normative §2.3 precedence, shared by the cart and the price history: priority, then the most
+/// specific postcode pattern, then a region before none, then the id.
+pub(crate) fn tax_rule_order(
+    priority: i32,
+    rule_region: &str,
+    postcode_pattern: &str,
+    id: Uuid,
+    region: &str,
+    postcode: &str,
+) -> Option<TaxRuleOrder> {
+    let rule_region = rule_region.trim();
+    if !rule_region.is_empty() && !rule_region.eq_ignore_ascii_case(region.trim()) {
+        return None;
+    }
+    let specificity = postcode_matches_pattern(postcode, postcode_pattern)?;
+    Some((
+        Reverse(priority),
+        Reverse(specificity),
+        Reverse(!rule_region.is_empty()),
+        id,
+    ))
+}
+
 fn parse_vat_category_char(raw: Option<&str>) -> Result<VatCategoryCode, GelyanError> {
     match raw.map(str::trim) {
         Some("S") => Ok(VatCategoryCode::S),
@@ -1231,32 +1258,19 @@ pub(crate) async fn lookup_tax_rule_at_tx(
 
     let mut matched = Vec::new();
     for row in rows {
-        let rule_region = row.region_code.trim().to_ascii_uppercase();
-        if !rule_region.is_empty() && rule_region != region {
-            continue;
+        if let Some(order) = tax_rule_order(
+            row.priority,
+            &row.region_code,
+            &row.postcode_pattern,
+            row.id,
+            &region,
+            postcode,
+        ) {
+            matched.push((order, row));
         }
-        let Some(postcode_rank) = postcode_matches_pattern(postcode, &row.postcode_pattern) else {
-            continue;
-        };
-        let region_specific = !rule_region.is_empty();
-        matched.push((postcode_rank, region_specific, row));
     }
 
-    // Normative §2.3 precedence:
-    // 1. priority DESC
-    // 2. non-empty postcode_pattern (higher specificity first)
-    // 3. non-empty region_code before empty
-    // 4. id ASC
-    matched.sort_by(|(pc_a, reg_a, row_a), (pc_b, reg_b, row_b)| {
-        row_b
-            .priority
-            .cmp(&row_a.priority)
-            .then_with(|| pc_b.cmp(pc_a))
-            .then_with(|| reg_b.cmp(reg_a))
-            .then_with(|| row_a.id.cmp(&row_b.id))
-    });
-
-    let Some((_, _, winner)) = matched.into_iter().next() else {
+    let Some((_, winner)) = matched.into_iter().min_by_key(|(order, _)| *order) else {
         return Ok(None);
     };
 
@@ -1913,6 +1927,7 @@ pub async fn create_tax_rule(
     let rate = round_currency(input.rate, 4);
 
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     // Verify class types and EN 16931 category compatibility before insert.
     let product_class = sqlx::query!(
@@ -2030,6 +2045,7 @@ pub async fn update_tax_rule(
     input: &UpdateTaxRuleInput,
 ) -> Result<TaxRuleView, GelyanError> {
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     let current = sqlx::query!(
         r#"
@@ -2160,6 +2176,7 @@ pub async fn schedule_tax_rate_change(
         });
     }
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
 
     let current = sqlx::query!(
         r#"
@@ -2324,6 +2341,7 @@ pub async fn schedule_tax_rate_change(
 /// because deleting it alone would leave the predecessor bounded and create a VAT coverage gap.
 pub async fn delete_tax_rule(pool: &PgPool, id: Uuid) -> Result<(), GelyanError> {
     let mut tx = pool.begin().await.map_err(tax_db_err)?;
+    crate::offers::guard_all_tx(&mut tx).await?;
     let target = sqlx::query!(
         r#"
         SELECT
@@ -3330,5 +3348,263 @@ mod tests {
         assert_eq!(postcode_matches_pattern("69001", "75*"), None);
         assert_eq!(postcode_matches_pattern("", "75*"), None);
         assert!(postcode_matches_pattern("BT1 1AA", "BT*").is_some());
+    }
+
+    /// P14I-066: the database decides whether one unit reaches a threshold with the price the cart
+    /// charges, to the last cent: same prices on both tax bases, kept, exported or converted.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn sql_unit_amount_matches_the_cart(pool: sqlx::PgPool) {
+        let rates = ["0", "5.5", "10", "20", "21", "25.5", "26"].map(dec);
+        let mut rows = Vec::new();
+        for cents in (1_i64..=2_000).chain([9_999, 10_000, 10_005, 123_457]) {
+            let origin = rates[usize::try_from(cents % 7).unwrap()];
+            let applied = rates[usize::try_from(cents / 7 % 7).unwrap()];
+            for included in [true, false] {
+                let price = Decimal::new(cents, 2);
+                let seller = fr_seller(EuCrossBorderPricingPolicy::FixedNet);
+                let tax = ResolvedTaxRate {
+                    vat_category_code: if applied.is_zero() {
+                        VatCategoryCode::G
+                    } else {
+                        VatCategoryCode::S
+                    },
+                    rate: applied,
+                    name: String::new(),
+                    exemption_reason_code: None,
+                    exemption_mention: None,
+                };
+                let paid = round_currency(
+                    effective_unit_price(price, included, true, origin, &tax, &seller, 2),
+                    2,
+                );
+                rows.push((price, included, origin, applied, paid));
+            }
+        }
+        let differing: Vec<(Decimal, bool, Decimal, Decimal, Decimal, Decimal)> = sqlx::query_as(
+            "SELECT price, included, origin, applied, paid,
+                    cart_offer_unit_amount(price, included, TRUE, origin, applied, 2::smallint)
+             FROM unnest($1::numeric[], $2::boolean[], $3::numeric[], $4::numeric[], $5::numeric[])
+                  AS r(price, included, origin, applied, paid)
+             WHERE cart_offer_unit_amount(price, included, TRUE, origin, applied, 2::smallint)
+                   IS DISTINCT FROM paid",
+        )
+        .bind(rows.iter().map(|r| r.0).collect::<Vec<_>>())
+        .bind(rows.iter().map(|r| r.1).collect::<Vec<_>>())
+        .bind(rows.iter().map(|r| r.2).collect::<Vec<_>>())
+        .bind(rows.iter().map(|r| r.3).collect::<Vec<_>>())
+        .bind(rows.iter().map(|r| r.4).collect::<Vec<_>>())
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(differing.is_empty(), "{differing:?}");
+    }
+
+    /// Small deterministic generator: a failure names its seed.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap() % sides
+        }
+
+        fn pick<'v, T>(&mut self, values: &'v [T]) -> &'v T {
+            &values[self.roll(values.len())]
+        }
+    }
+
+    /// P14I-076, P14I-078, P14I-079: on random rates, the resolution the database shares with the
+    /// class of an offer and the price history is the one of the cart. Every rate it returns is the
+    /// one the cart finds at its example address and instant, and every address of a sample finds
+    /// its rate among those returned, in the same VAT territory.
+    #[sqlx::test(migrator = "crate::MIGRATOR")]
+    async fn sql_effective_rates_match_the_cart(pool: sqlx::PgPool) {
+        type Effective = (String, Option<bool>, String, bool, Decimal, Vec<(i64, i64)>);
+        type Row = (
+            String,
+            Option<bool>,
+            String,
+            bool,
+            Decimal,
+            Vec<i64>,
+            Vec<i64>,
+        );
+        crate::seed::seed_baseline(&pool).await.expect("seed");
+        let countries: [(&str, &[&str], &[&str]); 4] = [
+            (
+                "FR",
+                &[
+                    "", "7*", "75*", "750*", "75011", "751*", "9*", "97*", "98*", "980*", "98000",
+                    "980 0*", "20*", "2-0*", "ABC*",
+                ],
+                &[
+                    "75011", "75012", "75100", "97100", "98000", "98001", "98800", "20000", "69001",
+                ],
+            ),
+            (
+                "FI",
+                &["", "2*", "22*", "221*", "22100", "AX*", "00100"],
+                &["22100", "22150", "AX22100", "21000", "00100"],
+            ),
+            (
+                "DE",
+                &["", "2*", "27498", "2749*", "78266"],
+                &["27498", "27499", "78266", "10115", "20000"],
+            ),
+            (
+                "XI",
+                &["", "BT*", "BT1*", "BT11AA"],
+                &["BT11AA", "BT12AA", "BT99ZZ", "BT2"],
+            ),
+        ];
+        let regions = ["", "", "", "NORD", "SUD"];
+        let day = |n: usize| {
+            OffsetDateTime::from_unix_timestamp(1_800_000_000 + i64::try_from(n).unwrap() * 86_400)
+                .unwrap()
+        };
+        let class: Uuid =
+            sqlx::query_scalar("SELECT id FROM tax_classes WHERE code = 'product_standard'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        for seed in 1..=60 {
+            let mut dice = Dice(seed);
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("SELECT cart_offer_take_guard(NULL)")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM tax_rules")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            for index in 0..=dice.roll(9) {
+                let (country, patterns, _) = dice.pick(&countries);
+                let from = dice.roll(6);
+                sqlx::query(
+                    "INSERT INTO tax_rules (product_tax_class_id, customer_tax_class_id,
+                         country_code, region_code, postcode_pattern, rate, name, priority,
+                         valid_period)
+                     SELECT $1, id, $2, $3, $4, $5, 'test', $6, tstzrange($7, $8, '[)')
+                     FROM tax_classes WHERE code = 'customer_retail'
+                     ON CONFLICT DO NOTHING",
+                )
+                .bind(class)
+                .bind(country)
+                .bind(dice.pick(&regions))
+                .bind(dice.pick(patterns))
+                // Every rate is another one, and some have no usable category.
+                .bind(if dice.roll(8) == 0 {
+                    Decimal::ZERO
+                } else {
+                    Decimal::from(5 + index)
+                })
+                .bind(i32::try_from(dice.roll(3)).unwrap())
+                .bind(day(from))
+                .bind((dice.roll(3) > 0).then(|| day(from + 1 + dice.roll(4))))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            }
+            let rows: Vec<Row> = sqlx::query_as(
+                "SELECT country, local, area, apart, rate,
+                        ARRAY(SELECT extract(epoch FROM lower(d))::bigint FROM unnest(during) d
+                              ORDER BY lower(d)),
+                        ARRAY(SELECT COALESCE(extract(epoch FROM upper(d))::bigint, 9999999999)
+                              FROM unnest(during) d ORDER BY lower(d))
+                 FROM tax_effective_rates(NULL)",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            let rates: Vec<Effective> = rows
+                .into_iter()
+                .map(|(country, local, area, apart, rate, from, to)| {
+                    (
+                        country,
+                        local,
+                        area,
+                        apart,
+                        rate,
+                        from.into_iter().zip(to).collect(),
+                    )
+                })
+                .collect();
+            let holds = |during: &[(i64, i64)], at: OffsetDateTime| {
+                during
+                    .iter()
+                    .any(|(from, to)| (*from..*to).contains(&at.unix_timestamp()))
+            };
+            let cart = async |tx: &mut Transaction<'_, Postgres>,
+                              country: &str,
+                              region: &str,
+                              postcode: &str,
+                              at: OffsetDateTime| {
+                lookup_tax_rule_at_tx(
+                    tx,
+                    class,
+                    "customer_retail",
+                    country,
+                    region,
+                    postcode,
+                    Some(at),
+                )
+                .await
+                .unwrap()
+                .map(|found| found.rate)
+                .filter(|rate| !rate.is_zero())
+            };
+            for step in 0..=11 {
+                let at = day(step);
+                for (country, local, area, apart, rate, during) in &rates {
+                    let (region, postcode) = area.split_once('/').unwrap();
+                    if holds(during, at) {
+                        assert_eq!(
+                            cart(&mut tx, country, region, postcode, at).await,
+                            Some(*rate),
+                            "seed {seed}, {country} {area}, day {step}"
+                        );
+                    }
+                    if *local == Some(true) {
+                        assert_eq!(is_excluded_postal_zone(country, postcode), *apart, "{area}");
+                    }
+                }
+                for (country, _, postcodes) in &countries {
+                    for postcode in *postcodes {
+                        for (region, own) in
+                            [("", true), ("NORD", true), ("AUTRE", true), ("", false)]
+                        {
+                            let postcode = if own { *postcode } else { "" };
+                            let apart = own && is_excluded_postal_zone(country, postcode);
+                            let expected = cart(&mut tx, country, region, postcode, at).await;
+                            let regional = rates
+                                .iter()
+                                .any(|(c, local, ..)| c == country && local.is_some());
+                            let found: Vec<Decimal> = rates
+                                .iter()
+                                .filter(|(c, local, _, zone, _, during)| {
+                                    c == country
+                                        && *local != Some(!own)
+                                        && (!regional || *zone == apart)
+                                        && holds(during, at)
+                                })
+                                .map(|(.., rate, _)| *rate)
+                                .collect();
+                            if let Some(expected) = expected {
+                                assert!(
+                                    found.contains(&expected),
+                                    "seed {seed}, {country} {region}/{postcode}, day {step}: \
+                                     {expected} not in {found:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            tx.rollback().await.unwrap();
+        }
     }
 }

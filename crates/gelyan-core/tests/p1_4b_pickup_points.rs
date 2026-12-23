@@ -103,6 +103,7 @@ fn belgian_recipient() -> PickupRecipientInput {
 
 fn place_input(cart_token: String, email: &str, expected_grand_total: Money) -> PlaceOrderInput {
     PlaceOrderInput {
+        pricing_revision: None,
         cart_token,
         customer_email: email.to_owned(),
         customer_first_name: "Camille".to_owned(),
