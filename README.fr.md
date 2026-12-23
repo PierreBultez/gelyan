@@ -66,7 +66,7 @@ Le mode démo impose un IBAN de virement fictif dans les variables d’environne
 
 La documentation technique complète se trouve dans `docs/` (en anglais) :
 - [01 — Vision, Périmètre v1.0 & Boutique de Démonstration](docs/01-vision-and-scope.md)
-- [02 — Inventaire des fonctionnalités & Priorités (P0 → P3)](docs/02-feature-inventory-and-priorities.md)
+- [02 — Inventaire des fonctionnalités & Priorités (P0 → P4)](docs/02-feature-inventory-and-priorities.md)
 - [03 — Architecture technique](docs/03-technical-architecture.md)
 - [Notes de migration des SDK](docs/sdk-migration-notes.md)
 - [Guide marchand — publier les pages et les CGV, vérifier le sitemap et traiter les messages](docs/consumer-operations.md#operate-the-legal-cms-and-contact-form) · [Recette P1.4g](docs/manual-testing/sprint-p1-4g.md)

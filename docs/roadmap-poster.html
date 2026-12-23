@@ -216,7 +216,7 @@
       .delivery .card { padding: 5px 6px; }
       .delivery li, .delivery .single-task { font-size: 7.8px; line-height: 1.25; }
       .delivery ul { gap: 2px; }
-      /* Page 1 : roadmap P0 → P3 compactée pour tenir sur une seule page A4 paysage. */
+      /* Keep the P0 to P4 roadmap on the first landscape A4 sheet. */
       .page { gap: 5px; zoom: .90; }
       header { padding: 6px 10px; }
       .subtitle { font-size: 8.5px; }
@@ -470,7 +470,7 @@
 
     </div>
 
-    <div class="grid-3">
+    <div class="grid-4">
       <div class="card" style="border-left: 4px solid var(--warn-border);">
         <div>
           <div class="card-top"><span class="pill warn">OBJECTIF Q1–Q2 2027</span><span class="phase-tag">Mandat Sept. 2027</span></div>
@@ -492,6 +492,14 @@
           <div class="card-top"><span class="pill p2">PHASE P3 (v2.x)</span><span class="phase-tag">Enterprise</span></div>
           <h3>Suite B2B, RMA &amp; IA Native</h3>
           <div class="single-task"><input type="checkbox" data-id="p3-1" /><span><code>gelyan-b2b</code> (devis, sociétés, crédit), RMA complet, cartes cadeaux/avoirs, fidélité, staging, GraphQL &amp; serveur MCP natif (<code>gelyan-mcp</code>).</span></div>
+        </div>
+      </div>
+
+      <div class="card" lang="en">
+        <div>
+          <div class="card-top"><span class="pill p2">PHASE P4</span><span class="phase-tag">Performance</span></div>
+          <h3>Checkout &amp; price updates</h3>
+          <div class="single-task"><input type="checkbox" data-id="p4-1" aria-label="P4.1 Checkout and price updates" /><span><strong>P4.1</strong> · Profile channel locks, shorten transactions and benchmark Rust and HTTP at up to 100 concurrent clients and 100,000 products. Preserve price history and stock.</span></div>
         </div>
       </div>
     </div>

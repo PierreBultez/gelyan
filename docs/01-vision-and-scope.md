@@ -47,10 +47,11 @@ The **v1.0 engine scope** targets real French and European B2C (and occasional B
 - **Check & Cash-on-Delivery remain excluded from core**, and Gelyan issues **no software attestation or certificate in v1.0** (every merchant remains legally responsible — false attestation carries criminal penalties under BOFiP § 287 — and may use a bank PSP/Adyen, a certified third-party service, or a certified ERP).
 - **In P2**, Gelyan adds an **immutable hash-chained payment journal** (similar to Dolibarr's approach), which also prepares for P3 gift cards and store credit (explicitly in-scope of BOFiP § 37).
 
-### Deliberately Deferred Beyond v1.0 (to P2 / P3)
+### Deliberately Deferred Beyond v1.0 (to P2 / P3 / P4)
 - Additional storefront starter kits (**Nuxt / Vue** and **Next.js / React**) → **P2** (on `packages/sdk-core`).
 - Immutable hash-chained payment journal (anti-fraud ledger), advanced multi-entity CSV import/export, full CMS block builder / Page Builder, granular RBAC, multi-store Admin UI, Tier Prices, Bundles/Grouped/Downloadable products, MSI multi-warehouse, DEEE (`Weee`), additional carrier/PSP crates (Adyen, Colissimo, PayPal…), reviews/wishlist/newsletter/reports, ERP webhooks → **P2**.
 - B2B suite (`gelyan-b2b`), full RMA, Gift Cards, Store Credit, Loyalty, Content Staging, optional GraphQL, optional `gelyan-mcp` → **P3**.
+- [Checkout and price update performance](specs/checkout-and-pricing-performance.md), with independent core and HTTP measurements and unchanged price evidence → **P4**.
 
 ---
 

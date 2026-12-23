@@ -66,7 +66,7 @@ Demo mode enforces a synthetic bank-transfer IBAN for environment and stored set
 
 All architecture and specification documents live in `docs/`:
 - [01 — Vision, v1.0 Merchant Scope & Demo Store](docs/01-vision-and-scope.md)
-- [02 — Feature Inventory & Priorities (P0 → P3)](docs/02-feature-inventory-and-priorities.md)
+- [02 — Feature Inventory & Priorities (P0 → P4)](docs/02-feature-inventory-and-priorities.md)
 - [03 — Technical Architecture](docs/03-technical-architecture.md)
 - [SDK migration notes](docs/sdk-migration-notes.md)
 - [Merchant guide — publish pages and terms, check the sitemap and handle messages](docs/consumer-operations.md#operate-the-legal-cms-and-contact-form) · [P1.4g walkthrough](docs/manual-testing/sprint-p1-4g.md)
