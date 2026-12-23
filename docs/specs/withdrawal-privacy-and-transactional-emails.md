@@ -1,6 +1,6 @@
 # Online withdrawal, privacy rights and transactional email
 
-**P1.3 proposal for owner review · 10 December 2026.** This is the implementation handoff for a fresh coding session. The [delivery plan](../05-roadmap-and-sprints.md#p13-delivery-plan) assigns the work. The [source register](../../sources.md#p13-evidence-register) distinguishes the public authorities and Adobe guides behind it. The controls, data contracts and delivery targets below are Gelyan design decisions unless attributed to a legal text.
+**P1.3a–e delivered · Original specification of 10 December 2026.** This is the implementation handoff for a fresh coding session. The [delivery plan](../05-roadmap-and-sprints.md#p13-delivery-plan) assigns the work. The [source register](../../sources.md#p13-evidence-register) distinguishes the public authorities and Adobe guides behind it. The controls, data contracts and delivery targets below are Gelyan design decisions unless attributed to a legal text.
 
 ## 1. What must work when the phase ships
 

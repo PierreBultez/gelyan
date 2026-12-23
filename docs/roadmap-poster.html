@@ -509,23 +509,23 @@
       <span><strong>DoD :</strong> <code>cargo fmt</code> · <code>clippy -D warnings</code> · <code>cargo deny check licenses advisories</code> · <code>sqlx::test</code> · Orval 8 · Vitest · Playwright/axe</span>
     </footer>
 
-    <!-- Inventaire de master après la fusion de P1.4g. Volontairement SANS
+    <!-- Inventaire de master après la fusion de P1.4i. Volontairement SANS
          input[type="checkbox"][data-id] : cette section n'entre pas dans le compteur d'avancement. -->
     <section class="inventory" aria-labelledby="inventory-title">
       <div class="inventory-head">
         <div>
-          <h2 id="inventory-title">Fonctionnalités livrées sur master de P0 à P1.4g</h2>
+          <h2 id="inventory-title">Fonctionnalités livrées sur master de P0 à P1.4i</h2>
           <p>
-            PR #70 fusionnée le 19 décembre 2026 dans <code>master</code> (<code>864053f</code>).
-            Résultats de la CI et de <code>check-all.sh</code> sur <code>637fb61</code> avant fusion. ✓ = livré ·
+            PR #76 fusionnée le 23 décembre 2026 dans <code>master</code> (<code>409b8b5</code>).
+            Résultats de la CI et de <code>check-all.sh</code> sur <code>f7c357b</code> avant fusion. ✓ = livré ·
             ◐ = partiel, limite indiquée · ○ = pas encore livré.
           </p>
         </div>
         <div class="proof" aria-label="Preuves d'exécution">
           <span>CI · 3 contrôles réussis</span>
-          <span>CMS · 30 tests cœur et 13 HTTP</span>
-          <span>632 tests Vitest</span>
-          <span>136 scénarios Playwright avec axe</span>
+          <span>1 298 tests Rust</span>
+          <span>777 tests Vitest</span>
+          <span>153 scénarios Playwright avec axe</span>
           <span>11 PDF Factur-X validés</span>
         </div>
       </div>
@@ -536,7 +536,7 @@
             <div class="card-top"><span class="live">Actif</span><span class="phase-tag">S0 · S2 · P1.3</span></div>
             <h3>Socle natif, sécurité &amp; RGPD</h3>
             <ul class="feat">
-              <li>Workspace Rust 13 crates, frontières zéro Axum vérifiées, 36 migrations PostgreSQL 18<span class="scope">S0</span></li>
+              <li>Workspace Rust 13 crates, frontières zéro Axum vérifiées, 38 migrations PostgreSQL 18<span class="scope">S0</span></li>
               <li>Rôles <code>gelyan_migrator</code> / <code>gelyan_app</code>, journaux append-only, zéro float, arrondi unique<span class="scope">S0</span></li>
               <li>Auth Admin Argon2id, sessions PG, anti-CSRF, rate limiting, RBAC 3 rôles, secrets AES-256-GCM<span class="scope">S2</span></li>
               <li>RGPD à deux vitesses : export JSON, effacement vérifié, archive restreinte, anonymisation à échéance<span class="scope">P1.3c</span></li>
@@ -588,6 +588,7 @@
               <li>Expiration automatique des impayés, restitution des usages promo exactement une fois</li>
               <li>Réductions panier annoncées : prix de référence sur 30 jours figé par produit, groupe et destination, affiché au panier, au paiement et sur la commande<span class="scope">P1.4i</span></li>
               <li class="partial">Recette Chronopost avec un vrai compte<span class="scope">avant la mise en production</span></li>
+              <li>Étiquettes Mondial Relay et Chronopost depuis l’Admin, sans relance automatique d’une étiquette incertaine<span class="scope">P1.4h</span></li>
               <li class="partial">Recette réelle des étiquettes transporteur (R5e)<span class="scope">reportée en P1.7, avant activation production</span></li>
             </ul>
           </div>

@@ -39,7 +39,7 @@ The **v1.0 engine scope** targets real French and European B2C (and occasional B
   - EN 16931 VAT engine, Art. 293 B VAT exemption (*Franchise en base*), EU VAT territoriality (excluding DOM) + €10,000 OSS threshold tracking, and buyer B2B fields (company name, SIREN, EU VAT ID) ready for Sept 2027 B2B e-invoicing.
   - DB-locked **Factur-X (PDF/A-3 + XMP)** invoices & credit memos + `payment_refunds` ledger, 10-year retention starting from **fiscal year-end** (Art. L123-22) and extended on deferred delivery (Art. L213-1).
   - **Two-tier GDPR**: immediate erasure of accounts/addresses/carts + data export; restricted legal archive + post-retention anonymization for orders/invoices/credit memos.
-  - 30-day Omnibus lowest price calculation, 2-step login-free online withdrawal (*« Renoncer au contrat ici »* / *« Confirmer la rétractation »*, Art. D221-5), Art. L221-14 checkout wording, GPSR safety fields, CNIL cookie rules, legal warranty & consumer mediator notices, and WCAG 2.1 AA / RGAA accessibility.
+  - 30-day Omnibus lowest price calculation, extended to [announced cart reductions](specs/cart-announced-reductions.md) in P1.4i, 2-step login-free online withdrawal (*« Renoncer au contrat ici »* / *« Confirmer la rétractation »*, Art. D221-5), Art. L221-14 checkout wording, GPSR safety fields, CNIL cookie rules, legal warranty & consumer mediator notices, and WCAG 2.1 AA / RGAA accessibility.
 - **Single Official Storefront for v1.0**: One polished **Angular v22 SSR** storefront (`apps/storefront-angular`) with an official default theme.
 
 ### Cash Register Software Rules (*BOI-TVA-DECLA-30-10-30-20260325*) — Explicit Position
