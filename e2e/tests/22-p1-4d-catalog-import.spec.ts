@@ -188,6 +188,9 @@ test(`I6 — four steps, keyboard only, axe clean · ${viewport.name}`, async ({
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await page.goto(`${E2E.apiUrl}/admin/products`);
   const nav = page.getByRole('navigation', { name: /Navigation principale/ });
+  // `isVisible()` does not wait: read it only once the shell shows one or the other.
+  const menu = page.getByRole('button', { name: 'Ouvrir la navigation' });
+  await expect(nav.or(menu).filter({ visible: true }).first()).toBeVisible();
   if (!(await nav.isVisible())) {
     // Narrow screens fold the navigation behind its menu button.
     await press(page, 'Ouvrir la navigation');
