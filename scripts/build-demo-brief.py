@@ -112,7 +112,7 @@ article{{background:#fff;border:1px solid #767676;padding:16px;margin:12px 0}}ar
 .scroll{{overflow-x:auto}}table{{border-collapse:collapse;min-width:760px;width:100%;font-size:14px}}td,th{{text-align:left;vertical-align:top;border-bottom:1px solid #d2d2cc;padding:8px}}
 </style></head><body><header><h1>Brief photo de la boutique démo Kopang</h1>
 <p>{len(products)} produits, {len(photos)} photos : {len(photos) - len(todo)} déjà fournies, {len(todo)} à générer.</p>
-<ol><li>Les lots 1 et 2 sont validés et fixent le style. Fais relire le lot 3 avant les lots 4 à 6, qui en dépendent.</li>
+<ol><li>Les lots 1 à 3 sont validés. Les lots 4 à 6 partent des photos du lot 3 : même produit, mêmes détails.</li>
 <li>Donne au générateur, en image de référence, <code>kpg-cabas__noir__packshot.jpg</code> (décor) et, pour toute autre vue d’un produit, sa première photo livrée, même si c’est la photo portée.</li>
 <li>Enregistre en JPEG, sRGB, 10 Mo au plus, sans texte ni logo, avec le nom exact affiché.</li>
 <li>Dépose les fichiers à plat dans <code>var/demo-assets/originals/</code>. Ce dossier n’est jamais versionné.</li>

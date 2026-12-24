@@ -16,7 +16,7 @@ This branch adds documents and one Python script (standard library only). No app
    python3 scripts/build-demo-brief.py --check
    ```
 
-   ✅ `100 products, 276 photos, to generate by batch: {'3': 91, '4': 50, '5': 59, '6': 53}`
+   ✅ `100 products, 276 photos, to generate by batch: {'4': 50, '5': 59, '6': 53}`
 
 3. **Open the photo brief in a browser.**
 
@@ -24,7 +24,7 @@ This branch adds documents and one Python script (standard library only). No app
    xdg-open docs/design/kopang/demo/photo-brief.html
    ```
 
-   ✅ Choose *Lot 1*: ten photos appear, all supplied. Choose *Lot 3* and tick one: the counter shows `1 / 253 livrées`, and still does after a reload.
+   ✅ Choose *Lot 1*: ten photos appear, all supplied. Choose *Lot 4* and tick one: the counter shows `1 / 162 livrées`, and still does after a reload.
 
 4. **Read the specification**, starting with [section 9](../specs/demo-storefront.md#9-owner-decisions). All five decisions are recorded there.
 
