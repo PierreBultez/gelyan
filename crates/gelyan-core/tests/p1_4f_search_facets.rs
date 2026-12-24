@@ -3150,6 +3150,63 @@ async fn a_single_active_variant_must_match_every_filter(migrator: PgPool) {
         marin.image_url.as_deref(),
         Some("/media/products/marin-gris.webp")
     );
+    // Hiding sold-out products narrows the variants too, but the shopper chose nothing: the card
+    // keeps the parent's photo in a category and in the search. A filter still wins.
+    let photo = |page: &ListingPage| {
+        page.items
+            .iter()
+            .find(|p| p.sku == "KP-PULL-MARIN")
+            .expect("Marin")
+            .image_url
+            .clone()
+            .expect("photo")
+    };
+    // The cheapest variant in stock has a photo of its own.
+    sqlx::query(
+        "INSERT INTO product_media (product_id, storage_key, mime_type, role)
+         SELECT id, 'products/marin-noir.webp', 'image/webp', 'main'
+         FROM products WHERE sku = 'KP-PULL-MARIN-NOIR-S'",
+    )
+    .execute(&app)
+    .await
+    .expect("black photo");
+    for shows_sold_out in [true, false] {
+        sqlx::query(
+            "INSERT INTO config_values (scope_type, module_id, path, value_json)
+             VALUES ('global', 'core_catalog_listing', 'show_out_of_stock_products', $1)
+             ON CONFLICT (scope_type, COALESCE(scope_id, '00000000-0000-0000-0000-000000000000'::uuid), module_id, path)
+             DO UPDATE SET value_json = EXCLUDED.value_json",
+        )
+        .bind(serde_json::json!(shows_sold_out))
+        .execute(&migrator)
+        .await
+        .expect("sold-out setting");
+        let category = list(category_request(&shop, &[])).await;
+        assert_eq!(photo(&category), "/media/products/marin.webp");
+        let search = list(ListingRequest {
+            category_page: None,
+            query: Some("pull".into()),
+            ..category_request(&shop, &[])
+        })
+        .await;
+        assert_eq!(photo(&search), "/media/products/marin.webp");
+        assert_eq!(
+            photo(&list(grey("m")).await),
+            "/media/products/marin-gris.webp"
+        );
+        let black = list(category_request(&shop, &[("color", &["noir"])])).await;
+        assert_eq!(photo(&black), "/media/products/marin-noir.webp");
+    }
+    sqlx::query("DELETE FROM config_values WHERE path = 'show_out_of_stock_products'")
+        .execute(&migrator)
+        .await
+        .expect("default setting");
+    // A filtered colour without a photo shows the parent's, never another colour's.
+    sqlx::query("DELETE FROM product_media WHERE storage_key = 'products/marin-gris.webp'")
+        .execute(&migrator)
+        .await
+        .expect("no grey photo");
+    assert_eq!(photo(&list(grey("m")).await), "/media/products/marin.webp");
     let target = marin
         .variant_query
         .as_deref()

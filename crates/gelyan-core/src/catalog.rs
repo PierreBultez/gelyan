@@ -1506,6 +1506,15 @@ pub(crate) async fn category_listing_ids_sql(
     Ok((rows.into_iter().map(|row| row.id).collect(), total))
 }
 
+/// Variants of each configurable product kept by the engine's filters.
+#[derive(Clone, Copy)]
+pub(crate) struct CardMatches<'a> {
+    pub variants: &'a BTreeMap<Uuid, Vec<Uuid>>,
+    /// The shopper set a filter. When only the store narrows the variants, by hiding sold-out
+    /// products, the card keeps the parent's photo.
+    pub chosen_by_shopper: bool,
+}
+
 /// Storefront cards of `ids`, in the same order, built exactly like the category cards (price,
 /// promotion and prior price, stock, image, swatches). Products that are no longer listable
 /// (inactive, outside `visibility` — the index may lag behind a visibility change —, disabled
@@ -1518,7 +1527,7 @@ pub(crate) async fn load_storefront_cards(
     minor_units: u32,
     ids: &[Uuid],
     visibility: CardVisibility,
-    matches: Option<&BTreeMap<Uuid, Vec<Uuid>>>,
+    matches: Option<CardMatches<'_>>,
     in_stock_only: bool,
 ) -> Result<Vec<StorefrontProductSummary>, GelyanError> {
     if ids.is_empty() {
@@ -1629,13 +1638,16 @@ pub(crate) async fn load_storefront_cards(
                 row.id,
                 &swatch_settings,
                 eval_ts,
-                matches.and_then(|m| m.get(&row.id)).map(Vec::as_slice),
+                matches
+                    .and_then(|m| m.variants.get(&row.id))
+                    .map(Vec::as_slice),
             )
             .await?
             else {
                 continue;
             };
-            if (image_url.is_none() || cfg.prefer_variant_image)
+            if (image_url.is_none()
+                || (cfg.prefer_variant_image && matches.is_some_and(|m| m.chosen_by_shopper)))
                 && let Some((url, variants)) = cfg.variant_image
             {
                 image_url = Some(url);
@@ -1822,7 +1834,8 @@ pub(crate) struct ConfigurableCardSummary {
     pub list_swatches: Option<StorefrontProductCardSwatches>,
     /// Main photo of one variant's own option, for a parent without photo or a filtered card.
     pub variant_image: Option<(String, Vec<MediaImageVariant>)>,
-    /// The card is filtered on a variant: its photo wins over the parent's.
+    /// The card is narrowed to a variant with a photo: it wins over the parent's when the shopper
+    /// set the filter.
     pub prefer_variant_image: bool,
     pub variant_skus: Vec<String>,
     pub variants: Vec<CardVariant>,

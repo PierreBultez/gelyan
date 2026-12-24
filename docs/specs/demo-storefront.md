@@ -113,7 +113,7 @@ Details fixed in P1.5a:
 - An archived sibling still lends its photo, because only its sale stopped. A draft sibling does not.
 - With several axes marked `update_preview_image`, the sibling must match on all of them. With none, the parent's media are used directly.
 - A swatch image never uses the parent fallback: it would show another colour.
-- A card filtered on a colour shows the photo of the matching variant.
+- A card filtered on a colour shows the photo of the matching variant. Without a filter set by the shopper, it keeps the parent's photo, even when the store hides sold-out products.
 - The search index follows: a variant that goes on sale, leaves it, changes option, or joins or leaves its parent refreshes the parent and the variants listed on their own.
 
 In the demo, each colour's photos sit on its smallest size. Worn, detail and setting photos follow the colour they show. The parent also gets the first colour's packshot, used on cards before any choice.
