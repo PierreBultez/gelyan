@@ -114,6 +114,32 @@ describe('HomeContentPageComponent', () => {
     expect(el().querySelector('[role=alert]')).toBeNull();
   });
 
+  it('keeps what is typed while a save is running', async () => {
+    await open();
+    await type(field('Titre de la campagne'), 'Printemps');
+    saveButton()!.click();
+    const put = http.expectOne(URL);
+    await type(field('Titre de la campagne'), 'Printemps doux');
+    const saved = content({ revision: 4 });
+    saved.sections.campaign.title = 'Printemps';
+    put.flush(saved);
+    await settle();
+    expect(field('Titre de la campagne').value).toBe('Printemps doux');
+    expect(field('Titre du bandeau').value).toBe('Notre histoire');
+    expect(saveButton()!.disabled).toBe(false);
+
+    saveButton()!.click();
+    const next = http.expectOne(URL);
+    expect(next.request.body.expected_revision).toBe(4);
+    expect(next.request.body.sections.campaign.title).toBe('Printemps doux');
+    const last = content({ revision: 5 });
+    last.sections.campaign.title = 'Printemps doux';
+    next.flush(last);
+    await settle();
+    expect(field('Titre de la campagne').value).toBe('Printemps doux');
+    expect(saveButton()).toBeUndefined();
+  });
+
   it('refuses external links before saving, marks refused ones and shows broken ones', async () => {
     await open(content({ broken_link_paths: ['/c/femme'] }));
     expect(el().textContent).toContain('Lien cassé');

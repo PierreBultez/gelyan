@@ -212,6 +212,7 @@ test('« À porter avec » is edited with the keyboard and reaches the product p
   await page.keyboard.press('Enter');
   await expect(card.getByTestId('product-link').first()).toContainText(names[1]!);
   await expect(card.locator('p[aria-live=polite]')).toContainText('position 1 sur 2');
+  await expect(card.getByRole('button', { name: `Monter ${names[1]}` })).toBeFocused();
   expect(await related()).toEqual([names[1], names[0]]);
   for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);

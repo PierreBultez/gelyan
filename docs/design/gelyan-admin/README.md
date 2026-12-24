@@ -398,7 +398,7 @@ One shared map (`MAIL_STATE_LABELS`) names each state: En attente d’envoi · R
 ## P1.5a store content
 
 - **Contenu › Page d'accueil** (`/content/home`): layout choice (Campagne, Catalogue, Histoire), one card per section with its switch, and a preview at 375 and 1280 px beside the form (below it under 1280 px). The preview shows the order of the sections, texts, links and image crops, not the colours or fonts of the theme. It uses the save bar.
-- A stale save shows « Une autre personne a enregistré cette page » and keeps what was typed. « Recharger la version enregistrée » replaces it. A link that no longer leads to a public page is marked under its field.
+- A stale save shows « Une autre personne a enregistré cette page » and keeps what was typed. « Recharger la version enregistrée » replaces it. What is typed while a save is running stays in the form, still to be saved. A link that no longer leads to a public page is marked under its field.
 - `AdminImageFieldComponent` is the single-image control (frame at the expected ratio, « Choisir une image », « Remplacer », « Retirer »). The category image saves at once; the home images are kept with the page.
 - **Fiche produit › À porter avec**: search, add, « Monter » / « Descendre », « Retirer », at most eight products. Each change saves at once and is announced in a live region. The focus never leaves the card. A variant has no such card: the list belongs to its parent.
 - The unit list gains « Paire ».

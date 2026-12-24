@@ -47,6 +47,18 @@ describe('ProductLinksComponent', () => {
     expect(el().querySelector('[aria-live=polite]')?.textContent).toContain('position 2 sur 3');
   });
 
+  it.each([['Monter', 'c', ['a', 'c', 'b']], ['Descendre', 'a', ['b', 'a', 'c']]])(
+    'keeps the focus on « %s » after a move', async (action, id, order) => {
+      const pressed = button(`${action} Produit ${id}`);
+      pressed.focus();
+      pressed.click();
+      http.expectOne('/api/admin/v1/products/p0/links').flush(order.map((other) => link(other)));
+      await settle();
+      expect(names()).toEqual(order.map((other) => `Produit ${other}`));
+      expect(document.activeElement?.getAttribute('aria-label')).toBe(`${action} Produit ${id}`);
+    },
+  );
+
   it('keeps the saved list and explains a refusal', async () => {
     button('Retirer Produit b').click();
     http.expectOne('/api/admin/v1/products/p0/links').flush(

@@ -275,7 +275,13 @@ export class HomeContentPageComponent implements HasUnsavedChanges {
         sections: homeSections(draft),
       }));
       if (storeId !== this.loadedStoreId()) return;
+      // The fields stay editable during the save: what was typed since is kept, still to be saved.
+      const since = this.draft();
       this.show(saved);
+      this.draft.update((shown) => ({
+        ...shown,
+        ...Object.fromEntries(Object.entries(since).filter(([key, value]) => value !== draft[key as keyof HomeDraft])),
+      }));
       this.snack.open("Page d'accueil enregistrée.", undefined, { duration: 4500 });
     } catch (error) {
       switch (adminProblemCode(error)) {

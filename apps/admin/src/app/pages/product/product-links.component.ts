@@ -1,5 +1,5 @@
 import { NgOptimizedImage } from '@angular/common';
-import { Component, computed, DOCUMENT, effect, inject, input, signal, untracked } from '@angular/core';
+import { afterNextRender, Component, computed, DOCUMENT, effect, inject, Injector, input, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { form, FormField } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
@@ -50,7 +50,7 @@ const RESULT_LIMIT = 8;
               <button matIconButton type="button" [id]="'link-up-' + link.product_id" [attr.aria-label]="'Monter ' + link.name" [disabled]="first || busy()" disabledInteractive (click)="move(index, -1)">
                 <gelyan-admin-icon name="arrow-up" />
               </button>
-              <button matIconButton type="button" [attr.aria-label]="'Descendre ' + link.name" [disabled]="last || busy()" disabledInteractive (click)="move(index, 1)">
+              <button matIconButton type="button" [id]="'link-down-' + link.product_id" [attr.aria-label]="'Descendre ' + link.name" [disabled]="last || busy()" disabledInteractive (click)="move(index, 1)">
                 <gelyan-admin-icon name="arrow-down" />
               </button>
               <button matIconButton type="button" [attr.aria-label]="'Retirer ' + link.name" [disabled]="busy()" disabledInteractive (click)="remove(link)">
@@ -91,6 +91,7 @@ export class ProductLinksComponent {
   readonly productId = input.required<string>();
   private readonly api = inject(GelyanAPIService);
   private readonly document = inject(DOCUMENT);
+  private readonly injector = inject(Injector);
 
   protected readonly maxLinks = MAX_LINKS;
   protected readonly shownLinks = SHOWN_LINKS;
@@ -182,7 +183,13 @@ export class ProductLinksComponent {
     if (id === undefined || other === undefined) return;
     ids[index] = other;
     ids[target] = id;
-    await this.save(ids, `${this.links()[index]!.name} déplacé en position ${target + 1} sur ${ids.length}.`);
+    const done = `${this.links()[index]!.name} déplacé en position ${target + 1} sur ${ids.length}.`;
+    if (!(await this.save(ids, done))) return;
+    // Reordering the rows can detach the focused button: give it the focus back.
+    afterNextRender(() => {
+      if (this.document.activeElement !== this.document.body) return;
+      this.document.getElementById(`link-${step < 0 ? 'up' : 'down'}-${id}`)?.focus();
+    }, { injector: this.injector });
   }
 
   private async save(ids: string[], done: string): Promise<boolean> {
