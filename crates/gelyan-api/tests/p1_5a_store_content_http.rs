@@ -7,14 +7,15 @@ use std::sync::{Arc, Mutex};
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use gelyan_api::{AppState, AppStateConfig, CSRF_CLIENT_HEADER, build_app_router};
+use gelyan_core::accounts::{AccountKeys, TokenPurpose};
 use gelyan_core::{
     AttributeSetItemInput, ConfigService, CreateAdminInput, CreateAdminProductInput,
     CreateAttributeDefinitionInput, CreateAttributeOptionInput, CreateAttributeSetInput,
     CreateProductPriceInput, GenerateVariantAxisInput, GenerateVariantsInput, MasterKey,
     ProductChannelInput, ProductInventoryInput, ProductTranslationInput, UpdateAdminProductInput,
     VariantAxisInput, VariantImageRule, VariantPriceRule, VariantStockRule, VariantWeightRule,
-    build_search_document_for_store, create_admin_product, create_admin_user,
-    create_attribute_definition, create_attribute_option, create_attribute_set,
+    attach_product_variants, build_search_document_for_store, create_admin_product,
+    create_admin_user, create_attribute_definition, create_attribute_option, create_attribute_set,
     generate_product_variants, install_demo_data, set_product_variant_axes, update_admin_product,
 };
 use gelyan_ext::{GelyanBuilder, MediaStorage};
@@ -76,6 +77,9 @@ impl Reply {
             .get(name)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
+    }
+    fn raw_contains(&self, text: &str) -> bool {
+        String::from_utf8_lossy(&self.raw).contains(text)
     }
     fn session_cookie(&self) -> String {
         self.header(header::SET_COOKIE)
@@ -213,6 +217,7 @@ struct Env {
     tax_class_id: Uuid,
     admin: String,
     operator: String,
+    keys: AccountKeys,
 }
 
 async fn build_env(owner: &PgPool) -> Env {
@@ -266,20 +271,18 @@ async fn build_env(owner: &PgPool) -> Env {
         )
         .expect("config"),
     );
-    let app = build_app_router(
-        AppState::new(
-            pool.clone(),
-            registry,
-            config,
-            AppStateConfig {
-                demo_mode: true,
-                terms_version: Some("2026-v1".to_owned()),
-                ..AppStateConfig::default()
-            },
-        ),
-        &[],
-        None,
+    let state = AppState::new(
+        pool.clone(),
+        registry,
+        config,
+        AppStateConfig {
+            demo_mode: true,
+            terms_version: Some("2026-v1".to_owned()),
+            ..AppStateConfig::default()
+        },
     );
+    let keys = state.accounts.keys().clone();
+    let app = build_app_router(state, &[], None);
     let (set_id, tax_class_id) =
         sqlx::query_as("SELECT attribute_set_id, tax_class_id FROM products WHERE id = $1")
             .bind(demo.demo_product_id)
@@ -291,6 +294,7 @@ async fn build_env(owner: &PgPool) -> Env {
         operator: admin_login(&app, "p15a-ops@gelyan.local").await,
         app,
         pool,
+        keys,
         store_id: demo.baseline.store_id,
         channel_id: demo.baseline.channel_id,
         root_id: demo.baseline.root_category_id,
@@ -507,6 +511,54 @@ impl Env {
         )
         .await
         .expect("update product");
+    }
+
+    /// Products with a search job since the last call, which are then forgotten.
+    async fn reindexed(&self) -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM async_jobs WHERE job_type = 'search.upsert_product'
+             RETURNING (payload->>'product_id')::uuid",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .expect("search jobs");
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// First photo of each variant of `slug`, by `(colour, size)`.
+    async fn variant_photos(&self, slug: &str) -> BTreeMap<(String, String), Value> {
+        self.resolve(slug).await["configurable"]["variants"]
+            .as_array()
+            .expect("variants")
+            .iter()
+            .map(|row| {
+                let option = |axis: &str| {
+                    row["option_values"][axis]
+                        .as_str()
+                        .expect("option")
+                        .to_owned()
+                };
+                (
+                    (option("p15a_color"), option("p15a_size")),
+                    row["media"][0]["url"].clone(),
+                )
+            })
+            .collect()
+    }
+
+    async fn photo(&self, id: Uuid) -> Value {
+        let reply = self
+            .upload(
+                Method::POST,
+                &format!("/products/{id}/media"),
+                &self.admin,
+                png(160, 200),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.body);
+        reply.body["url"].clone()
     }
 
     async fn resolve(&self, slug: &str) -> Value {
@@ -877,6 +929,37 @@ async fn d2_a_stale_home_save_is_refused_and_changes_nothing(owner: PgPool) {
     statuses.sort();
     assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
 
+    // The same when one save keeps the image that the other one replaces.
+    let media = format!("/stores/{}/home/media", env.store_id);
+    let mut kept = Value::Null;
+    for revision in 2..14 {
+        let image = env
+            .upload(Method::POST, &media, &env.admin, png(40, 40))
+            .await;
+        assert_eq!(image.status, StatusCode::CREATED, "{}", image.body);
+        let (mut keep, mut replace) = (campaign_link("/"), campaign_link("/"));
+        for (sections, id) in [(&mut keep, &kept), (&mut replace, &image.body["id"])] {
+            sections["campaign"]["links"] = json!([]);
+            sections["campaign"]["wide_media_id"] = id.clone();
+        }
+        let (a, b) = tokio::join!(
+            env.save_home(revision, &keep),
+            env.save_home(revision, &replace)
+        );
+        let mut statuses = [a.status, b.status];
+        statuses.sort();
+        assert_eq!(
+            statuses,
+            [StatusCode::OK, StatusCode::CONFLICT],
+            "{} {}",
+            a.body,
+            b.body
+        );
+        kept = if a.status == StatusCode::OK { a } else { b }.body["sections"]["campaign"]
+            ["wide_media_id"]
+            .clone();
+    }
+
     let forbidden = send(
         &env.app,
         Method::PUT,
@@ -1062,6 +1145,37 @@ async fn d3_only_products_on_sale_are_shown_as_related(owner: PgPool) {
     );
     assert_eq!(env.related("src").await, ["R4", "R1"]);
 
+    // A linked product attached to a configurable since is hidden, and blocks no other edit.
+    sqlx::query(
+        "UPDATE products v
+         SET parent_id = p.id, attribute_set_id = p.attribute_set_id, variant_combination_key = 'x=y'
+         FROM products p WHERE v.id = $1 AND p.id = $2",
+    )
+    .bind(wanted[7])
+    .bind(parent)
+    .execute(&owner)
+    .await
+    .expect("attach");
+    let edited = env
+        .set_links(source, &[wanted[5], wanted[7], wanted[4]])
+        .await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.body[1]["is_variant"], true);
+    assert_eq!(env.related("src").await, ["R2", "R1"]);
+    assert_eq!(
+        env.set_links(source, &[wanted[7], variant]).await.code(),
+        "product_link_requires_listed_product"
+    );
+    assert_eq!(
+        env.set_links(source, &[wanted[5]]).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        env.set_links(source, &[wanted[7]]).await.code(),
+        "product_link_requires_listed_product",
+        "once removed, it is a new link again"
+    );
+
     // Deleting a product removes its links, both ways.
     let draft = create_admin_product(&env.pool, &env.product_input("DRAFT", "simple"))
         .await
@@ -1177,6 +1291,34 @@ async fn d4_one_photo_per_colour_reaches_every_size_everywhere(owner: PgPool) {
         order.body
     );
 
+    // The shopper's own view of the order: same loader for the account and the tracking link.
+    let link: Uuid = sqlx::query_scalar(
+        "SELECT id FROM order_tracking_tokens WHERE order_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(order_id.parse::<Uuid>().expect("uuid"))
+    .fetch_one(&env.pool)
+    .await
+    .expect("tracking link");
+    let tracked = send(
+        &env.app,
+        Method::POST,
+        "/api/store/v1/order-tracking/lookup",
+        None,
+        false,
+        Some("http://localhost:4200"),
+        Some(json!({
+            "token": env.keys.tokens.issue(TokenPurpose::OrderTracking, link).expose()
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(tracked.status, StatusCode::OK, "{}", tracked.body);
+    assert!(
+        tracked.raw_contains(photo["ecru"].as_str()),
+        "{}",
+        tracked.body
+    );
+
     // The order keeps its photo when the colour gets another one.
     let newer = env
         .upload(
@@ -1191,4 +1333,97 @@ async fn d4_one_photo_per_colour_reaches_every_size_everywhere(owner: PgPool) {
         .admin(Method::GET, &format!("/orders/{order_id}"), None)
         .await;
     assert_eq!(order.body["items"][0]["image_url"], *photo["ecru"]);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn d4_archived_lends_draft_does_not_and_every_preview_axis_must_match(owner: PgPool) {
+    let env = build_env(&owner).await;
+    let (parent, variants) = env
+        .configurable("LEND", &["noir", "ecru"], &["s", "m"])
+        .await;
+    let key = |color: &str, size: &str| (color.to_owned(), size.to_owned());
+    let generic = env.photo(parent).await;
+    let noir = env.photo(variants[&key("noir", "s")]).await;
+    let ecru = env.photo(variants[&key("ecru", "s")]).await;
+
+    env.patch_product(variants[&key("noir", "s")], "archived", "not_visible")
+        .await;
+    sqlx::query("UPDATE products SET status = 'draft' WHERE id = $1")
+        .bind(variants[&key("ecru", "s")])
+        .execute(&owner)
+        .await
+        .expect("draft");
+    let shown = env.variant_photos("lend").await;
+    assert_eq!(shown.len(), 2, "only the variants on sale");
+    assert_eq!(shown[&key("noir", "m")], noir, "archived sibling");
+    assert_eq!(shown[&key("ecru", "m")], generic, "draft sibling");
+
+    env.patch_product(variants[&key("ecru", "s")], "active", "not_visible")
+        .await;
+    assert_eq!(env.variant_photos("lend").await[&key("ecru", "m")], ecru);
+
+    // With the size also marked, the photo of size S no longer stands for size M.
+    sqlx::query(
+        "UPDATE attribute_definitions SET update_preview_image = TRUE WHERE code = 'p15a_size'",
+    )
+    .execute(&owner)
+    .await
+    .expect("second preview axis");
+    let shown = env.variant_photos("lend").await;
+    assert_eq!(shown[&key("ecru", "s")], ecru);
+    assert_eq!(shown[&key("ecru", "m")], generic);
+}
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn d4_search_follows_every_change_of_the_photo_or_sale_of_a_variant(owner: PgPool) {
+    let env = build_env(&owner).await;
+    let (parent, variants) = env.configurable("FIND", &["noir"], &["s", "m", "l"]).await;
+    let variant = |size: &str| variants[&("noir".to_owned(), size.to_owned())];
+    let (lender, listed, hidden) = (variant("s"), variant("m"), variant("l"));
+    env.patch_product(listed, "active", "catalog_search").await;
+    sqlx::query("UPDATE products SET status = 'draft' WHERE id = $1")
+        .bind(lender)
+        .execute(&owner)
+        .await
+        .expect("draft");
+    let photo = env.photo(lender).await;
+    env.reindexed().await;
+    let shows_photo = async || {
+        let document = build_search_document_for_store(&env.pool, env.store_id, listed)
+            .await
+            .expect("search")
+            .expect("indexed");
+        document.image_url.as_deref() == photo.as_str()
+    };
+    assert!(!shows_photo().await);
+
+    // On sale but not listed: the parent (price, stock, swatches) and the listed sibling follow.
+    env.patch_product(lender, "active", "not_visible").await;
+    assert!(shows_photo().await);
+    let jobs = env.reindexed().await;
+    assert!(jobs.contains(&parent) && jobs.contains(&listed), "{jobs:?}");
+    assert!(!jobs.contains(&hidden), "{jobs:?}");
+
+    // A save that changes neither its sale nor its options leaves the siblings alone.
+    env.patch_product(lender, "active", "not_visible").await;
+    assert!(!env.reindexed().await.contains(&listed));
+
+    // Leaving the family takes the photo away, coming back returns it.
+    let detached = env
+        .admin(
+            Method::DELETE,
+            &format!("/products/{parent}/variants/{lender}"),
+            None,
+        )
+        .await;
+    assert!(detached.status.is_success(), "{}", detached.body);
+    assert!(!shows_photo().await);
+    let jobs = env.reindexed().await;
+    assert!(jobs.contains(&parent) && jobs.contains(&listed), "{jobs:?}");
+    attach_product_variants(&env.pool, parent, &[lender])
+        .await
+        .expect("attach");
+    assert!(shows_photo().await);
+    let jobs = env.reindexed().await;
+    assert!(jobs.contains(&parent) && jobs.contains(&listed), "{jobs:?}");
 }

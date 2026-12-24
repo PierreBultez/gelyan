@@ -813,22 +813,8 @@ pub async fn save_home_content(
     })?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
-    // Held until the commit: a concurrent delete of one of these images waits, then sees the save.
-    let owned = sqlx::query_scalar!(
-        "SELECT id FROM store_media WHERE store_id = $1 AND id = ANY($2) ORDER BY id FOR SHARE",
-        store_id,
-        &media_ids,
-    )
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    if owned.len() != media_ids.len() {
-        return Err(GelyanError::Validation {
-            code: "unknown_home_media".to_owned(),
-            message: "a home page image no longer exists: upload it again".to_owned(),
-            fields: BTreeMap::new(),
-        });
-    }
+    // The home row is locked before any image: two saves queue here, and the second one reads a
+    // newer revision instead of waiting for the images of the first (deadlock).
     let saved = if input.expected_revision == 0 {
         sqlx::query!(
             r#"
@@ -864,6 +850,23 @@ pub async fn save_home_content(
         return Err(home_conflict(
             load_saved_home(pool, store_id).await?.revision,
         ));
+    }
+
+    // Held until the commit: a concurrent delete of one of these images waits, then sees the save.
+    let owned = sqlx::query_scalar!(
+        "SELECT id FROM store_media WHERE store_id = $1 AND id = ANY($2) ORDER BY id FOR SHARE",
+        store_id,
+        &media_ids,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if owned.len() != media_ids.len() {
+        return Err(GelyanError::Validation {
+            code: "unknown_home_media".to_owned(),
+            message: "a home page image no longer exists: upload it again".to_owned(),
+            fields: BTreeMap::new(),
+        });
     }
 
     // Images this save replaced, and old uploads nobody saved.

@@ -13,6 +13,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::media::clone_product_media_blobs;
+use crate::photos::enqueue_photo_search_jobs_tx;
 use crate::pricing::{
     JOB_TYPE_SEARCH_UPSERT_PRODUCT, enqueue_search_product_job_tx,
     snapshot_active_prices_to_history_tx,
@@ -593,6 +594,8 @@ pub(crate) async fn set_product_variant_axes_tx(
     }
 
     enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
+    // The axes decide which variants share a photo.
+    enqueue_photo_search_jobs_tx(tx, product_id).await?;
     let out = load_product_variant_axes_tx(tx, product_id).await?;
     Ok(out)
 }
@@ -1534,6 +1537,8 @@ pub(crate) async fn attach_product_variants_tx(
     }
 
     enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, parent_id).await?;
+    // Listed variants may now share a photo.
+    enqueue_photo_search_jobs_tx(tx, parent_id).await?;
     let axes = load_product_variant_axes_tx(tx, parent_id).await?;
     let variants = load_product_variants_tx(tx, parent_id, &axes).await?;
     Ok(variants)
@@ -1573,6 +1578,9 @@ pub async fn detach_product_variant(
     }
 
     enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, parent_id).await?;
+    // The siblings may lose a photo it lent, and it may lose one they lent.
+    enqueue_photo_search_jobs_tx(&mut tx, parent_id).await?;
+    enqueue_photo_search_jobs_tx(&mut tx, variant_id).await?;
     tx.commit().await.map_err(db_err)?;
     Ok(())
 }

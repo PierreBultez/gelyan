@@ -80,7 +80,8 @@ pub async fn list_product_links(
         .collect())
 }
 
-/// Replace the ordered links of a product.
+/// Replace the ordered links of a product. A variant is refused, unless it is already in the list:
+/// a linked product that was attached to a configurable since must not block another edit.
 pub async fn set_product_links(
     pool: &PgPool,
     product_id: Uuid,
@@ -130,7 +131,19 @@ pub async fn set_product_links(
     if !parents.contains_key(&product_id) {
         return Err(product_not_found(product_id));
     }
-    if parents.values().any(Option::is_some) {
+    let kept: BTreeSet<Uuid> = sqlx::query_scalar!(
+        "SELECT linked_product_id FROM product_links WHERE product_id = $1 AND kind = 'related'",
+        product_id,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db_err)?
+    .into_iter()
+    .collect();
+    if parents
+        .iter()
+        .any(|(id, parent)| parent.is_some() && !kept.contains(id))
+    {
         return Err(invalid_links(
             "product_link_requires_listed_product",
             "a variant cannot be linked: use its parent product".to_owned(),
@@ -187,18 +200,26 @@ pub(crate) async fn load_storefront_product_links(
     .fetch_all(pool)
     .await
     .map_err(db_err)?;
-    let mut cards = load_storefront_cards(
-        pool,
-        store,
-        parse_currency(&store.currency_code)?,
-        u32::try_from(store.currency_minor_units).unwrap_or(2),
-        &ids,
-        CardVisibility::Linked,
-        None,
-        false,
-    )
-    .await?;
-    cards.truncate(STOREFRONT_PRODUCT_LINKS);
+    // Four cards at a time: the next links are read only to replace products that are not on sale.
+    let mut cards = Vec::with_capacity(STOREFRONT_PRODUCT_LINKS);
+    let mut rest = ids.as_slice();
+    while cards.len() < STOREFRONT_PRODUCT_LINKS && !rest.is_empty() {
+        let (batch, next) = rest.split_at(rest.len().min(STOREFRONT_PRODUCT_LINKS - cards.len()));
+        rest = next;
+        cards.extend(
+            load_storefront_cards(
+                pool,
+                store,
+                parse_currency(&store.currency_code)?,
+                u32::try_from(store.currency_minor_units).unwrap_or(2),
+                batch,
+                CardVisibility::Linked,
+                None,
+                false,
+            )
+            .await?,
+        );
+    }
     Ok(cards)
 }
 

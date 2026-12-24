@@ -3122,6 +3122,22 @@ async fn a_single_active_variant_must_match_every_filter(migrator: PgPool) {
     })
     .await;
     assert_eq!(search.total, 0);
+    // The grey photo sits on size L, the parent has its own: the card filtered on grey, size M,
+    // shows the grey one.
+    for (sku, key) in [
+        ("KP-PULL-MARIN", "products/marin.webp"),
+        ("KP-PULL-MARIN-GRISGRANIT-L", "products/marin-gris.webp"),
+    ] {
+        sqlx::query(
+            "INSERT INTO product_media (product_id, storage_key, mime_type, role)
+             SELECT id, $2, 'image/webp', 'main' FROM products WHERE sku = $1",
+        )
+        .bind(sku)
+        .bind(key)
+        .execute(&app)
+        .await
+        .expect("photo");
+    }
     let valid = list(grey("m")).await;
     assert_eq!(valid.total, 2);
     let marin = valid
@@ -3130,6 +3146,10 @@ async fn a_single_active_variant_must_match_every_filter(migrator: PgPool) {
         .find(|p| p.sku == "KP-PULL-MARIN")
         .expect("Marin");
     assert_eq!(marin.price_display, "74,00\u{202F}€");
+    assert_eq!(
+        marin.image_url.as_deref(),
+        Some("/media/products/marin-gris.webp")
+    );
     let target = marin
         .variant_query
         .as_deref()

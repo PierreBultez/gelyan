@@ -204,7 +204,7 @@ async fn store_media_stays_while_the_home_page_uses_it_and_never_changes_store(o
         store,
         1,
         "campaign",
-        json!({ "campaign": { "wide_media_id": used } }),
+        json!({ "campaign": { "wide_media_id": used, "title": free } }),
     )
     .await
     .expect("home");
@@ -231,12 +231,25 @@ async fn store_media_stays_while_the_home_page_uses_it_and_never_changes_store(o
             .execute(&pool)
     };
     assert_eq!(broken_constraint(delete(used).await), "store_media_in_use");
-    delete(free).await.expect("an unused image can go");
-    sqlx::query("UPDATE store_home_content SET revision = 2, sections = '{}' WHERE store_id = $1")
+    delete(free)
+        .await
+        .expect("an image named in a text only is unused");
+    for (revision, sections) in [
+        (2_i64, json!({ "campaign": { "mobile_media_id": used } })),
+        (3, json!({ "editorial": { "media_id": used } })),
+        (4, json!({})),
+    ] {
+        assert_eq!(broken_constraint(delete(used).await), "store_media_in_use");
+        sqlx::query(
+            "UPDATE store_home_content SET revision = $2, sections = $3 WHERE store_id = $1",
+        )
         .bind(store)
+        .bind(revision)
+        .bind(sections)
         .execute(&pool)
         .await
-        .expect("section emptied");
+        .expect("sections");
+    }
     delete(used).await.expect("no longer used");
 
     // Deleting a store takes its home page and images with it.
@@ -358,10 +371,6 @@ fn d5_three_socks_at_24_90_show_the_price_of_one_pair() {
         )
         .expect("unit price")
     };
-    let rendered = format!("{:?}", unit("fr-FR"));
-    assert!(
-        rendered.contains("8,30") && rendered.contains("paire"),
-        "{rendered}"
-    );
-    assert!(format!("{:?}", unit("en")).contains("pair\""));
+    assert_eq!(unit("fr-FR").unit_price_display, "8,30\u{202F}€ / paire");
+    assert!(unit("en").unit_price_display.ends_with("8.30 / pair"));
 }

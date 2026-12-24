@@ -17,6 +17,7 @@ use crate::attributes::{load_attribute_definitions_for_set_tx, validate_product_
 use crate::catalog::parse_currency;
 use crate::dashboard::{AdminDashboardIncompleteProduct, AdminDashboardLowStockItem};
 use crate::orders::{begin_admin_read, escape_ilike_pattern};
+use crate::photos::enqueue_photo_search_jobs_tx;
 use crate::pricing::{
     ALLOWED_UNIT_MEASURES, CreateProductPriceInput, JOB_TYPE_SEARCH_DELETE_PRODUCT,
     JOB_TYPE_SEARCH_UPSERT_PRODUCT, OmnibusReferenceView, PriceHistoryView, ProductPriceView,
@@ -2288,6 +2289,13 @@ pub(crate) async fn update_admin_product_tx(
         enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
     } else if existing.status == "active" || new_status == "archived" {
         enqueue_search_product_job_tx(tx, JOB_TYPE_SEARCH_DELETE_PRODUCT, product_id).await?;
+    }
+    // A variant that goes on sale, leaves it or changes option also changes the price, stock and
+    // swatches of its parent, and the photo its listed siblings show, even when it is not listed.
+    if existing.parent_id.is_some()
+        && (existing.status != new_status || existing.attributes != new_attributes)
+    {
+        enqueue_photo_search_jobs_tx(tx, product_id).await?;
     }
 
     if enforce_required
