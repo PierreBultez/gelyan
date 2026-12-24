@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        DELETE FROM store_media\n        WHERE store_id = $1 AND NOT (id = ANY($2))\n          AND (id = ANY($3) OR created_at < now() - $4::int * INTERVAL '1 hour')\n        RETURNING storage_key, variants\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "storage_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "store_media",
+            "name": "storage_key"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "variants",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "store_media",
+            "name": "variants"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "UuidArray",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "bbd6e52bb070d0019977eb42d1f72f984be85c2546653374a71a8b76722fc099"
+}

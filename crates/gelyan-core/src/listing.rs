@@ -1483,7 +1483,7 @@ async fn sql_fallback(
     let (ids, total) = category_listing_ids_sql(
         pool,
         store,
-        &category.ltree_path,
+        Some(&category.ltree_path),
         sql_sort,
         !settings.show_out_of_stock_products,
         i64::from(valid.page_size),

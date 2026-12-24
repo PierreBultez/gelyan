@@ -44,6 +44,8 @@ pub struct CustomerOrderLine {
     pub row_total_incl_tax_display: String,
     /// Announced reductions frozen with the order, in the order they applied (P1.4i).
     pub cart_reductions: Vec<crate::promotions::CartReduction>,
+    /// Photo frozen with the line; `None` once the merchant deleted it.
+    pub image_url: Option<String>,
 }
 
 /// A frozen variant option (`Couleur : Bleu`).
@@ -280,42 +282,37 @@ pub(crate) async fn load_order_detail(
 
     let applied_rules: Vec<crate::promotions::AppliedRuleSnapshot> =
         serde_json::from_value(applied_rules_snapshot).unwrap_or_default();
-    let lines: Vec<(
-        Uuid,
-        String,
-        String,
-        Decimal,
-        serde_json::Value,
-        Decimal,
-        Decimal,
-    )> = sqlx::query_as(
-        "SELECT id, product_name, sku, qty_ordered, attributes_snapshot, unit_price_incl_tax,
-                    row_total_incl_tax
-               FROM order_items WHERE order_id = $1 AND parent_item_id IS NULL
-              ORDER BY id",
+    let items = sqlx::query!(
+        r#"
+        SELECT id, product_name, sku, qty_ordered, attributes_snapshot, unit_price_incl_tax,
+               row_total_incl_tax,
+               (SELECT m.storage_key FROM product_media m
+                 WHERE m.storage_key = attributes_snapshot ->> 'image_key' LIMIT 1) AS "image_key?"
+        FROM order_items
+        WHERE order_id = $1 AND parent_item_id IS NULL
+        ORDER BY id
+        "#,
+        id,
     )
-    .bind(id)
     .fetch_all(pool)
-    .await?;
-    let items = lines
-        .into_iter()
-        .map(
-            |(item_id, product_name, sku, qty, snapshot, unit, row)| CustomerOrderLine {
-                product_name,
-                sku,
-                qty: qty.normalize().to_string(),
-                options: options_of(&snapshot),
-                unit_price_incl_tax_display: m(unit),
-                row_total_incl_tax_display: m(row),
-                cart_reductions: crate::promotions::line_reductions(
-                    &applied_rules,
-                    item_id,
-                    &locale,
-                    u32::try_from(minor).unwrap_or(2),
-                ),
-            },
-        )
-        .collect();
+    .await?
+    .into_iter()
+    .map(|line| CustomerOrderLine {
+        image_url: line.image_key.map(|key| format!("/media/{key}")),
+        product_name: line.product_name,
+        sku: line.sku,
+        qty: line.qty_ordered.normalize().to_string(),
+        options: options_of(&line.attributes_snapshot),
+        unit_price_incl_tax_display: m(line.unit_price_incl_tax),
+        row_total_incl_tax_display: m(line.row_total_incl_tax),
+        cart_reductions: crate::promotions::line_reductions(
+            &applied_rules,
+            line.id,
+            &locale,
+            u32::try_from(minor).unwrap_or(2),
+        ),
+    })
+    .collect();
 
     #[allow(clippy::type_complexity)]
     let shipment_rows: Vec<(

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM product_links WHERE product_id = $1 AND kind = 'related'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d49966a1601c0b16b284794e3e3fcaf217c69906d7c84f7b20fea1955d50b346"
+}

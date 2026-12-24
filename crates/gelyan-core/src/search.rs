@@ -344,11 +344,7 @@ async fn build_search_documents(
             inv.quantity AS "quantity?",
             inv.reserved_qty AS "reserved_qty?",
             inv.manage_stock AS "manage_stock?",
-            inv.allow_backorder AS "allow_backorder?",
-            media.storage_key AS "image_key?",
-            media.width AS "image_width?",
-            media.height AS "image_height?",
-            media.variants AS "image_variants?"
+            inv.allow_backorder AS "allow_backorder?"
         FROM products p
         JOIN product_channels pc
           ON pc.product_id = p.id
@@ -399,13 +395,6 @@ async fn build_search_documents(
         LEFT JOIN inventory_items inv
           ON inv.product_id = p.id
          AND inv.source_code = 'default'
-        LEFT JOIN LATERAL (
-            SELECT storage_key, width, height, variants
-            FROM product_media
-            WHERE product_id = p.id
-            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
-            LIMIT 1
-        ) media ON TRUE
         WHERE p.id = ANY($4)
           AND p.status = 'active'
           AND p.visibility IN ('catalog_search', 'search', 'catalog')
@@ -470,20 +459,11 @@ async fn build_search_documents(
         paths.entry(path.product_id).or_default().push(path.id);
     }
 
+    let photos = crate::catalog::load_photos(pool, product_ids).await?;
     let mut documents = Vec::with_capacity(rows.len());
     let mut swatches = None;
     for row in rows {
-        let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
-        let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
-            crate::media::media_image_variants(
-                k,
-                row.image_width,
-                row.image_height,
-                row.image_variants
-                    .as_ref()
-                    .unwrap_or(&serde_json::Value::Null),
-            )
-        });
+        let (mut image_url, mut image_variants) = crate::photos::card_image(&photos, row.id);
 
         let mut offers = Vec::new();
         let (money, has_price_range, in_stock, variant_skus, list_swatches, effective_attrs) =
@@ -508,9 +488,11 @@ async fn build_search_documents(
                 else {
                     continue;
                 };
-                if image_url.is_none() {
-                    image_url = cfg.fallback_image_url;
-                    image_variants = cfg.fallback_image_variants;
+                if image_url.is_none()
+                    && let Some((url, variants)) = cfg.variant_image
+                {
+                    image_url = Some(url);
+                    image_variants = variants;
                 }
                 let parent_attrs =
                     merge_localized_attributes(&row.attributes, &row.attributes_i18n);
@@ -1925,7 +1907,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[sqlx::test(migrator = "crate::MIGRATOR")]
-    async fn batch_documents_match_individual_reads_with_three_queries_for_simple_products(
+    async fn batch_documents_match_individual_reads_with_four_queries_for_simple_products(
         pool: PgPool,
     ) {
         let demo = crate::install_demo_data(&pool).await.expect("demo");
@@ -1979,7 +1961,8 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(docs.len(), ids.len());
-            assert_eq!(reads.load(Ordering::SeqCst), 3);
+            // Products, categories, category paths and photos: whatever the size of the batch.
+            assert_eq!(reads.load(Ordering::SeqCst), 4);
         }
     }
 }

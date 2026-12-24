@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO product_links (product_id, kind, linked_product_id, position)\n        SELECT $1, 'related', linked.id, (linked.rank - 1)::int\n        FROM unnest($2::uuid[]) WITH ORDINALITY AS linked(id, rank)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "daf2f66a60f2aa772803e90d788bc018ca4ef4c4b093eb8add48a6f606cef697"
+}

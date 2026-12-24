@@ -4,12 +4,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use gelyan_ext::MediaStorage;
 use gelyan_types::GelyanError;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::media::{
+    MediaCleanup, MediaEncodingOptions, REPLACED_IMAGE_CLEANUP_DELAY_MINUTES, StoredImageView,
+    delete_blobs, media_storage_keys, process_uploaded_image_set_off_runtime, store_media_set,
+};
 use crate::pricing::{JOB_TYPE_SEARCH_UPSERT_PRODUCT, enqueue_search_product_job_tx};
 use crate::routing::{delete_entity_routes_tx, is_valid_slug, sync_canonical_route_alias_tx};
 
@@ -32,6 +37,8 @@ pub struct CategoryTreeNode {
     pub meta_title: Option<String>,
     pub meta_description: Option<String>,
     pub product_count: i64,
+    /// Optional image of the category (home page tile).
+    pub image: Option<StoredImageView>,
     pub children: Vec<CategoryTreeNode>,
 }
 
@@ -151,8 +158,13 @@ async fn load_category_tree(
             ct.meta_title,
             ct.meta_description,
             ra.path AS "canonical_path?",
-            (SELECT COUNT(*) FROM product_categories pc WHERE pc.category_id = c.id) AS "product_count!"
+            (SELECT COUNT(*) FROM product_categories pc WHERE pc.category_id = c.id) AS "product_count!",
+            cm.storage_key AS "image_key?",
+            cm.width AS "image_width?",
+            cm.height AS "image_height?",
+            cm.variants AS "image_variants?"
         FROM categories c
+        LEFT JOIN category_media cm ON cm.category_id = c.id
         LEFT JOIN category_translations ct
           ON ct.category_id = c.id AND ct.store_id = $1
         LEFT JOIN route_aliases ra
@@ -193,6 +205,12 @@ async fn load_category_tree(
                 meta_title: r.meta_title,
                 meta_description: r.meta_description,
                 product_count: r.product_count,
+                image: match (r.image_key, r.image_width, r.image_height, r.image_variants) {
+                    (Some(key), Some(width), Some(height), Some(variants)) => {
+                        Some(StoredImageView::new(&key, width, height, &variants))
+                    }
+                    _ => None,
+                },
                 children: Vec::new(),
             },
         );
@@ -792,6 +810,7 @@ pub async fn delete_category(pool: &PgPool, category_id: Uuid) -> Result<(), Gel
     .map_err(db_err)?;
 
     delete_entity_routes_tx(&mut tx, "category", category_id).await?;
+    remove_category_image_tx(&mut tx, category_id).await?;
 
     let deleted = sqlx::query!("DELETE FROM categories WHERE id = $1", category_id)
         .execute(&mut *tx)
@@ -811,6 +830,115 @@ pub async fn delete_category(pool: &PgPool, category_id: Uuid) -> Result<(), Gel
 
     tx.commit().await.map_err(db_err)?;
     Ok(())
+}
+
+/// Upload or replace the image of a category (`category_media`). The previous image stays readable
+/// for a few minutes: public pages cached with its URL still show it.
+pub async fn upload_category_image(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    category_id: Uuid,
+    raw_bytes: Vec<u8>,
+) -> Result<StoredImageView, GelyanError> {
+    let exists: bool = sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM categories WHERE id = $1) AS "exists!""#,
+        category_id,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(db_err)?;
+    if !exists {
+        return Err(category_not_found(category_id));
+    }
+    let encoded =
+        process_uploaded_image_set_off_runtime(raw_bytes, MediaEncodingOptions::default()).await?;
+    let storage_key = format!(
+        "categories/{category_id}/{}.{}",
+        Uuid::now_v7(),
+        encoded.main.extension
+    );
+    let stored = store_media_set(storage, &storage_key, encoded).await?;
+    let saved: Result<(), GelyanError> = async {
+        let mut tx = pool.begin().await.map_err(db_err)?;
+        // The category row serializes two uploads: the replaced image is always cleaned up.
+        sqlx::query_scalar!(
+            "SELECT id FROM categories WHERE id = $1 FOR NO KEY UPDATE",
+            category_id
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_err)?
+        .ok_or_else(|| category_not_found(category_id))?;
+        remove_category_image_tx(&mut tx, category_id).await?;
+        sqlx::query!(
+            r#"
+            INSERT INTO category_media (category_id, storage_key, mime_type, width, height, variants)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            "#,
+            category_id,
+            storage_key,
+            stored.mime_type,
+            stored.width,
+            stored.height,
+            stored.variants_json,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+        tx.commit().await.map_err(db_err)
+    }
+    .await;
+    if let Err(err) = saved {
+        delete_blobs(storage, &stored.written_keys).await;
+        return Err(err);
+    }
+    Ok(StoredImageView::new(
+        &storage_key,
+        stored.width,
+        stored.height,
+        &stored.variants_json,
+    ))
+}
+
+/// Remove the image of a category. Removing an absent image is a `404`.
+pub async fn delete_category_image(pool: &PgPool, category_id: Uuid) -> Result<(), GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    if !remove_category_image_tx(&mut tx, category_id).await? {
+        return Err(GelyanError::NotFound {
+            resource: format!("image of category {category_id}"),
+        });
+    }
+    tx.commit().await.map_err(db_err)
+}
+
+/// Delete the `category_media` row and schedule the removal of its blobs after commit.
+async fn remove_category_image_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    category_id: Uuid,
+) -> Result<bool, GelyanError> {
+    let Some(old) = sqlx::query!(
+        "DELETE FROM category_media WHERE category_id = $1 RETURNING storage_key, variants",
+        category_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db_err)?
+    else {
+        return Ok(false);
+    };
+    MediaCleanup {
+        keys: media_storage_keys(&old.storage_key, &old.variants),
+        primary: old.storage_key,
+    }
+    .enqueue(&mut **tx, REPLACED_IMAGE_CLEANUP_DELAY_MINUTES)
+    .await?;
+    Ok(true)
+}
+
+fn category_not_found(category_id: Uuid) -> GelyanError {
+    GelyanError::NotFound {
+        resource: format!("category {category_id}"),
+    }
 }
 
 /// Assign `stores.root_category_id` to an existing category (admin/super_admin only).

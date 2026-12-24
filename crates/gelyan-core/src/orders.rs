@@ -388,6 +388,8 @@ pub struct AdminOrderItemView {
     pub selected_options: Vec<SelectedVariantOption>,
     /// Announced reductions frozen with the order, in the order they applied (P1.4i).
     pub cart_reductions: Vec<crate::promotions::CartReduction>,
+    /// Photo frozen with the line; `None` once the merchant deleted it.
+    pub image_url: Option<String>,
 }
 
 /// Payment attempt row returned in Admin order detail.
@@ -2097,7 +2099,7 @@ async fn place_order_inner(
         .zip(ctx.calculation.lines.iter())
         .zip(&order_item_ids)
     {
-        let attributes_snapshot = if let Some(variant) = &meta.variant_snapshot {
+        let mut attributes_snapshot = if let Some(variant) = &meta.variant_snapshot {
             let mut snapshot = json!({
                 "parent_product_id": meta.parent_product_id,
                 "parent_sku": variant.parent_sku,
@@ -2120,6 +2122,11 @@ async fn place_order_inner(
         } else {
             meta.custom_options.clone()
         };
+        // The photo the shopper saw in the cart (`photos.rs`), whatever happens to the variant.
+        if let (Some(key), Some(snapshot)) = (&meta.image_key, attributes_snapshot.as_object_mut())
+        {
+            snapshot.insert("image_key".to_owned(), json!(key));
+        }
 
         sqlx::query!(
             r#"
@@ -4564,7 +4571,9 @@ pub async fn get_admin_order_detail(
             END AS "qty_shippable!",
             unit_price_excl_tax, unit_price_incl_tax, tax_rate,
             row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax,
-            attributes_snapshot
+            attributes_snapshot,
+            (SELECT m.storage_key FROM product_media m
+              WHERE m.storage_key = attributes_snapshot ->> 'image_key' LIMIT 1) AS "image_key?"
         FROM order_items
         WHERE order_id = $1
         ORDER BY id ASC
@@ -4609,6 +4618,7 @@ pub async fn get_admin_order_detail(
                 row_total_incl_tax_display: fmt(row_incl),
                 selected_options,
                 cart_reductions,
+                image_url: it.image_key.map(|key| format!("/media/{key}")),
             }
         })
         .collect();

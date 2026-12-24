@@ -29,7 +29,7 @@ pub const JOB_TYPE_SEARCH_UPSERT_PRODUCT: &str = "search.upsert_product";
 pub const JOB_TYPE_SEARCH_DELETE_PRODUCT: &str = "search.delete_product";
 
 /// Allowed French/EU unit-price measure codes (`docs/04-data-model.md`).
-pub const ALLOWED_UNIT_MEASURES: &[&str] = &["kg", "g", "l", "ml", "m", "piece"];
+pub const ALLOWED_UNIT_MEASURES: &[&str] = &["kg", "g", "l", "ml", "m", "piece", "pair"];
 
 /// Clock-skew tolerance for the start of a new price/promotion period on a published product.
 ///
@@ -231,6 +231,7 @@ pub fn compute_unit_price_for_locale(
         "ml" => (Decimal::from(1_000), "l"),
         "m" => (Decimal::ONE, "m"),
         "piece" => (Decimal::ONE, if is_fr { "pièce" } else { "piece" }),
+        "pair" => (Decimal::ONE, if is_fr { "paire" } else { "pair" }),
         _ => return None,
     };
 

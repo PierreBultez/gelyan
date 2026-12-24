@@ -34,9 +34,11 @@ mod order_stock;
 pub mod orders;
 pub mod payment_alerts;
 pub mod payments;
+mod photos;
 pub mod pickup;
 pub mod pricing;
 pub mod privacy;
+pub mod product_links;
 pub mod products;
 pub mod promotions;
 pub mod rich_text;
@@ -49,6 +51,7 @@ pub mod seller;
 pub mod shipment_labels;
 pub mod shipments;
 pub mod sitemap;
+pub mod store_home;
 pub mod swatches;
 pub mod tax;
 pub mod terms;
@@ -159,13 +162,13 @@ pub use mail::{
     list_email_outbox, mail_delivery_health, retry_email_outbox,
 };
 pub use media::{
-    ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_MAX_OUTPUT_EDGE,
-    DEFAULT_WEBP_QUALITY, EncodedMediaImage, EncodedMediaSet, EncodedMediaVariant,
-    LocalMediaStorage, MAX_INPUT_IMAGE_DIMENSION, MAX_MEDIA_UPLOAD_BYTES, MediaEncodingOptions,
-    RESPONSIVE_MEDIA_WIDTHS, SWATCH_IMAGE_WIDTHS, StoredMediaVariant, delete_product_media,
-    media_image_variants, media_storage_keys, process_swatch_image_set,
-    process_swatch_image_set_off_runtime, process_uploaded_image,
-    process_uploaded_image_off_runtime, process_uploaded_image_set,
+    ALLOWED_MEDIA_ROLES, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED, DEFAULT_WEBP_QUALITY,
+    EncodedMediaImage, EncodedMediaSet, EncodedMediaVariant, LocalMediaStorage,
+    MAX_INPUT_IMAGE_DIMENSION, MAX_MEDIA_UPLOAD_BYTES, MediaEncodingOptions,
+    PRODUCT_MEDIA_MAX_HEIGHT, PRODUCT_MEDIA_MAX_WIDTH, RESPONSIVE_MEDIA_WIDTHS,
+    SWATCH_IMAGE_WIDTHS, StoredMediaVariant, delete_product_media, media_image_variants,
+    media_storage_keys, process_swatch_image_set, process_swatch_image_set_off_runtime,
+    process_uploaded_image, process_uploaded_image_off_runtime, process_uploaded_image_set,
     process_uploaded_image_set_off_runtime, reorder_product_media, responsive_widths,
     update_product_media, upload_product_media, validate_storage_key, variant_storage_key,
 };

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            c.id,\n            c.parent_id,\n            c.path::text AS \"ltree_path!\",\n            nlevel(c.path) AS \"depth!\",\n            c.position,\n            c.is_active,\n            c.include_in_menu,\n            COALESCE(ct.name, '') AS \"name!\",\n            COALESCE(ct.slug, '') AS \"slug!\",\n            ct.description,\n            ct.meta_title,\n            ct.meta_description,\n            ra.path AS \"canonical_path?\",\n            (SELECT COUNT(*) FROM product_categories pc WHERE pc.category_id = c.id) AS \"product_count!\"\n        FROM categories c\n        LEFT JOIN category_translations ct\n          ON ct.category_id = c.id AND ct.store_id = $1\n        LEFT JOIN route_aliases ra\n          ON ra.store_id = $1\n         AND ra.target_type = 'category'\n         AND ra.target_id = c.id\n         AND ra.http_status = 200\n        ORDER BY nlevel(c.path) ASC, c.position ASC, c.created_at ASC\n        ",
+  "query": "\n        SELECT\n            c.id,\n            c.parent_id,\n            c.path::text AS \"ltree_path!\",\n            nlevel(c.path) AS \"depth!\",\n            c.position,\n            c.is_active,\n            c.include_in_menu,\n            COALESCE(ct.name, '') AS \"name!\",\n            COALESCE(ct.slug, '') AS \"slug!\",\n            ct.description,\n            ct.meta_title,\n            ct.meta_description,\n            ra.path AS \"canonical_path?\",\n            (SELECT COUNT(*) FROM product_categories pc WHERE pc.category_id = c.id) AS \"product_count!\",\n            cm.storage_key AS \"image_key?\",\n            cm.width AS \"image_width?\",\n            cm.height AS \"image_height?\",\n            cm.variants AS \"image_variants?\"\n        FROM categories c\n        LEFT JOIN category_media cm ON cm.category_id = c.id\n        LEFT JOIN category_translations ct\n          ON ct.category_id = c.id AND ct.store_id = $1\n        LEFT JOIN route_aliases ra\n          ON ra.store_id = $1\n         AND ra.target_type = 'category'\n         AND ra.target_id = c.id\n         AND ra.http_status = 200\n        ORDER BY nlevel(c.path) ASC, c.position ASC, c.created_at ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -131,6 +131,50 @@
         "name": "product_count!",
         "type_info": "Int8",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
+        "name": "image_key?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "category_media",
+            "name": "storage_key"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "image_width?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "category_media",
+            "name": "width"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "image_height?",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "category_media",
+            "name": "height"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "image_variants?",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "category_media",
+            "name": "variants"
+          }
+        }
       }
     ],
     "parameters": {
@@ -152,8 +196,12 @@
       true,
       true,
       false,
-      null
+      null,
+      false,
+      false,
+      false,
+      false
     ]
   },
-  "hash": "b16285b9cdc9cf126ec38e06f375e71d9bed947f822a31fd7d084a05a455717e"
+  "hash": "88ffe41712f555f7aa6abe0be2d47225ed285efee6839a0448cf7d1a3938c078"
 }
