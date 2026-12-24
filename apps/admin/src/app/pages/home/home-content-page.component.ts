@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
+import { Component, computed, effect, inject, linkedSignal, signal, untracked } from '@angular/core';
 import { disabled, type FieldState, form, FormField, maxLength, validate } from '@angular/forms/signals';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -92,13 +92,17 @@ export class HomeContentPageComponent implements HasUnsavedChanges {
   protected readonly uploading = signal<ImageField | null>(null);
   protected readonly uploadErrors = signal<Partial<Record<ImageField, string>>>({});
   protected readonly linkTargets = signal<readonly LinkTarget[]>([]);
-  /** Paths the server refused at the last save, until they are edited. */
-  private readonly refusedPaths = signal<ReadonlySet<string>>(new Set());
   protected readonly images = signal<ReadonlyMap<string, StoredImageDto>>(new Map());
   protected readonly brokenPaths = computed(() => new Set(this.content()?.broken_link_paths ?? []));
 
   private readonly baseline = signal(EMPTY_HOME_DRAFT);
   protected readonly draft = signal(EMPTY_HOME_DRAFT);
+  /** Links the server refused at the last save, until each one is edited or cancelled. */
+  private readonly refusedLinks = {
+    campaignPath1: this.refusedLink('campaignPath1'),
+    campaignPath2: this.refusedLink('campaignPath2'),
+    editorialPath: this.refusedLink('editorialPath'),
+  };
   protected readonly fields = form(this.draft, (path) => {
     disabled(path, () => !this.canEdit());
     for (const [field, max] of MAX_LENGTHS) {
@@ -119,7 +123,7 @@ export class HomeContentPageComponent implements HasUnsavedChanges {
         if (!wanted) {
           return valueOf(path[label]).trim() ? { kind: 'required', message: 'Choisissez la page de ce lien.' } : null;
         }
-        return !/^\/[\w-]+(\/[\w-]+)*$/.test(wanted) || this.refusedPaths().has(wanted)
+        return !/^\/[\w-]+(\/[\w-]+)*$/.test(wanted) || this.refusedLinks[target]()
           ? { kind: 'internal-link', message: INVALID_LINK } : null;
       });
     }
@@ -196,8 +200,9 @@ export class HomeContentPageComponent implements HasUnsavedChanges {
     if (storeId !== this.loadedStoreId()) return;
     this.linkTargets.set([
       ...categoryTargets(tree?.roots ?? []),
+      // The legal pages are online with their default text, even before the merchant edits them.
       ...pages
-        .filter(({ slug, current_version_id }) => slug && current_version_id)
+        .filter(({ slug, is_system, current_version_id }) => slug && (is_system || current_version_id))
         .map(({ slug, display_title }) => ({ path: `/${slug}`, label: display_title })),
     ]);
   }
@@ -205,7 +210,7 @@ export class HomeContentPageComponent implements HasUnsavedChanges {
   private show(content: AdminHomeContentDto): void {
     this.content.set(content);
     this.images.set(new Map(content.media.map(({ id, image }) => [id, image])));
-    this.refusedPaths.set(new Set());
+    this.clearRefusedLinks();
     this.uploadErrors.set({});
     this.conflict.set(false);
     this.apply(homeDraft(content));
@@ -219,6 +224,7 @@ export class HomeContentPageComponent implements HasUnsavedChanges {
   protected discard(): void {
     this.errorMessage.set('');
     this.uploadErrors.set({});
+    this.clearRefusedLinks();
     this.fields().reset(this.baseline());
     this.announcement.set('Modifications annulées.');
   }
@@ -288,15 +294,24 @@ export class HomeContentPageComponent implements HasUnsavedChanges {
     }
   }
 
+  private refusedLink(field: PathField) {
+    return linkedSignal({ source: () => this.draft()[field], computation: () => false });
+  }
+
+  private clearRefusedLinks(): void {
+    for (const refused of Object.values(this.refusedLinks)) refused.set(false);
+  }
+
   private markRefusedLinks(error: unknown, draft: HomeDraft): void {
     const sent = homeSections(draft);
     const refused = [
       ...sent.campaign.links.map(({ path }, index) => ({ path, field: `campaign.links.${index}.path` })),
       ...(sent.editorial.link ? [{ path: sent.editorial.link.path, field: 'editorial.link.path' }] : []),
     ].filter(({ field }) => adminFieldError(error, field)).map(({ path }) => path);
-    this.refusedPaths.update((paths) => new Set([...paths, ...refused]));
     for (const field of ['campaignPath1', 'campaignPath2', 'editorialPath'] satisfies PathField[]) {
-      if (refused.includes(draft[field].trim())) this.fields[field]().markAsTouched();
+      if (!refused.includes(draft[field].trim()) || draft[field] !== this.draft()[field]) continue;
+      this.refusedLinks[field].set(true);
+      this.fields[field]().markAsTouched();
     }
   }
 }

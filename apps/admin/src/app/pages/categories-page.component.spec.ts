@@ -538,4 +538,39 @@ describe('CategoriesPageComponent', () => {
     expect(name.value).toBe('Souliers');
     expect(fixture.componentInstance.unsavedChangesCount()).toBe(1);
   });
+
+  it('names the category whose image failed when another one is open', async () => {
+    const fixture = TestBed.createComponent(CategoriesPageComponent);
+    fixture.detectChanges();
+    const otherId = '00000000-0000-7000-8000-0000000000ff';
+    const node = (id: string, name: string, children: unknown[]) => ({
+      id, parent_id: id === rootId ? null : rootId, ltree_path: id, depth: 0, position: 0, is_active: true,
+      include_in_menu: true, is_store_root: id === rootId, name, slug: name.toLowerCase(), canonical_path: null,
+      product_count: 0, image: null, children,
+    });
+    httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`).flush({
+      store_id: storeId, root_category_id: rootId,
+      roots: [node(rootId, 'Catalogue', [node(childId, 'Chaussures', []), node(otherId, 'Bonnets', [])])],
+    });
+    const el = fixture.nativeElement as HTMLElement;
+    const settle = async () => {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+    const open = async (name: string) => {
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!.click();
+      await settle();
+    };
+    await settle();
+    await open('Chaussures');
+    const picker = el.querySelector<HTMLInputElement>('gelyan-admin-image-field input[type=file]')!;
+    Object.defineProperty(picker, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })] });
+    picker.dispatchEvent(new Event('change'));
+    const upload = httpMock.expectOne(`/api/admin/v1/categories/${childId}/image`);
+    await open('Bonnets');
+    upload.flush({ type: 'urn:gelyan:error:internal_error', status: 500 }, { status: 500, statusText: 'Error' });
+    await settle();
+    expect(el.querySelector('gelyan-admin-image-field [role=alert], gelyan-admin-image-field mat-error')).toBeNull();
+    expect(document.body.textContent).toContain('« Chaussures » :');
+  });
 });

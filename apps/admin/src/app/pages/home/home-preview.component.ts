@@ -61,7 +61,7 @@ import { type HomeDraft, homeLayoutOrder, homeSections } from './home-content.mo
                   </ul>
                 }
                 @case ('new_products') {
-                  <p class="mb-4 text-2xl font-semibold break-words">{{ draft().newTitle }}</p>
+                  <p class="mb-4 text-2xl font-semibold break-words">{{ draft().newTitle.trim() || defaultNewTitle }}</p>
                   <ul class="grid gap-4" [class.grid-cols-4]="wide()" [class.grid-cols-2]="!wide()">
                     @for (product of shownProducts(); track product.id) {
                       <li class="min-w-0">
@@ -107,6 +107,8 @@ export class HomePreviewComponent {
   private readonly frameWidth = signal(0);
   protected readonly contentHeight = signal(0);
   protected readonly width = signal<375 | 1280>(1280);
+  /** Title the API gives to the fallback page when the merchant left it empty. */
+  protected readonly defaultNewTitle = 'Nouveautés';
   protected readonly wide = computed(() => this.width() === 1280);
   protected readonly scale = computed(() => Math.min(1, (this.frameWidth() || this.width()) / this.width()));
 
@@ -133,9 +135,11 @@ export class HomePreviewComponent {
   protected readonly isEmpty = computed(() => !this.filledSections().length);
   protected readonly visibleSections = computed(() => {
     if (this.isEmpty()) return ['new_products'] as const;
-    // On a phone the band needs its text: a 21:9 image alone would be too thin.
-    return this.filledSections().filter((section) =>
-      section !== 'editorial' || this.wide() || !!this.draft().editorialText.trim());
+    // On a phone the band needs its text: a 21:9 image alone would be too thin. It stays when it is
+    // the only section, so the page is never blank.
+    const filled = this.filledSections();
+    return filled.filter((section) =>
+      section !== 'editorial' || this.wide() || filled.length === 1 || !!this.draft().editorialText.trim());
   });
 
   constructor() {

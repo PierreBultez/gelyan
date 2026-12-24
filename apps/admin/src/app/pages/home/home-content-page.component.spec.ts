@@ -60,7 +60,7 @@ describe('HomeContentPageComponent', () => {
   const sections = () =>
     [...el().querySelectorAll('[data-testid=home-preview] [data-section]')].map((s) => s.getAttribute('data-section'));
 
-  async function open(saved = content()): Promise<void> {
+  async function open(saved = content(), pages: object[] = []): Promise<void> {
     TestBed.configureTestingModule({
       providers: [
         provideRouter([]), provideHttpClient(), provideHttpClientTesting(),
@@ -74,7 +74,7 @@ describe('HomeContentPageComponent', () => {
     fixture.detectChanges();
     http.expectOne(URL).flush(saved);
     http.expectOne((r) => r.url.endsWith('/categories/tree')).flush({ store_id: 's1', roots: [] });
-    http.expectOne((r) => r.url.endsWith('/cms/pages')).flush([]);
+    http.expectOne((r) => r.url.endsWith('/cms/pages')).flush(pages);
     await settle();
   }
 
@@ -130,6 +130,60 @@ describe('HomeContentPageComponent', () => {
     await settle();
     expect(path.getAttribute('aria-invalid')).toBe('true');
     expect(el().querySelector('mat-error')?.textContent).toContain('Choisissez une page en ligne');
+  });
+
+  it('forgets a refused link once it is cancelled or edited', async () => {
+    await open();
+    const path = el().querySelector<HTMLInputElement>('input[aria-label="Premier lien : page de la boutique"]')!;
+    const cancel = () => [...el().querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Annuler')!;
+    const refuse = async () => {
+      await type(path, '/c/bientot');
+      saveButton()!.click();
+      http.expectOne(URL).flush(
+        { type: 'urn:gelyan:error:invalid_internal_link', status: 422, errors: { 'campaign.links.0.path': ['x'] } },
+        { status: 422, statusText: 'Unprocessable' },
+      );
+      await settle();
+      expect(saveButton()!.disabled).toBe(true);
+    };
+    await refuse();
+    cancel().click();
+    await settle();
+    await type(path, '/c/bientot');
+    expect(path.getAttribute('aria-invalid')).not.toBe('true');
+    expect(saveButton()!.disabled).toBe(false);
+
+    await refuse();
+    await type(path, '/c/autre');
+    await type(path, '/c/bientot');
+    expect(saveButton()!.disabled).toBe(false);
+  });
+
+  it('never previews a blank phone page or an untitled fallback', async () => {
+    const saved = content();
+    saved.sections.campaign.enabled = false;
+    saved.sections.departments.enabled = false;
+    saved.sections.new_products = { enabled: false, title: '', count: 4 };
+    await open(saved);
+    el().querySelector<HTMLButtonElement>('mat-button-toggle button')!.click();
+    await settle();
+    expect(sections()).toEqual(['editorial']);
+
+    const toggles = el().querySelectorAll<HTMLButtonElement>('mat-slide-toggle button');
+    toggles[toggles.length - 1]!.click();
+    await settle();
+    expect(sections()).toEqual(['new_products']);
+    expect(el().querySelector('[data-section=new_products]')?.textContent).toContain('Nouveautés');
+  });
+
+  it('suggests the legal pages, online before the merchant edits them, but no draft', async () => {
+    const page = (slug: string, is_system: boolean, current_version_id: string | null) =>
+      ({ id: slug, slug, is_system, current_version_id, display_title: slug });
+    await open(content(), [page('garanties', true, null), page('brouillon', false, null), page('histoire', false, 'v1')]);
+    const options = [...el().querySelectorAll('datalist option')].map((o) => o.getAttribute('value'));
+    expect(options).toContain('/garanties');
+    expect(options).toContain('/histoire');
+    expect(options).not.toContain('/brouillon');
   });
 
   it('is read-only without the content permission', async () => {

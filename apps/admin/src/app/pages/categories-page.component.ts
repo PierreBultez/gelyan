@@ -374,7 +374,7 @@ export class CategoriesPageComponent {
       this.setImage(node.id, image);
       this.announcement.set(`Image de « ${node.name} » enregistrée.`);
     } catch (error) {
-      this.imageError.set(translateAdminApiError(error, "Impossible d'envoyer cette image."));
+      this.showImageError(node, translateAdminApiError(error, "Impossible d'envoyer cette image."));
     } finally {
       this.imageBusy.set(false);
     }
@@ -394,10 +394,16 @@ export class CategoriesPageComponent {
       this.setImage(node.id, null);
       this.announcement.set(`Image de « ${node.name} » retirée.`);
     } catch (error) {
-      this.imageError.set(translateAdminApiError(error, "Impossible de retirer l'image."));
+      this.showImageError(node, translateAdminApiError(error, "Impossible de retirer l'image."));
     } finally {
       this.imageBusy.set(false);
     }
+  }
+
+  /** The editor may show another category by the time a request fails. */
+  private showImageError(node: AdminCategoryTreeNodeDto, message: string): void {
+    if (this.selectedCategoryId() === node.id) this.imageError.set(message);
+    else this.snack.open(`« ${node.name} » : ${message}`, undefined, { duration: 6000 });
   }
 
   private setImage(id: string, image: StoredImageDto | null): void {
