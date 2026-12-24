@@ -279,6 +279,14 @@ describe('P1.1c variant cross-filtering state machine (pure logic)', () => {
     expect(fallbackGallery.map((m) => m.id)).toEqual(['m-parent-1']);
   });
 
+  it('keeps the photo of the colour when another size only carries the parent photos', () => {
+    const parentMedia = [...prod.media!, { ...prod.media![0]!, id: 'm-parent-2' }, { ...prod.media![0]!, id: 'm-parent-3' }];
+    const variants = cfg.variants.map((v) =>
+      v.option_values['color'] === 'noir' && v.option_values['size'] !== 'm' ? { ...v, in_stock: true, media: parentMedia } : v);
+    const gallery = resolvePreviewGallery(parentMedia, cfg.axes, variants, { color: 'noir' }, null, 'replace');
+    expect(gallery.map((m) => m.id)).toEqual(['m-noir-1', 'm-noir-2']);
+  });
+
   it('computes OOS alternatives keeping the same size in other in-stock colors', () => {
     const selection = { color: 'noir', size: 'xl' };
     const variant = resolveSelectedVariant(cfg.axes, cfg.variants, selection);
