@@ -49,7 +49,13 @@ Because `apps/storefront-angular` runs as a **Node.js SSR server**, it must be e
    - **Images** (`m24`): product photos go through `NgOptimizedImage` in `fill` mode inside the fixed-ratio `.kp-img` frames (`kp-media-image`), with a custom `IMAGE_LOADER` that maps each `ngSrcset` width to the stored WebP variant (never invents a URL). Non-priority images get a `<source type="image/avif">` in a `<picture>`; the product LCP photo is `priority` (SSR `<link rel="preload" as="image" imagesrcset>`) and stays WebP-only so the preload is the file actually displayed. The SVG wordmarks stay plain sized `<img>`: vector files gain nothing from a loader / `srcset`.
    - **Absolute URLs**: the canonical link and the JSON-LD `Product` / `BreadcrumbList` use `/bootstrap` `base_url` (`stores.base_url`), never the request host or the proxy scheme, since this HTML is cached publicly.
    In production, the reverse proxy serves `/*`, `/admin/*`, and `/api/*` under the **same origin** (zero CORS preflight overhead, clean `HttpOnly; SameSite=Lax` cookies).
-4. **Trusted-Proxy Rate Limiting**: `gelyan-api` configures an explicit `TRUSTED_PROXIES` allowlist and reads the real shopper IP from validated forwarded headers (never throttling `127.0.0.1` of the Node SSR server).
+4. **Forms Before Hydration**: a browser submits a server-rendered `<form>` itself, as `GET`, until Angular attaches its listeners: its fields would land in the URL, the history and the server logs. Angular's event replay records `submit` without cancelling it, and `FormRoot` cannot handle the replayed event (`preventDefault()` throws during a replay). One mechanism covers every storefront form, with nothing to add to a new one:
+   - `src/index.html` holds every submission with an inline script from the first byte, and `form-action 'none'` (CSP `<meta>`) refuses native submissions when JavaScript is off. A future CSP header must allow this script, like Angular's own event-replay script, by hash or nonce.
+   - `src/app/core/early-forms.ts` gives the text typed before hydration back to the hydrated controls, then submits the held form once, when the application is stable.
+   - Pages with passwords, addresses or orders (`/compte/**`, `/suivi-commande`, `/cart`, `/checkout`) are browser-rendered: the server sends no form at all.
+   - Limits: without JavaScript the forms do not work, as before, and if the bundles never load the submission stays held. On CMS pages (contact) Angular renders the form again, so the text is kept but the keyboard focus is lost.
+   - Guarded by `e2e/tests/29-pre-hydration-forms.spec.ts`, which delays the JavaScript bundles.
+5. **Trusted-Proxy Rate Limiting**: `gelyan-api` configures an explicit `TRUSTED_PROXIES` allowlist and reads the real shopper IP from validated forwarded headers (never throttling `127.0.0.1` of the Node SSR server).
 
 ---
 

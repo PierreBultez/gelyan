@@ -9,6 +9,7 @@ import { provideRouter, withComponentInputBinding, withInMemoryScrolling } from 
 
 import { routes } from './app.routes';
 import { apiOriginInterceptor, cartTokenInterceptor, forwardedForInterceptor } from './core/api-origin';
+import { provideEarlyForms } from './core/early-forms';
 import { provideGelyanImageLoader } from './core/media-image';
 
 export const appConfig: ApplicationConfig = {
@@ -26,6 +27,7 @@ export const appConfig: ApplicationConfig = {
         includeHeaders: ['cache-control'],
       }),
     ),
+    provideEarlyForms(),
     provideHttpClient(
       withFetch(),
       withInterceptors([apiOriginInterceptor, cartTokenInterceptor, forwardedForInterceptor]),
