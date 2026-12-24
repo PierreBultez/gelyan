@@ -3,6 +3,16 @@
 The generated SDKs follow the OpenAPI contract and may change a function signature when a new
 query parameter is added. This file records the breaking changes that need a consumer-side edit.
 
+## P1.5a — store content
+
+No existing function changes its signature. What a theme can use or should check:
+
+- **Main menu.** `StorefrontBootstrapDto.main_menu` lists the categories of the menu on two levels. `path` has no `/c/` prefix.
+- **Home page.** `getStorefrontHome({ store? })` returns `layout_key` and up to four sections. A section that is off or empty is `null`. Fall back to your own default for an unknown `layout_key`. When `is_fallback` is true, show the store name above `new_products`.
+- **Linked products.** The product payload gains `related_products`, already filtered and limited to four.
+- **Variant media are resolved.** `configurable.variants[].media` now holds the photos of the same colour, or the parent's, when the variant has none. A theme that looked for the first variant with media to preview a colour must skip a variant that only carries the parent's photos.
+- **`featured_products`** stays in `/bootstrap` until P1.5b, which removes it. Read `new_products` from the home page instead.
+
 ## P1.4i — announced cart reductions
 
 No generated function changes its signature: the new fields and the new Admin endpoint are

@@ -32,6 +32,7 @@ import { AdminIconComponent, type AdminIconName } from '../ui/admin-icon.compone
 import { AdminSaveBarComponent } from '../ui/admin-save-bar.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 import { ProductCharacteristicsComponent } from './product/product-characteristics.component';
+import { ProductLinksComponent } from './product/product-links.component';
 import { ProductMediaComponent } from './product/product-media.component';
 import { ProductPricingComponent, priceIsRunning } from './product/product-pricing.component';
 import { ProductVariantsSectionComponent } from './product/product-variants-section.component';
@@ -139,7 +140,7 @@ const COMPLETENESS_SECTIONS = {
 const UNIT_MEASURES = [
   { id: '', label: 'Aucune' }, { id: 'kg', label: 'Kilogramme (kg)' }, { id: 'g', label: 'Gramme (g)' },
   { id: 'l', label: 'Litre (l)' }, { id: 'ml', label: 'Millilitre (ml)' }, { id: 'm', label: 'Mètre (m)' },
-  { id: 'piece', label: 'Pièce' },
+  { id: 'piece', label: 'Pièce' }, { id: 'pair', label: 'Paire' },
 ];
 
 function productSaveError(error: unknown): string {
@@ -189,7 +190,7 @@ function stableJson(obj: unknown): string {
     AdminAlertComponent, AdminIconComponent, AdminSaveBarComponent, AdminStatusBadgeComponent,
     FormField, MatButtonModule, MatCheckboxModule, MatChipsModule, MatFormFieldModule, MatInputModule,
     MatMenuModule, MatSlideToggleModule, NgComponentOutlet, NgOptimizedImage, ProductCharacteristicsComponent,
-    ProductMediaComponent, ProductPricingComponent, ProductVariantsSectionComponent, RouterLink,
+    ProductLinksComponent, ProductMediaComponent, ProductPricingComponent, ProductVariantsSectionComponent, RouterLink,
   ],
   templateUrl: './product-edit-page.component.html',
   styleUrl: './product-edit-page.component.css',
@@ -360,6 +361,7 @@ export class ProductEditPageComponent {
         ...(!this.isCreateMode() ? [{ id: 'variants', label: `Variantes (${variantCount})` }] : []),
         { id: 'characteristics', label: 'Caractéristiques' },
         { id: 'compliance', label: 'Conformité' },
+        ...(!this.isCreateMode() ? [{ id: 'links', label: 'À porter avec' }] : []),
         { id: 'seo', label: 'Référencement' },
       ];
     }
@@ -371,10 +373,15 @@ export class ProductEditPageComponent {
       { id: 'stock', label: type === 'virtual' ? 'Disponibilité' : 'Stock' },
       { id: 'characteristics', label: 'Caractéristiques' },
       { id: 'compliance', label: 'Conformité' },
+      ...(!this.isCreateMode() && !this.isAttachedVariant() ? [{ id: 'links', label: 'À porter avec' }] : []),
       { id: 'seo', label: 'Référencement' },
     ];
   });
   protected readonly unitMeasures = UNIT_MEASURES;
+  protected readonly unitSuffix = computed(() => {
+    const unit = this.model().unitMeasure;
+    return unit === 'piece' ? 'pièce' : unit === 'pair' ? 'paire' : unit;
+  });
   protected readonly statusLabel = productStatusLabel;
   protected readonly statusOptions = computed(() => Object.entries(PRODUCT_STATUS_LABELS)
     .filter(([state]) => state !== 'draft' || this.isCreateMode() || this.product()?.can_delete));

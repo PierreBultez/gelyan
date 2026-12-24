@@ -221,11 +221,11 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
     - Original or CC0 photography & product copy (~100 Kopang Nordic apparel SKUs + **5.5% VAT lookbook/book** for multi-rate EN 16931 VAT + **active promo with > 30 days of relative history** + **configurable with an out-of-stock variant**).
     - Strict **empty-database guard** (refuses non-empty DBs) + visible **Demo Mode** (top warning banner, `noindex, nofollow`, Stripe test keys enforced, zero external emails sent).
     - Wired directly as the canonical dataset for full Playwright E2E and axe WCAG 2.1 AA verification.
-  - **Specified 2026-12-23, not started**: [demo storefront specification](specs/demo-storefront.md), [100 products](design/kopang/demo/products.csv), [276 photos](design/kopang/demo/photos.csv), [French photo brief](design/kopang/demo/photo-brief.html) and [comparison with Magento](research/p1-5-magento.md). Its §9 records the owner's decisions. Sprints run in order; the owner produces the photos in parallel.
+  - **Specified 2026-12-23, P1.5a built 2026-12-24**: [demo storefront specification](specs/demo-storefront.md), [100 products](design/kopang/demo/products.csv), [276 photos](design/kopang/demo/photos.csv), [French photo brief](design/kopang/demo/photo-brief.html) and [comparison with Magento](research/p1-5-magento.md). Its §9 records the owner's decisions. Sprints run in order; the owner produces the photos in parallel.
 
 | Sprint | Scope | Acceptance |
 | --- | --- | --- |
-| **P1.5a · Store content, server and Admin** · `sprint/p1.5a-store-content` | Menu from categories, category image, editable home page with three layouts, « À porter avec » links, one photo per colour, 1600 × 2000 photos, price per pair, Admin screens, OpenAPI and SDKs. | D1–D5 |
+| **P1.5a · Store content, server and Admin** · [built](manual-testing/sprint-p1-5a.md) · `sprint/p1.5a-store-content` | Menu from categories, category image, editable home page with three layouts, « À porter avec » links, one photo per colour, 1600 × 2000 photos, price per pair, Admin screens, OpenAPI and SDKs. | D1–D5 |
 | **P1.5b · Home, menu and product page** · `sprint/p1.5b-storefront-content` | Storefront for P1.5a content. The hard-coded menu and the bootstrap product list disappear. | D6–D7 |
 | **P1.5c · Catalogue and installation** · `sprint/p1.5c-demo-catalogue` | 100 products, pages, coupon, photo check and pack commands, on-demand photo download, full `demo install`, separate small catalogue for Rust tests. | D8–D11 |
 | **P1.5d · Finish and full verification** · `sprint/p1.5d-theme-finish` | Every page compared with its mockup, Playwright and axe on the full catalogue, performance targets, final photo pack. | D12–D14 |

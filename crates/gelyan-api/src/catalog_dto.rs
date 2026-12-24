@@ -703,6 +703,8 @@ pub struct AdminCategoryTreeNodeDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta_description: Option<String>,
     pub product_count: i64,
+    /// Optional image of the category (home page tile).
+    pub image: Option<crate::store_home::StoredImageDto>,
     #[schema(no_recursion)]
     pub children: Vec<AdminCategoryTreeNodeDto>,
 }
@@ -725,6 +727,7 @@ impl From<CategoryTreeNode> for AdminCategoryTreeNodeDto {
             meta_title: v.meta_title,
             meta_description: v.meta_description,
             product_count: v.product_count,
+            image: v.image.map(Into::into),
             children: v.children.into_iter().map(Into::into).collect(),
         }
     }

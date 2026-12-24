@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision, layout_key, sections, updated_at FROM store_home_content WHERE store_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "store_home_content",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "layout_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "store_home_content",
+            "name": "layout_key"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sections",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "store_home_content",
+            "name": "sections"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "store_home_content",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "453fe702531602c1bc6caf460d713260617e6751e0739e0956909f51a5b603a2"
+}

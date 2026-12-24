@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO store_home_content (store_id, revision, layout_key, sections)\n            VALUES ($1, 1, $2, $3)\n            ON CONFLICT (store_id) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "078d5452a1f3eb39f01f619779f343036f6c5edfb4562f417b5a4507d1ba31a0"
+}

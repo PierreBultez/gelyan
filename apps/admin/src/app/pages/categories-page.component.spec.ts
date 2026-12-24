@@ -501,4 +501,76 @@ describe('CategoriesPageComponent', () => {
     fixture.detectChanges();
     expect(confirmCalls).toBe(2);
   });
+
+  it('saves the category image at once and keeps unsaved edits', async () => {
+    const fixture = TestBed.createComponent(CategoriesPageComponent);
+    fixture.detectChanges();
+    const node = (id: string, name: string, children: unknown[], image: unknown = null) => ({
+      id, parent_id: id === rootId ? null : rootId, ltree_path: id, depth: 0, position: 0, is_active: true,
+      include_in_menu: true, is_store_root: id === rootId, name, slug: name.toLowerCase(), canonical_path: null,
+      product_count: 0, image, children,
+    });
+    httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`).flush({
+      store_id: storeId, root_category_id: rootId,
+      roots: [node(rootId, 'Catalogue', [node(childId, 'Chaussures', [])])],
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Chaussures')!.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const name = el.querySelector<HTMLInputElement>('#edit-cat-name')!;
+    name.value = 'Souliers';
+    name.dispatchEvent(new Event('input'));
+
+    const picker = el.querySelector<HTMLInputElement>('gelyan-admin-image-field input[type=file]')!;
+    const file = new File(['x'], 'a.png', { type: 'image/png' });
+    Object.defineProperty(picker, 'files', { value: [file] });
+    picker.dispatchEvent(new Event('change'));
+    const upload = httpMock.expectOne(`/api/admin/v1/categories/${childId}/image`);
+    expect(upload.request.method).toBe('PUT');
+    expect((upload.request.body as FormData).get('file')).toBeInstanceOf(File);
+    upload.flush({ url: '/media/categories/a.webp', width: 800, height: 1000, variants: [] });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(el.querySelector('gelyan-admin-image-field img')?.getAttribute('src')).toContain('/media/categories/a.webp');
+    expect(name.value).toBe('Souliers');
+    expect(fixture.componentInstance.unsavedChangesCount()).toBe(1);
+  });
+
+  it('names the category whose image failed when another one is open', async () => {
+    const fixture = TestBed.createComponent(CategoriesPageComponent);
+    fixture.detectChanges();
+    const otherId = '00000000-0000-7000-8000-0000000000ff';
+    const node = (id: string, name: string, children: unknown[]) => ({
+      id, parent_id: id === rootId ? null : rootId, ltree_path: id, depth: 0, position: 0, is_active: true,
+      include_in_menu: true, is_store_root: id === rootId, name, slug: name.toLowerCase(), canonical_path: null,
+      product_count: 0, image: null, children,
+    });
+    httpMock.expectOne(`/api/admin/v1/categories/tree?store_id=${storeId}`).flush({
+      store_id: storeId, root_category_id: rootId,
+      roots: [node(rootId, 'Catalogue', [node(childId, 'Chaussures', []), node(otherId, 'Bonnets', [])])],
+    });
+    const el = fixture.nativeElement as HTMLElement;
+    const settle = async () => {
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+    const open = async (name: string) => {
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!.click();
+      await settle();
+    };
+    await settle();
+    await open('Chaussures');
+    const picker = el.querySelector<HTMLInputElement>('gelyan-admin-image-field input[type=file]')!;
+    Object.defineProperty(picker, 'files', { value: [new File(['x'], 'a.png', { type: 'image/png' })] });
+    picker.dispatchEvent(new Event('change'));
+    const upload = httpMock.expectOne(`/api/admin/v1/categories/${childId}/image`);
+    await open('Bonnets');
+    upload.flush({ type: 'urn:gelyan:error:internal_error', status: 500 }, { status: 500, statusText: 'Error' });
+    await settle();
+    expect(el.querySelector('gelyan-admin-image-field [role=alert], gelyan-admin-image-field mat-error')).toBeNull();
+    expect(document.body.textContent).toContain('« Chaussures » :');
+  });
 });

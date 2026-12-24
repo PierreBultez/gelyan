@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::pricing::{JOB_TYPE_SEARCH_UPSERT_PRODUCT, enqueue_search_product_job_tx};
+use crate::photos::enqueue_photo_search_jobs_tx;
 use crate::products::{ProductMediaView, list_product_media_rows};
 use crate::shipment_labels::LABEL_STORAGE_PREFIX;
 use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
@@ -25,12 +25,18 @@ use crate::worker::{AsyncJobHandler, ClaimedAsyncJob};
 pub const MAX_MEDIA_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum accepted input pixel dimension per side (decompression-bomb guard).
 pub const MAX_INPUT_IMAGE_DIMENSION: u32 = 8_192;
-/// Maximum output edge in pixels for resized product media.
-pub const DEFAULT_MAX_OUTPUT_EDGE: u32 = 1_600;
+/// Bounding box of a stored product photo (portrait 4:5 photos keep their full width).
+pub const PRODUCT_MEDIA_MAX_WIDTH: u32 = 1_600;
+pub const PRODUCT_MEDIA_MAX_HEIGHT: u32 = 2_000;
+/// Bounding box of a home page image (21:9 bands need more than a product photo).
+pub const HOME_MEDIA_MAX_WIDTH: u32 = 2_520;
+pub const HOME_MEDIA_MAX_HEIGHT: u32 = 1_600;
 /// Default lossy WebP quality (0..=100).
 pub const DEFAULT_WEBP_QUALITY: u8 = 82;
 /// Responsive widths generated next to the primary blob (`m21`), never above the primary width.
 pub const RESPONSIVE_MEDIA_WIDTHS: &[u32] = &[400, 800, 1_600];
+/// Responsive widths of a home page image, next to its original width.
+pub const HOME_MEDIA_WIDTHS: &[u32] = &[800, 1_600];
 /// Deterministic square widths generated for visual swatch textures (64×64 button @2×, 128×128 tooltip @2×).
 pub const SWATCH_IMAGE_WIDTHS: &[u32] = &[64, 128];
 /// Default lossy AVIF quality (1..=100): visually close to WebP q82 at a much smaller size.
@@ -457,7 +463,10 @@ pub struct EncodedMediaSet {
 /// Encoding parameters of [`process_uploaded_image_set`].
 #[derive(Debug, Clone, Copy)]
 pub struct MediaEncodingOptions {
-    pub max_edge: u32,
+    pub max_width: u32,
+    pub max_height: u32,
+    /// Responsive widths generated below the primary width.
+    pub widths: &'static [u32],
     pub webp_quality: u8,
     pub avif_quality: u8,
     pub avif_speed: u8,
@@ -466,7 +475,9 @@ pub struct MediaEncodingOptions {
 impl Default for MediaEncodingOptions {
     fn default() -> Self {
         Self {
-            max_edge: DEFAULT_MAX_OUTPUT_EDGE,
+            max_width: PRODUCT_MEDIA_MAX_WIDTH,
+            max_height: PRODUCT_MEDIA_MAX_HEIGHT,
+            widths: RESPONSIVE_MEDIA_WIDTHS,
             webp_quality: DEFAULT_WEBP_QUALITY,
             avif_quality: DEFAULT_AVIF_QUALITY,
             avif_speed: DEFAULT_AVIF_SPEED,
@@ -474,11 +485,24 @@ impl Default for MediaEncodingOptions {
     }
 }
 
-/// Responsive widths for a primary image `main_width` px wide: every [`RESPONSIVE_MEDIA_WIDTHS`]
-/// entry strictly below it, then `main_width` itself (never upscaled, ascending, deduplicated).
+impl MediaEncodingOptions {
+    /// Home page images: 2520 × 1600 at most, with widths 800, 1600 and the original width.
+    #[must_use]
+    pub fn home() -> Self {
+        Self {
+            max_width: HOME_MEDIA_MAX_WIDTH,
+            max_height: HOME_MEDIA_MAX_HEIGHT,
+            widths: HOME_MEDIA_WIDTHS,
+            ..Self::default()
+        }
+    }
+}
+
+/// Responsive widths for a primary image `main_width` px wide: every entry of `candidates`
+/// strictly below it, then `main_width` itself (never upscaled, ascending, deduplicated).
 #[must_use]
-pub fn responsive_widths(main_width: u32) -> Vec<u32> {
-    let mut widths: Vec<u32> = RESPONSIVE_MEDIA_WIDTHS
+pub fn responsive_widths(candidates: &[u32], main_width: u32) -> Vec<u32> {
+    let mut widths: Vec<u32> = candidates
         .iter()
         .copied()
         .filter(|&w| w < main_width)
@@ -561,15 +585,44 @@ pub fn media_image_variants(
     out
 }
 
+/// A stored image as served publicly: primary WebP plus its responsive candidates.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredImageView {
+    pub url: String,
+    pub width: i32,
+    pub height: i32,
+    pub variants: Vec<MediaImageVariant>,
+}
+
+impl StoredImageView {
+    #[must_use]
+    pub fn new(
+        storage_key: &str,
+        width: i32,
+        height: i32,
+        raw_variants: &serde_json::Value,
+    ) -> Self {
+        Self {
+            url: format!("/media/{storage_key}"),
+            width,
+            height,
+            variants: media_image_variants(storage_key, Some(width), Some(height), raw_variants),
+        }
+    }
+}
+
 /// Decode an uploaded image, enforce the 10 MiB / `8192 × 8192` bounds, bake in the EXIF
-/// orientation, and resize to fit within `max_edge × max_edge` (aspect ratio preserved).
-fn decode_bounded_and_resize(raw_bytes: &[u8], max_edge: u32) -> Result<DynamicImage, GelyanError> {
-    decode_bounded_and_resize_with_limit(raw_bytes, max_edge, MAX_MEDIA_UPLOAD_BYTES)
+/// orientation, and resize to fit within `(max_width, max_height)` (aspect ratio preserved).
+fn decode_bounded_and_resize(
+    raw_bytes: &[u8],
+    max_size: (u32, u32),
+) -> Result<DynamicImage, GelyanError> {
+    decode_bounded_and_resize_with_limit(raw_bytes, max_size, MAX_MEDIA_UPLOAD_BYTES)
 }
 
 fn decode_bounded_and_resize_with_limit(
     raw_bytes: &[u8],
-    max_edge: u32,
+    (max_width, max_height): (u32, u32),
     max_bytes: usize,
 ) -> Result<DynamicImage, GelyanError> {
     if raw_bytes.is_empty() {
@@ -627,8 +680,8 @@ fn decode_bounded_and_resize_with_limit(
     img.apply_orientation(orientation);
 
     let (w, h) = img.dimensions();
-    Ok(if w > max_edge || h > max_edge {
-        img.resize(max_edge, max_edge, FilterType::Lanczos3)
+    Ok(if w > max_width || h > max_height {
+        img.resize(max_width, max_height, FilterType::Lanczos3)
     } else {
         img
     })
@@ -656,7 +709,7 @@ pub fn process_uploaded_image(
     max_edge: u32,
     quality: u8,
 ) -> Result<EncodedMediaImage, GelyanError> {
-    let resized = decode_bounded_and_resize(raw_bytes, max_edge)?;
+    let resized = decode_bounded_and_resize(raw_bytes, (max_edge, max_edge))?;
     encode_primary_webp(&resized, quality)
 }
 
@@ -667,7 +720,7 @@ pub fn process_uploaded_image_set(
     raw_bytes: &[u8],
     opts: MediaEncodingOptions,
 ) -> Result<EncodedMediaSet, GelyanError> {
-    let resized = decode_bounded_and_resize(raw_bytes, opts.max_edge)?;
+    let resized = decode_bounded_and_resize(raw_bytes, (opts.max_width, opts.max_height))?;
     encode_media_set(&resized, opts)
 }
 
@@ -677,7 +730,7 @@ fn encode_media_set(
 ) -> Result<EncodedMediaSet, GelyanError> {
     let main = encode_primary_webp(resized, opts.webp_quality)?;
     let mut variants = Vec::new();
-    for width in responsive_widths(main.width) {
+    for width in responsive_widths(opts.widths, main.width) {
         let scaled = if width == main.width {
             resized.clone()
         } else {
@@ -757,7 +810,11 @@ pub fn process_import_image_set(
     max_bytes: usize,
 ) -> Result<EncodedMediaSet, GelyanError> {
     let opts = MediaEncodingOptions::default();
-    let resized = decode_bounded_and_resize_with_limit(raw_bytes, opts.max_edge, max_bytes)?;
+    let resized = decode_bounded_and_resize_with_limit(
+        raw_bytes,
+        (opts.max_width, opts.max_height),
+        max_bytes,
+    )?;
     encode_media_set(&resized, opts)
 }
 
@@ -793,7 +850,10 @@ pub async fn process_import_image_set_off_runtime(
 /// pointing to the primary key in `swatch_image_variants` so all 4 candidates are listed cleanly
 /// without duplicating the 128×128 WebP blob on disk).
 pub fn process_swatch_image_set(raw_bytes: &[u8]) -> Result<EncodedMediaSet, GelyanError> {
-    let decoded = decode_bounded_and_resize(raw_bytes, MAX_INPUT_IMAGE_DIMENSION)?;
+    let decoded = decode_bounded_and_resize(
+        raw_bytes,
+        (MAX_INPUT_IMAGE_DIMENSION, MAX_INPUT_IMAGE_DIMENSION),
+    )?;
     let (w, h) = decoded.dimensions();
     let side = w.min(h);
     let x = (w - side) / 2;
@@ -958,6 +1018,63 @@ fn invalid_image_err(detail: &str) -> GelyanError {
     }
 }
 
+/// Blobs of one encoded image, written to storage and waiting for their row.
+pub(crate) struct StoredMediaSet {
+    pub written_keys: Vec<String>,
+    pub mime_type: &'static str,
+    pub width: i32,
+    pub height: i32,
+    pub variants_json: serde_json::Value,
+}
+
+/// Write every blob of an encoded image before its SQL transaction. On any failure, what was
+/// already written is removed, so no orphan file is left behind.
+pub(crate) async fn store_media_set(
+    storage: &dyn MediaStorage,
+    storage_key: &str,
+    encoded: EncodedMediaSet,
+) -> Result<StoredMediaSet, GelyanError> {
+    let mime_type = encoded.main.mime_type;
+    let width = dimension_i32(encoded.main.width)?;
+    let height = dimension_i32(encoded.main.height)?;
+    let mut written_keys: Vec<String> = Vec::with_capacity(1 + encoded.variants.len());
+    let mut stored_variants: Vec<StoredMediaVariant> = Vec::with_capacity(encoded.variants.len());
+    let put_result: Result<serde_json::Value, GelyanError> = async {
+        storage
+            .put(storage_key, encoded.main.bytes, mime_type)
+            .await?;
+        written_keys.push(storage_key.to_owned());
+        for variant in encoded.variants {
+            let key = variant_storage_key(storage_key, variant.width, variant.format);
+            stored_variants.push(StoredMediaVariant {
+                format: variant.format.to_owned(),
+                width: dimension_i32(variant.width)?,
+                height: dimension_i32(variant.height)?,
+                storage_key: key.clone(),
+            });
+            storage.put(&key, variant.bytes, variant.mime_type).await?;
+            written_keys.push(key);
+        }
+        serde_json::to_value(&stored_variants).map_err(|err| GelyanError::Internal {
+            message: format!("failed to serialize media variants: {err}"),
+        })
+    }
+    .await;
+    match put_result {
+        Ok(variants_json) => Ok(StoredMediaSet {
+            written_keys,
+            mime_type,
+            width,
+            height,
+            variants_json,
+        }),
+        Err(err) => {
+            delete_blobs(storage, &written_keys).await;
+            Err(err)
+        }
+    }
+}
+
 /// Upload, resize, encode to lossy WebP (+ responsive WebP/AVIF variants, `m21`), store every
 /// blob in `storage`, and insert a `product_media` row.
 pub async fn upload_product_media(
@@ -1016,41 +1133,13 @@ pub async fn upload_product_media(
         "products/{product_id}/{media_id}.{}",
         encoded.main.extension
     );
-    let main_width = dimension_i32(encoded.main.width)?;
-    let main_height = dimension_i32(encoded.main.height)?;
-    let mime_type = encoded.main.mime_type;
-
-    // Persist every binary to storage before opening the SQL transaction; on any failure,
-    // remove what was already written so no orphan file is left behind.
-    let mut written_keys: Vec<String> = Vec::with_capacity(1 + encoded.variants.len());
-    let mut stored_variants: Vec<StoredMediaVariant> = Vec::with_capacity(encoded.variants.len());
-    let put_result: Result<(), GelyanError> = async {
-        storage
-            .put(&storage_key, encoded.main.bytes, mime_type)
-            .await?;
-        written_keys.push(storage_key.clone());
-        for variant in encoded.variants {
-            let key = variant_storage_key(&storage_key, variant.width, variant.format);
-            stored_variants.push(StoredMediaVariant {
-                format: variant.format.to_owned(),
-                width: dimension_i32(variant.width)?,
-                height: dimension_i32(variant.height)?,
-                storage_key: key.clone(),
-            });
-            storage.put(&key, variant.bytes, variant.mime_type).await?;
-            written_keys.push(key);
-        }
-        Ok(())
-    }
-    .await;
-    if let Err(err) = put_result {
-        delete_blobs(storage, &written_keys).await;
-        return Err(err);
-    }
-    let variants_json =
-        serde_json::to_value(&stored_variants).map_err(|err| GelyanError::Internal {
-            message: format!("failed to serialize media variants: {err}"),
-        })?;
+    let StoredMediaSet {
+        written_keys,
+        mime_type,
+        width: main_width,
+        height: main_height,
+        variants_json,
+    } = store_media_set(storage, &storage_key, encoded).await?;
 
     let mut tx = pool.begin().await.map_err(db_err)?;
 
@@ -1103,16 +1192,7 @@ pub async fn upload_product_media(
         }
     };
 
-    let is_active: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND status = 'active') AS "exists!""#,
-        product_id,
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    if is_active {
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
-    }
+    enqueue_photo_search_jobs_tx(&mut tx, product_id).await?;
 
     tx.commit().await.map_err(db_err)?;
 
@@ -1346,16 +1426,7 @@ pub async fn update_product_media(
     .await
     .map_err(db_err)?;
 
-    let is_active: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND status = 'active') AS "exists!""#,
-        product_id,
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    if is_active {
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
-    }
+    enqueue_photo_search_jobs_tx(&mut tx, product_id).await?;
 
     tx.commit().await.map_err(db_err)?;
 
@@ -1419,16 +1490,7 @@ pub async fn reorder_product_media(
         .map_err(db_err)?;
     }
 
-    let is_active: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND status = 'active') AS "exists!""#,
-        product_id,
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    if is_active {
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
-    }
+    enqueue_photo_search_jobs_tx(&mut tx, product_id).await?;
 
     tx.commit().await.map_err(db_err)?;
     list_product_media_rows(pool, product_id).await
@@ -1459,16 +1521,7 @@ pub async fn delete_product_media(
     };
     let keys = media_storage_keys(&deleted.storage_key, &deleted.variants);
 
-    let is_active: bool = sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND status = 'active') AS "exists!""#,
-        product_id,
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(db_err)?;
-    if is_active {
-        enqueue_search_product_job_tx(&mut tx, JOB_TYPE_SEARCH_UPSERT_PRODUCT, product_id).await?;
-    }
+    enqueue_photo_search_jobs_tx(&mut tx, product_id).await?;
 
     tx.commit().await.map_err(db_err)?;
 
@@ -1477,6 +1530,10 @@ pub async fn delete_product_media(
 
     Ok(())
 }
+
+/// Delay before the blobs of a replaced store image are deleted: longer than the public cache of
+/// the pages that reference it.
+pub(crate) const REPLACED_IMAGE_CLEANUP_DELAY_MINUTES: i32 = 15;
 
 pub(crate) const JOB_TYPE_MEDIA_CLEANUP: &str = "media.cleanup";
 
@@ -1536,6 +1593,8 @@ impl MediaCleanup {
             SELECT (
                 EXISTS (SELECT 1 FROM product_media WHERE storage_key = $1)
                 OR EXISTS (SELECT 1 FROM attribute_options WHERE swatch_type = 'image' AND swatch_value = $1)
+                OR EXISTS (SELECT 1 FROM category_media WHERE storage_key = $1)
+                OR EXISTS (SELECT 1 FROM store_media WHERE storage_key = $1)
             ) AS "referenced!"
             "#,
             self.primary,
@@ -1679,12 +1738,24 @@ mod tests {
 
     #[test]
     fn m21_responsive_widths_never_upscale() {
-        assert_eq!(responsive_widths(1600), vec![400, 800, 1600]);
-        assert_eq!(responsive_widths(1000), vec![400, 800, 1000]);
-        assert_eq!(responsive_widths(800), vec![400, 800]);
-        assert_eq!(responsive_widths(401), vec![400, 401]);
-        assert_eq!(responsive_widths(120), vec![120]);
-        assert!(responsive_widths(0).is_empty());
+        assert_eq!(
+            responsive_widths(RESPONSIVE_MEDIA_WIDTHS, 1600),
+            vec![400, 800, 1600]
+        );
+        assert_eq!(
+            responsive_widths(RESPONSIVE_MEDIA_WIDTHS, 1000),
+            vec![400, 800, 1000]
+        );
+        assert_eq!(
+            responsive_widths(RESPONSIVE_MEDIA_WIDTHS, 800),
+            vec![400, 800]
+        );
+        assert_eq!(
+            responsive_widths(RESPONSIVE_MEDIA_WIDTHS, 401),
+            vec![400, 401]
+        );
+        assert_eq!(responsive_widths(RESPONSIVE_MEDIA_WIDTHS, 120), vec![120]);
+        assert!(responsive_widths(RESPONSIVE_MEDIA_WIDTHS, 0).is_empty());
     }
 
     #[test]
@@ -1772,6 +1843,30 @@ mod tests {
         }
         // Bounds of the shared decoder still apply to the full pipeline.
         assert!(process_uploaded_image_set(&[], MediaEncodingOptions::default()).is_err());
+    }
+
+    /// Reference case D5 of `docs/specs/demo-storefront.md`.
+    #[test]
+    fn d5_photo_bounds_keep_a_4_5_photo_and_a_21_9_band() {
+        let fitted = |w, h, opts: MediaEncodingOptions| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([90, 110, 130])))
+                .write_to(&mut png, ImageFormat::Png)
+                .unwrap();
+            decode_bounded_and_resize(&png.into_inner(), (opts.max_width, opts.max_height))
+                .unwrap()
+                .dimensions()
+        };
+        let product = MediaEncodingOptions::default();
+        assert_eq!(fitted(1600, 2000, product), (1600, 2000));
+        assert_eq!(fitted(2000, 2500, product), (1600, 2000));
+        assert_eq!(fitted(300, 375, product), (300, 375), "never upscaled");
+        let home = MediaEncodingOptions::home();
+        assert_eq!(fitted(2520, 1080, home), (2520, 1080));
+        assert_eq!(fitted(2400, 1600, home), (2400, 1600));
+        assert_eq!(fitted(3600, 2400, home), (2400, 1600));
+        assert_eq!(responsive_widths(home.widths, 2520), vec![800, 1600, 2520]);
+        assert_eq!(responsive_widths(home.widths, 600), vec![600]);
     }
 
     #[test]

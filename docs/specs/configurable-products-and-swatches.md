@@ -397,6 +397,7 @@ Given `axes = [A_1, ..., A_k]`, `variants`, and the current partial selection `S
 4. **Partial-Selection Image Preview**: When an axis with `update_preview_image == true` is selected (even before secondary axes like Size are chosen), the gallery previews the media of the first matching variant that has media (preferring in-stock variants), applying `gallery_switch_strategy`:
    - `replace`: show `variant.media` if non-empty, else fallback to `parent.media`.
    - `prepend`: show `[...variant.media, ...parent.media]` deduplicated by `id`.
+   - Since P1.5a, `variant.media` is resolved by the server: a variant without media receives those of the first sibling with the same preview option, then the parent's ([demo storefront §4.2](demo-storefront.md#42-one-photo-per-colour)). The storefront ignores a variant that only carries the parent's photos when it looks for a preview.
 5. **Add to Cart Gate**:
    - Incomplete selection → clicking the submit button focuses the first unselected axis, marks its `<fieldset>` with an inline error (`role="alert"`), and announces *« Choisissez une option pour {axis_label} »*.
    - Selected variant with `in_stock == false` → button shows *« Épuisé »* (`aria-disabled="true"`), quantity selector replaced by *« Rupture »*.
@@ -431,7 +432,7 @@ Given `axes = [A_1, ..., A_k]`, `variants`, and the current partial selection `S
      - `selected_options: Vec<SelectedVariantOption>` (ordered by parent `product_variant_axes.position ASC`: `attribute_code`, `attribute_label`, `option_code`, `option_label`, `swatch_type`, `swatch_value`).
    - **Cart Thumbnail Resolution**:
      - Reads store `core_catalog_swatches.cart_thumbnail_source`:
-       - `"variant"` (default): variant's main `product_media`, falling back to parent's main `product_media`.
+       - `"variant"` (default): the variant's resolved photo (own media, then the first sibling of the same colour, then the parent; [demo storefront §4.2](demo-storefront.md#42-one-photo-per-colour)).
        - `"parent"`: parent's main `product_media`, falling back to variant's main `product_media`.
    - **Link Target**: Cart and checkout link back to `{parent_path}?{selected_options_query}` when `parent_path` is present, else the product's own `path`.
    - **Effective Legal Metadata**: `is_withdrawal_excluded` and `withdrawal_exclusion_reason` on `CartItem` apply parent fallback (§4.3).
@@ -505,7 +506,7 @@ When `build_search_document_for_store(pool, store_id, product_id)` runs for a `p
    - `in_stock`: `true` iff ≥ 1 active priced child is in stock.
    - `variant_skus`: deduplicated sorted list of all active children's SKUs (so searching a child SKU finds the parent configurable!).
    - `attributes`: parent's own attributes **merged with the union** of every active child's axis and filterable/searchable attribute option codes and localized `*_labels` (e.g., `attributes.color = ["noir", "gris-granit"]`, `attributes.color_labels = ["Noir", "Gris granit"]`, `attributes.size = ["s", "m", "l"]`). This powers instant search today and faceted navigation in P1.4 without re-architecting the index!
-   - `image_url` / `image_variants`: parent's main image, falling back to the first active child's main image.
+   - `image_url` / `image_variants`: parent's main image, falling back to the first active child's main image. A variant document uses its resolved photo ([demo storefront §4.2](demo-storefront.md#42-one-photo-per-colour)).
    - `list_swatches`: compact card-swatch summary matching §6.2.
 
 ### 8.3. Variant → Parent Reindex Propagation

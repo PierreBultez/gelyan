@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id, product_id, product_type, sku, product_name,\n            qty_ordered, qty_invoiced, qty_shipped, qty_refunded, qty_canceled,\n            CASE WHEN product_type = 'virtual' THEN 0\n                 ELSE qty_ordered - qty_canceled - qty_shipped - qty_released_by_credit\n            END AS \"qty_shippable!\",\n            unit_price_excl_tax, unit_price_incl_tax, tax_rate,\n            row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax,\n            attributes_snapshot\n        FROM order_items\n        WHERE order_id = $1\n        ORDER BY id ASC\n        ",
+  "query": "\n        SELECT\n            id, product_id, product_type, sku, product_name,\n            qty_ordered, qty_invoiced, qty_shipped, qty_refunded, qty_canceled,\n            CASE WHEN product_type = 'virtual' THEN 0\n                 ELSE qty_ordered - qty_canceled - qty_shipped - qty_released_by_credit\n            END AS \"qty_shippable!\",\n            unit_price_excl_tax, unit_price_incl_tax, tax_rate,\n            row_discount_amount, row_tax_amount, row_total_excl_tax, row_total_incl_tax,\n            attributes_snapshot,\n            (SELECT m.storage_key FROM product_media m\n              WHERE m.storage_key = attributes_snapshot ->> 'image_key' LIMIT 1) AS \"image_key?\"\n        FROM order_items\n        WHERE order_id = $1\n        ORDER BY id ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -206,6 +206,12 @@
             "name": "attributes_snapshot"
           }
         }
+      },
+      {
+        "ordinal": 19,
+        "name": "image_key?",
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -232,8 +238,9 @@
       false,
       false,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "4968f2cb44372f368db3835e38f39b2a3c9e3923f0dc12329b9c54c29bc581b0"
+  "hash": "71b5a95be79ea4ec40569573891263ee249ddbf31a6d1067bb3508740abe1643"
 }

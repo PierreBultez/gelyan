@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            UPDATE store_home_content\n            SET revision = revision + 1, layout_key = $3, sections = $4, updated_at = now()\n            WHERE store_id = $1 AND revision = $2\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bccbe2def375ea011e197fc0de7d31dc38a47de422715271151c4d0582be4dd1"
+}

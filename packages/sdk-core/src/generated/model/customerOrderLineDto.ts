@@ -17,6 +17,11 @@ export interface CustomerOrderLineDto {
      * the order they applied. Empty for any other line.
      */
   cart_reductions: CartReductionDto[];
+  /**
+     * Photo frozen with the line; absent once the merchant deleted it.
+     * @nullable
+     */
+  image_url?: string | null;
   options: CustomerLineOptionDto[];
   product_name: string;
   qty: string;

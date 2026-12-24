@@ -2137,6 +2137,123 @@
         }
       }
     },
+    "/api/admin/v1/categories/{id}/image": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Upload or replace the image of a category.",
+        "operationId": "uploadAdminCategoryImage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Category UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadStoreImageFormDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored category image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoredImageDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Category not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid image",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove the image of a category.",
+        "operationId": "deleteAdminCategoryImage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Category UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Category image removed"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Category or image not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/categories/{id}/move": {
       "post": {
         "tags": [
@@ -20224,6 +20341,136 @@
         ]
       }
     },
+    "/api/admin/v1/products/{id}/links": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Ordered « À porter avec » links of a product.",
+        "operationId": "getAdminProductLinks",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Linked products in display order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminProductLinkDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Replace the « À porter avec » links of a product.",
+        "operationId": "setAdminProductLinks",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Product UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetProductLinksRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved links in display order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminProductLinkDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "urn:gelyan:error:product_link_requires_listed_product (variant as source or target) or validation_failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/v1/products/{id}/media": {
       "post": {
         "tags": [
@@ -23427,6 +23674,233 @@
             "adminSession": []
           }
         ]
+      }
+    },
+    "/api/admin/v1/stores/{store_id}/home": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Home page content of a store, with its broken links and preview data.",
+        "operationId": "getAdminStoreHome",
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "path",
+            "description": "Store UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Home page content",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminHomeContentDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Store not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Save the home page of a store (content permission).",
+        "operationId": "saveAdminStoreHome",
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "path",
+            "description": "Store UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveHomeContentRequestDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved home page content with its new revision",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminHomeContentDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Store not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "urn:gelyan:error:home_content_conflict: saved by someone else since; nothing was overwritten",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "urn:gelyan:error:invalid_internal_link, unknown_home_media or validation_failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/v1/stores/{store_id}/home/media": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Upload an image for the home page (content permission). A saved section then refers to it.",
+        "operationId": "uploadAdminStoreHomeMedia",
+        "parameters": [
+          {
+            "name": "store_id",
+            "in": "path",
+            "description": "Store UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadStoreImageFormDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Image resized to fit 2520 × 1600 and stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreMediaDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "urn:gelyan:error:insufficient_role, or missing CSRF header",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Store not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid image",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/admin/v1/stores/{store_id}/root-category": {
@@ -27249,6 +27723,54 @@
         }
       }
     },
+    "/api/store/v1/home": {
+      "get": {
+        "tags": [
+          "storefront"
+        ],
+        "summary": "Cookieless home page content, readable by any theme.",
+        "operationId": "getStorefrontHome",
+        "parameters": [
+          {
+            "name": "store",
+            "in": "query",
+            "description": "Optional store code override (defaults to the active default store).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Home page content (strong SHA-256 `ETag`; public cache, `no-cache` while it carries a dated price reduction)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorefrontHomeDto"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not Modified: `If-None-Match` matches the current `ETag` (empty body)"
+          },
+          "404": {
+            "description": "Store not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/store/v1/order-tracking/documents/{id}": {
       "post": {
         "tags": [
@@ -29065,6 +29587,17 @@
             "type": "string",
             "format": "uuid"
           },
+          "image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredImageDto",
+                "description": "Optional image of the category (home page tile)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "include_in_menu": {
             "type": "boolean"
           },
@@ -30367,6 +30900,72 @@
           },
           "method_code": {
             "type": "string"
+          }
+        }
+      },
+      "AdminHomeContentDto": {
+        "type": "object",
+        "description": "Home page of a store as edited in the Admin.",
+        "required": [
+          "store_id",
+          "revision",
+          "layout_key",
+          "sections",
+          "media",
+          "broken_link_paths",
+          "preview_departments",
+          "preview_products"
+        ],
+        "properties": {
+          "broken_link_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Saved link paths that no longer lead to a public page: the storefront hides these links."
+          },
+          "layout_key": {
+            "type": "string"
+          },
+          "media": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoreMediaDto"
+            },
+            "description": "Images used by the sections."
+          },
+          "preview_departments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontHomeDepartmentDto"
+            },
+            "description": "Automatic content of the departments section, for the preview."
+          },
+          "preview_products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontProductSummaryDto"
+            },
+            "description": "The eight newest products, for the preview."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sent back as `expected_revision`. `0` before the first save."
+          },
+          "sections": {
+            "$ref": "#/components/schemas/HomeSectionsDto"
+          },
+          "store_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           }
         }
       },
@@ -31978,6 +32577,13 @@
             "type": "string",
             "format": "uuid"
           },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Photo frozen with the line; absent once the merchant deleted it."
+          },
           "product_id": {
             "type": [
               "string",
@@ -33191,6 +33797,46 @@
           "quantity": {
             "type": "string",
             "description": "Decimal string (e.g. `\"25\"`)."
+          }
+        }
+      },
+      "AdminProductLinkDto": {
+        "type": "object",
+        "description": "Product linked by « À porter avec ».",
+        "required": [
+          "product_id",
+          "sku",
+          "name",
+          "status",
+          "visibility",
+          "is_variant"
+        ],
+        "properties": {
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_variant": {
+            "type": "boolean",
+            "description": "The product became a variant since: the storefront no longer shows it."
+          },
+          "name": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sku": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string"
           }
         }
       },
@@ -39203,6 +39849,13 @@
             },
             "description": "Announced reductions frozen on this line, with the 30-day prior price they start from, in\nthe order they applied. Empty for any other line."
           },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Photo frozen with the line; absent once the merchant deleted it."
+          },
           "options": {
             "type": "array",
             "items": {
@@ -39733,6 +40386,179 @@
             ]
           }
         }
+      },
+      "HomeCampaignDto": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "alt",
+          "overline",
+          "title",
+          "text",
+          "links"
+        ],
+        "properties": {
+          "alt": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HomeLinkDto"
+            },
+            "description": "At most two links."
+          },
+          "mobile_media_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional mobile image (4:5)."
+          },
+          "overline": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "description": "Required when the section is enabled."
+          },
+          "wide_media_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Wide image (3:2), uploaded beforehand."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HomeDepartmentsDto": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HomeEditorialDto": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "alt",
+          "title",
+          "text"
+        ],
+        "properties": {
+          "alt": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HomeLinkDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "media_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Band image (21:9), uploaded beforehand."
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HomeLinkDto": {
+        "type": "object",
+        "description": "Internal link of a home section.",
+        "required": [
+          "label",
+          "path"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Path on this storefront: `/c/…`, `/p/…` or a published content page.",
+            "example": "/c/vetements"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HomeNewProductsDto": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "title",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "4 or 8.",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "HomeSectionsDto": {
+        "type": "object",
+        "required": [
+          "campaign",
+          "departments",
+          "new_products",
+          "editorial"
+        ],
+        "properties": {
+          "campaign": {
+            "$ref": "#/components/schemas/HomeCampaignDto"
+          },
+          "departments": {
+            "$ref": "#/components/schemas/HomeDepartmentsDto"
+          },
+          "editorial": {
+            "$ref": "#/components/schemas/HomeEditorialDto"
+          },
+          "new_products": {
+            "$ref": "#/components/schemas/HomeNewProductsDto"
+          }
+        },
+        "additionalProperties": false
       },
       "InvoiceItemInputDto": {
         "type": "object",
@@ -40396,6 +41222,47 @@
           "password": {
             "type": "string",
             "format": "password"
+          }
+        }
+      },
+      "MainMenuChildDto": {
+        "type": "object",
+        "description": "Second-level entry of the main menu.",
+        "required": [
+          "label",
+          "path"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Canonical category path (without the `/c/` page prefix)."
+          }
+        }
+      },
+      "MainMenuEntryDto": {
+        "type": "object",
+        "description": "First-level entry of the main menu, with its sub-categories.",
+        "required": [
+          "label",
+          "path",
+          "children"
+        ],
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MainMenuChildDto"
+            }
+          },
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Canonical category path (without the `/c/` page prefix)."
           }
         }
       },
@@ -42883,6 +43750,28 @@
         },
         "additionalProperties": false
       },
+      "SaveHomeContentRequestDto": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "layout_key",
+          "sections"
+        ],
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`revision` the edit started from (`0` for the first save)."
+          },
+          "layout_key": {
+            "type": "string"
+          },
+          "sections": {
+            "$ref": "#/components/schemas/HomeSectionsDto"
+          }
+        },
+        "additionalProperties": false
+      },
       "SavedAddressDto": {
         "type": "object",
         "description": "Address book entry.",
@@ -43360,6 +44249,23 @@
           }
         }
       },
+      "SetProductLinksRequestDto": {
+        "type": "object",
+        "required": [
+          "linked_product_ids"
+        ],
+        "properties": {
+          "linked_product_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Complete ordered list, at most eight products."
+          }
+        },
+        "additionalProperties": false
+      },
       "SetProductVariantAxesRequestDto": {
         "type": "object",
         "required": [
@@ -43646,6 +44552,52 @@
           }
         }
       },
+      "StoreMediaDto": {
+        "type": "object",
+        "description": "Image uploaded for the home page.",
+        "required": [
+          "id",
+          "image"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "image": {
+            "$ref": "#/components/schemas/StoredImageDto"
+          }
+        }
+      },
+      "StoredImageDto": {
+        "type": "object",
+        "description": "A stored image: primary WebP plus responsive WebP and AVIF candidates.",
+        "required": [
+          "url",
+          "width",
+          "height",
+          "variants"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "url": {
+            "type": "string"
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductMediaVariantDto"
+            }
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "StorefrontBootstrapDto": {
         "type": "object",
         "required": [
@@ -43754,6 +44706,13 @@
               "$ref": "#/components/schemas/ListingCategoryLinkDto"
             },
             "description": "Top-level categories of the store (P1.4f), read without the search engine: the links the\nstorefront offers while search is unavailable."
+          },
+          "main_menu": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MainMenuEntryDto"
+            },
+            "description": "Main menu (P1.5a): active categories shown in the menu, on two levels, by position."
           },
           "mediator": {
             "oneOf": [
@@ -44095,6 +45054,212 @@
           }
         }
       },
+      "StorefrontHomeCampaignDto": {
+        "type": "object",
+        "required": [
+          "alt",
+          "title",
+          "links"
+        ],
+        "properties": {
+          "alt": {
+            "type": "string"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HomeLinkDto"
+            }
+          },
+          "mobile_image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredImageDto",
+                "description": "Mobile image (4:5). Without it, crop the wide image."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "overline": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "wide_image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredImageDto",
+                "description": "Wide image (3:2)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "StorefrontHomeDepartmentDto": {
+        "type": "object",
+        "required": [
+          "label",
+          "path"
+        ],
+        "properties": {
+          "image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredImageDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Canonical category path (without the `/c/` page prefix)."
+          }
+        }
+      },
+      "StorefrontHomeDto": {
+        "type": "object",
+        "description": "Home page content. A section that is off or has nothing to show is `null`; the theme orders\nthe others with `layout_key`.",
+        "required": [
+          "store_name",
+          "layout_key",
+          "is_fallback"
+        ],
+        "properties": {
+          "campaign": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StorefrontHomeCampaignDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "departments": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/StorefrontHomeDepartmentDto"
+            }
+          },
+          "editorial": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StorefrontHomeEditorialDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_fallback": {
+            "type": "boolean",
+            "description": "Every section is off or empty: show `store_name` above `new_products`."
+          },
+          "layout_key": {
+            "type": "string",
+            "description": "`campaign`, `catalogue`, `story`, or any key saved for another theme. A theme that does\nnot know the key uses its own default.",
+            "example": "campaign"
+          },
+          "new_products": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StorefrontHomeNewProductsDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "store_name": {
+            "type": "string"
+          }
+        }
+      },
+      "StorefrontHomeEditorialDto": {
+        "type": "object",
+        "required": [
+          "alt"
+        ],
+        "properties": {
+          "alt": {
+            "type": "string"
+          },
+          "image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredImageDto",
+                "description": "Band image (21:9)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HomeLinkDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StorefrontHomeNewProductsDto": {
+        "type": "object",
+        "required": [
+          "title",
+          "products"
+        ],
+        "properties": {
+          "products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontProductSummaryDto"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "StorefrontListingDto": {
         "type": "object",
         "description": "One page of a storefront listing with its filter panel.",
@@ -44392,6 +45557,13 @@
           },
           "product_type": {
             "$ref": "#/components/schemas/ProductTypeDto"
+          },
+          "related_products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorefrontProductSummaryDto"
+            },
+            "description": "« À porter avec » (P1.5a): at most four cards, in the merchant's order."
           },
           "short_description": {
             "type": [
@@ -45942,6 +47114,19 @@
             ],
             "format": "binary",
             "description": "Optional ZIP of the image folder."
+          }
+        }
+      },
+      "UploadStoreImageFormDto": {
+        "type": "object",
+        "description": "Image file of a home page section or a category.",
+        "required": [
+          "file"
+        ],
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary"
           }
         }
       },

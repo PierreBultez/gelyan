@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT target.target_id AS \"target_id!\", target.path\n        FROM route_aliases asked\n        JOIN route_aliases target\n          ON target.store_id = asked.store_id\n         AND target.path = CASE WHEN asked.http_status = 200 THEN asked.path\n                                ELSE asked.redirect_to END\n        WHERE asked.store_id = $1 AND asked.path = $2\n          AND target.http_status = 200 AND target.target_type = $3\n          AND target.target_id IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "target_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "route_aliases",
+            "name": "target_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "path",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "route_aliases",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "a15da796e1d64c29b8c8a04db987270f092724492b9ecbcc4d4810292b7f9384"
+}

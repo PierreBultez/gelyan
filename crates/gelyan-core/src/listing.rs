@@ -29,7 +29,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::catalog::{
-    ActiveStoreRow, CardVisibility, SqlListingSort, StorefrontProductSummary,
+    ActiveStoreRow, CardMatches, CardVisibility, SqlListingSort, StorefrontProductSummary,
     category_listing_ids_sql, load_storefront_cards, localized_i18n_label, parse_currency,
     resolve_active_store,
 };
@@ -1208,7 +1208,12 @@ pub async fn run_listing(
         minor_units,
         &results.hit_ids,
         CardVisibility::from(scope),
-        Some(&results.matching_variants),
+        Some(CardMatches {
+            variants: &results.matching_variants,
+            chosen_by_shopper: !valid.attributes.is_empty()
+                || valid.price.is_some()
+                || valid.in_stock_only,
+        }),
         !settings.show_out_of_stock_products || valid.in_stock_only,
     )
     .await?;
@@ -1483,7 +1488,7 @@ async fn sql_fallback(
     let (ids, total) = category_listing_ids_sql(
         pool,
         store,
-        &category.ltree_path,
+        Some(&category.ltree_path),
         sql_sort,
         !settings.show_out_of_stock_products,
         i64::from(valid.page_size),

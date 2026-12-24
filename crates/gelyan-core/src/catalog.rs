@@ -15,11 +15,12 @@ use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use crate::photos::{ResolvedPhotos, card_image, resolve_product_photos};
 use crate::pricing::{
     OmnibusReferenceView, UnitPriceDisplay, compute_omnibus_reference_for_locale,
     compute_storefront_omnibus_batch, compute_unit_price_for_locale, convert_tax_basis,
 };
-use crate::products::{ProductMediaView, list_product_media_rows, load_product_media_batch};
+use crate::products::ProductMediaView;
 use crate::swatches::{
     StoreSwatchSettings, StorefrontSwatchVisual, load_store_swatch_settings, resolve_swatch_visual,
 };
@@ -229,6 +230,8 @@ pub struct StorefrontProductDetail {
     pub tier_prices: Vec<StorefrontTierPrice>,
     /// Present iff `product_type == "configurable"` (Spec §6.3).
     pub configurable: Option<StorefrontConfigurableData>,
+    /// « À porter avec »: at most four cards, in the merchant's order.
+    pub related_products: Vec<StorefrontProductSummary>,
 }
 
 /// One quantity price break ("from `min_qty` units: `unit_price` each").
@@ -419,6 +422,8 @@ pub(crate) enum CardVisibility {
     Catalog,
     /// Search page: `catalog_search` or `search`.
     Search,
+    /// Products reached by a link chosen by the merchant: any visible product.
+    Linked,
 }
 
 impl CardVisibility {
@@ -426,6 +431,11 @@ impl CardVisibility {
         match self {
             Self::Catalog => vec!["catalog_search".to_owned(), "catalog".to_owned()],
             Self::Search => vec!["catalog_search".to_owned(), "search".to_owned()],
+            Self::Linked => vec![
+                "catalog_search".to_owned(),
+                "catalog".to_owned(),
+                "search".to_owned(),
+            ],
         }
     }
 }
@@ -608,11 +618,7 @@ pub async fn get_storefront_bootstrap(
             inv.quantity AS "quantity?",
             inv.reserved_qty AS "reserved_qty?",
             inv.manage_stock AS "manage_stock?",
-            inv.allow_backorder AS "allow_backorder?",
-            media.storage_key AS "image_key?",
-            media.width AS "image_width?",
-            media.height AS "image_height?",
-            media.variants AS "image_variants?"
+            inv.allow_backorder AS "allow_backorder?"
         FROM products p
         JOIN product_channels pc
           ON pc.product_id = p.id
@@ -663,13 +669,6 @@ pub async fn get_storefront_bootstrap(
         LEFT JOIN inventory_items inv
           ON inv.product_id = p.id
          AND inv.source_code = 'default'
-        LEFT JOIN LATERAL (
-            SELECT storage_key, width, height, variants
-            FROM product_media
-            WHERE product_id = p.id
-            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
-            LIMIT 1
-        ) media ON TRUE
         WHERE p.status = 'active'
           AND p.visibility IN ('catalog_search', 'catalog')
           AND (
@@ -703,20 +702,12 @@ pub async fn get_storefront_bootstrap(
     .await
     .map_err(db_err)?;
 
+    let ids: Vec<Uuid> = product_rows.iter().map(|row| row.id).collect();
+    let photos = load_photos(pool, &ids).await?;
     let eval_ts = OffsetDateTime::now_utc();
     let mut featured_products = Vec::with_capacity(product_rows.len());
     for row in product_rows {
-        let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
-        let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
-            crate::media::media_image_variants(
-                k,
-                row.image_width,
-                row.image_height,
-                row.image_variants
-                    .as_ref()
-                    .unwrap_or(&serde_json::Value::Null),
-            )
-        });
+        let (mut image_url, mut image_variants) = card_image(&photos, row.id);
 
         if row.product_type == "configurable" {
             let Some(cfg) = load_configurable_card_summary(
@@ -733,9 +724,11 @@ pub async fn get_storefront_bootstrap(
             else {
                 continue;
             };
-            if image_url.is_none() {
-                image_url = cfg.fallback_image_url;
-                image_variants = cfg.fallback_image_variants;
+            if (image_url.is_none() || cfg.prefer_variant_image)
+                && let Some((url, variants)) = cfg.variant_image
+            {
+                image_url = Some(url);
+                image_variants = variants;
             }
             featured_products.push(StorefrontProductSummary {
                 id: row.id,
@@ -1029,8 +1022,14 @@ pub async fn resolve_storefront_path_page(
     })?;
 
     let eval_ts = OffsetDateTime::now_utc();
-    let media = list_product_media_rows(pool, row.id).await?;
+    let media = load_photos(pool, &[row.id])
+        .await?
+        .remove(&row.id)
+        .map(|photos| photos.media)
+        .unwrap_or_default();
     let breadcrumbs = load_product_trail(pool, store.store_id, row.id).await?;
+    let related_products =
+        crate::product_links::load_storefront_product_links(pool, &store, row.id).await?;
 
     if row.product_type == "configurable" {
         let Some(bundle) = load_configurable_detail_bundle(
@@ -1093,6 +1092,7 @@ pub async fn resolve_storefront_path_page(
                 media,
                 tier_prices: Vec::new(),
                 configurable: Some(bundle.configurable),
+                related_products,
             }),
         });
     }
@@ -1246,6 +1246,7 @@ pub async fn resolve_storefront_path_page(
             media,
             tier_prices,
             configurable: None,
+            related_products,
         }),
     })
 }
@@ -1279,7 +1280,7 @@ async fn resolve_storefront_category(
     let (ids, total_products) = category_listing_ids_sql(
         pool,
         store,
-        &cat.ltree_path,
+        Some(&cat.ltree_path),
         SqlListingSort::Position,
         false,
         i64::from(CATEGORY_PAGE_SIZE),
@@ -1332,19 +1333,22 @@ pub enum SqlListingSort {
     Position,
     /// `created_at` descending.
     Newest,
+    /// First publication in the store's channel, newest first, then id (home page).
+    FirstPublished,
     /// Displayed price on the channel's basis (simple product, or the configurable's starting
     /// price: cheapest variant in stock, else cheapest variant).
     PriceAsc,
     PriceDesc,
 }
 
-/// Ids (in display order) and total of the listable products of a category subtree: active,
+/// Ids (in display order) and total of the listable products of a category subtree (of the whole
+/// store without a category): active,
 /// visible in the catalogue, enabled in the store's channel, priced (or a configurable with an
 /// active priced variant), and in stock when `require_in_stock`.
 pub(crate) async fn category_listing_ids_sql(
     pool: &PgPool,
     store: &ActiveStoreRow,
-    category_ltree_path: &str,
+    category_ltree_path: Option<&str>,
     sort: SqlListingSort,
     require_in_stock: bool,
     limit: i64,
@@ -1353,6 +1357,7 @@ pub(crate) async fn category_listing_ids_sql(
     let sort_code = match sort {
         SqlListingSort::Position => "position",
         SqlListingSort::Newest => "newest",
+        SqlListingSort::FirstPublished => "first_published",
         SqlListingSort::PriceAsc => "price_asc",
         SqlListingSort::PriceDesc => "price_desc",
     };
@@ -1362,6 +1367,11 @@ pub(crate) async fn category_listing_ids_sql(
             SELECT
                 p.id,
                 p.created_at,
+                CASE WHEN $6 = 'first_published' THEN (
+                    SELECT MIN(lower(pub.offered))
+                    FROM product_publications pub
+                    WHERE pub.product_id = p.id AND pub.channel_id = $1
+                ) END AS first_published_at,
                 pt.name,
                 rank.link_position,
                 CASE WHEN p.product_type = 'configurable' THEN cfg.min_price ELSE eff.price END AS sort_price,
@@ -1374,8 +1384,8 @@ pub(crate) async fn category_listing_ids_sql(
                 FROM product_categories pc_link
                 JOIN categories desc_c ON desc_c.id = pc_link.category_id AND desc_c.is_active = TRUE
                 WHERE pc_link.product_id = p.id
-                  AND desc_c.path <@ text2ltree($4)
-            ) rank ON rank.link_position IS NOT NULL
+                  AND desc_c.path <@ text2ltree($4::text)
+            ) rank ON rank.link_position IS NOT NULL OR $4::text IS NULL
             JOIN product_channels pc
               ON pc.product_id = p.id AND pc.channel_id = $1 AND pc.is_enabled = TRUE
             JOIN product_translations pt
@@ -1470,6 +1480,8 @@ pub(crate) async fn category_listing_ids_sql(
         ORDER BY
             CASE WHEN $6 = 'position' THEN link_position END ASC,
             CASE WHEN $6 = 'newest' THEN created_at END DESC,
+            first_published_at DESC NULLS LAST,
+            CASE WHEN $6 = 'first_published' THEN id END ASC,
             CASE WHEN $6 = 'price_asc' THEN sort_price END ASC,
             CASE WHEN $6 = 'price_desc' THEN sort_price END DESC,
             name ASC, id ASC
@@ -1494,6 +1506,15 @@ pub(crate) async fn category_listing_ids_sql(
     Ok((rows.into_iter().map(|row| row.id).collect(), total))
 }
 
+/// Variants of each configurable product kept by the engine's filters.
+#[derive(Clone, Copy)]
+pub(crate) struct CardMatches<'a> {
+    pub variants: &'a BTreeMap<Uuid, Vec<Uuid>>,
+    /// The shopper set a filter. When only the store narrows the variants, by hiding sold-out
+    /// products, the card keeps the parent's photo.
+    pub chosen_by_shopper: bool,
+}
+
 /// Storefront cards of `ids`, in the same order, built exactly like the category cards (price,
 /// promotion and prior price, stock, image, swatches). Products that are no longer listable
 /// (inactive, outside `visibility` — the index may lag behind a visibility change —, disabled
@@ -1506,7 +1527,7 @@ pub(crate) async fn load_storefront_cards(
     minor_units: u32,
     ids: &[Uuid],
     visibility: CardVisibility,
-    matches: Option<&BTreeMap<Uuid, Vec<Uuid>>>,
+    matches: Option<CardMatches<'_>>,
     in_stock_only: bool,
 ) -> Result<Vec<StorefrontProductSummary>, GelyanError> {
     if ids.is_empty() {
@@ -1533,11 +1554,7 @@ pub(crate) async fn load_storefront_cards(
             inv.quantity AS "quantity?",
             inv.reserved_qty AS "reserved_qty?",
             inv.manage_stock AS "manage_stock?",
-            inv.allow_backorder AS "allow_backorder?",
-            media.storage_key AS "image_key?",
-            media.width AS "image_width?",
-            media.height AS "image_height?",
-            media.variants AS "image_variants?"
+            inv.allow_backorder AS "allow_backorder?"
         FROM products p
         JOIN product_channels pc
           ON pc.product_id = p.id
@@ -1588,13 +1605,6 @@ pub(crate) async fn load_storefront_cards(
         LEFT JOIN inventory_items inv
           ON inv.product_id = p.id
          AND inv.source_code = 'default'
-        LEFT JOIN LATERAL (
-            SELECT storage_key, width, height, variants
-            FROM product_media
-            WHERE product_id = p.id
-            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
-            LIMIT 1
-        ) media ON TRUE
         WHERE p.id = ANY($4::uuid[])
           AND p.status = 'active'
           AND p.visibility = ANY ($8::text[])
@@ -1612,21 +1622,12 @@ pub(crate) async fn load_storefront_cards(
     .await
     .map_err(db_err)?;
 
+    let photos = load_photos(pool, ids).await?;
     let eval_ts = OffsetDateTime::now_utc();
     let mut by_id: HashMap<Uuid, StorefrontProductSummary> =
         HashMap::with_capacity(product_rows.len());
     for row in product_rows {
-        let mut image_url = row.image_key.as_ref().map(|k| format!("/media/{k}"));
-        let mut image_variants = row.image_key.as_deref().map_or_else(Vec::new, |k| {
-            crate::media::media_image_variants(
-                k,
-                row.image_width,
-                row.image_height,
-                row.image_variants
-                    .as_ref()
-                    .unwrap_or(&serde_json::Value::Null),
-            )
-        });
+        let (mut image_url, mut image_variants) = card_image(&photos, row.id);
 
         if row.product_type == "configurable" {
             let Some(cfg) = load_configurable_card_summary(
@@ -1637,15 +1638,20 @@ pub(crate) async fn load_storefront_cards(
                 row.id,
                 &swatch_settings,
                 eval_ts,
-                matches.and_then(|m| m.get(&row.id)).map(Vec::as_slice),
+                matches
+                    .and_then(|m| m.variants.get(&row.id))
+                    .map(Vec::as_slice),
             )
             .await?
             else {
                 continue;
             };
-            if image_url.is_none() {
-                image_url = cfg.fallback_image_url;
-                image_variants = cfg.fallback_image_variants;
+            if (image_url.is_none()
+                || (cfg.prefer_variant_image && matches.is_some_and(|m| m.chosen_by_shopper)))
+                && let Some((url, variants)) = cfg.variant_image
+            {
+                image_url = Some(url);
+                image_variants = variants;
             }
             by_id.insert(
                 row.id,
@@ -1826,8 +1832,11 @@ pub(crate) struct ConfigurableCardSummary {
     pub in_stock: bool,
     pub omnibus: Option<OmnibusReferenceView>,
     pub list_swatches: Option<StorefrontProductCardSwatches>,
-    pub fallback_image_url: Option<String>,
-    pub fallback_image_variants: Vec<MediaImageVariant>,
+    /// Main photo of one variant's own option, for a parent without photo or a filtered card.
+    pub variant_image: Option<(String, Vec<MediaImageVariant>)>,
+    /// The card is narrowed to a variant with a photo: it wins over the parent's when the shopper
+    /// set the filter.
+    pub prefer_variant_image: bool,
     pub variant_skus: Vec<String>,
     pub variants: Vec<CardVariant>,
     /// Axis query selecting the variant that supplied the displayed price on a filtered card.
@@ -1929,6 +1938,15 @@ struct LoadedConfigurableAxisOption {
     swatch_type: String,
     swatch_value: Option<String>,
     swatch_image_variants: Vec<MediaImageVariant>,
+}
+
+/// [`resolve_product_photos`] on a pooled connection.
+pub(crate) async fn load_photos(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> Result<BTreeMap<Uuid, ResolvedPhotos>, GelyanError> {
+    let mut conn = pool.acquire().await.map_err(db_err)?;
+    resolve_product_photos(&mut conn, ids).await
 }
 
 async fn load_configurable_axes(
@@ -2037,8 +2055,19 @@ struct ActivePricedChildRow {
     manage_stock: bool,
     allow_backorder: bool,
     in_stock: bool,
-    main_image_url: Option<String>,
-    main_image_variants: Vec<MediaImageVariant>,
+    photos: Option<ResolvedPhotos>,
+}
+
+impl ActivePricedChildRow {
+    /// Main photo of this variant's own option (its media or a sibling's), never the parent's
+    /// generic photo: a swatch must not show another colour.
+    fn option_image(&self) -> Option<(&str, &[MediaImageVariant])> {
+        self.photos
+            .as_ref()
+            .filter(|photos| photos.shows_own_option())
+            .and_then(ResolvedPhotos::main)
+            .map(|media| (media.url.as_str(), media.variants.as_slice()))
+    }
 }
 
 async fn load_active_priced_children(
@@ -2071,11 +2100,7 @@ async fn load_active_priced_children(
             inv.quantity AS "quantity?",
             inv.reserved_qty AS "reserved_qty?",
             inv.manage_stock AS "manage_stock?",
-            inv.allow_backorder AS "allow_backorder?",
-            media.storage_key AS "image_key?",
-            media.width AS "image_width?",
-            media.height AS "image_height?",
-            media.variants AS "image_variants?"
+            inv.allow_backorder AS "allow_backorder?"
         FROM products ch
         LEFT JOIN product_translations child_tr ON child_tr.product_id = ch.id AND child_tr.store_id = $4
         JOIN product_channels ch_pc
@@ -2119,13 +2144,6 @@ async fn load_active_priced_children(
         LEFT JOIN inventory_items inv
           ON inv.product_id = ch.id
          AND inv.source_code = 'default'
-        LEFT JOIN LATERAL (
-            SELECT storage_key, width, height, variants
-            FROM product_media
-            WHERE product_id = ch.id
-            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
-            LIMIT 1
-        ) media ON TRUE
         WHERE ch.parent_id = $1
           AND ch.status = 'active'
         ORDER BY ch.sku ASC, ch.id ASC
@@ -2143,6 +2161,8 @@ async fn load_active_priced_children(
     .await
     .map_err(db_err)?;
 
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+    let mut photos = resolve_product_photos(conn, &ids).await?;
     rows.into_iter()
         .map(|r| {
             let tax_included = store.default_tax_included;
@@ -2174,17 +2194,6 @@ async fn load_active_priced_children(
                 _ => Decimal::ZERO,
             };
             let in_stock = !manage_stock || allow_backorder || available > Decimal::ZERO;
-            let main_image_variants = r.image_key.as_deref().map_or_else(Vec::new, |k| {
-                crate::media::media_image_variants(
-                    k,
-                    r.image_width,
-                    r.image_height,
-                    r.image_variants
-                        .as_ref()
-                        .unwrap_or(&serde_json::Value::Null),
-                )
-            });
-            let main_image_url = r.image_key.map(|k| format!("/media/{k}"));
             Ok(ActivePricedChildRow {
                 id: r.id,
                 sku: r.sku,
@@ -2209,8 +2218,7 @@ async fn load_active_priced_children(
                 manage_stock,
                 allow_backorder,
                 in_stock,
-                main_image_url,
-                main_image_variants,
+                photos: photos.remove(&r.id),
             })
         })
         .collect()
@@ -2228,9 +2236,9 @@ fn find_matching_variant_image<'a>(
                 continue;
             }
             if ch.attributes.get(axis_code).and_then(|v| v.as_str()) == Some(option_code)
-                && let Some(url) = ch.main_image_url.as_deref()
+                && let Some(image) = ch.option_image()
             {
-                return Some((url, ch.main_image_variants.as_slice()));
+                return Some(image);
             }
         }
     }
@@ -2394,7 +2402,13 @@ pub(crate) async fn load_configurable_card_summary(
 
     let list_swatches = build_list_swatches(&axes, &children, &store.locale, swatch_settings);
 
-    let fallback_img = children.iter().find(|c| c.main_image_url.is_some());
+    // A filtered card opens on its representative variant: it shows that variant's colour. An
+    // unfiltered card keeps the parent's photo, or the first variant's when the parent has none.
+    let representative_image = matching_ids.and_then(|_| min_child.option_image());
+    let prefer_variant_image = representative_image.is_some();
+    let variant_image = representative_image
+        .or_else(|| children.iter().find_map(ActivePricedChildRow::option_image))
+        .map(|(url, variants)| (url.to_owned(), variants.to_vec()));
 
     let mut variant_skus: Vec<String> = children.iter().map(|c| c.sku.clone()).collect();
     variant_skus.sort();
@@ -2446,10 +2460,8 @@ pub(crate) async fn load_configurable_card_summary(
         in_stock: agg.in_stock,
         omnibus,
         list_swatches,
-        fallback_image_url: fallback_img.and_then(|c| c.main_image_url.clone()),
-        fallback_image_variants: fallback_img
-            .map(|c| c.main_image_variants.clone())
-            .unwrap_or_default(),
+        variant_image,
+        prefer_variant_image,
         variant_skus,
         variants,
         variant_query,
@@ -2553,7 +2565,6 @@ async fn load_configurable_detail_bundle(
     let ids: Vec<_> = visible_children.iter().map(|ch| ch.id).collect();
     let mut references =
         compute_storefront_omnibus_batch(&mut tx, store, currency, eval_ts, &rates).await?;
-    let mut media = load_product_media_batch(&mut tx, &ids).await?;
     let mut tiers = load_configurable_tier_prices(&mut tx, store, &ids, eval_ts).await?;
     tx.commit().await.map_err(db_err)?;
 
@@ -2652,7 +2663,11 @@ async fn load_configurable_detail_bundle(
             ch.unit_quantity,
             &store.locale,
         );
-        let v_media = media.remove(&ch.id).unwrap_or_default();
+        let v_media = ch
+            .photos
+            .as_ref()
+            .map(|photos| photos.media.clone())
+            .unwrap_or_default();
         let mut tier_rows = tiers.remove(&ch.id).unwrap_or_default();
         for row in &mut tier_rows {
             if row.tax_included != ch.tax_included {

@@ -1,0 +1,167 @@
+<nav aria-label="Fil d'Ariane" class="mb-4 flex gap-2 text-sm text-text-muted">
+  <span>Contenu</span><span aria-hidden="true">/</span><span aria-current="page">Page d'accueil</span>
+</nav>
+<header class="mb-5">
+  <h1 class="text-2xl font-semibold">Page d'accueil</h1>
+  <p class="mt-1 text-text-muted">
+    Choisissez une disposition et remplissez ses sections. Une section désactivée ou vide n'apparaît pas dans la boutique.
+  </p>
+</header>
+
+@if (conflict()) {
+  <gelyan-admin-alert family="danger" class="mb-4" title="Une autre personne a enregistré cette page">
+    <p>Vos modifications ne sont pas enregistrées et rien n'a été écrasé. Copiez ce que vous voulez garder, puis rechargez la version enregistrée.</p>
+    <button matButton="outlined" type="button" class="mt-2 max-lg:min-h-11" [disabled]="busy()" (click)="reload()">Recharger la version enregistrée</button>
+  </gelyan-admin-alert>
+}
+@if (errorMessage(); as message) { <gelyan-admin-alert family="danger" class="mb-4">{{ message }}</gelyan-admin-alert> }
+@if (!canEdit()) {
+  <gelyan-admin-alert family="info" class="mb-4">Votre rôle permet de consulter cette page, pas de la modifier.</gelyan-admin-alert>
+}
+
+@if (!store()) {
+  <p role="status">Choisissez une boutique dans le sélecteur pour afficher sa page d'accueil.</p>
+} @else if (loading()) {
+  <p role="status">Chargement de la page d'accueil…</p>
+} @else if (content(); as saved) {
+  <div class="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+    <form class="min-w-0 space-y-4" novalidate (submit)="$event.preventDefault(); save()" aria-label="Contenu de la page d'accueil">
+      <section class="rounded-lg border border-line bg-surface p-4" aria-labelledby="home-layout-title">
+        <h2 id="home-layout-title" class="text-base font-semibold">Disposition</h2>
+        <mat-radio-group aria-labelledby="home-layout-title" class="mt-2 grid gap-1" [value]="draft().layout" [disabled]="!canEdit()" (change)="fields.layout().value.set($event.value)">
+          @for (layout of layouts; track layout.key) {
+            <mat-radio-button [value]="layout.key" class="max-lg:min-h-11">
+              <span class="font-medium">{{ layout.label }}</span>
+              <span class="text-sm text-text-muted"> · {{ layoutSummary(layout) }}</span>
+            </mat-radio-button>
+          }
+        </mat-radio-group>
+        @if (isCustomLayout()) {
+          <p class="mt-2 text-sm text-text-muted">Disposition actuelle : celle d'un autre thème. Elle est conservée tant que vous n'en choisissez pas une autre.</p>
+        }
+      </section>
+
+      <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="home-campaign-title">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="home-campaign-title" class="text-base font-semibold">Campagne</h2>
+          <mat-slide-toggle [formField]="fields.campaignEnabled" class="max-lg:min-h-11">Afficher la campagne</mat-slide-toggle>
+        </div>
+        <gelyan-admin-image-field label="Image large" help="Format 3:2, au moins 1 600 px de large." ratio="3 / 2"
+          [image]="imageOf(draft().campaignWide)" [busy]="uploading() === 'campaignWide'" [disabled]="!canEdit() || busy()"
+          [error]="uploadErrors()['campaignWide'] ?? ''" (chosen)="upload('campaignWide', $event)" (removed)="removeImage('campaignWide')" />
+        <gelyan-admin-image-field label="Image mobile" help="Format 4:5, facultative. Sans elle, l'image large est recadrée." ratio="4 / 5"
+          [image]="imageOf(draft().campaignMobile)" [busy]="uploading() === 'campaignMobile'" [disabled]="!canEdit() || busy()"
+          [error]="uploadErrors()['campaignMobile'] ?? ''" (chosen)="upload('campaignMobile', $event)" (removed)="removeImage('campaignMobile')" />
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Texte alternatif de l'image</mat-label>
+          <input matInput [formField]="fields.campaignAlt" />
+          <mat-hint>Décrit l'image aux personnes qui ne la voient pas.</mat-hint>
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Surtitre</mat-label>
+          <input matInput [formField]="fields.campaignOverline" />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Titre de la campagne</mat-label>
+          <input matInput [formField]="fields.campaignTitle" />
+          @if (fieldError(fields.campaignTitle()); as message) { <mat-error>{{ message }}</mat-error> }
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Texte de la campagne</mat-label>
+          <textarea matInput rows="3" [formField]="fields.campaignText"></textarea>
+        </mat-form-field>
+        <ng-container [ngTemplateOutlet]="linkFields" [ngTemplateOutletContext]="{ legend: 'Premier lien', label: fields.campaignLabel1, path: fields.campaignPath1 }" />
+        <ng-container [ngTemplateOutlet]="linkFields" [ngTemplateOutletContext]="{ legend: 'Second lien', label: fields.campaignLabel2, path: fields.campaignPath2 }" />
+      </section>
+
+      <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="home-departments-title">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="home-departments-title" class="text-base font-semibold">Rayons</h2>
+          <mat-slide-toggle [formField]="fields.departmentsEnabled" class="max-lg:min-h-11">Afficher les rayons</mat-slide-toggle>
+        </div>
+        <p class="text-sm text-text-muted">
+          Les quatre premières catégories du menu, avec leur image. Elles se modifient dans
+          <a routerLink="/categories" class="text-link underline">Catalogue › Catégories</a>.
+        </p>
+        @if (!saved.preview_departments.length) {
+          <p class="text-sm text-warn-ink">Aucune catégorie n'est affichée dans le menu : la section reste masquée.</p>
+        }
+      </section>
+
+      <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="home-new-title">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="home-new-title" class="text-base font-semibold">Nouveautés</h2>
+          <mat-slide-toggle [formField]="fields.newEnabled" class="max-lg:min-h-11">Afficher les nouveautés</mat-slide-toggle>
+        </div>
+        <p class="text-sm text-text-muted">Les derniers produits mis en ligne, du plus récent au plus ancien.</p>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Titre des nouveautés</mat-label>
+          <input matInput [formField]="fields.newTitle" />
+          @if (fieldError(fields.newTitle()); as message) { <mat-error>{{ message }}</mat-error> }
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Nombre de produits</mat-label>
+          <select matNativeControl [formField]="fields.newCount">
+            <option value="4">4 produits</option>
+            <option value="8">8 produits</option>
+          </select>
+        </mat-form-field>
+      </section>
+
+      <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="home-editorial-title">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="home-editorial-title" class="text-base font-semibold">Bandeau éditorial</h2>
+          <mat-slide-toggle [formField]="fields.editorialEnabled" class="max-lg:min-h-11">Afficher le bandeau</mat-slide-toggle>
+        </div>
+        <gelyan-admin-image-field label="Image du bandeau" help="Format 21:9, idéalement 2 520 × 1 080 px." ratio="21 / 9"
+          [image]="imageOf(draft().editorialImage)" [busy]="uploading() === 'editorialImage'" [disabled]="!canEdit() || busy()"
+          [error]="uploadErrors()['editorialImage'] ?? ''" (chosen)="upload('editorialImage', $event)" (removed)="removeImage('editorialImage')" />
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Texte alternatif du bandeau</mat-label>
+          <input matInput [formField]="fields.editorialAlt" />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Titre du bandeau</mat-label>
+          <input matInput [formField]="fields.editorialTitle" />
+        </mat-form-field>
+        <mat-form-field appearance="outline" subscriptSizing="dynamic" class="w-full">
+          <mat-label>Texte du bandeau</mat-label>
+          <textarea matInput rows="3" [formField]="fields.editorialText"></textarea>
+          <mat-hint>Sans texte, le bandeau est masqué sur mobile.</mat-hint>
+        </mat-form-field>
+        <ng-container [ngTemplateOutlet]="linkFields" [ngTemplateOutletContext]="{ legend: 'Lien du bandeau', label: fields.editorialLabel, path: fields.editorialPath }" />
+      </section>
+    </form>
+
+    <div class="min-w-0 xl:sticky xl:top-20 xl:self-start">
+      <gelyan-home-preview [draft]="draft()" [images]="images()" [departments]="saved.preview_departments"
+        [products]="saved.preview_products" [brokenPaths]="brokenPaths()" [storeName]="store()?.name ?? ''" />
+    </div>
+  </div>
+
+  <datalist id="home-link-pages">
+    @for (page of linkTargets(); track page.path) { <option [value]="page.path">{{ page.label }}</option> }
+  </datalist>
+  <gelyan-admin-save-bar [count]="unsavedChangesCount()" [saving]="busy()" [disabledReason]="saveBlocked()" (save)="save()" (discard)="discard()" />
+}
+<p class="sr-only" aria-live="polite">{{ announcement() }}</p>
+
+<ng-template #linkFields let-legend="legend" let-label="label" let-path="path">
+  <fieldset class="grid gap-3 sm:grid-cols-2">
+    <legend class="mb-2 text-sm font-medium">{{ legend }}</legend>
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Libellé</mat-label>
+      <input matInput [formField]="label" [attr.aria-label]="legend + ' : libellé'" />
+      @if (fieldError(label()); as message) { <mat-error>{{ message }}</mat-error> }
+    </mat-form-field>
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Page de la boutique</mat-label>
+      <input matInput list="home-link-pages" autocomplete="off" placeholder="/c/femme" [formField]="path" [attr.aria-label]="legend + ' : page de la boutique'" />
+      @if (fieldError(path()); as message) { <mat-error>{{ message }}</mat-error> }
+      <mat-hint>/c/… catégorie, /p/… produit, ou une page publiée.</mat-hint>
+    </mat-form-field>
+    @if (path().value() && brokenPaths().has(path().value().trim())) {
+      <p role="status" class="text-sm text-warn-ink sm:col-span-2">Lien cassé : cette page n'est plus en ligne. La boutique masque ce lien.</p>
+    }
+  </fieldset>
+</ng-template>

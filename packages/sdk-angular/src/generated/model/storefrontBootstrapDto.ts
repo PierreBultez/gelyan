@@ -7,6 +7,7 @@
  */
 import type { CurrencyCode } from './currencyCode';
 import type { ListingCategoryLinkDto } from './listingCategoryLinkDto';
+import type { MainMenuEntryDto } from './mainMenuEntryDto';
 import type { MediatorDto } from './mediatorDto';
 import type { SellerNoticeDto } from './sellerNoticeDto';
 import type { StorefrontCountryDto } from './storefrontCountryDto';
@@ -49,6 +50,8 @@ export interface StorefrontBootstrapDto {
      * storefront offers while search is unavailable.
      */
   main_categories?: ListingCategoryLinkDto[];
+  /** Main menu (P1.5a): active categories shown in the menu, on two levels, by position. */
+  main_menu?: MainMenuEntryDto[];
   mediator?: MediatorDto | null;
   native_withdrawal?: boolean;
   /**

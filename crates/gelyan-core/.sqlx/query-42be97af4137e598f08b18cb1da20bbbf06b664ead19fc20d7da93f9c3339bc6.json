@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO async_jobs (queue, job_type, payload, max_attempts)\n        SELECT 'default', $1, jsonb_build_object('product_id', p.id), 5\n        FROM products changed\n        JOIN products p\n          ON p.id = changed.id\n          OR p.id = changed.parent_id\n          OR ((p.parent_id = changed.id OR p.parent_id = changed.parent_id)\n              AND p.visibility <> 'not_visible')\n        WHERE changed.id = $2 AND p.status = 'active'\n        ORDER BY p.id\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "42be97af4137e598f08b18cb1da20bbbf06b664ead19fc20d7da93f9c3339bc6"
+}

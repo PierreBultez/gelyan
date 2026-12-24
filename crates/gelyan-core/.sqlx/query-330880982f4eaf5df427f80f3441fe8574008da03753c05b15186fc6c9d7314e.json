@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT id, product_name, sku, qty_ordered, attributes_snapshot, unit_price_incl_tax,\n               row_total_incl_tax,\n               (SELECT m.storage_key FROM product_media m\n                 WHERE m.storage_key = attributes_snapshot ->> 'image_key' LIMIT 1) AS \"image_key?\"\n        FROM order_items\n        WHERE order_id = $1 AND parent_item_id IS NULL\n        ORDER BY id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "order_items",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "product_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "order_items",
+            "name": "product_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sku",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "order_items",
+            "name": "sku"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "qty_ordered",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "order_items",
+            "name": "qty_ordered"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "attributes_snapshot",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "order_items",
+            "name": "attributes_snapshot"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "unit_price_incl_tax",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "order_items",
+            "name": "unit_price_incl_tax"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "row_total_incl_tax",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "order_items",
+            "name": "row_total_incl_tax"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "image_key?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "330880982f4eaf5df427f80f3441fe8574008da03753c05b15186fc6c9d7314e"
+}

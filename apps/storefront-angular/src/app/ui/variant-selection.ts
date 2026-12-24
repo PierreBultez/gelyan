@@ -189,7 +189,11 @@ export function resolvePreviewGallery(
     return sortMedia(parentMedia);
   }
 
-  const matching = variants.filter((v) => matchesSelection(v, selection) && (v.media?.length ?? 0) > 0);
+  // A variant without a photo of its colour carries the parent's photos: it says nothing about the colour.
+  const parentIds = new Set(parentMedia.map((m) => m.id));
+  const matching = variants.filter(
+    (v) => matchesSelection(v, selection) && (v.media ?? []).some((m) => !parentIds.has(m.id)),
+  );
   const inStockPool = matching.filter((v) => v.in_stock);
   const pool = inStockPool.length > 0 ? inStockPool : matching;
   const preferred =

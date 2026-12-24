@@ -648,6 +648,9 @@ pub struct CustomerOrderLineDto {
     /// Announced reductions frozen on this line, with the 30-day prior price they start from, in
     /// the order they applied. Empty for any other line.
     pub cart_reductions: Vec<crate::promotions_dto::CartReductionDto>,
+    /// Photo frozen with the line; absent once the merchant deleted it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
 }
 
 /// One tracking number (`tracking_url` only when it is `https`).
@@ -761,6 +764,7 @@ fn detail_dto(d: CustomerOrderDetail) -> CustomerOrderDetailDto {
                 unit_price_incl_tax_display: l.unit_price_incl_tax_display,
                 row_total_incl_tax_display: l.row_total_incl_tax_display,
                 cart_reductions: l.cart_reductions.into_iter().map(Into::into).collect(),
+                image_url: l.image_url,
             })
             .collect(),
         coupon_code: d.coupon_code,

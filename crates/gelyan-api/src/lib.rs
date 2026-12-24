@@ -32,6 +32,7 @@ mod privacy;
 pub mod promotions_dto;
 pub mod security;
 pub mod static_admin;
+pub mod store_home;
 pub mod storefront;
 pub mod storefront_assets;
 mod withdrawals;
@@ -509,6 +510,7 @@ async fn sanitize_request_id(mut request: Request<Body>, next: Next) -> Response
 fn storefront_routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/bootstrap", get(storefront::get_bootstrap))
+        .route("/home", get(store_home::get_home))
         .route("/terms", get(storefront::get_terms))
         // P1.4g: contact form (signed fill-time token + message) and storefront SEO files.
         .merge(contact_storefront_routes(state))
@@ -1213,6 +1215,28 @@ fn admin_routes(state: &AppState) -> Router<AppState> {
         .route(
             "/categories/{id}/move",
             post(admin_catalog::post_move_category),
+        )
+        .route(
+            "/categories/{id}/image",
+            put(store_home::put_category_image)
+                .layer(DefaultBodyLimit::max(
+                    admin_catalog::MEDIA_UPLOAD_BODY_LIMIT_BYTES,
+                ))
+                .delete(store_home::delete_category_image_handler),
+        )
+        .route(
+            "/stores/{store_id}/home",
+            get(store_home::get_admin_store_home).put(store_home::put_admin_store_home),
+        )
+        .route(
+            "/stores/{store_id}/home/media",
+            post(store_home::post_admin_store_home_media).layer(DefaultBodyLimit::max(
+                admin_catalog::MEDIA_UPLOAD_BODY_LIMIT_BYTES,
+            )),
+        )
+        .route(
+            "/products/{id}/links",
+            get(store_home::get_product_links).put(store_home::put_product_links),
         )
         .route(
             "/stores/{store_id}/root-category",

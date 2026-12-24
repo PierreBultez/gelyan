@@ -8,13 +8,14 @@ import { MatInputModule } from '@angular/material/input';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { RouterLink } from '@angular/router';
-import { type AdminCategoryTreeNodeDto, GelyanAPIService, type UpdateAdminCategoryRequestDto } from '@gelyan/sdk-angular';
+import { type AdminCategoryTreeNodeDto, GelyanAPIService, type StoredImageDto, type UpdateAdminCategoryRequestDto } from '@gelyan/sdk-angular';
 import { firstValueFrom } from 'rxjs';
 
-import { adminProblemCode } from '../core/admin-error';
+import { adminProblemCode, translateAdminApiError } from '../core/admin-error';
 import { AdminScopeService } from '../core/admin-scope.service';
 import { ConfirmActionService } from '../core/confirm-action.service';
 import { AdminAlertComponent } from '../ui/admin-alert.component';
+import { AdminImageFieldComponent } from '../ui/admin-image-field.component';
 import { AdminStatusBadgeComponent } from '../ui/admin-status-badge.component';
 
 const EMPTY_CATEGORY = {
@@ -75,7 +76,7 @@ function isDescendant(
 @Component({
   selector: 'gelyan-admin-categories-page',
   imports: [
-    AdminAlertComponent, AdminStatusBadgeComponent, CdkDrag, CdkDragHandle, CdkDragPreview,
+    AdminAlertComponent, AdminImageFieldComponent, AdminStatusBadgeComponent, CdkDrag, CdkDragHandle, CdkDragPreview,
     CdkDropList, CdkTreeModule, FormField, MatButtonModule, MatFormFieldModule, MatInputModule,
     MatSlideToggleModule, RouterLink,
   ],
@@ -103,6 +104,8 @@ export class CategoriesPageComponent {
   protected readonly loading = signal(false);
   protected readonly busy = signal(false);
   protected readonly creating = signal(false);
+  protected readonly imageBusy = signal(false);
+  protected readonly imageError = signal('');
   protected readonly errorMessage = signal<string | null>(null);
   protected readonly announcement = signal('');
   protected readonly flatCategories = computed(() => flattenNodes(this.roots()));
@@ -361,6 +364,54 @@ export class CategoriesPageComponent {
     }
   }
 
+  /** The image is saved at once, apart from the form: unsaved edits stay in place. */
+  protected async uploadImage(node: AdminCategoryTreeNodeDto, file: File): Promise<void> {
+    if (this.imageBusy()) return;
+    this.imageBusy.set(true);
+    this.imageError.set('');
+    try {
+      const image = await firstValueFrom(this.api.uploadAdminCategoryImage(node.id, { file }));
+      this.setImage(node.id, image);
+      this.announcement.set(`Image de « ${node.name} » enregistrée.`);
+    } catch (error) {
+      this.showImageError(node, translateAdminApiError(error, "Impossible d'envoyer cette image."));
+    } finally {
+      this.imageBusy.set(false);
+    }
+  }
+
+  protected async removeImage(node: AdminCategoryTreeNodeDto): Promise<void> {
+    if (this.imageBusy() || !await this.confirmAction.confirm({
+      title: `Retirer l'image de « ${node.name} » ?`,
+      message: "L'image sera supprimée. Vous pourrez en envoyer une autre.",
+      confirmLabel: "Retirer l'image",
+      destructive: true,
+    })) return;
+    this.imageBusy.set(true);
+    this.imageError.set('');
+    try {
+      await firstValueFrom(this.api.deleteAdminCategoryImage(node.id));
+      this.setImage(node.id, null);
+      this.announcement.set(`Image de « ${node.name} » retirée.`);
+    } catch (error) {
+      this.showImageError(node, translateAdminApiError(error, "Impossible de retirer l'image."));
+    } finally {
+      this.imageBusy.set(false);
+    }
+  }
+
+  /** The editor may show another category by the time a request fails. */
+  private showImageError(node: AdminCategoryTreeNodeDto, message: string): void {
+    if (this.selectedCategoryId() === node.id) this.imageError.set(message);
+    else this.snack.open(`« ${node.name} » : ${message}`, undefined, { duration: 6000 });
+  }
+
+  private setImage(id: string, image: StoredImageDto | null): void {
+    const patch = (nodes: readonly AdminCategoryTreeNodeDto[]): AdminCategoryTreeNodeDto[] =>
+      nodes.map((node) => node.id === id ? { ...node, image } : { ...node, children: patch(node.children) });
+    this.roots.update(patch);
+  }
+
   protected async deleteSelectedCategory(): Promise<void> {
     const node = this.selectedCategory();
     const storeId = this.storeId();
@@ -395,6 +446,7 @@ export class CategoriesPageComponent {
   private selectCategory(node: AdminCategoryTreeNodeDto | null): void {
     this.creating.set(false);
     this.selectedCategoryId.set(node?.id ?? null);
+    this.imageError.set('');
     this.resetEditor(node ? {
       name: node.name, slug: node.slug, parentId: node.parent_id ?? '',
       description: node.description ?? '', metaTitle: node.meta_title ?? '',

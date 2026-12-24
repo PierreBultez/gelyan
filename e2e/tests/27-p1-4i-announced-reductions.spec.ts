@@ -26,7 +26,8 @@ import {
  *
  * The history clock: a fresh shop has less than 30 days of recorded prices, so the test moves the
  * history clock of this disposable database 32 days ahead, as the schema owner. `gelyan_app`
- * cannot replace this function, so no production setting can do the same. This file runs last.
+ * cannot replace this function, so no production setting can do the same. A later file must not
+ * depend on recorded prices.
  */
 test.describe.configure({ mode: 'serial', timeout: 240_000 });
 test.use({ actionTimeout: 25_000 });

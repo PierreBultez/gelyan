@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT l.linked_product_id\n        FROM products current\n        JOIN product_links l\n          ON l.product_id = COALESCE(current.parent_id, current.id) AND l.kind = 'related'\n        JOIN products target ON target.id = l.linked_product_id AND target.parent_id IS NULL\n        WHERE current.id = $1\n        ORDER BY l.position\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "linked_product_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "product_links",
+            "name": "linked_product_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9ef764d42e43666fc7e6727192cc380bed24b0a49535c91c1e73fa776912079f"
+}

@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            p.id,\n            own.present AS \"has_own!\",\n            sibling.id AS \"sibling_id?\",\n            p.parent_id\n        FROM products p\n        CROSS JOIN LATERAL (\n            SELECT EXISTS (SELECT 1 FROM product_media m WHERE m.product_id = p.id) AS present\n        ) own\n        LEFT JOIN LATERAL (\n            SELECT s.id\n            FROM products s\n            WHERE s.parent_id = p.parent_id\n              AND s.id <> p.id\n              AND s.status IN ('active', 'archived')\n              AND EXISTS (SELECT 1 FROM product_media m WHERE m.product_id = s.id)\n              AND EXISTS (\n                  SELECT 1\n                  FROM product_variant_axes pva\n                  JOIN attribute_definitions ad ON ad.id = pva.attribute_id\n                  WHERE pva.product_id = p.parent_id AND ad.update_preview_image\n              )\n              AND NOT EXISTS (\n                  SELECT 1\n                  FROM product_variant_axes pva\n                  JOIN attribute_definitions ad ON ad.id = pva.attribute_id\n                  WHERE pva.product_id = p.parent_id\n                    AND ad.update_preview_image\n                    AND (s.attributes ->> ad.code = p.attributes ->> ad.code) IS NOT TRUE\n              )\n            ORDER BY (\n                -- Rank of the sibling's option on each axis, in axis order.\n                SELECT array_agg((\n                    SELECT count(*)\n                    FROM attribute_options ao\n                    JOIN attribute_options mine\n                      ON mine.attribute_id = ao.attribute_id\n                     AND mine.code = s.attributes ->> ad.code\n                    WHERE ao.attribute_id = ad.id\n                      AND (ao.sort_order, ao.code) < (mine.sort_order, mine.code)\n                ) ORDER BY pva.position, ad.sort_order, ad.code)\n                FROM product_variant_axes pva\n                JOIN attribute_definitions ad ON ad.id = pva.attribute_id\n                WHERE pva.product_id = p.parent_id\n            ), s.id\n            LIMIT 1\n        ) sibling ON NOT own.present\n        WHERE p.id = ANY($1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "has_own!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "sibling_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "parent_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "parent_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "5c79524ba9ec32eab8f6e1db07c0685f53bae1437fa293e952c594b0fa03c11c"
+}

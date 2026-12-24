@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::accounts::ThrottleKey;
 use crate::catalog::{parse_currency, resolve_active_store};
+use crate::photos::{ResolvedPhotos, resolve_product_photos};
 use crate::pickup::{PickupPointSnapshot, is_closed_for_next_7_days, today_in_paris};
 use crate::pricing::{OmnibusReferenceView, compute_omnibus_reference_with_carts};
 use crate::promotions::{
@@ -2927,7 +2928,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             p.withdrawal_exclusion_reason,
             COALESCE(pt.name, par_pt.name, p.sku) AS "product_name!",
             COALESCE(pt.slug, par_pt.slug, '') AS "slug!",
-            media.storage_key AS "image_key?",
             COALESCE(par_pt.name, par.sku) AS "parent_name?",
             par_ra.path AS "parent_path?",
             par.sku AS "parent_sku?",
@@ -2938,20 +2938,12 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
             ) AS "effective_gpsr!",
             COALESCE(axis_options.values, '[]'::jsonb) AS "selected_options!",
             par.is_withdrawal_excluded AS "parent_is_withdrawal_excluded?",
-            par.withdrawal_exclusion_reason AS "parent_withdrawal_exclusion_reason?",
-            par_media.storage_key AS "parent_image_key?"
+            par.withdrawal_exclusion_reason AS "parent_withdrawal_exclusion_reason?"
         FROM cart_items ci
         JOIN products p ON p.id = ci.product_id
         LEFT JOIN product_translations pt
           ON pt.product_id = p.id
          AND pt.store_id = $2
-        LEFT JOIN LATERAL (
-            SELECT storage_key
-            FROM product_media
-            WHERE product_id = p.id
-            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
-            LIMIT 1
-        ) media ON TRUE
         LEFT JOIN products par ON par.id = p.parent_id
         LEFT JOIN product_translations par_pt
           ON par_pt.product_id = par.id
@@ -2961,13 +2953,6 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
          AND par_ra.target_type = 'product'
          AND par_ra.target_id = par.id
          AND par_ra.http_status = 200
-        LEFT JOIN LATERAL (
-            SELECT storage_key
-            FROM product_media
-            WHERE product_id = par.id
-            ORDER BY CASE WHEN role = 'main' THEN 0 ELSE 1 END ASC, position ASC, created_at ASC
-            LIMIT 1
-        ) par_media ON par.id IS NOT NULL
         LEFT JOIN LATERAL (
             SELECT jsonb_agg(jsonb_build_object(
                 'attribute_code', ad.code,
@@ -2992,6 +2977,13 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
     .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?;
+
+    let photo_ids: Vec<Uuid> = item_rows
+        .iter()
+        .flat_map(|row| [Some(row.product_id), row.parent_id])
+        .flatten()
+        .collect();
+    let photos = resolve_product_photos(tx, &photo_ids).await?;
 
     struct PendingCalcLine {
         item_id: Uuid,
@@ -3021,9 +3013,19 @@ pub(crate) async fn recalculate_cart_tx_for_customer_with_clock(
         } else {
             row.parent_withdrawal_exclusion_reason
         };
+        let photo_key = |product_id: Uuid| {
+            photos
+                .get(&product_id)
+                .and_then(ResolvedPhotos::main)
+                .map(|media| media.storage_key.clone())
+        };
+        // The resolved photo already falls back to the parent's (`photos.rs`).
         let resolved_image_key = match swatch_settings.cart_thumbnail_source {
-            CartThumbnailSource::Variant => row.image_key.or(row.parent_image_key),
-            CartThumbnailSource::Parent => row.parent_image_key.or(row.image_key),
+            CartThumbnailSource::Variant => photo_key(row.product_id),
+            CartThumbnailSource::Parent => row
+                .parent_id
+                .and_then(photo_key)
+                .or_else(|| photo_key(row.product_id)),
         };
         let selected_options =
             serde_json::from_value::<Vec<StoredVariantOption>>(row.selected_options)
