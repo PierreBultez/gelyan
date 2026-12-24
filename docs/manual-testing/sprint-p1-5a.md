@@ -135,7 +135,7 @@ The storefront still shows its current menu and home page: the theme reads the n
     RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p15a_check ./scripts/check-all.sh
     ```
 
-    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,323 passed, 0 failed, 16 ignored: benches and live carrier tests; Vitest storefront 302, Admin 492; Playwright + axe 160; Factur-X 11 PASS). Allow about 25 minutes.
+    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,323 passed, 0 failed, 16 ignored: benches and live carrier tests; Vitest storefront 302, Admin 495; Playwright + axe 160; Factur-X 11 PASS). Allow about 25 minutes.
 
 22. **Clean up (terminal 2).**
 
@@ -211,3 +211,53 @@ Covers the review of 24 December 2026. The photo of an order line still disappea
    ```
 
    ✅ `10 passed` and `7 passed`, then `DROP DATABASE`.
+
+## Retest after the second review
+
+Covers the three fixes of the second review of 24 December 2026: the photo of a card without a filter, what is typed during a save of the home page, and the keyboard focus of « Monter ».
+
+1. **Start the disposable stack (terminal 1).**
+
+   ```bash
+   npm run dev -- --fresh
+   ```
+
+   ✅ Ends with `Gelyan is running — Ctrl+C to stop everything`.
+
+2. **A card keeps the parent's photo when the store hides sold-out products (terminal 2).** The script reads the hoodie in a category, in the search and filtered on black, with the store setting on, then off. It prints the end of each photo address and puts the setting back.
+
+   ```bash
+   bash <<'RETEST'
+   A=http://localhost:8090/api/admin/v1; P=http://localhost:8090/api/store/v1; H='X-Gelyan-Client: retest'; J=.gelyan-dev/retest.cookies
+   curl -s -c $J -H "$H" -H 'Content-Type: application/json' -d '{"email":"owner@gelyan.local","password":"OwnerPassword!2026"}' $A/auth/login -o /dev/null
+   C=$(curl -s "$P/resolve?path=vetements" | jq -r .category.id)
+   sold_out() { curl -s -b $J -H "$H" -H 'Content-Type: application/json' -X PUT -w "show sold-out: $1 (%{http_code})\n" -o /dev/null $A/config/values -d "{\"scope_type\":\"global\",\"updates\":[{\"module_id\":\"core_catalog_listing\",\"path\":\"show_out_of_stock_products\",\"value\":$1}]}"; }
+   photo() { curl -s "$P/$2" | jq -r --arg n "$1" '.items[] | select(.sku == "KPG-HOODIE-CFG") | "  \($n): \(.image_url[-12:])"'; }
+   echo "parent: $(curl -s "$P/resolve?path=hoodie-essentiel-kopang" | jq -r '.product.media[0].url[-12:]')"
+   for shown in true false; do
+     sold_out $shown
+     photo category "categories/$C/products"
+     photo search 'search?q=hoodie'
+     photo 'filtered on black' "categories/$C/products?f.color=noir"
+   done
+   sold_out true
+   RETEST
+   ```
+
+   ✅ In both blocks, `category` and `search` show the same address as `parent`. `filtered on black` shows another one.
+
+3. **Nothing typed during a save is lost (browser).** Sign in at `http://localhost:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026` and open `http://localhost:8090/admin/content/home`. In the developer tools of the browser, tab **Network**, choose **Slow 3G** (or **3G**). Set *Titre de la campagne* to `Hiver`, click **Enregistrer** and at once add ` doux` in the same field.
+
+   ✅ After *Page d'accueil enregistrée.*, the field still shows `Hiver doux` and **Enregistrer** is still there. Set the network back to **No throttling** and click **Enregistrer**: after a reload, the field shows `Hiver doux`.
+
+4. **« Monter » keeps the keyboard focus (browser).** On `http://localhost:8090/admin/products`, open **Pull marin Kopang** (SKU `KP-PULL-MARIN`). In **À porter avec**, add the products found with `KPG-SHOE-002`, `KPG-BOOK-003` and `KPG-HOODIE-CFG`. Go to **Monter** on the last one with Tab and press Enter twice.
+
+   ✅ The product goes up to the first position without pressing Tab again. The next Tab reaches **Descendre** on the same row.
+
+5. **Stop the stack and clean up.** Press Ctrl+C in terminal 1, then run in terminal 2:
+
+   ```bash
+   rm .gelyan-dev/retest.cookies
+   ```
+
+   ✅ No message.
