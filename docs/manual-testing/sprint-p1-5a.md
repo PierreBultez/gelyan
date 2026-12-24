@@ -127,7 +127,7 @@ The storefront still shows its current menu and home page: the theme reads the n
     psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c 'CREATE DATABASE gelyan_p15a_check' && SQLX_OFFLINE=true RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p15a_check cargo test -p gelyan-core -p gelyan-api --test p1_5a_store_content --test p1_5a_store_content_http
     ```
 
-    ✅ `8 passed` and `7 passed`, no failure.
+    ✅ `10 passed` and `7 passed`, no failure.
 
 21. **Full gate (terminal 2).**
 
@@ -135,7 +135,7 @@ The storefront still shows its current menu and home page: the theme reads the n
     RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p15a_check ./scripts/check-all.sh
     ```
 
-    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,321 passed, 0 failed, 16 ignored: benches and live carrier tests; Vitest storefront 302, Admin 488; Playwright + axe 160; Factur-X 11 PASS). Allow about 25 minutes.
+    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,323 passed, 0 failed, 16 ignored: benches and live carrier tests; Vitest storefront 302, Admin 492; Playwright + axe 160; Factur-X 11 PASS). Allow about 25 minutes.
 
 22. **Clean up (terminal 2).**
 
@@ -144,3 +144,70 @@ The storefront still shows its current menu and home page: the theme reads the n
     ```
 
     ✅ Prints `DROP DATABASE`.
+
+## Retest after fix
+
+Covers the review of 24 December 2026. The photo of an order line still disappears when the merchant deletes that photo: the owner confirmed this rule.
+
+1. **Start the disposable stack (terminal 1).**
+
+   ```bash
+   npm run dev -- --fresh
+   ```
+
+   ✅ Ends with `Gelyan is running — Ctrl+C to stop everything`.
+
+2. **Create two test images (terminal 2).**
+
+   ```bash
+   mkdir -p .gelyan-dev/p15a && magick -size 1500x1000 gradient:'#46505a'-'#c9b79c' .gelyan-dev/p15a/campagne.png && magick -size 2520x1080 gradient:'#2f3b45'-'#8a8a85' .gelyan-dev/p15a/bandeau.png && ls .gelyan-dev/p15a
+   ```
+
+   ✅ Lists `bandeau.png  campagne.png`.
+
+3. **Two people save the home page at the same moment, with images (terminal 2).** Five rounds: one save keeps the image, the other replaces it.
+
+   ```bash
+   bash <<'RETEST'
+   A=http://localhost:8090/api/admin/v1; H='X-Gelyan-Client: retest'; J=.gelyan-dev/retest.cookies
+   curl -s -c $J -H "$H" -H 'Content-Type: application/json' -d '{"email":"owner@gelyan.local","password":"OwnerPassword!2026"}' $A/auth/login -o /dev/null
+   S=$(curl -s http://localhost:8090/api/store/v1/bootstrap | jq -r '.store.id // .store_id'); KEPT=null
+   save() { curl -s -b $J -H "$H" -H 'Content-Type: application/json' -X PUT -w '%{http_code}\n' -o /dev/null $A/stores/$S/home -d "{\"expected_revision\":$1,\"layout_key\":\"campaign\",\"sections\":{\"campaign\":{\"enabled\":true,\"wide_media_id\":$2,\"alt\":\"Test\",\"overline\":\"\",\"title\":\"Retest\",\"text\":\"\",\"links\":[]},\"departments\":{\"enabled\":true},\"new_products\":{\"enabled\":true,\"title\":\"Nouveautés\",\"count\":4},\"editorial\":{\"enabled\":false,\"alt\":\"\",\"title\":\"\",\"text\":\"\"}}}"; }
+   for i in $(seq 5); do
+     R=$(curl -s -b $J $A/stores/$S/home | jq .revision)
+     NEW=$(curl -s -b $J -H "$H" -F file=@.gelyan-dev/p15a/campagne.png $A/stores/$S/home/media | jq .id)
+     save $R $KEPT & save $R $NEW & wait
+     KEPT=$(curl -s -b $J $A/stores/$S/home | jq .sections.campaign.wide_media_id)
+   done | sort | uniq -c
+   RETEST
+   ```
+
+   ✅ After about 20 seconds, prints `5 200` and `5 409`. Never `500`.
+
+4. **A refused link can be tried again (browser).** Sign in at `http://localhost:8090/admin/login` with `owner@gelyan.local` / `OwnerPassword!2026` and open `http://localhost:8090/admin/content/home`. Set the first link to `Lire` and `/c/page-absente`, click **Enregistrer**, then **Annuler**, then type the same link again.
+
+   ✅ The server refuses the save and the field is in error. After **Annuler**, the same value is no longer in error and **Enregistrer** is enabled. Click **Annuler** again.
+
+5. **Legal pages are suggested (browser).** Clear the page field of the first link and open its suggestions.
+
+   ✅ The list contains `/legal/cgv` and `/aide/garanties-legales`. Click **Annuler**.
+
+6. **The phone preview is never blank (browser).** Switch every section off, then switch on **Afficher le bandeau**, set *Titre du bandeau* to `Notre atelier` and click **Mobile · 375 px**. Then switch on **Afficher les rayons**.
+
+   ✅ Alone, the band stays visible. With the departments, the band without text is hidden.
+
+7. **Stop the stack and clean up.** Press Ctrl+C in terminal 1, then run in terminal 2:
+
+   ```bash
+   rm -r .gelyan-dev/p15a .gelyan-dev/retest.cookies
+   ```
+
+   ✅ No message.
+
+8. **Search, « À porter avec », archived and draft photos (terminal 2).** These cases need many products: the tests create them.
+
+   ```bash
+   psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c 'CREATE DATABASE gelyan_p15a_check' && SQLX_OFFLINE=true RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p15a_check cargo test -p gelyan-core -p gelyan-api --test p1_5a_store_content --test p1_5a_store_content_http; psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c 'DROP DATABASE gelyan_p15a_check'
+   ```
+
+   ✅ `10 passed` and `7 passed`, then `DROP DATABASE`.

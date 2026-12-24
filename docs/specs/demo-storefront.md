@@ -62,27 +62,27 @@ The three layouts reuse the same four components: only the order changes. The fi
 | Campaign | Wide image (3:2), mobile image (4:5, optional), `alt`, overline, title, text, one or two links | Title required when enabled. Without a mobile image, the wide one is cropped. Eager and preloaded when first. |
 | Departments | None | First four entries of the main menu, with their category image. |
 | New products | Title, number (4 or 8) | Products by first publication date, newest first, then by id. Same visibility, price and channel rules as a category listing. |
-| Editorial band | Image (21:9), `alt`, title, text, one link | Hidden below 640 px only if the merchant leaves the text empty. |
+| Editorial band | Image (21:9), `alt`, title, text, one link | Hidden below 640 px only if the merchant leaves the text empty and another section is shown. |
 
 - Links are internal paths (`/c/…`, `/p/…` or a published page). Any other value is refused with `422 invalid_internal_link`: another site, a script, a protocol-relative URL, a query string or a fragment.
 - A new link must lead to a public page when it is saved. A link that was already saved and has broken since may stay, so it never blocks another edit. A renamed page is followed through its redirect.
 - A link whose target is no longer public is not returned by the API. The Admin shows it as broken. Today that means a category or a product: Gelyan has no action that unpublishes a content page.
 - Images are uploaded first, then used by a save. An image that no section uses any more is removed by that save. One that was never used is removed by a save at least 24 hours later. Files are deleted 15 minutes after the row, so a cached page never shows a broken image.
-- Saving uses a revision number. A stale save returns `409 home_content_conflict` and overwrites nothing.
+- Saving uses a revision number. A stale save returns `409 home_content_conflict` and overwrites nothing. Two saves at the same moment give one success and one `409`, images included.
 - The Admin has a preview at 375 and 1280 px. There are no drafts or scheduled versions.
 - `GET /api/store/v1/home` is cookieless and cacheable like the other catalogue endpoints. `featured_products` leaves `/bootstrap`: 24 products no longer travel with every page.
-- When every section is off or empty, the home page shows the store name and the new products. It is never blank. The API then sets `is_fallback` and fills `new_products`.
+- When every section is off or empty, the home page shows the store name and the new products. It is never blank. The API then sets `is_fallback` and fills `new_products`. For the same reason, an editorial band without text stays on a phone when it is the only section.
 
 ### 3.4 « À porter avec »
 
 - An ordered list of at most eight products, edited in the product page of the Admin (search, add, reorder with buttons, remove).
 - The storefront shows the first four that are active, visible, priced in the channel and not the current product. Out-of-stock products stay listed with « Rupture ».
-- The list belongs to the parent of a configurable product. A variant is refused as source or target with `422 product_link_requires_listed_product`.
+- The list belongs to the parent of a configurable product. A variant is refused as source or target with `422 product_link_requires_listed_product`. A linked product that became a variant later may stay in the list: it is hidden from the shop, marked in the Admin, and never blocks another edit.
 - Links are one-way. An empty list hides the section.
 
 ### 3.5 Tables
 
-Sprint P1.5a adds one migration. Names may be refined there, not the rules.
+Sprint P1.5a adds migrations 39 and 40. Names may be refined there, not the rules.
 
 | Table | Content | Invariants (each gets a `#[sqlx::test]`) |
 | --- | --- | --- |
@@ -114,10 +114,11 @@ Details fixed in P1.5a:
 - With several axes marked `update_preview_image`, the sibling must match on all of them. With none, the parent's media are used directly.
 - A swatch image never uses the parent fallback: it would show another colour.
 - A card filtered on a colour shows the photo of the matching variant.
+- The search index follows: a variant that goes on sale, leaves it, changes option, or joins or leaves its parent refreshes the parent and the variants listed on their own.
 
 In the demo, each colour's photos sit on its smallest size. Worn, detail and setting photos follow the colour they show. The parent also gets the first colour's packshot, used on cards before any choice.
 
-The server applies this rule once, in the catalogue service. The product page, the cards, the cart, the order snapshot and the search index all receive the resolved photo. The order line freezes the storage key of its photo; the customer account and Admin order APIs return it as `image_url`, or nothing once the file is gone. This extends §6.4 rule 4 of the [configurable products spec](configurable-products-and-swatches.md#64-cross-filtering-selection-state-machine-storefront), which already does it before a size is chosen.
+The server applies this rule once, in the catalogue service. The product page, the cards, the cart, the order snapshot and the search index all receive the resolved photo. The order line freezes the storage key of its photo; the customer account and Admin order APIs return it as `image_url`, or nothing once the merchant deleted the photo (owner decision of 24 December 2026: the photo is an illustration; the name, options and price stay frozen). This extends §6.4 rule 4 of the [configurable products spec](configurable-products-and-swatches.md#64-cross-filtering-selection-state-machine-storefront), which already does it before a size is chosen.
 
 ### 4.3 Photo pack
 
