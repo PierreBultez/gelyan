@@ -135,7 +135,7 @@ The storefront still shows its current menu and home page: the theme reads the n
     RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p15a_check ./scripts/check-all.sh
     ```
 
-    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.`
+    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,321 passed, 0 failed, 16 ignored: benches and live carrier tests; Vitest storefront 302, Admin 488; Playwright + axe 160; Factur-X 11 PASS). Allow about 25 minutes.
 
 22. **Clean up (terminal 2).**
 
