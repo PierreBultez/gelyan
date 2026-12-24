@@ -17,6 +17,11 @@ export interface AdminOrderItemDto {
      */
   cart_reductions: CartReductionDto[];
   id: string;
+  /**
+     * Photo frozen with the line; absent once the merchant deleted it.
+     * @nullable
+     */
+  image_url?: string | null;
   /** @nullable */
   product_id?: string | null;
   product_name: string;

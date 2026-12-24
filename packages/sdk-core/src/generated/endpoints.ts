@@ -33,6 +33,7 @@ import type {
   AdminCustomerGroupListResponseDto,
   AdminCustomerPageDto,
   AdminDashboardDto,
+  AdminHomeContentDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
   AdminLabelCarriersStatusResponseDto,
@@ -56,6 +57,7 @@ import type {
   AdminPickupCarrierTestResponseDto,
   AdminPickupCarriersStatusResponseDto,
   AdminProductDetailDto,
+  AdminProductLinkDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
   AdminProductPriceDto,
@@ -152,6 +154,7 @@ import type {
   GetCartParams,
   GetContactFormTokenParams,
   GetStorefrontBootstrapParams,
+  GetStorefrontHomeParams,
   GetStorefrontRobotsParams,
   GetStorefrontSitemapIndexParams,
   GetStorefrontSitemapParams,
@@ -244,6 +247,7 @@ import type {
   RetentionPolicyDto,
   RetentionPolicyUpdateDto,
   RetryShipmentLabelRequestDto,
+  SaveHomeContentRequestDto,
   SavedAddressDto,
   SavedAddressInputDto,
   ScheduleTaxRateChangeRequestDto,
@@ -252,13 +256,17 @@ import type {
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
   SellerInfoDto,
+  SetProductLinksRequestDto,
   SetProductVariantAxesRequestDto,
   SetStoreRootCategoryRequestDto,
   ShipmentTrackInputDto,
   SignedInDto,
   SignedOutDto,
   SimulateAdminCartRulesRequestDto,
+  StoreMediaDto,
+  StoredImageDto,
   StorefrontBootstrapDto,
+  StorefrontHomeDto,
   StorefrontListingDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
@@ -284,6 +292,7 @@ import type {
   UpdateSellerInfoRequestDto,
   UploadAdminProductMediaFormDto,
   UploadCatalogImportFormDto,
+  UploadStoreImageFormDto,
   UploadSwatchImageFormDto,
   UpsertAdminSalesRuleRequestDto,
   VerifyCustomerEmailParams,
@@ -2202,6 +2211,124 @@ export const updateAdminCategory = async (id: string,
 
   const data: updateAdminCategoryResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as updateAdminCategoryResponse
+}
+
+
+
+export type uploadAdminCategoryImageResponse200 = {
+  data: StoredImageDto
+  status: 200
+}
+
+export type uploadAdminCategoryImageResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type uploadAdminCategoryImageResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type uploadAdminCategoryImageResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type uploadAdminCategoryImageResponseSuccess = (uploadAdminCategoryImageResponse200) & {
+  headers: Headers;
+};
+export type uploadAdminCategoryImageResponseError = (uploadAdminCategoryImageResponse401 | uploadAdminCategoryImageResponse404 | uploadAdminCategoryImageResponse422) & {
+  headers: Headers;
+};
+
+export type uploadAdminCategoryImageResponse = (uploadAdminCategoryImageResponseSuccess | uploadAdminCategoryImageResponseError)
+
+export const getUploadAdminCategoryImageUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/categories/${id}/image`
+}
+
+/**
+ * @summary Upload or replace the image of a category.
+ */
+export const uploadAdminCategoryImage = async (id: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: RequestInit): Promise<uploadAdminCategoryImageResponse> => {
+    const formData = new FormData();
+formData.append(`file`, uploadStoreImageFormDto.file);
+
+  const res = await fetch(getUploadAdminCategoryImageUrl(id),
+  {
+    ...options,
+    method: 'PUT'
+    ,
+    body: formData
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: uploadAdminCategoryImageResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as uploadAdminCategoryImageResponse
+}
+
+
+
+export type deleteAdminCategoryImageResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteAdminCategoryImageResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type deleteAdminCategoryImageResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type deleteAdminCategoryImageResponseSuccess = (deleteAdminCategoryImageResponse204) & {
+  headers: Headers;
+};
+export type deleteAdminCategoryImageResponseError = (deleteAdminCategoryImageResponse401 | deleteAdminCategoryImageResponse404) & {
+  headers: Headers;
+};
+
+export type deleteAdminCategoryImageResponse = (deleteAdminCategoryImageResponseSuccess | deleteAdminCategoryImageResponseError)
+
+export const getDeleteAdminCategoryImageUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/categories/${id}/image`
+}
+
+/**
+ * @summary Remove the image of a category.
+ */
+export const deleteAdminCategoryImage = async (id: string, options?: RequestInit): Promise<deleteAdminCategoryImageResponse> => {
+
+  const res = await fetch(getDeleteAdminCategoryImageUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: deleteAdminCategoryImageResponse['data'] = body ? JSON.parse(body) : undefined
+  return { data, status: res.status, headers: res.headers } as deleteAdminCategoryImageResponse
 }
 
 
@@ -11229,6 +11356,122 @@ export const listAdminAttachableVariantCandidates = async (id: string,
 
 
 
+export type getAdminProductLinksResponse200 = {
+  data: AdminProductLinkDto[]
+  status: 200
+}
+
+export type getAdminProductLinksResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminProductLinksResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminProductLinksResponseSuccess = (getAdminProductLinksResponse200) & {
+  headers: Headers;
+};
+export type getAdminProductLinksResponseError = (getAdminProductLinksResponse401 | getAdminProductLinksResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminProductLinksResponse = (getAdminProductLinksResponseSuccess | getAdminProductLinksResponseError)
+
+export const getGetAdminProductLinksUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/products/${id}/links`
+}
+
+/**
+ * @summary Ordered « À porter avec » links of a product.
+ */
+export const getAdminProductLinks = async (id: string, options?: RequestInit): Promise<getAdminProductLinksResponse> => {
+
+  const res = await fetch(getGetAdminProductLinksUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminProductLinksResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminProductLinksResponse
+}
+
+
+
+export type setAdminProductLinksResponse200 = {
+  data: AdminProductLinkDto[]
+  status: 200
+}
+
+export type setAdminProductLinksResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type setAdminProductLinksResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type setAdminProductLinksResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type setAdminProductLinksResponseSuccess = (setAdminProductLinksResponse200) & {
+  headers: Headers;
+};
+export type setAdminProductLinksResponseError = (setAdminProductLinksResponse401 | setAdminProductLinksResponse404 | setAdminProductLinksResponse422) & {
+  headers: Headers;
+};
+
+export type setAdminProductLinksResponse = (setAdminProductLinksResponseSuccess | setAdminProductLinksResponseError)
+
+export const getSetAdminProductLinksUrl = (id: string,) => {
+
+
+
+
+  return `/api/admin/v1/products/${id}/links`
+}
+
+/**
+ * @summary Replace the « À porter avec » links of a product.
+ */
+export const setAdminProductLinks = async (id: string,
+    setProductLinksRequestDto: SetProductLinksRequestDto, options?: RequestInit): Promise<setAdminProductLinksResponse> => {
+
+  const res = await fetch(getSetAdminProductLinksUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(setProductLinksRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: setAdminProductLinksResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as setAdminProductLinksResponse
+}
+
+
+
 export type uploadAdminProductMediaResponse201 = {
   data: ProductMediaDto
   status: 201
@@ -13006,6 +13249,200 @@ export const testAdminPickupCarrier = async (carrierCode: string,
 
   const data: testAdminPickupCarrierResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as testAdminPickupCarrierResponse
+}
+
+
+
+export type getAdminStoreHomeResponse200 = {
+  data: AdminHomeContentDto
+  status: 200
+}
+
+export type getAdminStoreHomeResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type getAdminStoreHomeResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getAdminStoreHomeResponseSuccess = (getAdminStoreHomeResponse200) & {
+  headers: Headers;
+};
+export type getAdminStoreHomeResponseError = (getAdminStoreHomeResponse401 | getAdminStoreHomeResponse404) & {
+  headers: Headers;
+};
+
+export type getAdminStoreHomeResponse = (getAdminStoreHomeResponseSuccess | getAdminStoreHomeResponseError)
+
+export const getGetAdminStoreHomeUrl = (storeId: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/home`
+}
+
+/**
+ * @summary Home page content of a store, with its broken links and preview data.
+ */
+export const getAdminStoreHome = async (storeId: string, options?: RequestInit): Promise<getAdminStoreHomeResponse> => {
+
+  const res = await fetch(getGetAdminStoreHomeUrl(storeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getAdminStoreHomeResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getAdminStoreHomeResponse
+}
+
+
+
+export type saveAdminStoreHomeResponse200 = {
+  data: AdminHomeContentDto
+  status: 200
+}
+
+export type saveAdminStoreHomeResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type saveAdminStoreHomeResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type saveAdminStoreHomeResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type saveAdminStoreHomeResponse409 = {
+  data: ProblemDetails
+  status: 409
+}
+
+export type saveAdminStoreHomeResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type saveAdminStoreHomeResponseSuccess = (saveAdminStoreHomeResponse200) & {
+  headers: Headers;
+};
+export type saveAdminStoreHomeResponseError = (saveAdminStoreHomeResponse401 | saveAdminStoreHomeResponse403 | saveAdminStoreHomeResponse404 | saveAdminStoreHomeResponse409 | saveAdminStoreHomeResponse422) & {
+  headers: Headers;
+};
+
+export type saveAdminStoreHomeResponse = (saveAdminStoreHomeResponseSuccess | saveAdminStoreHomeResponseError)
+
+export const getSaveAdminStoreHomeUrl = (storeId: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/home`
+}
+
+/**
+ * @summary Save the home page of a store (content permission).
+ */
+export const saveAdminStoreHome = async (storeId: string,
+    saveHomeContentRequestDto: SaveHomeContentRequestDto, options?: RequestInit): Promise<saveAdminStoreHomeResponse> => {
+
+  const res = await fetch(getSaveAdminStoreHomeUrl(storeId),
+  {
+    ...options,
+    method: 'PUT',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(saveHomeContentRequestDto)
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: saveAdminStoreHomeResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as saveAdminStoreHomeResponse
+}
+
+
+
+export type uploadAdminStoreHomeMediaResponse201 = {
+  data: StoreMediaDto
+  status: 201
+}
+
+export type uploadAdminStoreHomeMediaResponse401 = {
+  data: ProblemDetails
+  status: 401
+}
+
+export type uploadAdminStoreHomeMediaResponse403 = {
+  data: ProblemDetails
+  status: 403
+}
+
+export type uploadAdminStoreHomeMediaResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type uploadAdminStoreHomeMediaResponse422 = {
+  data: ProblemDetails
+  status: 422
+}
+
+export type uploadAdminStoreHomeMediaResponseSuccess = (uploadAdminStoreHomeMediaResponse201) & {
+  headers: Headers;
+};
+export type uploadAdminStoreHomeMediaResponseError = (uploadAdminStoreHomeMediaResponse401 | uploadAdminStoreHomeMediaResponse403 | uploadAdminStoreHomeMediaResponse404 | uploadAdminStoreHomeMediaResponse422) & {
+  headers: Headers;
+};
+
+export type uploadAdminStoreHomeMediaResponse = (uploadAdminStoreHomeMediaResponseSuccess | uploadAdminStoreHomeMediaResponseError)
+
+export const getUploadAdminStoreHomeMediaUrl = (storeId: string,) => {
+
+
+
+
+  return `/api/admin/v1/stores/${storeId}/home/media`
+}
+
+/**
+ * @summary Upload an image for the home page (content permission). A saved section then refers to it.
+ */
+export const uploadAdminStoreHomeMedia = async (storeId: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: RequestInit): Promise<uploadAdminStoreHomeMediaResponse> => {
+    const formData = new FormData();
+formData.append(`file`, uploadStoreImageFormDto.file);
+
+  const res = await fetch(getUploadAdminStoreHomeMediaUrl(storeId),
+  {
+    ...options,
+    method: 'POST'
+    ,
+    body: formData
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: uploadAdminStoreHomeMediaResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as uploadAdminStoreHomeMediaResponse
 }
 
 
@@ -16593,6 +17030,68 @@ export const logoutCustomer = async ( options?: RequestInit): Promise<logoutCust
 
   const data: logoutCustomerResponse['data'] = body ? JSON.parse(body) : {}
   return { data, status: res.status, headers: res.headers } as logoutCustomerResponse
+}
+
+
+
+export type getStorefrontHomeResponse200 = {
+  data: StorefrontHomeDto
+  status: 200
+}
+
+export type getStorefrontHomeResponse304 = {
+  data: void
+  status: 304
+}
+
+export type getStorefrontHomeResponse404 = {
+  data: ProblemDetails
+  status: 404
+}
+
+export type getStorefrontHomeResponseSuccess = (getStorefrontHomeResponse200) & {
+  headers: Headers;
+};
+export type getStorefrontHomeResponseError = (getStorefrontHomeResponse304 | getStorefrontHomeResponse404) & {
+  headers: Headers;
+};
+
+export type getStorefrontHomeResponse = (getStorefrontHomeResponseSuccess | getStorefrontHomeResponseError)
+
+export const getGetStorefrontHomeUrl = (params?: GetStorefrontHomeParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/store/v1/home?${stringifiedParams}` : `/api/store/v1/home`
+}
+
+/**
+ * @summary Cookieless home page content, readable by any theme.
+ */
+export const getStorefrontHome = async (params?: GetStorefrontHomeParams, options?: RequestInit): Promise<getStorefrontHomeResponse> => {
+
+  const res = await fetch(getGetStorefrontHomeUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+)
+
+
+  const body = [204, 205, 304].includes(res.status) ? null : await res.text();
+
+  const data: getStorefrontHomeResponse['data'] = body ? JSON.parse(body) : {}
+  return { data, status: res.status, headers: res.headers } as getStorefrontHomeResponse
 }
 
 

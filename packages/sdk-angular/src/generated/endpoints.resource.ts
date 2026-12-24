@@ -22,6 +22,7 @@ import type {
   AdminCustomerGroupListResponseDto,
   AdminCustomerPageDto,
   AdminDashboardDto,
+  AdminHomeContentDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
   AdminLabelCarriersStatusResponseDto,
@@ -39,6 +40,7 @@ import type {
   AdminPaymentAlertListDto,
   AdminPickupCarriersStatusResponseDto,
   AdminProductDetailDto,
+  AdminProductLinkDto,
   AdminProductListResponseDto,
   AdminProductVariantsResponseDto,
   AdminProductViewCountsDto,
@@ -81,6 +83,7 @@ import type {
   GetCartParams,
   GetContactFormTokenParams,
   GetStorefrontBootstrapParams,
+  GetStorefrontHomeParams,
   GetStorefrontRobotsParams,
   GetStorefrontSitemapIndexParams,
   GetStorefrontSitemapParams,
@@ -124,6 +127,7 @@ import type {
   SearchStorefrontProductsParams,
   SellerInfoDto,
   StorefrontBootstrapDto,
+  StorefrontHomeDto,
   StorefrontListingDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
@@ -1204,6 +1208,18 @@ export function listAdminAttachableVariantCandidatesResource(id: Signal<string |
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getAdminProductLinksResource(id: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminProductLinkDto[], unknown> & { defaultValue: NoInfer<AdminProductLinkDto[]> }): HttpResourceRef<AdminProductLinkDto[]>;
+export function getAdminProductLinksResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminProductLinkDto[], unknown>): HttpResourceRef<AdminProductLinkDto[] | undefined>;
+export function getAdminProductLinksResource(id: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminProductLinkDto[], unknown>): HttpResourceRef<AdminProductLinkDto[] | undefined> {
+  return httpResource<AdminProductLinkDto[]>(() => (id() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/products/${id()}/links`, options)), options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function listAdminProductVariantsResource(id: Signal<string | undefined>,
   options: OrvalHttpResourceOptions<AdminProductVariantsResponseDto, unknown> & { defaultValue: NoInfer<AdminProductVariantsResponseDto> }): HttpResourceRef<AdminProductVariantsResponseDto>;
 export function listAdminProductVariantsResource(id: Signal<string | undefined>,
@@ -1270,6 +1286,18 @@ export function getAdminPickupCarriersStatusResource(params?: Signal<GetAdminPic
     });
     return applyOrvalRequestExtension(request, options);
   }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
+export function getAdminStoreHomeResource(storeId: Signal<string | undefined>,
+  options: OrvalHttpResourceOptions<AdminHomeContentDto, unknown> & { defaultValue: NoInfer<AdminHomeContentDto> }): HttpResourceRef<AdminHomeContentDto>;
+export function getAdminStoreHomeResource(storeId: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminHomeContentDto, unknown>): HttpResourceRef<AdminHomeContentDto | undefined>;
+export function getAdminStoreHomeResource(storeId: Signal<string | undefined>,
+  options?: OrvalHttpResourceOptions<AdminHomeContentDto, unknown>): HttpResourceRef<AdminHomeContentDto | undefined> {
+  return httpResource<AdminHomeContentDto>(() => (storeId() === undefined ? undefined : applyOrvalRequestExtension(`/api/admin/v1/stores/${storeId()}/home`, options)), options);
 }
 
 /**
@@ -1546,6 +1574,25 @@ export function getCustomerOrderResource(id: Signal<string | undefined>,
 /**
  * @remarks httpResource is available in Angular 19.2 and later.
  */
+export function getStorefrontHomeResource(params: Signal<GetStorefrontHomeParams | undefined> | undefined,
+  options: OrvalHttpResourceOptions<StorefrontHomeDto, unknown> & { defaultValue: NoInfer<StorefrontHomeDto> }): HttpResourceRef<StorefrontHomeDto>;
+export function getStorefrontHomeResource(params?: Signal<GetStorefrontHomeParams | undefined>,
+  options?: OrvalHttpResourceOptions<StorefrontHomeDto, unknown>): HttpResourceRef<StorefrontHomeDto | undefined>;
+export function getStorefrontHomeResource(params?: Signal<GetStorefrontHomeParams | undefined>,
+  options?: OrvalHttpResourceOptions<StorefrontHomeDto, unknown>): HttpResourceRef<StorefrontHomeDto | undefined> {
+  return httpResource<StorefrontHomeDto>(() => {
+    if (params && params() === undefined) return undefined;
+    const request = ({
+      url: `/api/store/v1/home`,
+      params: filterParams(params?.() ?? {}, new Set<string>([]))
+    });
+    return applyOrvalRequestExtension(request, options);
+  }, options);
+}
+
+/**
+ * @remarks httpResource is available in Angular 19.2 and later.
+ */
 export function lookupTrackedOrderResource(trackingLookupDto: Signal<TrackingLookupDto | undefined>,
   options: OrvalHttpResourceOptions<CustomerOrderDetailDto, unknown> & { defaultValue: NoInfer<CustomerOrderDetailDto> }): HttpResourceRef<CustomerOrderDetailDto>;
 export function lookupTrackedOrderResource(trackingLookupDto: Signal<TrackingLookupDto | undefined>,
@@ -1770,11 +1817,13 @@ export type GetAdminProductViewCountsResourceResult = NonNullable<AdminProductVi
 export type ListAdminWithdrawalExclusionReasonsResourceResult = NonNullable<WithdrawalExclusionReasonDto[]>
 export type GetAdminProductResourceResult = NonNullable<AdminProductDetailDto>
 export type ListAdminAttachableVariantCandidatesResourceResult = NonNullable<AttachableVariantCandidatesResponseDto>
+export type GetAdminProductLinksResourceResult = NonNullable<AdminProductLinkDto[]>
 export type ListAdminProductVariantsResourceResult = NonNullable<AdminProductVariantsResponseDto>
 export type ListAdminScopesResourceResult = NonNullable<AdminScopesResponseDto>
 export type DownloadAdminShipmentLabelFileResourceResult = NonNullable<Blob>
 export type GetAdminLabelCarriersStatusResourceResult = NonNullable<AdminLabelCarriersStatusResponseDto>
 export type GetAdminPickupCarriersStatusResourceResult = NonNullable<AdminPickupCarriersStatusResponseDto>
+export type GetAdminStoreHomeResourceResult = NonNullable<AdminHomeContentDto>
 export type GetAdminStoreSearchVocabularyResourceResult = NonNullable<AdminStoreSearchVocabularyDto>
 export type ListAdminTaxClassesResourceResult = NonNullable<AdminTaxClassesResponseDto>
 export type ListAdminTaxRulesResourceResult = NonNullable<AdminTaxRulesResponseDto>
@@ -1793,6 +1842,7 @@ export type DownloadCustomerInvoicePdfResourceResult = NonNullable<Blob>
 export type GetCustomerProfileResourceResult = NonNullable<CustomerProfileDto>
 export type ListCustomerOrdersResourceResult = NonNullable<CustomerOrdersPageDto>
 export type GetCustomerOrderResourceResult = NonNullable<CustomerOrderDetailDto>
+export type GetStorefrontHomeResourceResult = NonNullable<StorefrontHomeDto>
 export type LookupTrackedOrderResourceResult = NonNullable<CustomerOrderDetailDto>
 export type SearchPickupPointsResourceResult = NonNullable<PickupPointSearchResponseDto>
 export type ResolveStorefrontPathResourceResult = NonNullable<ResolveRouteResponseDto>

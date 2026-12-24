@@ -16,6 +16,7 @@ import type { StorefrontProductDetailDtoAttributesI18n } from './storefrontProdu
 import type { StorefrontProductDetailDtoGpsrEuResponsible } from './storefrontProductDetailDtoGpsrEuResponsible';
 import type { StorefrontProductDetailDtoGpsrManufacturer } from './storefrontProductDetailDtoGpsrManufacturer';
 import type { StorefrontProductDetailDtoGpsrSafetyWarningsI18n } from './storefrontProductDetailDtoGpsrSafetyWarningsI18n';
+import type { StorefrontProductSummaryDto } from './storefrontProductSummaryDto';
 import type { StorefrontTierPriceDto } from './storefrontTierPriceDto';
 import type { UnitPriceDisplayDto } from './unitPriceDisplayDto';
 
@@ -49,6 +50,8 @@ export interface StorefrontProductDetailDto {
   price: Money;
   price_display: string;
   product_type: ProductTypeDto;
+  /** « À porter avec » (P1.5a): at most four cards, in the merchant's order. */
+  related_products?: StorefrontProductSummaryDto[];
   /** @nullable */
   short_description?: string | null;
   sku: string;

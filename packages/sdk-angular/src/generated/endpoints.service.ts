@@ -51,6 +51,7 @@ import type {
   AdminCustomerGroupListResponseDto,
   AdminCustomerPageDto,
   AdminDashboardDto,
+  AdminHomeContentDto,
   AdminInvoiceDetailDto,
   AdminInvoiceListResponseDto,
   AdminLabelCarriersStatusResponseDto,
@@ -74,6 +75,7 @@ import type {
   AdminPickupCarrierTestResponseDto,
   AdminPickupCarriersStatusResponseDto,
   AdminProductDetailDto,
+  AdminProductLinkDto,
   AdminProductListResponseDto,
   AdminProductMediaListResponseDto,
   AdminProductPriceDto,
@@ -170,6 +172,7 @@ import type {
   GetCartParams,
   GetContactFormTokenParams,
   GetStorefrontBootstrapParams,
+  GetStorefrontHomeParams,
   GetStorefrontRobotsParams,
   GetStorefrontSitemapIndexParams,
   GetStorefrontSitemapParams,
@@ -261,6 +264,7 @@ import type {
   RetentionPolicyDto,
   RetentionPolicyUpdateDto,
   RetryShipmentLabelRequestDto,
+  SaveHomeContentRequestDto,
   SavedAddressDto,
   SavedAddressInputDto,
   ScheduleTaxRateChangeRequestDto,
@@ -269,13 +273,17 @@ import type {
   SearchStorefrontProductsParams,
   SelectCartShippingRequestDto,
   SellerInfoDto,
+  SetProductLinksRequestDto,
   SetProductVariantAxesRequestDto,
   SetStoreRootCategoryRequestDto,
   ShipmentTrackInputDto,
   SignedInDto,
   SignedOutDto,
   SimulateAdminCartRulesRequestDto,
+  StoreMediaDto,
+  StoredImageDto,
   StorefrontBootstrapDto,
+  StorefrontHomeDto,
   StorefrontListingDto,
   StorefrontSearchResponseDto,
   StorefrontTermsDto,
@@ -301,6 +309,7 @@ import type {
   UpdateSellerInfoRequestDto,
   UploadAdminProductMediaFormDto,
   UploadCatalogImportFormDto,
+  UploadStoreImageFormDto,
   UploadSwatchImageFormDto,
   UpsertAdminSalesRuleRequestDto,
   VerifyCustomerEmailParams,
@@ -1598,6 +1607,83 @@ if(uploadCatalogImportFormDto.images !== undefined && uploadCatalogImportFormDto
     return this.http.patch<TData>(
       `/api/admin/v1/categories/${id}`,
       updateAdminCategoryRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Upload or replace the image of a category.
+ */
+ uploadAdminCategoryImage<TData = StoredImageDto>(id: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: HttpClientBodyOptions): Observable<TData>;
+ uploadAdminCategoryImage<TData = StoredImageDto>(id: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ uploadAdminCategoryImage<TData = StoredImageDto>(id: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  uploadAdminCategoryImage<TData = StoredImageDto>(
+    id: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {const formData = new FormData();
+formData.append(`file`, uploadStoreImageFormDto.file);
+
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/categories/${id}/image`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/categories/${id}/image`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/categories/${id}/image`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Remove the image of a category.
+ */
+ deleteAdminCategoryImage<TData = void>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ deleteAdminCategoryImage<TData = void>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ deleteAdminCategoryImage<TData = void>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  deleteAdminCategoryImage<TData = void>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/categories/${id}/image`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/admin/v1/categories/${id}/image`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/admin/v1/categories/${id}/image`,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -6178,6 +6264,81 @@ matching the shared completeness and filter CTE.
   }
 
 /**
+ * @summary Ordered « À porter avec » links of a product.
+ */
+ getAdminProductLinks<TData = AdminProductLinkDto[]>(id: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminProductLinks<TData = AdminProductLinkDto[]>(id: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminProductLinks<TData = AdminProductLinkDto[]>(id: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminProductLinks<TData = AdminProductLinkDto[]>(
+    id: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/links`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/links`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/products/${id}/links`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Replace the « À porter avec » links of a product.
+ */
+ setAdminProductLinks<TData = AdminProductLinkDto[]>(id: string,
+    setProductLinksRequestDto: SetProductLinksRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ setAdminProductLinks<TData = AdminProductLinkDto[]>(id: string,
+    setProductLinksRequestDto: SetProductLinksRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ setAdminProductLinks<TData = AdminProductLinkDto[]>(id: string,
+    setProductLinksRequestDto: SetProductLinksRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  setAdminProductLinks<TData = AdminProductLinkDto[]>(
+    id: string,
+    setProductLinksRequestDto: SetProductLinksRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/products/${id}/links`,
+      setProductLinksRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/products/${id}/links`,
+      setProductLinksRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/products/${id}/links`,
+      setProductLinksRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
  * @summary Upload an image for a product (`multipart/form-data`: `file`, optional `role`, optional `alt_i18n` JSON).
 Automatically resizes and encodes to **lossy WebP** via [`gelyan_ext::MediaStorage`].
  */
@@ -7152,6 +7313,124 @@ if(uploadAdminProductMediaFormDto.role !== undefined && uploadAdminProductMediaF
     ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
         params: filteredParams,}
+    );
+  }
+
+/**
+ * @summary Home page content of a store, with its broken links and preview data.
+ */
+ getAdminStoreHome<TData = AdminHomeContentDto>(storeId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getAdminStoreHome<TData = AdminHomeContentDto>(storeId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getAdminStoreHome<TData = AdminHomeContentDto>(storeId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getAdminStoreHome<TData = AdminHomeContentDto>(
+    storeId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/admin/v1/stores/${storeId}/home`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/admin/v1/stores/${storeId}/home`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/admin/v1/stores/${storeId}/home`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Save the home page of a store (content permission).
+ */
+ saveAdminStoreHome<TData = AdminHomeContentDto>(storeId: string,
+    saveHomeContentRequestDto: SaveHomeContentRequestDto, options?: HttpClientBodyOptions): Observable<TData>;
+ saveAdminStoreHome<TData = AdminHomeContentDto>(storeId: string,
+    saveHomeContentRequestDto: SaveHomeContentRequestDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ saveAdminStoreHome<TData = AdminHomeContentDto>(storeId: string,
+    saveHomeContentRequestDto: SaveHomeContentRequestDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  saveAdminStoreHome<TData = AdminHomeContentDto>(
+    storeId: string,
+    saveHomeContentRequestDto: SaveHomeContentRequestDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.put<TData>(
+      `/api/admin/v1/stores/${storeId}/home`,
+      saveHomeContentRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.put<TData>(
+      `/api/admin/v1/stores/${storeId}/home`,
+      saveHomeContentRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.put<TData>(
+      `/api/admin/v1/stores/${storeId}/home`,
+      saveHomeContentRequestDto,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+
+/**
+ * @summary Upload an image for the home page (content permission). A saved section then refers to it.
+ */
+ uploadAdminStoreHomeMedia<TData = StoreMediaDto>(storeId: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: HttpClientBodyOptions): Observable<TData>;
+ uploadAdminStoreHomeMedia<TData = StoreMediaDto>(storeId: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ uploadAdminStoreHomeMedia<TData = StoreMediaDto>(storeId: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  uploadAdminStoreHomeMedia<TData = StoreMediaDto>(
+    storeId: string,
+    uploadStoreImageFormDto: UploadStoreImageFormDto, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {const formData = new FormData();
+formData.append(`file`, uploadStoreImageFormDto.file);
+
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/home/media`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/home/media`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/admin/v1/stores/${storeId}/home/media`,
+      formData,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
     );
   }
 
@@ -9362,6 +9641,42 @@ opens a session.
   }
 
 /**
+ * @summary Cookieless home page content, readable by any theme.
+ */
+ getStorefrontHome<TData = StorefrontHomeDto>(params?: GetStorefrontHomeParams, options?: HttpClientBodyOptions): Observable<TData>;
+ getStorefrontHome<TData = StorefrontHomeDto>(params?: GetStorefrontHomeParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getStorefrontHome<TData = StorefrontHomeDto>(params?: GetStorefrontHomeParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getStorefrontHome<TData = StorefrontHomeDto>(
+    params?: GetStorefrontHomeParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/store/v1/home`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+        params: filteredParams,}
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/store/v1/home`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+        params: filteredParams,}
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/store/v1/home`,{
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+        params: filteredParams,}
+    );
+  }
+
+/**
  * @summary Download a sealed document with the tracking link.
  */
  downloadTrackedOrderDocument(id: string,
@@ -9997,6 +10312,8 @@ export type CreateAdminCategoryClientResult = NonNullable<AdminCategoryDetailDto
 export type GetAdminCategoryTreeClientResult = NonNullable<AdminCategoryTreeResponseDto>
 export type DeleteAdminCategoryClientResult = NonNullable<void>
 export type UpdateAdminCategoryClientResult = NonNullable<AdminCategoryDetailDto>
+export type UploadAdminCategoryImageClientResult = NonNullable<StoredImageDto>
+export type DeleteAdminCategoryImageClientResult = NonNullable<void>
 export type MoveAdminCategoryClientResult = NonNullable<AdminCategoryDetailDto>
 export type ListAdminCmsPagesClientResult = NonNullable<CmsPageSummaryDto[]>
 export type CreateAdminCmsPageClientResult = NonNullable<CmsPageDetailDto>
@@ -10120,6 +10437,8 @@ export type DeleteAdminDraftProductClientResult = NonNullable<void>
 export type UpdateAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type ArchiveAdminProductClientResult = NonNullable<AdminProductDetailDto>
 export type ListAdminAttachableVariantCandidatesClientResult = NonNullable<AttachableVariantCandidatesResponseDto>
+export type GetAdminProductLinksClientResult = NonNullable<AdminProductLinkDto[]>
+export type SetAdminProductLinksClientResult = NonNullable<AdminProductLinkDto[]>
 export type UploadAdminProductMediaClientResult = NonNullable<ProductMediaDto>
 export type ReorderAdminProductMediaClientResult = NonNullable<AdminProductMediaListResponseDto>
 export type DeleteAdminProductMediaClientResult = NonNullable<void>
@@ -10144,6 +10463,9 @@ export type TransitionAdminShipmentClientResult = NonNullable<AdminShipmentDetai
 export type GetAdminLabelCarriersStatusClientResult = NonNullable<AdminLabelCarriersStatusResponseDto>
 export type GetAdminPickupCarriersStatusClientResult = NonNullable<AdminPickupCarriersStatusResponseDto>
 export type TestAdminPickupCarrierClientResult = NonNullable<AdminPickupCarrierTestResponseDto>
+export type GetAdminStoreHomeClientResult = NonNullable<AdminHomeContentDto>
+export type SaveAdminStoreHomeClientResult = NonNullable<AdminHomeContentDto>
+export type UploadAdminStoreHomeMediaClientResult = NonNullable<StoreMediaDto>
 export type SetAdminStoreRootCategoryClientResult = NonNullable<void>
 export type GetAdminStoreSearchVocabularyClientResult = NonNullable<AdminStoreSearchVocabularyDto>
 export type RequestAdminStoreSearchReindexClientResult = NonNullable<AdminSearchReindexStatusDto>
@@ -10202,6 +10524,7 @@ export type ConfirmCustomerPasswordResetClientResult = NonNullable<SignedInDto>
 export type RegisterCustomerClientResult = NonNullable<AccountAcknowledgementDto>
 export type LoginCustomerClientResult = NonNullable<SignedInDto>
 export type LogoutCustomerClientResult = NonNullable<SignedOutDto>
+export type GetStorefrontHomeClientResult = NonNullable<StorefrontHomeDto>
 export type DownloadTrackedOrderDocumentClientResult = NonNullable<Blob>
 export type RequestTrackingLinkClientResult = NonNullable<AccountAcknowledgementDto>
 export type LookupTrackedOrderClientResult = NonNullable<CustomerOrderDetailDto>
