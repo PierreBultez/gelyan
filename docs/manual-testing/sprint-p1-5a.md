@@ -1,0 +1,146 @@
+# Sprint P1.5a — Store content, server and Admin
+
+This list runs locally with the disposable database `gelyan_dev`, native PostgreSQL 18, Meilisearch CE, the Admin on `http://localhost:8090/admin` and the storefront on `http://localhost:4200`. Port `8080` is not used.
+
+You need PostgreSQL 18 with the development roles, Meilisearch CE, Rust/Cargo, the npm packages, `jq` and ImageMagick (`magick`). Every command runs from the repository root.
+
+The storefront still shows its current menu and home page: the theme reads the new content in P1.5b. Here, « the shop » is the public API.
+
+1. **Start the disposable stack (terminal 1).** Keep this terminal open until the last step.
+
+   ```bash
+   npm run dev -- --fresh
+   ```
+
+   ✅ Ends with `Gelyan is running — Ctrl+C to stop everything`.
+
+2. **Create four small test images (terminal 2).**
+
+   ```bash
+   mkdir -p .gelyan-dev/p15a && magick -size 1500x1000 gradient:'#46505a'-'#c9b79c' .gelyan-dev/p15a/campagne.png && magick -size 2520x1080 gradient:'#2f3b45'-'#8a8a85' .gelyan-dev/p15a/bandeau.png && magick -size 800x1000 gradient:'#c9b79c'-'#fffdf8' .gelyan-dev/p15a/rayon.png && magick -size 1600x2000 xc:'#8a8a85' .gelyan-dev/p15a/pull-gris.png && ls .gelyan-dev/p15a
+   ```
+
+   ✅ Lists `bandeau.png  campagne.png  pull-gris.png  rayon.png`.
+
+3. **The menu comes from the categories (terminal 2).**
+
+   ```bash
+   curl -s http://localhost:8090/api/store/v1/bootstrap | jq -c '.main_menu[] | [.label, .path, [.children[].label]]'
+   ```
+
+   ✅ Prints three lines, in this order: `Vêtements` with its sub-categories, `Éditions & Livres`, `Entretien textile`.
+
+4. **Hide a category (browser).** Open `http://localhost:8090/admin/login` and sign in with `owner@gelyan.local` / `OwnerPassword!2026`. Open `http://localhost:8090/admin/categories`, click **Éditions & Livres**, switch off **Afficher dans le menu de la boutique** and click **Enregistrer**.
+
+   ✅ The tree shows the badge *Hors menu* next to *Éditions & Livres*.
+
+5. **The menu follows (terminal 2).**
+
+   ```bash
+   curl -s http://localhost:8090/api/store/v1/bootstrap | jq -c '[.main_menu[].label]'
+   ```
+
+   ✅ Prints `["Vêtements","Entretien textile"]`.
+
+6. **Give a category an image (browser).** On `http://localhost:8090/admin/categories`, click **Vêtements**. Under **Image de la catégorie**, click **Choisir une image** and pick `.gelyan-dev/p15a/rayon.png`.
+
+   ✅ The image appears at once in its frame, with **Remplacer** and **Retirer**. There is nothing else to save.
+
+7. **Fill the home page (browser).** Open `http://localhost:8090/admin/content/home`.
+   - Choose the layout **Histoire**.
+   - Switch on **Afficher la campagne**. Set *Image large* to `.gelyan-dev/p15a/campagne.png`, *Texte alternatif de l'image* to `Dégradé gris`, *Titre de la campagne* to `Collection granite`, the first link to `Découvrir` and `/c/vetements`.
+   - Switch on **Afficher le bandeau**. Set *Image du bandeau* to `.gelyan-dev/p15a/bandeau.png`, *Titre du bandeau* to `Notre atelier`, the link to `Lire` and `/c/entretien`.
+   - Click **Mobile · 375 px**, then **Ordinateur · 1280 px** above the preview, then **Enregistrer**.
+
+   ✅
+   - The preview follows each change. Its order is campaign, band, departments, new products.
+   - At 375 px, the band is hidden because it has no text.
+   - *Page d'accueil enregistrée.* appears.
+
+8. **Read it like a theme (terminal 2).**
+
+   ```bash
+   curl -s http://localhost:8090/api/store/v1/home | jq -c '{layout_key, campagne: .campaign.title, liens: .campaign.links, bandeau: .editorial.title, rayons: [.departments[] | [.label, (.image != null)]], nouveautes: (.new_products.products | length)}'
+   ```
+
+   ✅ Prints `"layout_key":"story"`, `"campagne":"Collection granite"`, the link `Découvrir`, `"bandeau":"Notre atelier"`, `Vêtements` with `true` and `Entretien textile` with `false`, and `4` new products.
+
+9. **Refuse an unsafe link (browser).** On `http://localhost:8090/admin/content/home`, set the page of the first link to `javascript:alert(1)`. Then set it to `/c/page-absente` and click **Enregistrer**.
+
+   ✅ With the first value, the field is in error and **Enregistrer** is disabled. With the second, the server refuses: the field is in error, nothing is saved and what you typed stays. Click **Annuler** to go back to the saved page.
+
+10. **Two people save the same page (browser).** Open `http://localhost:8090/admin/content/home` in two tabs, A and B. In A, set *Titre de la campagne* to `Version A` and click **Enregistrer**. In B, set it to `Version B` and click **Enregistrer**.
+
+    ✅ B shows *Une autre personne a enregistré cette page* and keeps `Version B` in the field. Click **Recharger la version enregistrée** in B: the field shows `Version A`.
+
+11. **A link breaks later (browser).** On `http://localhost:8090/admin/categories`, click **Entretien textile**, switch off **Catégorie active** and click **Enregistrer**. Then open `http://localhost:8090/admin/content/home`.
+
+    ✅ Under the link of the band: *Lien cassé : cette page n'est plus en ligne. La boutique masque ce lien.*
+
+12. **The shop hides it (terminal 2).**
+
+    ```bash
+    curl -s http://localhost:8090/api/store/v1/home | jq -c '{bandeau: .editorial.title, lien: .editorial.link}'
+    ```
+
+    ✅ Prints `{"bandeau":"Notre atelier","lien":null}`.
+
+13. **« À porter avec » (browser).** On `http://localhost:8090/admin/products`, open **Pull marin Kopang** (SKU `KP-PULL-MARIN`, the parent product). In **À porter avec**, search `KPG` and add *Chaussure Toile d'Été — Écru*, then *Lookbook Printemps-Été — Édition Imprimée*. Click **Monter** on the Lookbook.
+
+    ✅ The Lookbook is first. Each change is saved at once: reload the page and the order is the same.
+
+14. **The product page of the shop receives the list (terminal 2).**
+
+    ```bash
+    curl -s 'http://localhost:8090/api/store/v1/resolve?path=pull-marin-kopang' | jq -c '[.product.related_products[].name]'
+    ```
+
+    ✅ Prints the Lookbook, then the shoe.
+
+15. **One photo per colour (browser).** Still in **Pull marin Kopang**, open the variant `KP-PULL-MARIN-GRISGRANIT-M`. In **Médias**, set *Texte alternatif des images à ajouter* to `Pull gris`, click **Parcourir** and pick `.gelyan-dev/p15a/pull-gris.png` (click **Envoyer** if it is still waiting).
+
+    ✅ After a few seconds, the photo appears in **Médias** as the main image. The size L has none in the Admin.
+
+16. **Size L receives the photo of size M (terminal 2).**
+
+    ```bash
+    curl -s 'http://localhost:8090/api/store/v1/resolve?path=pull-marin-kopang' | jq -c '.product.configurable.variants[] | select(.sku | test("GRIS")) | [.sku, .media[0].width, .media[0].height, .media[0].url]'
+    ```
+
+    ✅ Prints two lines, sizes L and M, both `1600,2000` with the same address.
+
+17. **Price per pair (browser).** On `http://localhost:8090/admin/products`, search `KPG-SHOE-002` and open **Chaussure Toile d'Été — Écru**. In **Prix**, set *Unité* to **Paire** and *Contenance* to `1`, then click **Enregistrer**. Open `http://localhost:4200/p/chaussure-toile-ete-ecru`.
+
+    ✅ The storefront shows `soit 79,00 € / paire` under the price.
+
+18. **Keyboard and narrow screen (browser).** Open `http://localhost:8090/admin/content/home` in a window 375 px wide (device toolbar of the browser) and use only Tab, Space, the arrows and Enter to switch a section and save.
+
+    ✅ Every control shows its focus and works. Nothing scrolls sideways.
+
+19. **Stop the stack.** Press Ctrl+C in terminal 1.
+
+    ✅ The prompt comes back.
+
+20. **Automated tests of the sprint (terminal 2).**
+
+    ```bash
+    psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c 'CREATE DATABASE gelyan_p15a_check' && SQLX_OFFLINE=true RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p15a_check cargo test -p gelyan-core -p gelyan-api --test p1_5a_store_content --test p1_5a_store_content_http
+    ```
+
+    ✅ `8 passed` and `7 passed`, no failure.
+
+21. **Full gate (terminal 2).**
+
+    ```bash
+    RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p15a_check ./scripts/check-all.sh
+    ```
+
+    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.`
+
+22. **Clean up (terminal 2).**
+
+    ```bash
+    rm -r .gelyan-dev/p15a && psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c 'DROP DATABASE gelyan_p15a_check'
+    ```
+
+    ✅ Prints `DROP DATABASE`.
