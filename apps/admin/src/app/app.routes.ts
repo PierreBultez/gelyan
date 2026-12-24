@@ -111,6 +111,14 @@ export const routes: Routes = [
       import('./pages/contact-messages-page.component').then((m) => m.ContactMessagesPageComponent),
   },
   {
+    path: 'content/home',
+    title: "Page d'accueil · Gelyan Admin",
+    canActivate: [adminAuthGuard],
+    canDeactivate: [unsavedChangesGuard],
+    loadComponent: () =>
+      import('./pages/home/home-content-page.component').then((m) => m.HomeContentPageComponent),
+  },
+  {
     path: 'content/pages',
     title: 'Pages · Gelyan Admin',
     canActivate: [adminAuthGuard],

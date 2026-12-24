@@ -110,6 +110,7 @@ const FIRST_PARTY_NAV: readonly ShellNavGroup[] = [
     id: 'content',
     label: 'Contenu',
     entries: [
+      { id: 'content-home', label: "Page d'accueil", path: '/content/home', icon: 'image' },
       { id: 'content-pages', label: 'Pages', path: '/content/pages', icon: 'type' },
       { id: 'content-terms', label: 'Conditions générales de vente', path: '/content/terms', icon: 'type' },
     ],

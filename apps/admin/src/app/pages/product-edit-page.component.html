@@ -329,7 +329,7 @@
             </mat-form-field>
             <mat-form-field appearance="outline">
               <mat-label>Contenance</mat-label><input matInput inputmode="decimal" [formField]="fields.unitQuantity" />
-              <span matTextSuffix>{{ model().unitMeasure === 'piece' ? 'pièce' : model().unitMeasure }}</span>
+              <span matTextSuffix>{{ unitSuffix() }}</span>
             </mat-form-field>
           </div>
           <p class="text-sm text-text-muted">Prix à l'unité affiché : {{ product()?.unit_price?.unit_price_display ?? '—' }}</p>
@@ -485,6 +485,15 @@
           </mat-form-field>
         }
       </section>
+
+      @if (product(); as detail) {
+        @if (!detail.parent_id) {
+          <section #productSection id="links" class="editor-card" aria-labelledby="links-title">
+            <h2 id="links-title">À porter avec</h2>
+            <gelyan-product-links [productId]="detail.id" />
+          </section>
+        }
+      }
 
       <section #productSection id="seo" class="editor-card" aria-labelledby="seo-title">
         <h2 id="seo-title">Référencement</h2>

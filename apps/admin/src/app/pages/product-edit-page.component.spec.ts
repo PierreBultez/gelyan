@@ -133,6 +133,8 @@ describe('ProductEditPageComponent', () => {
   });
 
   afterEach(() => {
+    // « À porter avec » has its own spec: it only reads its list here.
+    httpMock.match((request) => request.method === 'GET' && request.url.endsWith('/links'));
     httpMock.verify();
   });
 
