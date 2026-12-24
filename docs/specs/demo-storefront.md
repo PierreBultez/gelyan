@@ -135,6 +135,7 @@ The server applies this rule once, in the catalogue service. The product page, t
 ### 5.1 Rules for the data
 
 - **Variant SKU**: parent SKU, colour, size, in capitals without punctuation: `KPG-SKARV-VERTFORET-M`, `KPG-LYNGS-GRISGRANIT-3638`.
+- **Product names**: every product has a short Nordic name of its own, such as « Manteau Skarv ». « Kopang » is the shop, never a product name. The name must not be vulgar in French. A SKU may differ from the name.
 - **Attributes**: `color`, `size`, `size_eu`, `shoe_size`, `sock_size`, `belt_size`, `material` and `season`. All are filterable. A filter with no value in a listing is not shown (existing rule).
 - **Stock**: 12 per variant by default. P1.5c adds `variant-overrides.csv` for every exception in stock, price or promotion, with its reason.
 - **Prices** include VAT. A variant costs the parent's price unless the data says otherwise.
@@ -152,13 +153,13 @@ The server applies this rule once, in the catalogue service. The product page, t
 | Successive promotions, so the reference is not the list price | Lessive Vask: 14.50, then 12.00 from day −20 to day −15, now 11.00 |
 | Promotion on one colour only | Col roulé Vinter, rust |
 | Quantity prices | Chemise Bjørk: 89.90, 84.90 from 3, 79.90 from 6 |
-| One variant out of stock | Hoodie Essentiel, forest green XL. Jean Rå homme, size 48 |
-| Variant with a different price | Hoodie Essentiel XXL, 94.90 |
+| One variant out of stock | Hoodie Kveld, forest green XL. Jean Rå homme, size 48 |
+| Variant with a different price | Hoodie Kveld XXL, 94.90 |
 | Whole product out of stock | Cire Voks (simple), Pull Tåke (configurable) |
-| VAT at 5.5 % | Lookbook Nord, *Réparer ses vêtements* |
-| Price per litre, kilogram, piece and pair | Voks and Vask, Bougie, Torchons and Blocs de cèdre, Chaussettes Lyng |
+| VAT at 5.5 % | Lookbook Nord, *Livre Fikse* |
+| Price per litre, kilogram, piece and pair | Voks and Vask, Bougie Glød, Torchons Kjøkken and Blocs de cèdre Seder, Chaussettes Lyng |
 | Withdrawal excluded | Ceinture Ask gravée |
-| No shipping | Atelier en ligne |
+| No shipping | Atelier en ligne Stell |
 
 **Price per pair.** `unit_measure` gains `pair`, displayed « / paire ». Update [VAT and rounding §1.3](vat-and-rounding.md), the Admin list and the tests.
 
