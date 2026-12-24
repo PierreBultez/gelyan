@@ -312,6 +312,9 @@ pub struct StorefrontBootstrapDto {
     /// storefront offers while search is unavailable.
     #[serde(default)]
     pub main_categories: Vec<crate::listing::ListingCategoryLinkDto>,
+    /// Main menu (P1.5a): active categories shown in the menu, on two levels, by position.
+    #[serde(default)]
+    pub main_menu: Vec<crate::store_home::MainMenuEntryDto>,
     /// Contact message retention used by the GDPR notice under the form (P1.4g).
     #[serde(default)]
     pub contact_retention_handled_days: i64,
@@ -386,6 +389,7 @@ impl StorefrontBootstrapDto {
             native_withdrawal: false,
             listing_filters: StorefrontListingFiltersDto::default(),
             main_categories: Vec::new(),
+            main_menu: Vec::new(),
             contact_retention_handled_days: 365,
             contact_retention_unhandled_days: 548,
             enabled_relay_carriers: Vec::new(),
@@ -464,6 +468,9 @@ pub struct StorefrontProductDetailDto {
     /// Present iff `product_type == "configurable"` (Spec §6.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub configurable: Option<StorefrontConfigurableDataDto>,
+    /// « À porter avec » (P1.5a): at most four cards, in the merchant's order.
+    #[serde(default)]
+    pub related_products: Vec<StorefrontProductSummaryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -662,6 +669,7 @@ impl From<StorefrontProductDetail> for StorefrontProductDetailDto {
             media: v.media.into_iter().map(Into::into).collect(),
             tier_prices: v.tier_prices.into_iter().map(Into::into).collect(),
             configurable: v.configurable.map(Into::into),
+            related_products: v.related_products.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1713,6 +1721,9 @@ pub struct AdminOrderItemDto {
     /// Announced reductions frozen on this line, with the 30-day prior price they start from, in
     /// the order they applied. Empty for any other line.
     pub cart_reductions: Vec<crate::promotions_dto::CartReductionDto>,
+    /// Photo frozen with the line; absent once the merchant deleted it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
 }
 
 impl From<AdminOrderItemView> for AdminOrderItemDto {
@@ -1741,6 +1752,7 @@ impl From<AdminOrderItemView> for AdminOrderItemDto {
             row_total_incl_tax_display: v.row_total_incl_tax_display,
             selected_options: v.selected_options.into_iter().map(Into::into).collect(),
             cart_reductions: v.cart_reductions.into_iter().map(Into::into).collect(),
+            image_url: v.image_url,
         }
     }
 }

@@ -168,7 +168,7 @@ pub(crate) fn if_none_match_matches(headers: &HeaderMap, current_etag: &str) -> 
 /// body) when the request's `If-None-Match` already holds that representation (`m23`). Both
 /// statuses carry `ETag` + the requested `Cache-Control` so a reverse proxy / CDN can
 /// revalidate instead of refetching; nothing here ever sets a cookie.
-fn public_cacheable_json<T: serde::Serialize>(
+pub(crate) fn public_cacheable_json<T: serde::Serialize>(
     request_headers: &HeaderMap,
     payload: &T,
 ) -> Result<Response, ApiError> {
@@ -276,6 +276,12 @@ pub async fn get_bootstrap(
         .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?
         .into_iter()
         .map(crate::listing::link_dto)
+        .collect();
+    dto.main_menu = gelyan_core::store_home::load_main_menu(&state.db, dto.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?
+        .into_iter()
+        .map(Into::into)
         .collect();
     dto.native_withdrawal =
         state.native_withdrawal && state.withdrawal_url.is_none() && query.store.is_none();

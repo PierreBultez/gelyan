@@ -1745,6 +1745,56 @@ pub async fn delete_product_promotion_handler(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Configured media storage, or `503`.
+pub(crate) fn media_storage(
+    state: &AppState,
+    inst: &str,
+) -> Result<std::sync::Arc<dyn gelyan_ext::MediaStorage>, ApiError> {
+    state.registry.media_storage().ok_or_else(|| {
+        ApiError::from(GelyanError::ServiceUnavailable {
+            message: "no MediaStorage backend is configured".to_owned(),
+        })
+        .with_instance(inst)
+    })
+}
+
+/// Read the `file` field of an image upload, within [`MAX_MEDIA_UPLOAD_BYTES`].
+pub(crate) async fn read_image_upload(
+    mut multipart: Multipart,
+    inst: &str,
+) -> Result<Vec<u8>, ApiError> {
+    let read_error = |err: axum::extract::multipart::MultipartError| {
+        if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            return media_too_large_err(inst);
+        }
+        ApiError::from(GelyanError::Validation {
+            code: "invalid_multipart".to_owned(),
+            message: format!("failed to read multipart upload: {err}"),
+            fields: BTreeMap::new(),
+        })
+        .with_instance(inst)
+    };
+    while let Some(field) = multipart.next_field().await.map_err(read_error)? {
+        if field.name() != Some("file") {
+            continue;
+        }
+        let bytes = field.bytes().await.map_err(read_error)?;
+        if bytes.len() > MAX_MEDIA_UPLOAD_BYTES {
+            return Err(media_too_large_err(inst));
+        }
+        return Ok(bytes.to_vec());
+    }
+    Err(ApiError::from(GelyanError::Validation {
+        code: "validation_failed".to_owned(),
+        message: "multipart upload must include a 'file' field".to_owned(),
+        fields: BTreeMap::from([(
+            "file".to_owned(),
+            vec!["missing multipart 'file' field".to_owned()],
+        )]),
+    })
+    .with_instance(inst))
+}
+
 /// Upload an image for a product (`multipart/form-data`: `file`, optional `role`, optional `alt_i18n` JSON).
 /// Automatically resizes and encodes to **lossy WebP** via [`gelyan_ext::MediaStorage`].
 #[utoipa::path(
