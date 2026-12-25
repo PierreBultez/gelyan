@@ -292,6 +292,12 @@ pub struct StorefrontSearchHitDto {
     /// Locale-formatted server-side display price (e.g. `79,90\u{202F}€`).
     #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
+    /// Price per litre, kilogram or metre of the offer that supplies `price_display`. Absent for
+    /// products sold by the piece or the pair, and until the store index has been rebuilt after
+    /// the upgrade that added it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "22,00\u{202F}€ / l")]
+    pub unit_price_display: Option<String>,
     pub has_price_range: bool,
     pub currency: String,
     pub in_stock: bool,
@@ -330,6 +336,7 @@ impl From<SearchDocument> for StorefrontSearchHitDto {
             short_description: v.short_description,
             price_minor: v.price_minor,
             price_display: v.price_display,
+            unit_price_display: v.unit_price_display,
             has_price_range: v.has_price_range,
             currency: v.currency,
             in_stock: v.in_stock,

@@ -193,6 +193,10 @@ pub struct SearchDocument {
     pub price_minor: i64,
     /// Pre-formatted commercial price string produced by `Money::display()`.
     pub price_display: String,
+    /// Price per litre, kilogram or metre of the offer that supplies `price_display`. `None` for
+    /// products sold by the piece or the pair, and in documents older than schema 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_price_display: Option<String>,
     /// `true` for configurable parents whose active priced variants span multiple effective prices.
     #[serde(default)]
     pub has_price_range: bool,
@@ -511,6 +515,24 @@ mod tests {
         let back: FacetFields =
             serde_json::from_value(serde_json::Value::Object(with_noise)).unwrap();
         assert_eq!(back, FacetFields(fields));
+    }
+
+    #[test]
+    fn a_document_indexed_without_unit_price_still_reads() {
+        let mut document = SearchDocument {
+            name: "Lessive".to_owned(),
+            unit_price_display: Some("22,00\u{202F}€ / l".to_owned()),
+            ..SearchDocument::default()
+        };
+        let mut json = serde_json::to_value(&document).unwrap();
+        let back: SearchDocument = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back, document);
+
+        json.as_object_mut().unwrap().remove("unit_price_display");
+        document.unit_price_display = None;
+        assert_eq!(serde_json::to_value(&document).unwrap(), json);
+        let old: SearchDocument = serde_json::from_value(json).unwrap();
+        assert_eq!(old, document);
     }
 
     #[test]

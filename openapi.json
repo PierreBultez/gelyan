@@ -45965,6 +45965,14 @@
           },
           "slug": {
             "type": "string"
+          },
+          "unit_price_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Price per litre, kilogram or metre of the offer that supplies `price_display`. Absent for\nproducts sold by the piece or the pair, and until the store index has been rebuilt after\nthe upgrade that added it.",
+            "example": "22,00 € / l"
           }
         }
       },

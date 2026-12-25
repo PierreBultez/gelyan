@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            p.product_type,\n            p.attributes,\n            p.visibility,\n            p.created_at,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            pt.attributes_i18n,\n            COALESCE(ra.path, pt.slug) AS \"path!\",\n            pp.price AS \"price?\",\n            pp.tax_included AS \"tax_included?\",\n            tax.rate AS \"tax_rate?\",\n            promo.promotional_price AS \"promo_price?\",\n            promo.tax_included AS \"promo_tax_included?\",\n            inv.quantity AS \"quantity?\",\n            inv.reserved_qty AS \"reserved_qty?\",\n            inv.manage_stock AS \"manage_stock?\",\n            inv.allow_backorder AS \"allow_backorder?\"\n        FROM products p\n        JOIN product_channels pc\n          ON pc.product_id = p.id\n         AND pc.channel_id = $1\n         AND pc.is_enabled = TRUE\n        JOIN product_translations pt\n          ON pt.product_id = p.id\n         AND pt.store_id = $2\n        LEFT JOIN LATERAL (\n            SELECT CASE WHEN $5::boolean THEN 0::numeric ELSE (\n                SELECT tr.rate\n                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id\n                WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'\n                  AND tr.country_code = $6 AND tr.region_code = '' AND tr.postcode_pattern = ''\n                  AND tr.valid_period @> now()\n                ORDER BY tr.priority DESC, tr.id\n                LIMIT 1\n            ) END AS rate\n        ) tax ON TRUE\n        LEFT JOIN LATERAL (\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty = 1\n              AND valid_period @> now()\n            ORDER BY updated_at DESC\n            LIMIT 1\n        ) pp ON p.product_type <> 'configurable'\n        LEFT JOIN LATERAL (\n            SELECT promotional_price, tax_included\n            FROM product_promotions\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $7, COALESCE(tax.rate, 0)), id\n            LIMIT 1\n        ) promo ON p.product_type <> 'configurable'\n        LEFT JOIN route_aliases ra\n          ON ra.store_id = $2\n         AND ra.target_type = 'product'\n         AND ra.target_id = p.id\n         AND ra.http_status = 200\n        LEFT JOIN inventory_items inv\n          ON inv.product_id = p.id\n         AND inv.source_code = 'default'\n        WHERE p.id = ANY($4)\n          AND p.status = 'active'\n          AND p.visibility IN ('catalog_search', 'search', 'catalog')\n          AND (p.product_type = 'configurable' OR pp.price IS NOT NULL)\n        ORDER BY array_position($4, p.id)\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            p.product_type,\n            p.attributes,\n            p.visibility,\n            p.created_at,\n            p.unit_measure,\n            p.unit_quantity,\n            pt.name,\n            pt.slug,\n            pt.short_description,\n            pt.attributes_i18n,\n            COALESCE(ra.path, pt.slug) AS \"path!\",\n            pp.price AS \"price?\",\n            pp.tax_included AS \"tax_included?\",\n            tax.rate AS \"tax_rate?\",\n            promo.promotional_price AS \"promo_price?\",\n            promo.tax_included AS \"promo_tax_included?\",\n            inv.quantity AS \"quantity?\",\n            inv.reserved_qty AS \"reserved_qty?\",\n            inv.manage_stock AS \"manage_stock?\",\n            inv.allow_backorder AS \"allow_backorder?\"\n        FROM products p\n        JOIN product_channels pc\n          ON pc.product_id = p.id\n         AND pc.channel_id = $1\n         AND pc.is_enabled = TRUE\n        JOIN product_translations pt\n          ON pt.product_id = p.id\n         AND pt.store_id = $2\n        LEFT JOIN LATERAL (\n            SELECT CASE WHEN $5::boolean THEN 0::numeric ELSE (\n                SELECT tr.rate\n                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id\n                WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'\n                  AND tr.country_code = $6 AND tr.region_code = '' AND tr.postcode_pattern = ''\n                  AND tr.valid_period @> now()\n                ORDER BY tr.priority DESC, tr.id\n                LIMIT 1\n            ) END AS rate\n        ) tax ON TRUE\n        LEFT JOIN LATERAL (\n            SELECT price, tax_included\n            FROM product_prices\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND min_qty = 1\n              AND valid_period @> now()\n            ORDER BY updated_at DESC\n            LIMIT 1\n        ) pp ON p.product_type <> 'configurable'\n        LEFT JOIN LATERAL (\n            SELECT promotional_price, tax_included\n            FROM product_promotions\n            WHERE product_id = p.id\n              AND channel_id = $1\n              AND customer_group_id IS NULL\n              AND currency_code = $3\n              AND valid_period @> now()\n            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $7, COALESCE(tax.rate, 0)), id\n            LIMIT 1\n        ) promo ON p.product_type <> 'configurable'\n        LEFT JOIN route_aliases ra\n          ON ra.store_id = $2\n         AND ra.target_type = 'product'\n         AND ra.target_id = p.id\n         AND ra.http_status = 200\n        LEFT JOIN inventory_items inv\n          ON inv.product_id = p.id\n         AND inv.source_code = 'default'\n        WHERE p.id = ANY($4)\n          AND p.status = 'active'\n          AND p.visibility IN ('catalog_search', 'search', 'catalog')\n          AND (p.product_type = 'configurable' OR pp.price IS NOT NULL)\n        ORDER BY array_position($4, p.id)\n        ",
   "describe": {
     "columns": [
       {
@@ -71,6 +71,28 @@
       },
       {
         "ordinal": 6,
+        "name": "unit_measure",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "unit_measure"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "unit_quantity",
+        "type_info": "Numeric",
+        "origin": {
+          "Table": {
+            "table": "products",
+            "name": "unit_quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
         "name": "name",
         "type_info": "Text",
         "origin": {
@@ -81,7 +103,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 9,
         "name": "slug",
         "type_info": "Text",
         "origin": {
@@ -92,7 +114,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 10,
         "name": "short_description",
         "type_info": "Text",
         "origin": {
@@ -103,7 +125,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 11,
         "name": "attributes_i18n",
         "type_info": "Jsonb",
         "origin": {
@@ -114,13 +136,13 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 12,
         "name": "path!",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 11,
+        "ordinal": 13,
         "name": "price?",
         "type_info": "Numeric",
         "origin": {
@@ -131,7 +153,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 14,
         "name": "tax_included?",
         "type_info": "Bool",
         "origin": {
@@ -142,13 +164,13 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 15,
         "name": "tax_rate?",
         "type_info": "Numeric",
         "origin": "Expression"
       },
       {
-        "ordinal": 14,
+        "ordinal": 16,
         "name": "promo_price?",
         "type_info": "Numeric",
         "origin": {
@@ -159,7 +181,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 17,
         "name": "promo_tax_included?",
         "type_info": "Bool",
         "origin": {
@@ -170,7 +192,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 18,
         "name": "quantity?",
         "type_info": "Numeric",
         "origin": {
@@ -181,7 +203,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 19,
         "name": "reserved_qty?",
         "type_info": "Numeric",
         "origin": {
@@ -192,7 +214,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 20,
         "name": "manage_stock?",
         "type_info": "Bool",
         "origin": {
@@ -203,7 +225,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 21,
         "name": "allow_backorder?",
         "type_info": "Bool",
         "origin": {
@@ -232,6 +254,8 @@
       false,
       false,
       false,
+      true,
+      true,
       false,
       false,
       true,
@@ -248,5 +272,5 @@
       false
     ]
   },
-  "hash": "a1bf3054c61d7997236cd6d8d2b1a979beb36471ba4e7ce643eb3b25e4cab811"
+  "hash": "b70ccecb7783600320879e6ffa626602a0fd7ae327910d666fee1a232ca9aee7"
 }

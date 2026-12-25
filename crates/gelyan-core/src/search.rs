@@ -331,6 +331,8 @@ async fn build_search_documents(
             p.attributes,
             p.visibility,
             p.created_at,
+            p.unit_measure,
+            p.unit_quantity,
             pt.name,
             pt.slug,
             pt.short_description,
@@ -466,94 +468,107 @@ async fn build_search_documents(
         let (mut image_url, mut image_variants) = crate::photos::card_image(&photos, row.id);
 
         let mut offers = Vec::new();
-        let (money, has_price_range, in_stock, variant_skus, list_swatches, effective_attrs) =
-            if row.product_type == "configurable" {
-                let swatch_settings = match &swatches {
-                    Some(settings) => settings,
-                    None => swatches.insert(
-                        load_store_swatch_settings(pool, store.channel_id, store.store_id).await?,
-                    ),
-                };
-                let Some(cfg) = load_configurable_card_summary(
-                    pool,
-                    store,
-                    currency,
-                    minor_units,
-                    row.id,
-                    swatch_settings,
-                    OffsetDateTime::now_utc(),
-                    None,
-                )
-                .await?
-                else {
-                    continue;
-                };
-                if image_url.is_none()
-                    && let Some((url, variants)) = cfg.variant_image
-                {
-                    image_url = Some(url);
-                    image_variants = variants;
-                }
-                let parent_attrs =
-                    merge_localized_attributes(&row.attributes, &row.attributes_i18n);
-                for child in &cfg.variants {
-                    let mut attrs = parent_attrs.clone();
-                    if let Some(values) = child.attributes.as_object() {
-                        attrs.extend(values.clone());
-                    }
-                    offers.push(gelyan_ext::SearchOffer {
-                        id: child.id,
-                        price_minor: child.price.to_minor_units(minor_units).ok_or_else(|| {
-                            GelyanError::Internal {
-                                message: "variant price out of range".to_owned(),
-                            }
-                        })?,
-                        in_stock: child.in_stock,
-                        fields: build_facet_fields(&attrs, &context.filter_attributes),
-                    });
-                }
-                let merged_attrs = merge_parent_and_variant_attributes(parent_attrs, &cfg.variants);
-                let swatches_json = cfg
-                    .list_swatches
-                    .as_ref()
-                    .and_then(|s| serde_json::to_value(s).ok());
-                (
-                    cfg.price,
-                    cfg.has_price_range,
-                    cfg.in_stock,
-                    cfg.variant_skus,
-                    swatches_json,
-                    merged_attrs,
-                )
-            } else {
-                let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included)
-                else {
-                    continue;
-                };
-                let (effective_price, _) = crate::catalog::simple_price_on_channel_basis(
-                    base_price,
-                    base_tax_included,
-                    row.promo_price,
-                    row.promo_tax_included,
-                    store.default_tax_included,
-                    row.tax_rate,
-                    minor_units,
-                );
-                let rounded = round_currency(effective_price, minor_units);
-                let m = Money::new(rounded, currency);
-                let stock = match (
-                    row.manage_stock,
-                    row.allow_backorder,
-                    row.quantity,
-                    row.reserved_qty,
-                ) {
-                    (Some(false), _, _, _) | (_, Some(true), _, _) => true,
-                    (Some(true), Some(false), Some(qty), Some(res)) => (qty - res) > Decimal::ZERO,
-                    _ => false,
-                };
-                let attrs = merge_localized_attributes(&row.attributes, &row.attributes_i18n);
-                (m, false, stock, Vec::new(), None, attrs)
+        let (
+            money,
+            unit_price_display,
+            has_price_range,
+            in_stock,
+            variant_skus,
+            list_swatches,
+            effective_attrs,
+        ) = if row.product_type == "configurable" {
+            let swatch_settings = match &swatches {
+                Some(settings) => settings,
+                None => swatches.insert(
+                    load_store_swatch_settings(pool, store.channel_id, store.store_id).await?,
+                ),
             };
+            let Some(cfg) = load_configurable_card_summary(
+                pool,
+                store,
+                currency,
+                minor_units,
+                row.id,
+                swatch_settings,
+                OffsetDateTime::now_utc(),
+                None,
+            )
+            .await?
+            else {
+                continue;
+            };
+            if image_url.is_none()
+                && let Some((url, variants)) = cfg.variant_image
+            {
+                image_url = Some(url);
+                image_variants = variants;
+            }
+            let parent_attrs = merge_localized_attributes(&row.attributes, &row.attributes_i18n);
+            for child in &cfg.variants {
+                let mut attrs = parent_attrs.clone();
+                if let Some(values) = child.attributes.as_object() {
+                    attrs.extend(values.clone());
+                }
+                offers.push(gelyan_ext::SearchOffer {
+                    id: child.id,
+                    price_minor: child.price.to_minor_units(minor_units).ok_or_else(|| {
+                        GelyanError::Internal {
+                            message: "variant price out of range".to_owned(),
+                        }
+                    })?,
+                    in_stock: child.in_stock,
+                    fields: build_facet_fields(&attrs, &context.filter_attributes),
+                });
+            }
+            let merged_attrs = merge_parent_and_variant_attributes(parent_attrs, &cfg.variants);
+            let swatches_json = cfg
+                .list_swatches
+                .as_ref()
+                .and_then(|s| serde_json::to_value(s).ok());
+            (
+                cfg.price,
+                cfg.unit_price_display,
+                cfg.has_price_range,
+                cfg.in_stock,
+                cfg.variant_skus,
+                swatches_json,
+                merged_attrs,
+            )
+        } else {
+            let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
+                continue;
+            };
+            let (effective_price, _) = crate::catalog::simple_price_on_channel_basis(
+                base_price,
+                base_tax_included,
+                row.promo_price,
+                row.promo_tax_included,
+                store.default_tax_included,
+                row.tax_rate,
+                minor_units,
+            );
+            let rounded = round_currency(effective_price, minor_units);
+            let m = Money::new(rounded, currency);
+            let stock = match (
+                row.manage_stock,
+                row.allow_backorder,
+                row.quantity,
+                row.reserved_qty,
+            ) {
+                (Some(false), _, _, _) | (_, Some(true), _, _) => true,
+                (Some(true), Some(false), Some(qty), Some(res)) => (qty - res) > Decimal::ZERO,
+                _ => false,
+            };
+            let attrs = merge_localized_attributes(&row.attributes, &row.attributes_i18n);
+            let unit_price_display = crate::catalog::card_unit_price_display(
+                m,
+                minor_units,
+                row.unit_measure.as_deref(),
+                row.unit_quantity,
+                &store.locale,
+            );
+            (m, unit_price_display, false, stock, Vec::new(), None, attrs)
+        };
 
         let (price_minor, price_display) =
             money_to_search_price_for_locale(money, minor_units, &store.locale).ok_or_else(
@@ -596,6 +611,7 @@ async fn build_search_documents(
             short_description: row.short_description,
             price_minor,
             price_display,
+            unit_price_display,
             has_price_range,
             currency: currency.as_str().to_owned(),
             in_stock,
@@ -845,8 +861,8 @@ async fn apply_store_settings(
         let existed = engine.index_exists(store_code).await?;
         engine.configure_index(store_code, &settings).await?;
         record_index_settings(pool, store_id, &settings, !existed).await?;
-        // An existing pre-offer index also needs a rebuild. A settings push alone
-        // cannot supply missing per-SKU data.
+        // An index of an older document schema also needs a rebuild: a settings push alone
+        // cannot supply the missing fields.
         if rebuild_new_index
             && (!existed
                 || !load_search_index_state(pool, store_id)
@@ -1047,9 +1063,14 @@ async fn active_stores(pool: &PgPool) -> Result<Vec<(Uuid, String)>, GelyanError
 }
 
 /// Schema version of the documents this code writes. `2` = P1.4f with one offer per active
-/// priced SKU (the previous `1` format carried only union fields and no `offers`). Stored
-/// per store in `search_index_states.document_schema` once a full reindex completes.
-pub const SEARCH_DOCUMENT_SCHEMA: i16 = 2;
+/// priced SKU (the previous `1` format carried only union fields and no `offers`). `3` adds
+/// `unit_price_display`. Stored per store in `search_index_states.document_schema` once a full
+/// reindex completes; the settings push of a server start queues that reindex for older ones.
+pub const SEARCH_DOCUMENT_SCHEMA: i16 = 3;
+
+/// Oldest schema that listings, filters and facets can use. Schema 3 only adds a displayed
+/// field, so an upgrade from 2 keeps the filters working while the reindex runs.
+const SEARCH_LISTING_SCHEMA: i16 = 2;
 
 /// What a store index really holds, as recorded after the engine applied it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1068,10 +1089,17 @@ pub struct SearchIndexState {
 }
 
 impl SearchIndexState {
-    /// Whether every document of the index has the current schema (category pages need it).
+    /// Whether every document of the index has the current schema. If not, it needs a reindex.
     #[must_use]
     pub fn documents_current(&self) -> bool {
         !self.rebuild_required && self.document_schema >= SEARCH_DOCUMENT_SCHEMA
+    }
+
+    /// Whether every document holds what listings, filters and facets read (category pages
+    /// need it).
+    #[must_use]
+    pub fn documents_listable(&self) -> bool {
+        !self.rebuild_required && self.document_schema >= SEARCH_LISTING_SCHEMA
     }
 
     /// Whether the engine can filter (and facet) on `field`. An attribute filter field also
@@ -1081,7 +1109,7 @@ impl SearchIndexState {
     pub fn can_filter(&self, field: &str) -> bool {
         self.filterable_attributes.contains(field)
             && (!field.starts_with(gelyan_ext::FACET_FIELD_PREFIX)
-                || (self.documents_current() && self.populated_attributes.contains(field)))
+                || (self.documents_listable() && self.populated_attributes.contains(field)))
     }
 }
 

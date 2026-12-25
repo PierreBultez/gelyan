@@ -1055,17 +1055,17 @@ pub async fn run_listing(
 
     // A lost index recreated empty by a settings push or a document write must never be read
     // as an empty catalogue. Only a completed full reindex clears this state (the category
-    // page below keeps its SQL fallback through `documents_current`).
+    // page below keeps its SQL fallback through `documents_listable`).
     if kind == ListingKind::Search && index_state.rebuild_required {
         return Err(ListingError::SearchUnavailable);
     }
 
     if let Some(cat) = &category
-        && !index_state.documents_current()
+        && !index_state.documents_listable()
     {
         tracing::info!(
             store = %store.store_code,
-            "store index not rebuilt for the current document schema yet; category listed from SQL"
+            "store index not rebuilt for a listing document schema yet; category listed from SQL"
         );
         return sql_fallback(
             pool,
@@ -1133,7 +1133,7 @@ pub async fn run_listing(
             hits_per_page: valid.page_size,
         }),
         hit_payload: SearchHitPayload::Ids,
-        offer_facets: index_state.documents_current()
+        offer_facets: index_state.documents_listable()
             && index_state.can_filter("offers.price_minor"),
         ..SearchQuery::default()
     };
