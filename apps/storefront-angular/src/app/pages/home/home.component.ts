@@ -1,13 +1,12 @@
-import { DOCUMENT, isPlatformServer } from '@angular/common';
+import { isPlatformServer } from '@angular/common';
 import { Component, PLATFORM_ID, RESPONSE_INIT, computed, effect, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { getStorefrontHomeResource } from '@gelyan/sdk-angular';
 
 import { setHtmlCacheMode } from '../../core/listing-page';
 import { SeoService } from '../../core/seo.service';
 import { StoreContextService } from '../../core/store-context.service';
-import { transferredResource } from '../../core/transferred-resource';
 import { AlertComponent } from '../../ui/alert.component';
+import { HomeContentService } from './home-content.service';
 import { planHomeSections } from './home-layout';
 import {
   HomeCampaignComponent,
@@ -15,9 +14,6 @@ import {
   HomeEditorialComponent,
   HomeNewProductsComponent,
 } from './home-sections.component';
-
-/** Display face of the theme (`kopang-theme.css`). */
-const TITLE_FONT = '/fonts/space-grotesk-latin-wght-500-700.woff2';
 
 /**
  * Home page (`docs/specs/demo-storefront.md` §3.3): the merchant's content from the cookieless
@@ -56,7 +52,7 @@ const TITLE_FONT = '/fonts/space-grotesk-latin-wght-500-700.woff2';
           }
         }
       }
-    } @else if (home.error()) {
+    } @else if (home.failed()) {
       <h1 class="kp-hero-title break-words">{{ store.storeName() }}</h1>
       <kp-alert tone="error" heading="Accueil momentanément incomplet">
         Le contenu de cette page ne répond pas. Les rayons et la recherche restent disponibles.
@@ -78,9 +74,9 @@ const TITLE_FONT = '/fonts/space-grotesk-latin-wght-500-700.woff2';
 export class HomeComponent {
   protected readonly store = inject(StoreContextService);
   private readonly seo = inject(SeoService);
-  protected readonly home = getStorefrontHomeResource(undefined, transferredResource());
+  protected readonly home = inject(HomeContentService);
 
-  protected readonly content = computed(() => (this.home.hasValue() ? this.home.value() : undefined));
+  protected readonly content = this.home.content;
   protected readonly sections = computed(() => {
     const home = this.content();
     return home ? planHomeSections(home) : [];
@@ -88,19 +84,10 @@ export class HomeComponent {
 
   constructor() {
     const responseInit = inject(RESPONSE_INIT, { optional: true });
-    const document = inject(DOCUMENT);
+    this.home.open();
     if (isPlatformServer(inject(PLATFORM_ID)) && responseInit) {
-      // The large campaign title breaks differently in the fallback font: with a late font, all the
-      // section moves on a phone. The other pages keep the body face as their only font preload.
-      const font = document.createElement('link');
-      for (const [name, value] of Object.entries({
-        rel: 'preload', href: TITLE_FONT, as: 'font', type: 'font/woff2', crossorigin: '',
-      })) {
-        font.setAttribute(name, value);
-      }
-      document.head.appendChild(font);
       effect(() => {
-        const failed = [this.home.error(), this.store.bootstrap.error()].filter(Boolean).length;
+        const failed = [this.home.failed(), this.store.unavailable()].filter(Boolean).length;
         // Both: the API is down, `server.ts` answers the static 503 page. One: the page is usable
         // but incomplete, so no cache may keep it.
         if (failed === 2) responseInit.status = 503;
@@ -110,7 +97,7 @@ export class HomeComponent {
     effect(() => {
       const name = this.content()?.store_name ?? this.store.storeName();
       // Without `/bootstrap`, neither the public origin nor the demo mode is known.
-      const known = !this.store.bootstrap.error();
+      const known = !this.store.unavailable();
       this.seo.setPage({
         title: name,
         description: this.store.demoMode()

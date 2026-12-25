@@ -76,6 +76,13 @@ export function flushBootstrap(
   }
 }
 
+/** `/bootstrap` answers 503. */
+export function failBootstrap(httpMock: HttpTestingController): void {
+  for (const req of httpMock.match((r) => r.url.endsWith('/api/store/v1/bootstrap'))) {
+    req.flush(null, { status: 503, statusText: 'Service Unavailable' });
+  }
+}
+
 export function summaryFixture(id: string, overrides: Partial<StorefrontProductSummaryDto> = {}): StorefrontProductSummaryDto {
   return {
     id,

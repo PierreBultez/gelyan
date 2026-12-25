@@ -8,14 +8,17 @@ import { vi } from 'vitest';
 import { clearStoredCartToken, writeStoredCartToken } from '../core/api-origin';
 import { CartStateService, type OrderSnapshot } from '../core/cart-state.service';
 import { EXTERNAL_REDIRECT } from '../core/external-redirect';
+import { StoreContextService } from '../core/store-context.service';
 import {
   cartFixture,
   cartItemFixture,
+  failBootstrap,
   flushBootstrap,
   problem,
   settle,
   vatExemptCartFixture,
   guestAccountProvider,
+  nextRequest,
 } from '../testing/fixtures';
 import { CartPageComponent } from './cart-page.component';
 import { CheckoutPageComponent } from './checkout-page.component';
@@ -455,6 +458,60 @@ describe('CheckoutPageComponent', () => {
     await settle(fixture);
     expect(router.navigate).toHaveBeenCalledWith(['/order-confirmation'], { queryParams: { order: 'ORD-2026-000042' } });
     expect(JSON.parse(sessionStorage.getItem(SNAPSHOT_KEY)!).trackingToken).toBe('trk');
+  });
+
+  it('keeps the form when the CGV cannot be checked again, and orders only once they are', async () => {
+    const { el, submit, httpMock, fixture } = await openCheckout(withShipping());
+    TestBed.inject(StoreContextService).refresh();
+    fixture.detectChanges();
+    failBootstrap(httpMock);
+    await settle(fixture);
+    const unverified = () => el.querySelector('[data-testid=terms-unverified]');
+    expect(unverified()?.textContent).toContain('Votre saisie est conservée');
+    expect(el.querySelector<HTMLInputElement>('#email')!.value).toBe('erik@example.test');
+
+    // Submitting tries again by itself; still down, nothing is ordered.
+    el.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
+    await nextRequest(fixture, httpMock, (r) => r.url.endsWith('/bootstrap')).then((r) =>
+      r.flush(null, { status: 503, statusText: 'Service Unavailable' }));
+    await settle(fixture);
+    httpMock.expectNone('/api/store/v1/checkout/place-order');
+    expect(unverified()).not.toBeNull();
+
+    unverified()!.querySelector('button')!.click();
+    fixture.detectChanges();
+    flushBootstrap(httpMock);
+    await settle(fixture);
+    expect(unverified()).toBeNull();
+    await submit();
+    expect(httpMock.expectOne('/api/store/v1/checkout/place-order').request.body.terms_version).toBe('demo-v1.0-fr');
+  });
+
+  it('waits for a slow check of the CGV before ordering', async () => {
+    const { el, httpMock, fixture } = await openCheckout(withShipping());
+    TestBed.inject(StoreContextService).refresh();
+    fixture.detectChanges();
+    el.querySelector<HTMLButtonElement>('button[type=submit]')!.click();
+    await wait(30);
+    httpMock.expectNone('/api/store/v1/checkout/place-order');
+    flushBootstrap(httpMock);
+    await settle(fixture);
+    httpMock.expectOne('/api/store/v1/checkout/place-order');
+  });
+
+  it('asks to accept the CGV again when they change while the page is open', async () => {
+    const { el, submit, httpMock, fixture } = await openCheckout(withShipping());
+    TestBed.inject(StoreContextService).refresh();
+    fixture.detectChanges();
+    flushBootstrap(httpMock, { terms_version: 'v2' });
+    await settle(fixture);
+    expect(el.querySelector<HTMLInputElement>('#terms')!.checked).toBe(false);
+    expect(el.querySelector('[data-testid=checkout-error]')?.textContent).toContain('viennent de changer');
+    await submit();
+    httpMock.expectNone('/api/store/v1/checkout/place-order');
+    el.querySelector<HTMLInputElement>('#terms')!.click();
+    await submit();
+    expect(httpMock.expectOne('/api/store/v1/checkout/place-order').request.body.terms_version).toBe('v2');
   });
 
   it('sends a separate billing address when « Adresse de facturation identique » is unticked', async () => {

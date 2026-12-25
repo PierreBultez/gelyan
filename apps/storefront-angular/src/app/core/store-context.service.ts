@@ -1,4 +1,5 @@
-import { Service, computed } from '@angular/core';
+import { Injector, Service, computed, inject, linkedSignal } from '@angular/core';
+import { toObservable } from '@angular/core/rxjs-interop';
 import {
   type ListingCategoryLinkDto,
   type StorefrontBootstrapDto,
@@ -7,7 +8,9 @@ import {
   type StorefrontSwatchConfigDto,
   getStorefrontBootstrapResource,
 } from '@gelyan/sdk-angular';
+import { filter, firstValueFrom } from 'rxjs';
 
+import { lastValue } from './last-value';
 import { transferredResource } from './transferred-resource';
 
 /** Entry of the main menu, with the address of its page. */
@@ -34,9 +37,33 @@ const DEFAULT_SWATCH_CONFIG: StorefrontSwatchConfigDto = {
 export class StoreContextService {
   readonly bootstrap = getStorefrontBootstrapResource(undefined, transferredResource());
 
-  readonly value = computed<StorefrontBootstrapDto | undefined>(() =>
-    this.bootstrap.hasValue() ? this.bootstrap.value() : undefined,
-  );
+  private readonly injector = inject(Injector);
+
+  /** Last good answer: a failed refresh never empties the menu, the footer or an open form. */
+  readonly value = lastValue<StorefrontBootstrapDto>(this.bootstrap);
+  /** The latest request failed; stays `true` while it is tried again. */
+  readonly refreshFailed = linkedSignal<{ loading: boolean; failed: boolean }, boolean>({
+    source: () => ({ loading: this.bootstrap.isLoading(), failed: !!this.bootstrap.error() }),
+    computation: ({ loading, failed }, previous) => (loading ? (previous?.value ?? false) : failed),
+  }).asReadonly();
+  /** Nothing is known about the shop: name nobody, state no VAT regime. */
+  readonly unavailable = computed(() => !this.value() && this.refreshFailed());
+
+  /** Ask for the settings of today, keeping the ones in hand meanwhile. */
+  refresh(): void {
+    if (!this.bootstrap.isLoading()) this.bootstrap.reload();
+  }
+
+  /** `true` once the latest settings are known; a failed request is tried again first. */
+  async confirmed(): Promise<boolean> {
+    if (this.bootstrap.error()) this.refresh();
+    if (this.bootstrap.isLoading()) {
+      await firstValueFrom(
+        toObservable(this.bootstrap.isLoading, { injector: this.injector }).pipe(filter((loading) => !loading)),
+      );
+    }
+    return !this.bootstrap.error();
+  }
 
   readonly demoMode = computed(() => this.value()?.demo_mode ?? false);
   readonly storeCode = computed(() => this.value()?.store_code ?? '');

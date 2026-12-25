@@ -94,10 +94,17 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
         .unwrap_or_default();
     assert!(!cc_boot.contains("no-store"));
     assert!(!cc_boot.contains("private"));
-    let boot_dto: StorefrontBootstrapDto =
+    let boot_json: serde_json::Value =
         serde_json::from_slice(&to_bytes(resp_boot.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert!(boot_json.get("featured_products").is_none());
+    let boot_dto: StorefrontBootstrapDto = serde_json::from_value(boot_json).unwrap();
     assert!(boot_dto.demo_mode);
-    assert!(!boot_dto.main_menu.is_empty());
+    let clothes = &boot_dto.main_menu[0];
+    assert_eq!(
+        (clothes.label.as_str(), clothes.path.as_str()),
+        ("Vêtements", "vetements")
+    );
+    assert_eq!(clothes.children[0].path, "vetements/hauts-hoodies");
     assert!(boot_dto.countries.iter().any(|c| c.code == "FR"));
     assert!(boot_dto.countries.iter().any(|c| c.code == "GP"));
 

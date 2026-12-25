@@ -3,16 +3,19 @@
 //! Every business operation runs under the least-privilege runtime role **`gelyan_app`**
 //! via a dedicated pool configured with `SET ROLE gelyan_app` on every connection.
 
+mod common;
+
 use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use common::demo_card;
 use gelyan_core::{
     ConfirmBankTransferInput, DEMO_PRODUCT_SLUG, ExpireOrderOutcome, OrderAxes, PlaceOrderInput,
-    ResolvedStorefrontRoute, StorefrontProductSummary, add_cart_item,
-    build_search_document_for_store, cancel_order, confirm_bank_transfer, expire_unpaid_order,
-    get_admin_order_detail, get_guest_cart, get_storefront_bootstrap, install_demo_data,
-    place_order, remove_cart_item, resolve_storefront_path, seed_baseline, update_cart_destination,
+    add_cart_item, build_search_document_for_store, cancel_order, confirm_bank_transfer,
+    expire_unpaid_order, get_admin_order_detail, get_guest_cart, get_storefront_bootstrap,
+    install_demo_data, place_order, remove_cart_item, resolve_storefront_path, seed_baseline,
+    update_cart_destination,
 };
 use gelyan_ext::{PaymentInitiationContext, PaymentInitiationResult, PaymentProvider};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -169,21 +172,6 @@ async fn insert_test_product(
     .expect("route_aliases");
 
     product_id
-}
-
-/// The demo hoodie as a product card: what the category page of the storefront lists.
-async fn demo_card(pool: &PgPool, product_id: Uuid) -> StorefrontProductSummary {
-    match resolve_storefront_path(pool, "vetements/hauts-hoodies", None)
-        .await
-        .expect("resolve category")
-    {
-        ResolvedStorefrontRoute::Category { category, .. } => category
-            .products
-            .into_iter()
-            .find(|p| p.id == product_id)
-            .expect("demo hoodie in its category"),
-        other => panic!("expected Category route, got {other:?}"),
-    }
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

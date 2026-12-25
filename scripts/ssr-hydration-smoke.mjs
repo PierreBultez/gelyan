@@ -288,6 +288,9 @@ let homeCalls = 0;
 let adminCalls = 0;
 /** Public endpoints answered with a 503 by the API. */
 const failing = new Set();
+/** Endpoints that accept the connection and never answer. */
+const silent = new Set();
+let homeAnswer = HOME_PAYLOAD;
 
 // 1. Start internal API origin (distinct port from SSR server to prove HTTP_TRANSFER_CACHE_ORIGIN_MAP).
 const apiServer = createServer((req, res) => {
@@ -310,6 +313,8 @@ const apiServer = createServer((req, res) => {
     );
   }
 
+  if (silent.has(url.pathname)) return; // accepted, never answered
+
   if (failing.has(url.pathname)) {
     res.writeHead(503, { 'content-type': 'application/problem+json' });
     res.end(JSON.stringify({ type: 'urn:gelyan:error:service_unavailable', status: 503 }));
@@ -319,7 +324,7 @@ const apiServer = createServer((req, res) => {
   if (url.pathname === '/api/store/v1/home') {
     homeCalls += 1;
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, no-cache' });
-    res.end(JSON.stringify(HOME_PAYLOAD));
+    res.end(JSON.stringify(homeAnswer));
     return;
   }
 
@@ -423,15 +428,17 @@ await new Promise((r) => probe.close(r));
 const internalApiOrigin = `http://127.0.0.1:${apiPort}`;
 const publicSsrOrigin = `http://127.0.0.1:${ssrPort}`;
 
+const ssrEnv = {
+  ...process.env,
+  HOST: '127.0.0.1',
+  PORT: String(ssrPort),
+  GELYAN_API_INTERNAL_URL: internalApiOrigin,
+  GELYAN_PUBLIC_ORIGIN: publicSsrOrigin,
+  NG_ALLOWED_HOSTS: 'localhost,127.0.0.1,[::1]',
+};
+let proxiedProc;
 const ssrProc = spawn(process.execPath, [SSR_ENTRY], {
-  env: {
-    ...process.env,
-    HOST: '127.0.0.1',
-    PORT: String(ssrPort),
-    GELYAN_API_INTERNAL_URL: internalApiOrigin,
-    GELYAN_PUBLIC_ORIGIN: publicSsrOrigin,
-    NG_ALLOWED_HOSTS: 'localhost,127.0.0.1,[::1]',
-  },
+  env: ssrEnv,
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 
@@ -820,11 +827,42 @@ try {
     assert.equal(res.headers.get('x-gelyan-listing-cache'), null, 'the internal marker is not sent');
     for (const text of kept) assert.ok(body.includes(text), `${path} down: the page keeps ${text}`);
   }
+  silent.add('/api/store/v1/home');
+  const askedAt = Date.now();
+  const slow = await fetch(publicSsrOrigin);
+  silent.clear();
+  assert.equal(slow.status, 200, '/home silent: the home page answers 200');
+  assert.equal(slow.headers.get('cache-control'), 'no-store', '/home silent: not cached');
+  assert.ok(Date.now() - askedAt < 6_000, '/home silent: the page does not wait for it');
+  homeAnswer = {};
+  const blank = await fetch(publicSsrOrigin);
+  homeAnswer = HOME_PAYLOAD;
+  assert.equal(blank.headers.get('cache-control'), 'no-store', 'an empty /home answer is not cached');
+  assert.match(await blank.text(), /<h1[^>]*>Boutique France<\/h1>/, 'an empty /home answer never gives a blank page');
   failing.add('/api/store/v1/home').add('/api/store/v1/bootstrap');
   assert.equal((await fetch(publicSsrOrigin)).status, 503, 'both down: maintenance page');
   failing.clear();
   assert.equal((await fetch(publicSsrOrigin)).headers.get('cache-control'), homeCache, 'back to the normal cache');
   console.log('✓ Home page stays usable without /home or /bootstrap, and is not cached');
+
+  // 9. TLS ended by a trusted proxy: the answers are stored under the `https://` origin of the browser.
+  const transferredOrigins = async (origin) => {
+    const page = await (await fetch(origin, { headers: { 'x-forwarded-proto': 'https' } })).text();
+    const state = JSON.parse(page.match(/<script id="ng-state" type="application\/json">([\s\S]*?)<\/script>/)[1]);
+    const urls = Object.values(state).map((entry) => entry?.u).filter((u) => typeof u === 'string' && u.includes('/api/store/'));
+    assert.equal(urls.length, 2, `two transferred answers: ${urls}`);
+    return [...new Set(urls.map((u) => new URL(u).origin))];
+  };
+  const proxiedPort = await listenEphemeral(probe);
+  await new Promise((r) => probe.close(r));
+  proxiedProc = spawn(process.execPath, [SSR_ENTRY], {
+    env: { ...ssrEnv, PORT: String(proxiedPort), GELYAN_SSR_TRUST_FORWARDED_FOR: 'true' },
+    stdio: 'ignore',
+  });
+  await waitForServer(`http://127.0.0.1:${proxiedPort}/health`);
+  assert.deepEqual(await transferredOrigins(`http://127.0.0.1:${proxiedPort}`), [`https://127.0.0.1:${proxiedPort}`]);
+  assert.deepEqual(await transferredOrigins(publicSsrOrigin), [publicSsrOrigin], 'the header of a visitor is ignored');
+  console.log('✓ Transferred answers follow X-Forwarded-Proto from a trusted proxy only');
 
   await browser.close();
   console.log('✓ Client hydration completed with ZERO duplicate /resolve and /bootstrap network calls');
@@ -837,5 +875,7 @@ try {
   process.exitCode = 1;
 } finally {
   ssrProc.kill('SIGTERM');
+  proxiedProc?.kill('SIGTERM');
+  apiServer.closeAllConnections();
   await new Promise((r) => apiServer.close(r));
 }

@@ -1,6 +1,9 @@
-import { type ChildProcess, spawn } from 'node:child_process';
-import { type Server, createServer, request as httpRequest } from 'node:http';
-import { resolve } from 'node:path';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { type RequestListener, type Server, createServer, request as httpRequest } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import { type APIRequestContext, type Browser, expect as baseExpect, type Page, request, test } from '@playwright/test';
 
@@ -9,7 +12,8 @@ import { E2E, VIEWPORTS, adminApi, dismissCookieNotice, expectNoAxeViolations, s
 /**
  * Sprint P1.5b — the merchant's content on the storefront (`docs/specs/demo-storefront.md`, D6–D7):
  * - home page: three layouts, sections on / off / without an image, unknown layout, empty shop, one
- *   API failing; server HTML, no second API call, layout shift measured by the browser;
+ *   API failing; server HTML, no second API call, layout shift measured by the browser, also behind
+ *   a TLS proxy and with late fonts;
  * - menu, home and « À porter avec » with the keyboard alone, axe at 375 and 1280 px;
  * - a change made in the Admin screens reaches the shop.
  */
@@ -74,8 +78,16 @@ interface Visit {
 }
 
 /** New visitor: empty cache, every image delayed so that a frame without a size would move the page. */
-async function visit(browser: Browser, viewport: { width: number; height: number }, url: string): Promise<Visit> {
-  const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height } });
+async function visit(
+  browser: Browser,
+  viewport: { width: number; height: number },
+  url: string,
+  fontDelay = 0,
+): Promise<Visit> {
+  const context = await browser.newContext({
+    viewport: { width: viewport.width, height: viewport.height },
+    ignoreHTTPSErrors: true,
+  });
   const page = await context.newPage();
   await dismissCookieNotice(page);
   await page.addInitScript(() => {
@@ -98,6 +110,12 @@ async function visit(browser: Browser, viewport: { width: number; height: number
     await new Promise((done) => setTimeout(done, 250));
     await route.continue().catch(() => undefined);
   });
+  if (fontDelay) {
+    await page.route('**/fonts/**', async (route) => {
+      await new Promise((done) => setTimeout(done, fontDelay));
+      await route.continue().catch(() => undefined);
+    });
+  }
   await page.goto(url, { waitUntil: 'networkidle' });
   return { page, calls, close: () => context.close() };
 }
@@ -153,6 +171,20 @@ async function tabTo(page: Page, name: string | RegExp): Promise<void> {
   throw new Error(`« ${name} » is not reachable with Tab`);
 }
 
+/** New images: a save removes the ones it no longer uses. */
+async function withImages(browser: Browser): Promise<Record<Section, any>> {
+  const [wide_media_id, mobile_media_id, media_id] = [
+    await upload('large', await picture(browser, 1500, 1000, '#46505a')),
+    await upload('mobile', await picture(browser, 800, 1000, '#1e4d3a')),
+    await upload('bandeau', await picture(browser, 1680, 720, '#5b3a29')),
+  ];
+  return {
+    ...content,
+    campaign: { ...content.campaign, wide_media_id, mobile_media_id },
+    editorial: { ...content.editorial, media_id },
+  };
+}
+
 test.beforeAll(async ({ browser }) => {
   api = await adminApi();
   shop = await request.newContext();
@@ -173,16 +205,11 @@ test.beforeAll(async ({ browser }) => {
   const target = products.find((p: any) => p.sku === 'KPG-SHOE-002');
   [targetId, targetName] = [target.id, target.name];
 
-  const [wide, mobile, band] = [
-    await upload('large', await picture(browser, 1500, 1000, '#46505a')),
-    await upload('mobile', await picture(browser, 800, 1000, '#1e4d3a')),
-    await upload('bandeau', await picture(browser, 1680, 720, '#5b3a29')),
-  ];
   content = {
     campaign: {
       enabled: true,
-      wide_media_id: wide,
-      mobile_media_id: mobile,
+      wide_media_id: null,
+      mobile_media_id: null,
       alt: 'Dégradé gris',
       overline: 'Automne-hiver',
       title: 'Taillé pour le froid',
@@ -196,13 +223,14 @@ test.beforeAll(async ({ browser }) => {
     new_products: { enabled: true, title: 'Nouveautés', count: 4 },
     editorial: {
       enabled: true,
-      media_id: band,
+      media_id: null,
       alt: 'Dégradé brun',
       title: 'Notre atelier',
       text: 'Chaque pièce est cousue à la main.',
       link: { label: 'Lire la suite', path: department.url },
     },
   };
+  content = await withImages(browser);
 });
 
 test.afterAll(async () => {
@@ -286,8 +314,76 @@ test('home: each section off, then every section without an image', async ({ bro
     await expectNoAxeViolations(page, `home without images ${viewport.name}`);
     await close();
   }
-  // This save removed the images: the next tests keep the texts.
-  content = bare;
+  // Every other test shows the same page, alone or in the whole file.
+  content = await withImages(browser);
+});
+
+test('home: a mobile image alone is not downloaded on a computer', async ({ browser }) => {
+  await saveHome('campaign', { ...content, campaign: { ...content.campaign, wide_media_id: null } });
+  const { html } = await serverHtml();
+  const preload = html.match(/<link[^>]*as="image"[^>]*>/g) ?? [];
+  expect(preload).toHaveLength(1);
+  expect(preload[0]).toContain('media="(max-width: 39.99rem)"');
+  for (const viewport of VIEWPORTS) {
+    const { page, close } = await visit(browser, viewport, E2E.storeUrl);
+    const phone = viewport.width < 640;
+    const image = page.locator('[data-section=campaign] img');
+    await expect(image).toBeVisible({ visible: phone });
+    const source = await image.evaluate((img: HTMLImageElement) => img.currentSrc);
+    expect(source).toMatch(phone ? /\/media\// : /^data:|^$/);
+    await expectStable(page, `mobile image alone ${viewport.name}`);
+    await close();
+  }
+  content = await withImages(browser);
+});
+
+test('home and product: late fonts do not move the page', async ({ browser }) => {
+  await saveHome('campaign', content);
+  for (const path of ['/', PRODUCT]) {
+    const { page, close } = await visit(browser, VIEWPORTS[0], E2E.storeUrl + path, 1_500);
+    const { total, shifts } = await layoutShift(page);
+    test.info().annotations.push({ type: 'layout-shift', description: `late fonts ${path}: ${total.toFixed(4)}` });
+    // The « good » threshold is 0.1 for a whole visit.
+    expect(total, JSON.stringify(shifts)).toBeLessThan(0.05);
+    await close();
+  }
+});
+
+test('home: « Back » from a product finds the reading position again', async ({ browser }) => {
+  await saveHome('campaign', content);
+  for (const viewport of VIEWPORTS) {
+    const { page, close } = await visit(browser, viewport, E2E.storeUrl);
+    const link = page.locator('[data-section=new_products] .kp-card__title a').last();
+    const path = await link.getAttribute('href');
+    await link.scrollIntoViewIfNeeded();
+    const before = await page.evaluate(() => window.scrollY);
+    expect(before).toBeGreaterThan(300);
+    await link.click();
+    await expect(page).toHaveURL(new RegExp(`${path!.replace('?', '\\?')}$`));
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await page.goBack({ waitUntil: 'networkidle' });
+    await expect(link).toBeInViewport();
+    expect(Math.abs((await page.evaluate(() => window.scrollY)) - before)).toBeLessThan(5);
+    await close();
+  }
+});
+
+test('phone width with a mouse: an entry under an open list opens its page', async ({ page }) => {
+  await dismissCookieNotice(page);
+  await page.setViewportSize(VIEWPORTS[0]);
+  await page.goto('/', { waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: 'Ouvrir le menu' }).click();
+  const nav = page.getByRole('navigation', { name: 'Navigation principale (mobile)' });
+  await nav.getByRole('button', { name: `Sous-catégories : ${department.name}` }).click();
+  await expect(nav.getByRole('link', { name: department.child.name })).toBeVisible();
+  const next = nav.locator('.kp-nav__item').filter({ hasNot: page.getByRole('link', { name: department.name, exact: true }) }).last().getByRole('link').first();
+  const url = await next.getAttribute('href');
+  const box = (await next.boundingBox())!;
+  await page.mouse.move(box.x + 20, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(100);
+  await page.mouse.up();
+  await expect(page).toHaveURL(E2E.storeUrl + url);
 });
 
 test('home: a band without a text leaves phones, unless it is alone', async ({ browser }) => {
@@ -308,6 +404,7 @@ test('home: a band without a text leaves phones, unless it is alone', async ({ b
   const { page, close } = await visit(browser, VIEWPORTS[0], E2E.storeUrl);
   await expect(page.locator('[data-section=editorial]')).toBeVisible();
   await close();
+  content = await withImages(browser);
 });
 
 test('home: a shop without content shows its name and its new products', async ({ browser }) => {
@@ -431,7 +528,7 @@ test('« À porter avec »: keyboard, axe and stable layout at both widths', asy
     await tabTo(page, new RegExp(`^${targetName}`));
     await expect(section.locator(':focus')).toHaveCount(1);
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('heading', { level: 1, name: targetName })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: targetName })).toBeFocused();
     await expect(section).toBeHidden();
     await close();
   }
@@ -480,6 +577,51 @@ test('what the merchant changes in the Admin is what the visitor sees', async ({
   await expect(phone.page.getByRole('contentinfo').getByRole('link', { name: department.name, exact: true })).toHaveCount(0);
   await expect(phone.page.locator('[data-section=departments]').getByRole('link', { name: department.name })).toHaveCount(0);
   await phone.close();
+});
+
+test('behind a TLS proxy: no second call, stable', async ({ browser }) => {
+  await saveHome('campaign', content);
+  const SSR_PORT = 4392;
+  const dir = mkdtempSync(join(tmpdir(), 'gelyan-tls-'));
+  const [key, cert] = [join(dir, 'key.pem'), join(dir, 'cert.pem')];
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+    '-keyout', key, '-out', cert], { stdio: 'ignore' });
+  const forward: RequestListener = (req, res) => {
+    const upstream = httpRequest(
+      { host: '127.0.0.1', port: SSR_PORT, path: req.url, method: req.method, headers: { ...req.headers, 'x-forwarded-proto': 'https' } },
+      (reply) => {
+        res.writeHead(reply.statusCode ?? 502, reply.headers);
+        reply.pipe(res);
+      },
+    );
+    upstream.on('error', () => res.writeHead(502).end());
+    req.pipe(upstream);
+  };
+  const proxy = createTlsServer({ key: readFileSync(key), cert: readFileSync(cert) }, forward);
+  const server = spawn('node', [resolve(__dirname, '../../dist/storefront-angular/server/server.mjs')], {
+    env: { ...process.env, PORT: String(SSR_PORT), GELYAN_API_INTERNAL_URL: E2E.apiUrl, GELYAN_SSR_TRUST_FORWARDED_FOR: 'true' },
+    stdio: 'ignore',
+  });
+  try {
+    await new Promise<void>((done) => proxy.listen(0, '127.0.0.1', done));
+    const origin = `https://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+    await expect(async () => {
+      expect((await fetch(`http://127.0.0.1:${SSR_PORT}/favicon.svg`)).ok).toBe(true);
+    }).toPass({ timeout: 20_000 });
+    for (const path of ['/', PRODUCT]) {
+      for (const viewport of VIEWPORTS) {
+        const { page, calls, close } = await visit(browser, viewport, origin + path);
+        expect(calls.filter((call) => /\/(home|bootstrap|resolve)$/.test(call)), path).toEqual([]);
+        await expectStable(page, `TLS ${path} ${viewport.name}`);
+        await close();
+      }
+    }
+  } finally {
+    server.kill('SIGTERM');
+    proxy.closeAllConnections();
+    proxy.close();
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test.describe('one public endpoint down', () => {
@@ -533,6 +675,11 @@ test.describe('one public endpoint down', () => {
         await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
         await expectReflow(page);
         await expectNoAxeViolations(page, `/${endpoint} down ${viewport.name}`);
+        if (endpoint === 'bootstrap') {
+          const footer = page.getByRole('contentinfo');
+          await expect(footer).not.toContainText(/TVA|TTC/);
+          await expect(footer).not.toContainText('Kopang');
+        }
         await page.getByRole('main').getByRole('link').first().click();
         await expect(page).not.toHaveURL(`${origin}/`);
         await close();

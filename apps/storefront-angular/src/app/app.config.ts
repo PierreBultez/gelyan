@@ -8,7 +8,12 @@ import {
 import { provideRouter, withComponentInputBinding, withInMemoryScrolling } from '@angular/router';
 
 import { routes } from './app.routes';
-import { apiOriginInterceptor, cartTokenInterceptor, forwardedForInterceptor } from './core/api-origin';
+import {
+  apiOriginInterceptor,
+  cartTokenInterceptor,
+  forwardedForInterceptor,
+  ssrTimeoutInterceptor,
+} from './core/api-origin';
 import { provideEarlyForms } from './core/early-forms';
 import { provideGelyanImageLoader } from './core/media-image';
 import { ABSOLUTE_RESOURCE_URLS, isPublicCatalogRequest } from './core/transferred-resource';
@@ -36,7 +41,7 @@ export const appConfig: ApplicationConfig = {
     provideEarlyForms(),
     provideHttpClient(
       withFetch(),
-      withInterceptors([apiOriginInterceptor, cartTokenInterceptor, forwardedForInterceptor]),
+      withInterceptors([apiOriginInterceptor, cartTokenInterceptor, forwardedForInterceptor, ssrTimeoutInterceptor]),
     ),
   ],
 };

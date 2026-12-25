@@ -5,7 +5,7 @@ import { TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 
 import { NotFoundPageComponent } from '../pages/not-found-page.component';
-import { flushBootstrap, settle } from '../testing/fixtures';
+import { failBootstrap, flushBootstrap, settle } from '../testing/fixtures';
 import { SiteFooterComponent } from './site-footer.component';
 import { SiteHeaderComponent } from './site-header.component';
 
@@ -81,6 +81,20 @@ describe('main menu of the shop', () => {
     expect(document.activeElement).toBe(burger);
   });
 
+  it('mobile: the open list stays while the mouse is pressed on another entry', async () => {
+    const { fixture, el } = await render(SiteHeaderComponent);
+    el.querySelector<HTMLButtonElement>('[data-menu-toggle]')!.click();
+    fixture.detectChanges();
+    const panel = el.querySelector('#kp-mobile-nav')!;
+    const toggle = panel.querySelector('button')!;
+    toggle.click();
+    toggle.focus();
+    // The focus moves at the press; the click only comes at the release.
+    panel.querySelector<HTMLAnchorElement>('a[href="/c/maison-entretien"]')!.focus();
+    fixture.detectChanges();
+    expect(panel.querySelector('ul ul')!.hasAttribute('hidden')).toBe(false);
+  });
+
   it('marks the page and its department, and closes on navigation', async () => {
     const { fixture, el } = await render(SiteHeaderComponent);
     el.querySelector<HTMLButtonElement>('nav button')!.click();
@@ -95,6 +109,22 @@ describe('main menu of the shop', () => {
     const { el } = await render(SiteHeaderComponent, []);
     expect(el.querySelector('nav')).toBeNull();
     expect(el.querySelector('[data-menu-toggle]')).toBeNull();
+  });
+
+  it('the footer states neither a seller nor a VAT regime it does not know', async () => {
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+    });
+    const fixture = TestBed.createComponent(SiteFooterComponent);
+    fixture.detectChanges();
+    failBootstrap(TestBed.inject(HttpTestingController));
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    const legal = el.querySelector('.kp-footer__legal')!.textContent!;
+    expect(legal).toContain('©');
+    expect(legal).not.toContain('Kopang');
+    expect(legal).not.toMatch(/TVA|TTC/);
+    expect(el.querySelector('[data-testid=withdrawal-link]')?.getAttribute('href')).toBe('/retractation');
   });
 
   it('the footer and the 404 page read the same list', async () => {

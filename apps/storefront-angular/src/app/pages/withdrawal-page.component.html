@@ -94,7 +94,18 @@
         <button class="kp-btn kp-btn--primary self-start" type="submit">Relire ma déclaration</button>
       </form>
     }
-  } @else if (store.value()) {
+  } @else if (store.unavailable()) {
+    <kp-alert tone="error" heading="Formulaire momentanément indisponible" data-testid="withdrawal-unavailable">
+      La boutique ne répond pas. Votre droit de rétractation reste valable : réessayez, ou envoyez votre
+      déclaration depuis la page de contact.
+    </kp-alert>
+    <div class="flex flex-wrap gap-3">
+      <button class="kp-btn kp-btn--primary" type="button" (click)="retry()">Réessayer</button>
+      <a class="kp-btn kp-btn--secondary" routerLink="/aide/contact">Nous contacter</a>
+    </div>
+  } @else if (!store.value()) {
+    <p role="status">Chargement…</p>
+  } @else {
     <p>Le formulaire est indisponible. Vous pouvez envoyer votre déclaration au marchand.</p>
     @if (store.withdrawalContact(); as contact) {
       <a class="kp-link self-start" [href]="'mailto:' + contact">Contacter le marchand</a>

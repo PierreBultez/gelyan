@@ -178,7 +178,12 @@ export class SiteHeaderComponent {
     }
   }
 
+  /**
+   * Leaving the drop-down closes it. Not in the mobile panel, where the list pushes the next entries
+   * down: a mouse press moves the focus first, and the link would slide away before the release.
+   */
   protected onFocusOut(event: FocusEvent, subId: string): void {
+    if (this.menuOpen()) return;
     const next = event.relatedTarget as Node | null;
     if (next && this.openSub() === subId && !(event.currentTarget as HTMLElement).contains(next)) {
       this.openSub.set(null);

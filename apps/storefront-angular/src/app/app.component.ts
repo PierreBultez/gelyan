@@ -1,8 +1,8 @@
 import { isPlatformServer } from '@angular/common';
 import { Component, PLATFORM_ID, REQUEST, RESPONSE_INIT, afterNextRender, effect, inject } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
-import { filter, map } from 'rxjs';
+import { filter, map, take } from 'rxjs';
 
 import { readStoredCartToken } from './core/api-origin';
 import { CartStateService } from './core/cart-state.service';
@@ -60,11 +60,16 @@ export class AppComponent {
     const isHome = !!request && new URL(request.url).pathname === '/';
     if (isPlatformServer(inject(PLATFORM_ID)) && responseInit && !isHome) {
       effect(() => {
-        if (this.store.bootstrap.error()) {
+        if (this.store.unavailable()) {
           responseInit.status = 503;
         }
       });
     }
+    // The HTML may come from a cache several minutes old, with the settings of that time. The first
+    // page shows them as they are (no second call); the visit then goes on with the current ones.
+    this.router.events
+      .pipe(filter((event) => event instanceof NavigationEnd && event.id > 1), take(1), takeUntilDestroyed())
+      .subscribe(() => this.store.refresh());
     // Header cart badge: the cart is private data, loaded in the browser after the first paint only
     // (never during SSR, so cached catalog HTML stays identical for every visitor).
     afterNextRender(() => {

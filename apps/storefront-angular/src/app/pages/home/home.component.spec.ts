@@ -89,6 +89,57 @@ describe('home layouts', () => {
   });
 });
 
+describe('every layout with every set of sections', () => {
+  const ids = ['campaign', 'departments', 'new_products', 'editorial'] as const;
+  const layouts = {
+    campaign: ['campaign', 'departments', 'new_products', 'editorial'],
+    catalogue: ['new_products', 'departments', 'campaign', 'editorial'],
+    story: ['campaign', 'editorial', 'departments', 'new_products'],
+  };
+  for (const [layout_key, order] of Object.entries(layouts)) {
+    it(`${layout_key}: order, one h1 and one eager section per width`, () => {
+      for (let mask = 1; mask < 16; mask += 1) {
+        for (const bandText of ['Texte', null]) {
+          const off = Object.fromEntries(ids.filter((_, bit) => !(mask & (1 << bit))).map((id) => [id, null]));
+          const editorial = { ...homeFixture().editorial!, text: bandText };
+          const plan = planHomeSections(homeFixture({ layout_key, editorial, ...off }));
+          expect(plan.map((s) => s.id)).toEqual(order.filter((id) => !(id in off)));
+          const phone = plan.filter((s) => !s.hiddenOnPhone);
+          for (const [shown, h1] of [[phone, ['h1', 'h1-phone']], [plan, ['h1']]] as const) {
+            expect(shown.filter((s) => (h1 as readonly string[]).includes(s.heading))).toEqual([shown[0]]);
+          }
+          expect(phone.filter((s) => s.priority)).toEqual([phone[0]]);
+        }
+      }
+    });
+
+    it(`${layout_key}: no heading level is skipped`, async () => {
+      const el = await render({ layout_key });
+      const levels = [...el.querySelectorAll('h1, h2, h3, h4')].map((h) => Number(h.tagName[1]));
+      levels.forEach((level, i) => expect(level - (levels[i - 1] ?? 0), `${levels}`).toBeLessThanOrEqual(1));
+    });
+  }
+});
+
+describe('coming back to the home page', () => {
+  it('draws the kept content at once, asks again, and survives a failure', async () => {
+    const httpMock = setup();
+    const first = TestBed.createComponent(HomeComponent);
+    first.detectChanges();
+    flushBootstrap(httpMock);
+    httpMock.expectOne(isHome).flush(homeFixture());
+    await settle(first);
+    first.destroy();
+
+    const back = TestBed.createComponent(HomeComponent);
+    back.detectChanges();
+    expect(order(back.nativeElement)).toHaveLength(4);
+    httpMock.expectOne(isHome).flush(null, { status: 503, statusText: 'Service Unavailable' });
+    await settle(back);
+    expect(order(back.nativeElement)).toHaveLength(4);
+  });
+});
+
 describe('home sections', () => {
   it('serves the mobile campaign image below 640 px, WebP only when it is preloaded', async () => {
     const picture = (await render()).querySelector('[data-section="campaign"] picture')!;
@@ -111,7 +162,11 @@ describe('home sections', () => {
     const campaign = { ...homeFixture().campaign!, wide_image: null };
     const frame = (await render({ campaign })).querySelector('[data-section="campaign"] .kp-img')!;
     expect(frame.classList).toContain('sm:hidden');
-    expect(frame.querySelector('img')?.getAttribute('src')).toBe('/media/mobile.webp');
+    const source = frame.querySelector('source')!;
+    expect(source.getAttribute('media')).toBe('(max-width: 39.99rem)');
+    expect(source.getAttribute('srcset')).toContain('/media/mobile-800w.webp');
+    // Wider, the browser falls back to this one: nothing is downloaded.
+    expect(frame.querySelector('img')?.getAttribute('src')).toMatch(/^data:image\/gif/);
   });
 
   it('renders the campaign and the band without an image', async () => {
@@ -187,7 +242,7 @@ describe('shop without content', () => {
 });
 
 describe('home when the API fails', () => {
-  async function degraded(homeStatus: number, bootstrapStatus: number) {
+  async function degraded(homeStatus: number, bootstrapStatus: number, body: unknown = homeFixture()) {
     const init: ResponseInit = {};
     const httpMock = setup([
       { provide: PLATFORM_ID, useValue: 'server' },
@@ -199,7 +254,7 @@ describe('home when the API fails', () => {
     if (bootstrapStatus === 200) flushBootstrap(httpMock);
     else for (const req of httpMock.match(isBootstrap)) req.flush(null, failure);
     const home = httpMock.expectOne(isHome);
-    if (homeStatus === 200) home.flush(homeFixture());
+    if (homeStatus === 200) home.flush(body as never);
     else home.flush(null, failure);
     await settle(fixture);
     return { el: fixture.nativeElement as HTMLElement, init, headers: new Headers(init.headers) };
@@ -218,6 +273,17 @@ describe('home when the API fails', () => {
     const { el, init, headers } = await degraded(200, 503);
     expect(order(el)).toHaveLength(4);
     expect(init.status).toBeUndefined();
+    expect(headers.get(LISTING_CACHE_HEADER)).toBe('no-store');
+  });
+
+  it.each([
+    ['{}', {}],
+    ['null', null],
+    ['no section', homeFixture({ campaign: null, departments: null, new_products: null, editorial: null })],
+  ])('an answer without content (%s) counts as a failure', async (_, body) => {
+    const { el, headers } = await degraded(200, 200, body);
+    expect(el.querySelectorAll('h1')).toHaveLength(1);
+    expect(el.querySelector('a[href="/recherche"]')).not.toBeNull();
     expect(headers.get(LISTING_CACHE_HEADER)).toBe('no-store');
   });
 

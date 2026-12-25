@@ -6,7 +6,7 @@ import { avifSrcset, webpSrcset } from '../../core/media-image';
 
 const PHONE = '(max-width: 39.99rem)';
 const LARGER = '(min-width: 40rem)';
-/** Chosen on phones when the section is hidden there: nothing is downloaded. */
+/** Chosen at a width where no picture is shown: nothing is downloaded. */
 const NO_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 
 /**
@@ -28,24 +28,26 @@ const NO_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEA
         }
         <source type="image/webp" [attr.media]="phoneQuery" [attr.srcset]="webp(phone)" sizes="100vw" />
       }
-      @if (!priority()) {
-        <source type="image/avif" [attr.srcset]="avif(image())" [attr.sizes]="sizes()" />
+      @let larger = image();
+      @if (larger && !priority()) {
+        <source type="image/avif" [attr.srcset]="avif(larger)" [attr.sizes]="sizes()" />
       }
       <img
         [attr.loading]="priority() ? 'eager' : 'lazy'"
         [attr.fetchpriority]="priority() ? 'high' : null"
         [attr.sizes]="sizes()"
-        [attr.srcset]="webp(image())"
-        [attr.src]="image().url"
-        [attr.width]="image().width"
-        [attr.height]="image().height"
+        [attr.srcset]="larger ? webp(larger) : null"
+        [attr.src]="larger ? larger.url : noImage"
+        [attr.width]="(larger ?? phone())?.width"
+        [attr.height]="(larger ?? phone())?.height"
         [alt]="alt()"
       />
     </picture>
   `,
 })
 export class HomeImageComponent {
-  readonly image = input.required<StoredImageDto>();
+  /** `null` when only phones show a picture. */
+  readonly image = input.required<StoredImageDto | null>();
   readonly phone = input<StoredImageDto | null | undefined>(null);
   readonly alt = input('');
   readonly sizes = input('100vw');
@@ -60,12 +62,11 @@ export class HomeImageComponent {
   private readonly preloads = computed(() => {
     if (!this.priority()) return [];
     const phone = this.phone();
-    const main = {
-      image: this.image(),
-      sizes: this.sizes(),
-      media: phone || this.hiddenOnPhone() ? LARGER : null,
-    };
-    return phone && !this.hiddenOnPhone() ? [{ image: phone, sizes: '100vw', media: PHONE }, main] : [main];
+    const image = this.image();
+    return [
+      ...(phone && !this.hiddenOnPhone() ? [{ image: phone, sizes: '100vw', media: PHONE }] : []),
+      ...(image ? [{ image, sizes: this.sizes(), media: phone || this.hiddenOnPhone() ? LARGER : null }] : []),
+    ];
   });
 
   constructor() {

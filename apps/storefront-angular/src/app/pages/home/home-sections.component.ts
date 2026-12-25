@@ -26,16 +26,16 @@ import type { HomeSectionPlan } from './home-layout';
       aria-labelledby="home-campaign"
       data-section="campaign"
     >
-      @if (content().wide_image || content().mobile_image; as image) {
+      @if (content().wide_image || content().mobile_image) {
         <div class="kp-img" [class.sm:hidden]="!content().wide_image">
           <div class="aspect-[4/5] w-full sm:aspect-[3/2]"></div>
           <!-- On phones, a wide image fills a 4:5 frame: it is drawn wider than the screen. -->
           <kp-home-image
-            [image]="image"
-            [phone]="content().wide_image ? content().mobile_image : null"
+            [image]="content().wide_image ?? null"
+            [phone]="content().mobile_image"
             [alt]="content().alt"
             [priority]="plan().priority"
-            [sizes]="content().wide_image ? '(min-width: 80rem) 710px, (min-width: 64rem) 58vw, (min-width: 40rem) 100vw, 188vw' : '100vw'"
+            sizes="(min-width: 80rem) 710px, (min-width: 64rem) 58vw, (min-width: 40rem) 100vw, 188vw"
           />
         </div>
       }
@@ -122,7 +122,7 @@ export class HomeDepartmentsComponent {
       <kp-home-heading id="home-new-products" class="mb-4" [level]="plan().heading" [text]="content().title" />
       <div class="kp-grid kp-grid--4">
         @for (product of content().products; track product.id; let i = $index) {
-          <kp-product-card [product]="product" [priority]="i === eagerIndex()" />
+          <kp-product-card [product]="product" [priority]="i === eagerIndex()" [titleLevel]="plan().heading === 'h2' ? 3 : 2" />
         }
       </div>
     </section>

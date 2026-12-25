@@ -107,6 +107,13 @@ export const cartTokenInterceptor: HttpInterceptorFn = (req, next) => {
   return next(req.clone({ setHeaders: { 'X-Cart-Token': token } }));
 };
 
+/** Longest wait for one API answer while rendering; the search engine alone may take 2 s. */
+export const SSR_API_TIMEOUT_MS = 4_000;
+
+/** SSR-only: a silent API becomes an error, so the page is degraded or answers 503, never pending. */
+export const ssrTimeoutInterceptor: HttpInterceptorFn = (req, next) =>
+  next(isPlatformBrowser(inject(PLATFORM_ID)) ? req : req.clone({ timeout: SSR_API_TIMEOUT_MS }));
+
 /** Per-request context passed by `server.ts` to `AngularNodeAppEngine.handle()`. */
 export interface SsrRequestContext {
   /** Sanitized `X-Forwarded-For` chain ending with the real shopper IP (computed by `server.ts`). */

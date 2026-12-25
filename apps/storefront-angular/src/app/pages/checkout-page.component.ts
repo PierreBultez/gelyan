@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { Component, DestroyRef, ElementRef, OnInit, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { Component, DestroyRef, ElementRef, OnInit, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import {
   FormField,
@@ -240,6 +240,14 @@ const NOTHING_LEFT =
         </kp-alert>
       }
 
+      @if (store.refreshFailed()) {
+        <kp-alert class="mt-4" tone="error" heading="Conditions de vente non vérifiées" data-testid="terms-unverified" id="terms-unverified" tabindex="-1">
+          La boutique ne répond pas. Votre saisie est conservée : la commande sera possible dès que la version
+          en vigueur des conditions générales de vente sera confirmée.
+          <button type="button" class="kp-link min-h-11" (click)="retryTerms()">Réessayer</button>
+        </kp-alert>
+      }
+
       @if (redirecting()) {
         <p role="status" class="kp-muted py-6" data-testid="redirecting">Redirection vers la page de paiement sécurisée…</p>
       } @else if (checkoutClosed()) {
@@ -247,9 +255,9 @@ const NOTHING_LEFT =
           La boutique ne prend pas encore de commandes en ligne : ses conditions générales de vente ne sont
           pas publiées.
         </kp-alert>
-      } @else if ((cartState.loading() && !cartState.cart()) || !store.value()) {
+      } @else if ((cartState.loading() && !cartState.cart()) || (!store.value() && !store.refreshFailed())) {
         <p role="status" class="kp-muted py-6">Chargement…</p>
-      } @else if (cartState.cart(); as cart) {
+      } @else if (store.value() && cartState.cart(); as cart) {
         @if (cart.items.length === 0) {
           <div class="kp-stack items-start gap-4 py-8">
             <p class="kp-lead">Votre panier est vide.</p>
@@ -1053,7 +1061,13 @@ export class CheckoutPageComponent implements OnInit {
   constructor() {
     inject(SeoService).setPage({ title: 'Commande', noindex: true });
     // The answer in hand may come from cached HTML: an order needs the CGV version of today.
-    this.store.bootstrap.reload();
+    this.store.refresh();
+    let shownTerms = this.store.termsVersion();
+    effect(() => {
+      const version = this.store.termsVersion();
+      if (shownTerms && version !== shownTerms) untracked(() => this.askTermsAgain());
+      shownTerms = version;
+    });
 
     // Browser « Back » from Stripe restores this page from the bfcache: offer the retry screen.
     const view = this.document.defaultView;
@@ -1436,10 +1450,33 @@ export class CheckoutPageComponent implements OnInit {
       await this.shippingSelection;
       // The order is checked against the methods of the latest reload, never an older list.
       await this.settledRates();
+      // Never order under a CGV version that could not be checked, or that was not accepted.
+      const accepted = this.store.termsVersion();
+      if (!(await this.store.confirmed())) {
+        setTimeout(() => this.document.getElementById('terms-unverified')?.focus());
+        return;
+      }
+      if (this.store.termsVersion() !== accepted) {
+        this.askTermsAgain();
+        return;
+      }
       await this.placeOrder();
     } finally {
       this.submitting.set(false);
     }
+  }
+
+  protected async retryTerms(): Promise<void> {
+    // The button leaves with the error: the focus goes to the acceptance box.
+    if (await this.store.confirmed()) this.document.getElementById('terms')?.focus();
+  }
+
+  /** The CGV changed while the page was open: the box was ticked for the previous version. */
+  private askTermsAgain(): void {
+    if (!this.model().termsAccepted) return;
+    this.model.update((model) => ({ ...model, termsAccepted: false }));
+    this.pageError.set('Les conditions générales de vente viennent de changer. Relisez-les et acceptez-les à nouveau.');
+    setTimeout(() => this.document.getElementById('checkout-error')?.focus());
   }
 
   private async placeOrder(): Promise<void> {

@@ -6,11 +6,13 @@
 //! - `delete_product_media` and `delete_draft_product` remove the primary blob and every variant;
 //! - a legacy row (pre-migration: no dimensions, `variants = []`) keeps working unchanged.
 
+mod common;
+
+use common::demo_card;
 use gelyan_core::{
     CreateAdminProductInput, LocalMediaStorage, ProductChannelInput, ProductTranslationInput,
-    ResolvedStorefrontRoute, StorefrontProductSummary, create_admin_product, delete_draft_product,
-    delete_product_media, install_demo_data, list_product_media_rows, resolve_storefront_path,
-    upload_product_media,
+    create_admin_product, delete_draft_product, delete_product_media, install_demo_data,
+    list_product_media_rows, upload_product_media,
 };
 use gelyan_ext::MediaStorage;
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
@@ -77,21 +79,6 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
     }
     out.sort();
     out
-}
-
-/// The demo hoodie as a product card: what the category page of the storefront lists.
-async fn demo_card(pool: &PgPool, product_id: Uuid) -> StorefrontProductSummary {
-    match resolve_storefront_path(pool, "vetements/hauts-hoodies", None)
-        .await
-        .expect("resolve category")
-    {
-        ResolvedStorefrontRoute::Category { category, .. } => category
-            .products
-            .into_iter()
-            .find(|p| p.id == product_id)
-            .expect("demo hoodie in its category"),
-        other => panic!("expected Category route, got {other:?}"),
-    }
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

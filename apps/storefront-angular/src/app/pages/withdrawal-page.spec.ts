@@ -6,7 +6,7 @@ import { Meta } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 
 import { SiteFooterComponent } from '../layout/site-footer.component';
-import { bootstrapFixture, flushBootstrap, settle } from '../testing/fixtures';
+import { bootstrapFixture, failBootstrap, flushBootstrap, settle } from '../testing/fixtures';
 import { WithdrawalPageComponent } from './withdrawal-page.component';
 
 const EXTERNAL = 'https://boutique.example.test/retractation-en-ligne';
@@ -56,6 +56,27 @@ describe('« Renoncer au contrat ici » (Art. D221-5)', () => {
     const el = await render(WithdrawalPageComponent, { demo_mode: false, native_withdrawal: false });
     expect(el.querySelector('form')).toBeNull();
     expect(el.querySelector('a')?.getAttribute('href')).toBe('mailto:contact@example.test');
+  });
+
+  it('explains an outage, then shows the form once the shop answers again', async () => {
+    TestBed.configureTestingModule({
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+    });
+    const http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(WithdrawalPageComponent);
+    fixture.detectChanges();
+    failBootstrap(http);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-testid=withdrawal-unavailable]')?.textContent).toContain('réessayez');
+    expect(el.querySelector('a[href="/aide/contact"]')).not.toBeNull();
+    el.querySelector<HTMLButtonElement>('button')!.click();
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid=withdrawal-unavailable]')).not.toBeNull();
+    flushBootstrap(http);
+    await settle(fixture);
+    expect(el.querySelector('[data-testid=withdrawal-unavailable]')).toBeNull();
+    expect(el.querySelector('form')).not.toBeNull();
   });
 
   it('/retractation links to the configured external withdrawal page', async () => {
