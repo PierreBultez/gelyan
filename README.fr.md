@@ -76,6 +76,7 @@ La documentation technique complète se trouve dans `docs/` (en anglais) :
 - [Spécification — TVA EN 16931, Arrondis, Territorialité & Omnibus](docs/specs/vat-and-rounding.md)
 - [Spécification — Checkout, Machine à États Commande & Paiements](docs/specs/checkout-and-payment-state-machine.md)
 - [Design System Kopang « Granite »](docs/design/kopang/README.md) · [Refonte UX de l'Admin Gelyan](docs/design/gelyan-admin/README.md) · [Ressources tierces & licences](docs/third-party-assets.md)
+- [Guide de mise en production](docs/production-deployment.md) — réglages du proxy HTTPS et contrôles (complété en P1.6)
 - [Installation locale](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Recettes manuelles](docs/manual-testing/README.md)
 - [Profils Cargo et espace disque des worktrees](docs/development-setup.md#cargo-profiles) (`./scripts/check-disk-usage.sh`).
 - [Factures et avoirs Factur-X](docs/specs/invoicing-and-credit-memos.md) · `./scripts/check-facturx.sh` valide en PDF/A-3b et EN 16931 les sept fixtures et les factures / avoirs de vraies commandes remisées.

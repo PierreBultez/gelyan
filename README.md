@@ -76,6 +76,7 @@ All architecture and specification documents live in `docs/`:
 - [Spec — EN 16931 VAT, Commercial Rounding, Territoriality & Omnibus Pricing](docs/specs/vat-and-rounding.md)
 - [Spec — Checkout, Orthogonal Order State Machine & Payment Flows](docs/specs/checkout-and-payment-state-machine.md)
 - [Kopang « Granite » Design System](docs/design/kopang/README.md) · [Gelyan Admin UX redesign](docs/design/gelyan-admin/README.md) · [Third-party assets & licences](docs/third-party-assets.md)
+- [Production deployment guide](docs/production-deployment.md) — HTTPS reverse proxy settings and checks (completed in P1.6)
 - [Development setup](docs/development-setup.md) (`npm run dev -- --fresh [--stripe-mock]`, `npm run test:e2e`) · [Manual test walkthroughs](docs/manual-testing/README.md)
 - [Cargo profiles and worktree disk usage](docs/development-setup.md#cargo-profiles) (`./scripts/check-disk-usage.sh`).
 - [Factur-X invoices and credit notes](docs/specs/invoicing-and-credit-memos.md) · `./scripts/check-facturx.sh` validates the seven fixtures and the invoices / credit notes of real discounted orders against PDF/A-3b and EN 16931.
