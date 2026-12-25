@@ -163,6 +163,11 @@ pub struct StorefrontProductSummaryDto {
     pub price: Money,
     #[schema(example = "79,90\u{202F}€")]
     pub price_display: String,
+    /// Price per litre, kilogram or metre of the offer that supplies `price`. Absent for products
+    /// sold by the piece or the pair, whose unit price would repeat `price_display`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "29,80\u{202F}€ / l")]
+    pub unit_price_display: Option<String>,
     pub has_price_range: bool,
     pub tax_included: bool,
     pub in_stock: bool,
@@ -192,6 +197,7 @@ impl From<StorefrontProductSummary> for StorefrontProductSummaryDto {
             short_description: v.short_description,
             price: v.price,
             price_display: v.price_display,
+            unit_price_display: v.unit_price_display,
             has_price_range: v.has_price_range,
             tax_included: v.tax_included,
             in_stock: v.in_stock,

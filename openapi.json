@@ -45710,6 +45710,14 @@
           "tax_included": {
             "type": "boolean"
           },
+          "unit_price_display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Price per litre, kilogram or metre of the offer that supplies `price`. Absent for products\nsold by the piece or the pair, whose unit price would repeat `price_display`.",
+            "example": "29,80 € / l"
+          },
           "variant_query": {
             "type": [
               "string",

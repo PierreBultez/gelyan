@@ -83,6 +83,7 @@ async function visit(
   viewport: { width: number; height: number },
   url: string,
   fontDelay = 0,
+  styleDelay = 0,
 ): Promise<Visit> {
   const context = await browser.newContext({
     viewport: { width: viewport.width, height: viewport.height },
@@ -113,6 +114,12 @@ async function visit(
   if (fontDelay) {
     await page.route('**/fonts/**', async (route) => {
       await new Promise((done) => setTimeout(done, fontDelay));
+      await route.continue().catch(() => undefined);
+    });
+  }
+  if (styleDelay) {
+    await page.route('**/styles-*.css', async (route) => {
+      await new Promise((done) => setTimeout(done, styleDelay));
       await route.continue().catch(() => undefined);
     });
   }
@@ -169,6 +176,14 @@ async function tabTo(page: Page, name: string | RegExp): Promise<void> {
     }
   }
   throw new Error(`« ${name} » is not reachable with Tab`);
+}
+
+/** The Admin test hides the department: every other test needs it in the menu. */
+async function showDepartment(): Promise<void> {
+  const response = await api.patch(`/api/admin/v1/categories/${department.id}`, {
+    data: { store_id: storeId, include_in_menu: true },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
 }
 
 /** New images: a save removes the ones it no longer uses. */
@@ -242,7 +257,7 @@ test.afterAll(async () => {
     editorial: { ...editorial, media_id: null },
   } as Record<Section, any>);
   await api.put(`/api/admin/v1/products/${sourceId}/links`, { data: { linked_product_ids: [] } });
-  await api.patch(`/api/admin/v1/categories/${department.id}`, { data: { include_in_menu: true } });
+  await showDepartment();
   await api.dispose();
   await shop.dispose();
 });
@@ -345,6 +360,22 @@ test('home and product: late fonts do not move the page', async ({ browser }) =>
     test.info().annotations.push({ type: 'layout-shift', description: `late fonts ${path}: ${total.toFixed(4)}` });
     // The « good » threshold is 0.1 for a whole visit.
     expect(total, JSON.stringify(shifts)).toBeLessThan(0.05);
+    await close();
+  }
+});
+
+test('home and product: nothing is drawn before the fonts are declared', async ({ browser }) => {
+  await saveHome('campaign', content);
+  for (const path of ['/', PRODUCT]) {
+    const { page, close } = await visit(browser, VIEWPORTS[0], E2E.storeUrl + path, 0, 400);
+    // A first image without the style sheet uses the system fonts, then moves.
+    const early = await page.evaluate(() => {
+      const paint = performance.getEntriesByName('first-contentful-paint')[0]!.startTime;
+      const sheet = performance.getEntriesByType('resource').find((entry) => /styles-.*\.css$/.test(entry.name)) as PerformanceResourceTiming;
+      return paint < sheet.responseEnd;
+    });
+    expect(early, path).toBe(false);
+    await expectStable(page, `late style sheet ${path}`);
     await close();
   }
 });
@@ -577,6 +608,7 @@ test('what the merchant changes in the Admin is what the visitor sees', async ({
   await expect(phone.page.getByRole('contentinfo').getByRole('link', { name: department.name, exact: true })).toHaveCount(0);
   await expect(phone.page.locator('[data-section=departments]').getByRole('link', { name: department.name })).toHaveCount(0);
   await phone.close();
+  await showDepartment();
 });
 
 test('behind a TLS proxy: no second call, stable', async ({ browser }) => {

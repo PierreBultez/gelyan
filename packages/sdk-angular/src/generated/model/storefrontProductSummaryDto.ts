@@ -32,6 +32,12 @@ export interface StorefrontProductSummaryDto {
   slug: string;
   tax_included: boolean;
   /**
+     * Price per litre, kilogram or metre of the offer that supplies `price`. Absent for products
+     * sold by the piece or the pair, whose unit price would repeat `price_display`.
+     * @nullable
+     */
+  unit_price_display?: string | null;
+  /**
      * URL-encoded axes of the variant that supplied a filtered card's price.
      * @nullable
      */

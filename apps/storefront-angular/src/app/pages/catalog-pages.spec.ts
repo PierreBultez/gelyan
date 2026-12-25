@@ -304,6 +304,14 @@ describe('CategoryPageComponent', () => {
     );
   });
 
+  it('shows the price per litre on the cards of a listing', async () => {
+    const { el } = await renderCategory(category(), {
+      listing: listingFixture({ items: [summaryFixture('p1', { unit_price_display: `179,80${N}€ / l` }), summaryFixture('p2')] }),
+    });
+    const lines = [...el.querySelectorAll('kp-product-card [data-testid=unit-price]')].map((line) => line.textContent);
+    expect(lines).toEqual([`soit 179,80${N}€ / l`]);
+  });
+
   it('forwards only known filters to the API and marks a filtered page noindex, follow with the plain canonical', async () => {
     const { listingReq, el } = await renderCategory(category(), {
       query: { color: 'noir,gris-granit', size: 'm', tri: 'prix-croissant', utm_source: 'x', composition: 'laine' },
