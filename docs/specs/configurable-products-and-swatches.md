@@ -220,7 +220,7 @@ For each option `(attribute, option)` exposed on a configurable product, `gelyan
 Given a `(store, channel, currency)` and a configurable product `P`:
 1. Load all `active` children of `P` enabled on `channel` that have a valid public `min_qty = 1` price row (`customer_group_id IS NULL`, `valid_period @> now()`).
 2. If zero such children exist:
-   - `P` is **not purchasable** and MUST be omitted from storefront category listings, featured products, and Meilisearch index (on direct `/resolve`, return `404` — matching existing simple-product behavior when a product has no active public price).
+   - `P` is **not purchasable** and MUST be omitted from storefront category listings, the new products of the home page, and Meilisearch index (on direct `/resolve`, return `404` — matching existing simple-product behavior when a product has no active public price).
 3. Compute each variant's effective unit price (`resolve_effective_catalog_price`), Omnibus 30-day reference (`compute_omnibus_reference_for_locale`), `tier_prices`, `unit_price`, and `in_stock`.
 4. **Parent summary pool**:
    - If ≥ 1 variant has `in_stock == true`, compute parent summary from **in-stock variants only**.
@@ -345,7 +345,7 @@ All public catalog endpoints (`GET /bootstrap`, `GET /resolve`, `GET /search`) r
 
 ### 6.2. Product Card Summary (`StorefrontProductSummary`)
 
-Used on home featured products, category pages, and search results. Adds:
+Used on the new products of the home page, « À porter avec », category pages, and search results. Adds:
 - `product_type: String`
 - `has_price_range: bool` (when `true`, card displays *« À partir de {price_display} »*)
 - `list_swatches: Option<StorefrontProductCardSwatches>` (populated when `product_type == "configurable"` and `show_swatches_in_product_list == true`, picking the primary `show_in_product_list = TRUE` axis by `product_variant_axes.position ASC`):
