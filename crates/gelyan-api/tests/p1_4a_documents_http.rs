@@ -185,7 +185,9 @@ async fn customer_and_tracking_downloads_serve_the_sealed_bytes(owner: PgPool) {
     };
     use sha2::Digest;
 
-    gelyan_core::install_demo_data(&owner).await.expect("demo");
+    gelyan_core::install_test_catalog(&owner)
+        .await
+        .expect("demo");
     let pool = sqlx::postgres::PgPoolOptions::new()
         .after_connect(|conn, _| {
             Box::pin(async move {

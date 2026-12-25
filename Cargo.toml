@@ -76,8 +76,10 @@ sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "sqlx-toml", "uuid", "time", "rust_decimal", "json"] }
 subtle = "2.6"
 thiserror = "2"
+tempfile = "3"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "fs", "time", "sync"] }
+tar = { version = "0.4", default-features = false }
 tokio-stream = "0.1"
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "request-id", "util", "fs"] }
@@ -89,6 +91,8 @@ uuid = { version = "1", features = ["v7", "v4", "serde"] }
 webp = "0.3"
 # P1.4d: read-only ZIP access to the image folder. Stored and deflate entries only: no
 # encryption support (encrypted entries are refused), no other codecs.
+# P1.5c: photo pack of the demo (`.tar.zst`), written and read by `gelyan-cli demo`.
+zstd = { version = "0.14", default-features = false }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 # AVIF lossy encoder (BSD-3-Clause, pure Rust rav1e): no `asm` (needs nasm) and no `threading`
 # (rayon would escape the `m20` image-decode semaphore bound).

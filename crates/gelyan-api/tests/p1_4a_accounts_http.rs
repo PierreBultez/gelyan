@@ -299,7 +299,9 @@ async fn admin_login(app: &axum::Router, email: &str) -> String {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn customer_http_contract_and_quiet_logs(owner: PgPool) {
-    gelyan_core::install_demo_data(&owner).await.expect("demo");
+    gelyan_core::install_test_catalog(&owner)
+        .await
+        .expect("demo");
     let pool = sqlx::postgres::PgPoolOptions::new()
         .after_connect(|conn, _| {
             Box::pin(async move {

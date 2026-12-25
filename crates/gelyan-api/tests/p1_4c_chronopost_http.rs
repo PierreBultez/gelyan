@@ -402,7 +402,9 @@ impl Shop {
     /// Demo shop with Mondial Relay configured, Chronopost enabled but without account.
     async fn open(owner: &PgPool) -> Self {
         captured_logs();
-        gelyan_core::install_demo_data(owner).await.expect("demo");
+        gelyan_core::install_test_catalog(owner)
+            .await
+            .expect("demo");
         let pool = sqlx::postgres::PgPoolOptions::new()
             .after_connect(|conn, _| {
                 Box::pin(async move {

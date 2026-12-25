@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use gelyan_core::{
-    PlaceOrderInput, add_cart_item, install_demo_data, place_order, purge_housekeeping,
+    PlaceOrderInput, add_cart_item, install_test_catalog, place_order, purge_housekeeping,
     update_cart_destination,
 };
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -110,7 +110,7 @@ async fn order_cart_id(pool: &PgPool, order_id: Uuid) -> Option<Uuid> {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn place_order_leaves_no_personal_data_on_the_converted_cart(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
     let provider = BankTransferProvider::demo();
 
@@ -236,7 +236,7 @@ async fn place_order_leaves_no_personal_data_on_the_converted_cart(pool: PgPool)
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn housekeeping_purges_aged_carts_and_detaches_orders(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
     let provider = BankTransferProvider::demo();
     let product = report.demo_product_id;

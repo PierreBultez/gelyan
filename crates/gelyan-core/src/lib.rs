@@ -55,6 +55,8 @@ pub mod store_home;
 pub mod swatches;
 pub mod tax;
 pub mod terms;
+#[cfg(feature = "test-catalog")]
+pub mod test_catalog;
 pub mod variants;
 pub mod withdrawals;
 pub mod worker;
@@ -126,10 +128,8 @@ pub use dashboard::{
 };
 pub use db::{MIGRATOR, check_database_readiness, connect_pool, run_migrations};
 pub use demo::{
-    DEMO_CONFIGURABLE_SKU, DEMO_CONFIGURABLE_SLUG, DEMO_LOOKBOOK_SKU, DEMO_LOOKBOOK_SLUG,
-    DEMO_PRODUCT_SKU, DEMO_PRODUCT_SLUG, DEMO_SHOE_SKU, DEMO_SHOE_SLUG, DEMO_SOAP_SKU,
-    DEMO_SOAP_SLUG, DEMO_VIRTUAL_SKU, DEMO_VIRTUAL_SLUG, DemoInstallReport, install_demo_data,
-    install_demo_data_with_media,
+    DEMO_COUPON_CODE, DemoInstallReport, DemoPhotos, PhotoCheckReport, PhotoPackReport,
+    PhotoPackSource, check_demo_photos, install_demo, pack_demo_photos, released_photo_pack,
 };
 pub use invoicing::{
     AdminCreditMemoListFilter, AdminInvoiceListFilter, CONFIG_AUTO_INVOICE_ON_PAYMENT,
@@ -301,6 +301,13 @@ pub use tax::{
     core_tax_config_section, create_tax_rule, delete_tax_rule, list_oss_status, list_tax_rules,
     postcode_matches_pattern, resolve_tax_rate_with_short_circuits, resolve_vat_territory,
     schedule_tax_rate_change, update_legal_entity_tax_regime, update_tax_rule,
+};
+#[cfg(feature = "test-catalog")]
+pub use test_catalog::{
+    DEMO_CONFIGURABLE_SKU, DEMO_CONFIGURABLE_SLUG, DEMO_LOOKBOOK_SKU, DEMO_LOOKBOOK_SLUG,
+    DEMO_PRODUCT_SKU, DEMO_PRODUCT_SLUG, DEMO_SHOE_SKU, DEMO_SHOE_SLUG, DEMO_SOAP_SKU,
+    DEMO_SOAP_SLUG, DEMO_VIRTUAL_SKU, DEMO_VIRTUAL_SLUG, TestCatalogReport, install_test_catalog,
+    install_test_catalog_with_media,
 };
 pub use variants::{
     ALLOWED_PRODUCT_TYPES, AdminInheritedGpsrView, AdminProductVariantSummaryView,

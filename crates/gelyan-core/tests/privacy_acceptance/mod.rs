@@ -267,7 +267,7 @@ fn code_of(err: &GelyanError) -> String {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let admin = create_test_admin(&pool).await;
@@ -797,7 +797,7 @@ async fn g1_shared_address_export_and_erasure_are_isolated(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn g2a_restricted_archive_is_unreachable_by_ordinary_paths(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let privacy = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
@@ -1106,7 +1106,7 @@ async fn shift_retention(pool: &PgPool, table: &str, id: Uuid, offset: &str) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn g2b_retention_boundaries_are_exact(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     // Fiscal year ending 31 December, Paris: the last local minute belongs to the old year.
     set_fiscal_year_end(&pool, 12, 31).await;
     assert_eq!(
@@ -1351,7 +1351,7 @@ impl MediaStorage for FailingDelete {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let admin = create_test_admin(&pool).await;
@@ -1596,7 +1596,7 @@ async fn g2c_failures_roll_back_and_replay_after_restore(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn g2d_holds_and_evidence_periods_bound_disposal(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let admin = create_test_admin(&pool).await;
@@ -1753,7 +1753,7 @@ async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
 
     const EMAIL: &str = "compte@example.invalid";
     const PASSWORD: &str = "Kopang-Granit-2026";
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_privacy(&pool).await;
     let runtime = connect_as_gelyan_app(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
@@ -2028,7 +2028,7 @@ async fn p14a_account_copy_and_erasure_end_to_end(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let privacy = connect_as_privacy(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
@@ -2344,7 +2344,7 @@ async fn p1_4g_contact_messages_are_exported_and_erased_by_address(pool: PgPool)
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn p1_4g_contact_order_link_is_scoped_to_store_and_address(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;
     let store_id: Uuid = sqlx::query_scalar(

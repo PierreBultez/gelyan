@@ -687,6 +687,18 @@ fn decode_bounded_and_resize_with_limit(
     })
 }
 
+/// Dimensions of an image once fully decoded, orientation applied.
+pub(crate) fn decoded_dimensions(raw_bytes: &[u8]) -> Result<(u32, u32), GelyanError> {
+    Ok(decode_bounded_and_resize(raw_bytes, (u32::MAX, u32::MAX))?.dimensions())
+}
+
+/// Dimensions announced by the header of a WebP file, or nothing for another format.
+pub(crate) fn webp_dimensions(raw_bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::with_format(std::io::Cursor::new(raw_bytes), image::ImageFormat::WebP)
+        .into_dimensions()
+        .ok()
+}
+
 fn encode_primary_webp(
     resized: &DynamicImage,
     quality: u8,

@@ -110,8 +110,37 @@ enum AdminCommands {
 
 #[derive(Debug, Subcommand)]
 enum DemoCommands {
-    /// Install the Kopang demo store fixtures (strictly refuses any non-empty database).
-    Install,
+    /// Fill an empty database with the Kopang demo shop: 100 products, 598 variants, pages, coupon.
+    ///
+    /// Without an option, downloads the photo pack once and keeps it in the cache.
+    Install {
+        /// Install without any photo and without any network access: the shop shows empty slots.
+        #[arg(long, conflicts_with = "photos")]
+        without_photos: bool,
+        /// Use photos you already have, without any network access: a folder of originals or an
+        /// archive written by `demo pack-photos`. Missing photos become empty slots.
+        #[arg(long, value_name = "DIRECTORY OR ARCHIVE")]
+        photos: Option<PathBuf>,
+        /// Folder that keeps the downloaded photo pack.
+        #[arg(long, default_value = "var/cache/demo-assets")]
+        cache_dir: PathBuf,
+    },
+    /// Compare a folder of originals with the expected photos. Changes nothing.
+    CheckPhotos {
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Write the photo pack: resized photos without metadata, and their origin.
+    PackPhotos {
+        #[arg(long)]
+        dir: PathBuf,
+        /// Archive to write, such as `demo-assets-v1.tar.zst`.
+        #[arg(long)]
+        out: PathBuf,
+        /// Write a provisional pack although photos are missing.
+        #[arg(long)]
+        allow_missing: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -222,26 +251,7 @@ async fn run(cli: Cli) -> Result<(), GelyanError> {
                 Err(err) => Err(err),
             }
         }
-        Commands::Demo {
-            command: DemoCommands::Install,
-        } => {
-            let db_url = resolve_database_url(cli.database_url, false)?;
-            let pool = gelyan_core::connect_pool(&db_url, 4).await?;
-            let media_dir = std::env::var("GELYAN_MEDIA_DIR")
-                .ok()
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .map_or_else(|| PathBuf::from("var/media"), PathBuf::from);
-            let media_storage = gelyan_core::LocalMediaStorage::new(media_dir);
-            let report =
-                gelyan_core::install_demo_data_with_media(&pool, Some(&media_storage)).await?;
-            let rendered =
-                serde_json::to_string_pretty(&report).map_err(|err| GelyanError::Internal {
-                    message: format!("failed to serialize demo report: {err}"),
-                })?;
-            println!("{rendered}");
-            Ok(())
-        }
+        Commands::Demo { command } => run_demo(cli.database_url, command).await,
         Commands::Openapi {
             command: OpenapiCommands::Export { output },
         } => {
@@ -323,6 +333,71 @@ async fn run(cli: Cli) -> Result<(), GelyanError> {
             Ok(())
         }
     }
+}
+
+async fn run_demo(database_url: Option<String>, command: DemoCommands) -> Result<(), GelyanError> {
+    match command {
+        DemoCommands::CheckPhotos { dir } => {
+            let report = gelyan_core::check_demo_photos(&dir).await?;
+            print_json(&report)?;
+            if report.is_clean() {
+                return Ok(());
+            }
+            Err(GelyanError::Validation {
+                code: "demo_photos_incomplete".to_owned(),
+                message: format!(
+                    "{} missing, {} unexpected, {} unusable: see the report above",
+                    report.missing.len(),
+                    report.unexpected.len(),
+                    report.invalid().len()
+                ),
+                fields: BTreeMap::new(),
+            })
+        }
+        DemoCommands::PackPhotos {
+            dir,
+            out,
+            allow_missing,
+        } => print_json(&gelyan_core::pack_demo_photos(&dir, &out, allow_missing).await?),
+        DemoCommands::Install {
+            without_photos,
+            photos,
+            cache_dir,
+        } => {
+            let photos = match photos {
+                Some(path) => gelyan_core::DemoPhotos::Local(path),
+                None if without_photos => gelyan_core::DemoPhotos::None,
+                None => gelyan_core::DemoPhotos::Download {
+                    source: gelyan_core::released_photo_pack()?,
+                    cache_dir,
+                },
+            };
+            // Past prices and publication dates belong to the owner of the schema.
+            let db_url = resolve_database_url(database_url, true)?;
+            let pool = gelyan_core::connect_pool(&db_url, 4).await?;
+            let media_dir = std::env::var("GELYAN_MEDIA_DIR")
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| PathBuf::from("var/media"), PathBuf::from);
+            let storage = gelyan_core::LocalMediaStorage::new(media_dir);
+            let report = gelyan_core::install_demo(&pool, &storage, &photos, |done, total| {
+                if done % 20 == 0 || done == total {
+                    eprintln!("photos: {done}/{total}");
+                }
+            })
+            .await?;
+            print_json(&report)
+        }
+    }
+}
+
+fn print_json(value: &impl serde::Serialize) -> Result<(), GelyanError> {
+    let rendered = serde_json::to_string_pretty(value).map_err(|err| GelyanError::Internal {
+        message: format!("failed to serialize the report: {err}"),
+    })?;
+    println!("{rendered}");
+    Ok(())
 }
 
 fn resolve_admin_password(

@@ -1,4 +1,4 @@
-use gelyan_core::{install_demo_data, seed_baseline};
+use gelyan_core::{install_test_catalog, seed_baseline};
 use serde_json::json;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -969,7 +969,7 @@ async fn sql_hardening_constraints_and_function_acl_are_enforced(pool: PgPool) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn demo_install_succeeds_on_empty_db_and_refuses_non_empty_db(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    let report = install_demo_data(&pool)
+    let report = install_test_catalog(&pool)
         .await
         .expect("demo install must succeed on an empty database");
     assert_eq!(report.demo_stage, "p1_1_configurables_virtual");
@@ -977,7 +977,7 @@ async fn demo_install_succeeds_on_empty_db_and_refuses_non_empty_db(migrator_poo
     assert_eq!(report.demo_product_path, gelyan_core::DEMO_PRODUCT_SLUG);
 
     // Calling demo install a second time MUST fail because the demo product now exists.
-    let second = install_demo_data(&pool).await;
+    let second = install_test_catalog(&pool).await;
     assert!(
         second.is_err(),
         "demo install MUST refuse a non-empty database"

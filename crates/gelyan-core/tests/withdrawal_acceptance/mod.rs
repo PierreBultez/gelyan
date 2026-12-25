@@ -159,7 +159,7 @@ fn command(id: Uuid, actor_id: Uuid, revision: i32) -> review::Command {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn w2_concurrent_matching_credit_and_restock_are_single_effect(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let admin = create_test_admin(&app).await;
     let other_admin = create_test_admin(&app).await;
@@ -267,7 +267,7 @@ async fn w2_concurrent_matching_credit_and_restock_are_single_effect(pool: PgPoo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn w2_mixed_basket_and_cross_merchant_case_require_review(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let admin = create_test_admin(&app).await;
     let first = first_physical_product(&app).await;
@@ -550,7 +550,7 @@ async fn e2_withdrawal_recovers_from_a_real_loopback_smtp_refusal(pool: PgPool) 
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn unpaid_withdrawal_completion_preserves_cancellation_invariants(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let admin = create_test_admin(&app).await;
     let product = first_physical_product(&app).await;
@@ -667,7 +667,7 @@ async fn invalid_store_origin_disables_filing_without_disclosing_configuration(p
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn deadline_queue_filters_live_deliveries_before_paginating(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool).await.unwrap();
+    gelyan_core::install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let admin = create_test_admin(&app).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;

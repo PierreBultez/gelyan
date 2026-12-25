@@ -5,7 +5,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use gelyan_api::{AppState, AppStateConfig, CSRF_CLIENT_HEADER, build_app_router};
 use gelyan_core::{
     ConfigService, CreateAdminInput, MasterKey, PlaceOrderInput, WorkerHeartbeat, add_cart_item,
-    create_admin_user, install_demo_data, place_order,
+    create_admin_user, install_test_catalog, place_order,
 };
 use gelyan_ext::{GelyanBuilder, NoopSearchEngine};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -56,7 +56,7 @@ async fn sprint5a_http_dashboard_orders_csv_products_tax_and_schema(pool: PgPool
         .connect_with(options)
         .await
         .expect("runtime role pool");
-    let demo = install_demo_data(&pool).await.expect("install demo");
+    let demo = install_test_catalog(&pool).await.expect("install demo");
 
     create_admin_user(
         &pool,

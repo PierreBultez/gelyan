@@ -47,7 +47,7 @@ fn code_of<T: std::fmt::Debug>(result: Result<T, GelyanError>) -> String {
 
 /// A seeded shop on SMTP, with a KulaMail space that nobody connected yet.
 async fn shop_on_smtp(pool: &PgPool, media: Option<Arc<dyn MediaStorage>>) -> Shop {
-    gelyan_core::install_demo_data(pool).await.expect("seed");
+    gelyan_core::install_test_catalog(pool).await.expect("seed");
     let app = connect_as_gelyan_app(pool).await;
     let admin = create_test_admin(pool).await;
     register_terms(&app, "v1.0-fr", TERMS_V1).await;

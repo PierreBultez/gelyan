@@ -5021,7 +5021,7 @@ mod tests {
         use sqlx::postgres::PgPoolOptions;
         use time::macros::datetime;
 
-        let report = crate::demo::install_demo_data(&pool)
+        let report = crate::test_catalog::install_test_catalog(&pool)
             .await
             .expect("install demo data");
         let connect_options = (*pool.connect_options()).clone();

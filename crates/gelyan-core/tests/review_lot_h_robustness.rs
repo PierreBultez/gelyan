@@ -17,7 +17,7 @@ use gelyan_core::{
     MAX_CART_ITEM_QTY, PlaceOrderInput, ProductChannelInput, ProductTranslationInput,
     UpdateAdminProductInput, add_cart_item, compute_lowest_price_30d_display,
     compute_omnibus_reference, create_admin_product, create_order_payment_attempt,
-    create_order_payment_attempt_with_clock, install_demo_data, place_order,
+    create_order_payment_attempt_with_clock, install_test_catalog, place_order,
     quote_cart_shipping_rates, update_admin_product, update_cart_item,
 };
 use gelyan_ext::{
@@ -113,7 +113,7 @@ async fn line_qty(pool: &PgPool, cart_id: Uuid) -> Decimal {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m6_rejects_non_empty_custom_options_and_accepts_empty_or_null(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let product = report.demo_product_id;
 
@@ -162,7 +162,7 @@ async fn m6_rejects_non_empty_custom_options_and_accepts_empty_or_null(pool: PgP
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m6_caps_the_merged_line_quantity_sequentially_concurrently_and_on_update(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let product = report.demo_product_id;
     let max = Decimal::from(MAX_CART_ITEM_QTY);
@@ -271,7 +271,7 @@ async fn m6_caps_the_merged_line_quantity_sequentially_concurrently_and_on_updat
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m7_shipping_country_never_inherits_the_billing_region(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let provider = BankTransferProvider::demo();
 
@@ -405,7 +405,7 @@ fn retry_input(
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m10_bank_transfer_orders_cannot_open_a_payment_retry(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let provider = BankTransferProvider::demo();
 
@@ -482,7 +482,7 @@ impl PaymentProvider for OtherHostedMock {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m10_hosted_retry_still_refuses_cross_provider_attempts(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let provider = HostedMock::default();
     let cart = add_cart_item(
@@ -524,7 +524,7 @@ async fn m10_hosted_retry_still_refuses_cross_provider_attempts(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m12_in_flight_window_uses_the_database_clock_and_overrides_still_win(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let provider = HostedMock::default();
 
@@ -670,7 +670,7 @@ fn product_input(
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m17_active_physical_products_require_a_positive_weight(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let tax_class_id: Uuid =
         sqlx::query_scalar("SELECT id FROM tax_classes WHERE code = 'product_standard'")
@@ -764,7 +764,7 @@ async fn m17_active_physical_products_require_a_positive_weight(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m17_legacy_weightless_physical_line_fails_closed_when_quoting_shipping(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let carriers: Vec<Arc<dyn ShippingCarrier>> =
         vec![Arc::new(StandardShippingCarrier::with_defaults())];
@@ -808,7 +808,7 @@ async fn m17_legacy_weightless_physical_line_fails_closed_when_quoting_shipping(
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m18_omnibus_converts_ht_and_ttc_rows_into_the_channel_basis(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
     let product = report.demo_product_id;
     let channel = report.baseline.channel_id;

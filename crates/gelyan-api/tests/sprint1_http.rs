@@ -20,7 +20,7 @@ use gelyan_core::accounting::facturx::recover_unsealed_documents;
 use gelyan_core::{
     AsyncWorker, CreateAdminInput, CreateCreditMemoInput, CreditMemoItemInput, DEMO_PRODUCT_SLUG,
     LocalMediaStorage, RefundMode, WorkerConfig, WorkerStepOutcome, create_admin_user,
-    create_credit_memo, install_demo_data, list_order_invoices,
+    create_credit_memo, install_test_catalog, list_order_invoices,
 };
 use gelyan_ext::{GelyanBuilder, MediaStorage};
 use gelyan_types::{FulfillmentStatus, OrderStatus, PaymentStatus, ProblemDetails};
@@ -54,7 +54,7 @@ fn with_peer(mut req: Request<Body>, ip: IpAddr) -> Request<Body> {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_router(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
     let state = shipping_fixture::checkout_state(app_pool.clone());
     let storefront_app = build_storefront_router(state.clone());
