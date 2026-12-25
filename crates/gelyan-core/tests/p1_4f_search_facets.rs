@@ -2947,7 +2947,7 @@ async fn a_reindex_never_records_schema_after_an_index_loss(migrator: PgPool) {
     .fetch_one(&app)
     .await
     .expect("state");
-    assert_eq!(schema, 2);
+    assert_eq!(schema, gelyan_core::SEARCH_DOCUMENT_SCHEMA);
     assert!(!rebuild);
     assert!(
         !engine
@@ -3064,6 +3064,82 @@ async fn a_search_job_waits_for_the_settings_lock_only_so_long(migrator: PgPool)
         .await
         .expect("unlock");
     drop(holder);
+    delete_live_index(&shop.store_code).await;
+}
+
+/// Upgrade from document schema 2 (no unit price): the settings push of a server start queues the
+/// reindex. Until it has run, suggestions have no unit price and the filters keep working.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn an_upgrade_adds_the_unit_price_without_losing_the_filters(migrator: PgPool) {
+    let Some(engine) = live_engine().await else {
+        return;
+    };
+    let shop = demo_shop(&migrator).await;
+    let app = connect_as_gelyan_app(&migrator).await;
+    reindex_store(&app, engine.as_ref(), shop.store_id, &shop.store_code)
+        .await
+        .expect("index");
+    let soap: Uuid = sqlx::query_scalar("SELECT id FROM products WHERE sku = $1")
+        .bind(gelyan_core::DEMO_SOAP_SKU)
+        .fetch_one(&app)
+        .await
+        .expect("soap");
+    let mut old = gelyan_core::build_search_document_for_store(&app, shop.store_id, soap)
+        .await
+        .expect("document")
+        .expect("indexed soap");
+    old.unit_price_display = None;
+    engine
+        .upsert_documents(&shop.store_code, &[old])
+        .await
+        .expect("schema 2 document");
+    for statement in [
+        "DELETE FROM async_jobs",
+        "UPDATE search_index_states SET document_schema = 2",
+    ] {
+        sqlx::query(statement)
+            .execute(&migrator)
+            .await
+            .expect("schema 2 state");
+    }
+    let suggested = async || {
+        gelyan_core::search_storefront_products(
+            &app,
+            engine.as_ref(),
+            Some(&shop.store_code),
+            "lessive",
+            8,
+            0,
+        )
+        .await
+        .expect("suggestions")
+        .hits
+        .into_iter()
+        .find(|hit| hit.product_id == soap)
+        .expect("soap suggested")
+    };
+
+    gelyan_core::sync_search_settings_all_stores(&app, engine.as_ref())
+        .await
+        .expect("start-up settings push");
+    assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 1);
+    assert_eq!(suggested().await.unit_price_display, None);
+    let page = run_listing(&app, Some(engine.as_ref()), &category_request(&shop, &[]))
+        .await
+        .expect("category");
+    assert!(!page.facets_unavailable);
+    assert!(page.facets.iter().any(|facet| facet.code == "color"));
+
+    drain_worker(&app, engine.clone()).await;
+    assert_eq!(
+        suggested().await.unit_price_display.as_deref(),
+        Some("22,00\u{202F}€ / l")
+    );
+    // Up to date: the next start queues nothing.
+    gelyan_core::sync_search_settings_all_stores(&app, engine.as_ref())
+        .await
+        .expect("next start");
+    assert_eq!(pending_reindex_jobs(&app, shop.store_id).await, 0);
     delete_live_index(&shop.store_code).await;
 }
 

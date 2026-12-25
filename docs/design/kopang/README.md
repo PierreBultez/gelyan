@@ -120,7 +120,7 @@ Material components are themed through `mat.*-overrides()` mixins fed with the t
 ## 6. Page rules (Sprint 4)
 
 - **Prices**: TTC + « TTC · TVA 20 % incluse » on the product page, « TTC » on cards; 4-digit prices fit on 2-column mobile cards (`1 299,00 €`).
-- **Unit price**: « soit 129,00 € / l », « / kg », « / paire », « / pièce » under the price when the product has one. Cards show it too, except for a piece or a pair, where it would repeat the price.
+- **Unit price**: « soit 129,00 € / l », « / kg », « / paire », « / pièce » under the price when the product has one. Cards and search suggestions show it too, except for a piece or a pair, where it would repeat the price.
 - **Omnibus**: sale price in `--color-sale`, `−X %` badge, « Prix antérieur (30 j.) : <s>39,90 €</s> ». A fake promotion shows none of these.
 - **Degressive pricing**: table « Quantité / Prix unitaire », current tier row inverted (ink) + text « · votre quantité » + `aria-current`; status « Prix unitaire pour N : … » and « Dès N unités : … »; no struck-through price.
 - **GPSR**: « Sécurité produit » accordion: Fabricant (name, postal address, e-mail/URL), Responsable UE, Consignes.

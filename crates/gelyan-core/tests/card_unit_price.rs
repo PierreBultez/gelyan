@@ -4,7 +4,8 @@ use gelyan_core::product_links::set_product_links;
 use gelyan_core::store_home::get_storefront_home;
 use gelyan_core::{
     DEMO_CONFIGURABLE_SKU, DEMO_PRODUCT_SKU, DEMO_PRODUCT_SLUG, DEMO_SOAP_SKU,
-    ResolvedStorefrontRoute, StorefrontProductSummary, install_demo_data, resolve_storefront_path,
+    ResolvedStorefrontRoute, StorefrontProductSummary, build_search_document_for_store,
+    install_demo_data, resolve_storefront_path,
 };
 use rust_decimal::Decimal;
 use sqlx::PgPool;
@@ -43,6 +44,20 @@ async fn category_card(pool: &PgPool, id: Uuid) -> StorefrontProductSummary {
     }
 }
 
+/// The search document, hence the header suggestion, shows the same prices as the card.
+async fn assert_indexed_like(pool: &PgPool, card: &StorefrontProductSummary) {
+    let store: Uuid = sqlx::query_scalar("SELECT id FROM stores WHERE is_default")
+        .fetch_one(pool)
+        .await
+        .expect("default store");
+    let document = build_search_document_for_store(pool, store, card.id)
+        .await
+        .expect("document")
+        .expect("indexed product");
+    assert_eq!(document.price_display, card.price_display);
+    assert_eq!(document.unit_price_display, card.unit_price_display);
+}
+
 async fn sell_by(pool: &PgPool, id: Uuid, measure: &str, quantity: Decimal) {
     sqlx::query("UPDATE products SET unit_measure = $2, unit_quantity = $3 WHERE id = $1")
         .bind(id)
@@ -65,6 +80,7 @@ async fn a_card_shows_the_unit_price_of_its_promotional_price(pool: PgPool) {
         card.unit_price_display.as_deref(),
         Some("22,00\u{202F}€ / l")
     );
+    assert_indexed_like(&pool, &card).await;
 
     for (measure, quantity, expected) in [
         ("g", Decimal::from(250), Some("44,00\u{202F}€ / kg")),
@@ -75,6 +91,7 @@ async fn a_card_shows_the_unit_price_of_its_promotional_price(pool: PgPool) {
         sell_by(&pool, soap, measure, quantity).await;
         let card = category_card(&pool, soap).await;
         assert_eq!(card.unit_price_display.as_deref(), expected, "{measure}");
+        assert_indexed_like(&pool, &card).await;
     }
 }
 
@@ -122,6 +139,7 @@ async fn a_configurable_card_shows_the_unit_price_of_the_variant_it_prices(pool:
         card.unit_price_display.as_deref(),
         Some("40,00\u{202F}€ / l")
     );
+    assert_indexed_like(&pool, &card).await;
 
     // Sold out, the small bottle no longer sets the price, nor the price per litre.
     stock(vec![variants[0]], 0).await.expect("stock");
@@ -131,6 +149,7 @@ async fn a_configurable_card_shows_the_unit_price_of_the_variant_it_prices(pool:
         card.unit_price_display.as_deref(),
         Some("30,00\u{202F}€ / l")
     );
+    assert_indexed_like(&pool, &card).await;
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]

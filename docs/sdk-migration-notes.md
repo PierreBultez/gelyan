@@ -3,9 +3,9 @@
 The generated SDKs follow the OpenAPI contract and may change a function signature when a new
 query parameter is added. This file records the breaking changes that need a consumer-side edit.
 
-## After P1.5b — unit price on cards
+## After P1.5b — unit price on cards and search suggestions
 
-Additive: `StorefrontProductSummaryDto` gains the optional `unit_price_display` (`22,00 € / l`). Show it next to `price_display` on every product card, as it is. It is absent for products sold by the piece or the pair.
+Additive: `StorefrontProductSummaryDto` and `StorefrontSearchHitDto` gain the optional `unit_price_display` (`22,00 € / l`). Show it next to `price_display` on every product card and search suggestion, as it is. It is absent for products sold by the piece or the pair. Search hits also lack it until the store index has been rebuilt after the upgrade; the server queues that rebuild when it starts.
 
 ## P1.5b — storefront content
 

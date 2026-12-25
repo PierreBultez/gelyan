@@ -2,7 +2,7 @@ import { type APIRequestContext, type Page, expect as baseExpect, test } from '@
 
 import { E2E, VIEWPORTS, adminApi, dismissCookieNotice, expectNoAxeViolations } from '../support/env';
 
-/** Price per litre, kilogram or metre on the product cards: category, search, home, « À porter avec ». */
+/** Price per litre, kilogram or metre: product cards (category, search, home, « À porter avec ») and search suggestions. */
 test.describe.configure({ timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
 
@@ -50,6 +50,37 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/c/vetements/hauts-hoodies', { waitUntil: 'networkidle' });
     await expect(page.locator('kp-product-card').first()).toBeVisible();
     await expect(page.getByTestId('unit-price')).toHaveCount(0);
+  });
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`search suggestions show the price per litre, not per piece (${viewport.name})`, async ({ page }) => {
+    await dismissCookieNotice(page);
+    await page.setViewportSize(viewport);
+    await page.goto('/', { waitUntil: 'networkidle' });
+    const search = page.getByRole('combobox', { name: 'Rechercher un produit' }).filter({ visible: true }).first();
+
+    await search.fill('lessive');
+    const soap = page.locator(`[role=option][href="/p/${SOAP}"]`);
+    await expect(soap).toContainText(/11,00\s€/);
+    const line = soap.getByTestId('suggestion-unit-price');
+    await expect(line).toHaveText(/^soit 22,00\s€ \/ l$/);
+    // On one line, inside the suggestion, and the page does not scroll sideways.
+    const [inner, outer] = [(await line.boundingBox())!, (await soap.boundingBox())!];
+    expect(inner.height).toBeLessThan(24);
+    expect(inner.x).toBeGreaterThanOrEqual(outer.x);
+    expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+    expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    await expectNoAxeViolations(page, `suggestions with a unit price ${viewport.name}`);
+    // The highlighted suggestion has another background.
+    await search.press('ArrowDown');
+    await expect(page.locator('[role=option].is-active')).toHaveCount(1);
+    await expectNoAxeViolations(page, `highlighted suggestion ${viewport.name}`);
+
+    await search.fill('hoodie');
+    await expect(page.locator(`[role=option][href="${HOODIE}"]`)).toBeVisible();
+    await expect(page.getByTestId('suggestion-unit-price')).toHaveCount(0);
   });
 }
 

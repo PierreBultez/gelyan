@@ -95,11 +95,18 @@ const DEBOUNCE_MS = 200;
                         }
                       }
                     </span>
-                    <span class="price shrink-0 kp-sm">
-                      @if (hit.has_price_range) {
-                        <span class="kp-muted font-normal">À partir de </span>
+                    <span class="shrink-0 py-1 text-right">
+                      <span class="price block kp-sm">
+                        @if (hit.has_price_range) {
+                          <span class="kp-muted font-normal">À partir de </span>
+                        }
+                        {{ hit.price_display }}
+                      </span>
+                      @if (hit.unit_price_display) {
+                        <span class="kp-price__ref num block" data-testid="suggestion-unit-price"
+                          >soit {{ hit.unit_price_display }}</span
+                        >
                       }
-                      {{ hit.price_display }}
                     </span>
                   </a>
                 </li>

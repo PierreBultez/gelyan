@@ -80,6 +80,31 @@ describe('SearchBarComponent', () => {
     expect(seeAll.closest('[role=listbox]')).toBeNull();
   });
 
+  it('shows the unit price under the price, only when the API sends one', async () => {
+    const fixture = TestBed.createComponent(SearchBarComponent);
+    fixture.detectChanges();
+    const input: HTMLInputElement = fixture.nativeElement.querySelector('#storefront-search-input');
+    input.value = 'lessive';
+    input.dispatchEvent(new Event('input'));
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    httpMock.expectOne((r) => r.params.get('q') === 'lessive').flush({
+      query: 'lessive',
+      hits: [
+        { ...hit('Lessive', 'lessive'), unit_price_display: '22,00\u202F€ / l' },
+        { ...hit('Atelier lessive', 'atelier'), product_id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b03' },
+      ],
+      estimated_total_hits: 2,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const options: HTMLElement[] = [...fixture.nativeElement.querySelectorAll('[role=option]')];
+    const unitPrices = options.map((option) =>
+      option.querySelector('[data-testid=suggestion-unit-price]')?.textContent?.trim(),
+    );
+    expect(unitPrices).toEqual(['soit 22,00\u202F€ / l', undefined]);
+  });
+
   it('opens the results page on Enter without a highlighted suggestion', () => {
     const fixture = TestBed.createComponent(SearchBarComponent);
     fixture.detectChanges();

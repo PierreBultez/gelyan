@@ -1301,8 +1301,9 @@ pub(crate) struct CardMatches<'a> {
     pub chosen_by_shopper: bool,
 }
 
-/// Unit price of a product card. A piece or a pair is left out: it would repeat the price.
-fn card_unit_price_display(
+/// Unit price of a product card or search suggestion. A piece or a pair is left out: it would
+/// repeat the price.
+pub(crate) fn card_unit_price_display(
     price: Money,
     minor_units: u32,
     unit_measure: Option<&str>,

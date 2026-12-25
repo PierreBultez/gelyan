@@ -91,6 +91,7 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
             short_description: Some("Toile respirante idéale pour l'été".to_owned()),
             price_minor: 7900,
             price_display: "79,00\u{202F}€".to_owned(),
+            unit_price_display: Some("158,00\u{202F}€ / kg".to_owned()),
             has_price_range: false,
             currency: "EUR".to_owned(),
             in_stock: true,
@@ -154,6 +155,10 @@ async fn meilisearch_ce_live_indexing_and_french_typo_tolerant_search() {
     assert_eq!(typo_res.hits[0].product_id, shoe_id);
     assert_eq!(typo_res.hits[0].price_minor, 7900);
     assert_eq!(typo_res.hits[0].price_display, "79,00\u{202F}€");
+    assert_eq!(
+        typo_res.hits[0].unit_price_display.as_deref(),
+        Some("158,00\u{202F}€ / kg")
+    );
 
     // 2. Accent-insensitive French query: `ete` -> matches `Été`
     let accent_res = engine

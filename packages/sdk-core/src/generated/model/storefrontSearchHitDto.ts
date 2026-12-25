@@ -34,4 +34,11 @@ export interface StorefrontSearchHitDto {
   short_description?: string | null;
   sku: string;
   slug: string;
+  /**
+     * Price per litre, kilogram or metre of the offer that supplies `price_display`. Absent for
+     * products sold by the piece or the pair, and until the store index has been rebuilt after
+     * the upgrade that added it.
+     * @nullable
+     */
+  unit_price_display?: string | null;
 }
