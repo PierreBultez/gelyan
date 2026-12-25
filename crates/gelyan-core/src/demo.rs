@@ -1604,8 +1604,8 @@ struct DemoPullsReport {
 }
 
 /// One « Pulls » demo product: `(sku, slug, name, color, size, price cents, stock, visibility,
-/// age rank)`. The pulls are created a few seconds after the rest of the demo (featured products
-/// keep their order), the lower the rank the newer.
+/// age rank)`. The pulls are created a few seconds after the rest of the demo (the new products of the
+/// home page keep their order), the lower the rank the newer.
 type DemoPull = (
     &'static str,
     &'static str,

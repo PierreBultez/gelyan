@@ -6,10 +6,10 @@ import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, UrlSegment, convertToParamMap, provideRouter } from '@angular/router';
 import { BehaviorSubject, of } from 'rxjs';
 
+import { CartStateService } from '../core/cart-state.service';
 import { provideGelyanImageLoader } from '../core/media-image';
-import { bootstrapFixture, flushBootstrap, listingFixture, nextRequest, productFixture, settle } from '../testing/fixtures';
+import { bootstrapFixture, flushBootstrap, listingFixture, nextRequest, productFixture, settle, summaryFixture } from '../testing/fixtures';
 import { CategoryPageComponent } from './category-page.component';
-import { HomeComponent } from './home.component';
 import { ProductPageComponent } from './product-page.component';
 
 const N = ' ';
@@ -504,22 +504,65 @@ describe('CategoryPageComponent', () => {
   });
 });
 
-describe('HomeComponent', () => {
-  afterEach(() => TestBed.inject(HttpTestingController).verify());
+describe('« À porter avec »', () => {
+  it('shows the linked products with the usual card, in the API order', async () => {
+    const { el } = await renderProduct({ related_products: [summaryFixture('b'), summaryFixture('a', { in_stock: false })] });
+    const section = el.querySelector('[data-testid="related-products"]')!;
+    expect(section.querySelector('h2')?.textContent).toContain('À porter avec');
+    expect([...section.querySelectorAll('kp-product-card a[href]')].map((a) => a.getAttribute('href')))
+      .toEqual(['/p/b', '/p/a']);
+    expect(section.textContent).toContain('Rupture');
+  });
 
-  it('renders featured products from /bootstrap', async () => {
-    const httpMock = setup();
-    const fixture = TestBed.createComponent(HomeComponent);
-    fixture.detectChanges();
-    flushBootstrap(httpMock, {
-      featured_products: [
-        { id: 'p1', sku: 'A', name: 'Hoodie', slug: 'hoodie', path: 'hoodie', price: { amount: '89.90', currency: 'EUR' }, price_display: `89,90${N}€`, tax_included: true, in_stock: true },
-      ] as never,
-    });
+  async function openNext(fixture: Awaited<ReturnType<typeof renderProduct>>['fixture'], httpMock: HttpTestingController) {
+    fixture.componentRef.setInput('path', 'b');
+    return nextRequest(fixture, httpMock, (r) => r.urlWithParams.endsWith('/resolve?path=b'));
+  }
+  const productB = { kind: 'product', http_status: 200, canonical_path: 'b', product: productFixture({ id: 'b', name: 'Produit B', path: 'b' }) };
+
+  it('leaves nothing of the first product when the next one fails', async () => {
+    const { fixture, el, httpMock } = await renderProduct();
+    const doc = TestBed.inject(DOCUMENT);
+    const next = await openNext(fixture, httpMock);
+    next.flush(null, { status: 503, statusText: 'Service Unavailable' });
     await settle(fixture);
-    const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('h1')?.textContent).toContain('Taillés pour durer');
-    expect(el.textContent).toContain(`89,90${N}€`);
+    expect(el.querySelector('h1')?.textContent).toBe('Produit momentanément indisponible');
+    expect(doc.title).not.toContain('Hoodie');
+    expect(doc.querySelector('link[rel=canonical]')).toBeNull();
+    expect(doc.getElementById('ld-product')).toBeNull();
+    expect(doc.getElementById('ld-breadcrumb')).toBeNull();
+  });
+
+  it('moves the focus to the title of the next product', async () => {
+    const { fixture, el, httpMock } = await renderProduct();
+    document.body.appendChild(el);
+    (await openNext(fixture, httpMock)).flush(productB);
+    await settle(fixture);
+    expect(document.activeElement).toBe(el.querySelector('h1'));
+    expect(document.activeElement?.textContent).toBe('Produit B');
+    el.remove();
+  });
+
+  it.each([true, false])('a slow add to cart (success: %s) never acts on the next product', async (success) => {
+    const { fixture, el, httpMock } = await renderProduct();
+    let answer!: (ok: boolean) => void;
+    vi.spyOn(TestBed.inject(CartStateService), 'addItem').mockReturnValue(
+      new Promise((resolve, reject) => (answer = (ok) => (ok ? resolve(undefined as never) : reject(new Error('x'))))),
+    );
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    void (fixture.componentInstance as unknown as { addToCart(id: string): Promise<void> }).addToCart('p-hoodie');
+    (await openNext(fixture, httpMock)).flush(productB);
+    await settle(fixture);
+    answer(success);
+    await settle(fixture);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(el.textContent).not.toContain('Impossible d’ajouter');
+  });
+
+  it('hides the section without a linked product', async () => {
+    const { el } = await renderProduct({ related_products: [] });
+    expect(el.querySelector('[data-testid="related-products"]')).toBeNull();
+    expect(el.textContent).not.toContain('À porter avec');
   });
 });
 

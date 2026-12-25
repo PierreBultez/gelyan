@@ -8302,7 +8302,7 @@ terms_managed_by_deployment` when the deployment manages the terms.
   }
 
 /**
- * @summary Cookieless storefront bootstrap returning store metadata and featured active products.
+ * @summary Cookieless storefront bootstrap returning store metadata, the main menu and public settings.
  */
  getStorefrontBootstrap<TData = StorefrontBootstrapDto>(params?: GetStorefrontBootstrapParams, options?: HttpClientBodyOptions): Observable<TData>;
  getStorefrontBootstrap<TData = StorefrontBootstrapDto>(params?: GetStorefrontBootstrapParams, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;

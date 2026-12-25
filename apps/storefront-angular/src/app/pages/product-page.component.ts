@@ -1,9 +1,12 @@
 import { CdkAccordionModule } from '@angular/cdk/accordion';
-import { Location, isPlatformBrowser } from '@angular/common';
+import { DOCUMENT, Location, isPlatformBrowser } from '@angular/common';
 import {
   Component,
   DestroyRef,
+  ElementRef,
+  Injector,
   PLATFORM_ID,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -28,6 +31,7 @@ import { problemMessage } from '../core/problem';
 import { SeoService } from '../core/seo.service';
 import { StoreContextService } from '../core/store-context.service';
 import { bindStorefrontRouteStatus } from '../core/storefront-route';
+import { transferredResource } from '../core/transferred-resource';
 import { AlertComponent } from '../ui/alert.component';
 import { StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.component';
 import { BreadcrumbComponent, type Crumb, breadcrumbJsonLd } from '../ui/breadcrumb.component';
@@ -35,6 +39,7 @@ import { ButtonComponent } from '../ui/button.component';
 import { IconComponent } from '../ui/icon.component';
 import { MediaImageComponent } from '../ui/media-image.component';
 import { PriceBlockComponent } from '../ui/price-block.component';
+import { ProductCardComponent } from '../ui/product-card.component';
 import { QuantityComponent } from '../ui/quantity.component';
 import {
   type VariantSelection,
@@ -213,6 +218,7 @@ function variantDisplaySuffix(
     MediaImageComponent,
     NotFoundPageComponent,
     PriceBlockComponent,
+    ProductCardComponent,
     QuantityComponent,
     StockBadgeComponent,
     VariantSelectorComponent,
@@ -227,8 +233,9 @@ function variantDisplaySuffix(
     } @else if (notFound()) {
       <gelyan-not-found-page />
     } @else if (resolved.error()) {
-      <kp-alert tone="error" heading="Produit momentanément indisponible">
-        Le catalogue ne répond pas. Réessayez dans quelques minutes.
+      <h1 class="kp-h1 mb-4">Produit momentanément indisponible</h1>
+      <kp-alert tone="error" heading="Le catalogue ne répond pas">
+        Réessayez dans quelques minutes.
       </kp-alert>
     } @else if (product(); as product) {
       <kp-breadcrumb class="block pb-3" [items]="crumbs()" />
@@ -273,7 +280,7 @@ function variantDisplaySuffix(
         <div class="kp-stack kp-pad kp-pad-d-32 gap-5">
           <div class="kp-stack gap-2">
             <p class="kp-overline kp-muted" data-testid="product-sku">Réf. {{ displaySku() }}</p>
-            <h1 class="kp-h1 text-[32px] leading-[34px]">{{ product.name }}</h1>
+            <h1 #productTitle tabindex="-1" class="kp-h1 text-[32px] leading-[34px]">{{ product.name }}</h1>
             @if (product.short_description) {
               <p class="kp-muted">{{ product.short_description }}</p>
             }
@@ -620,6 +627,16 @@ function variantDisplaySuffix(
           </cdk-accordion>
         </div>
       </div>
+      @if (product.related_products?.length) {
+        <section class="kp-section pb-0" aria-labelledby="related-title" data-testid="related-products">
+          <h2 id="related-title" class="kp-h2 mb-4">À porter avec</h2>
+          <div class="kp-grid kp-grid--4">
+            @for (related of product.related_products; track related.id) {
+              <kp-product-card [product]="related" />
+            }
+          </div>
+        </section>
+      }
     }
   `,
 })
@@ -633,12 +650,16 @@ export class ProductPageComponent {
   private readonly platformId = inject(PLATFORM_ID);
   private readonly isBrowser = isPlatformBrowser(this.platformId);
   private readonly seo = inject(SeoService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
+  private readonly title = viewChild<ElementRef<HTMLElement>>('productTitle');
   protected readonly hasMarkup = hasMarkup;
   protected readonly store = inject(StoreContextService);
   private readonly variantSelector = viewChild(VariantSelectorComponent);
 
   protected readonly resolveParams = computed(() => ({ path: this.path() }));
-  protected readonly resolved = resolveStorefrontPathResource(this.resolveParams);
+  protected readonly resolved = resolveStorefrontPathResource(this.resolveParams, transferredResource());
 
   protected readonly maxQty = MAX_QTY_PER_ORDER;
   protected readonly qty = signal(1);
@@ -830,6 +851,13 @@ export class ProductPageComponent {
       if (this.lastRouteSyncKey === syncKey) {
         return;
       }
+      if (!this.lastRouteSyncKey?.startsWith(`${product.id}|`)) {
+        // « À porter avec » leads from product to product on the same component.
+        this.qty.set(1);
+        this.errorMsg.set(null);
+        this.adding.set(false);
+        if (this.lastRouteSyncKey) this.focusTitle();
+      }
       this.lastRouteSyncKey = syncKey;
       this.activeIndex.set(0);
       this.errorAxisCode.set(null);
@@ -847,6 +875,11 @@ export class ProductPageComponent {
     effect(() => {
       const product = this.product();
       if (!product) {
+        // Between two products, or when the next one fails: nothing of the previous one may stay.
+        // The 404 page sets its own title.
+        this.seo.setJsonLd('product', null);
+        this.seo.setJsonLd('breadcrumb', null);
+        if (!this.notFound()) this.seo.setPage({ title: 'Produit', noindex: true });
         return;
       }
       // Canonical ALWAYS points to the parent product path with NO query parameters (spec §6.5).
@@ -865,7 +898,7 @@ export class ProductPageComponent {
       this.seo.setJsonLd('breadcrumb', breadcrumbJsonLd(this.crumbs(), this.store.baseUrl()));
     });
 
-    inject(DestroyRef).onDestroy(() => {
+    this.destroyRef.onDestroy(() => {
       this.seo.setJsonLd('product', null);
       this.seo.setJsonLd('breadcrumb', null);
     });
@@ -926,14 +959,30 @@ export class ProductPageComponent {
     }
     this.adding.set(true);
     this.errorMsg.set(null);
+    // The shopper may have opened another page meanwhile: its cart badge changes, nothing else.
+    const page = this.product()?.id;
+    const stillHere = () => !this.destroyRef.destroyed && this.product()?.id === page;
     try {
       await this.cartState.addItem(productId, this.qty());
-      await this.router.navigate(['/cart']);
+      if (stillHere()) await this.router.navigate(['/cart']);
     } catch (err) {
-      this.errorMsg.set(problemMessage(err, 'Impossible d’ajouter ce produit au panier. Réessayez.'));
+      if (stillHere()) {
+        this.errorMsg.set(problemMessage(err, 'Impossible d’ajouter ce produit au panier. Réessayez.'));
+      }
     } finally {
-      this.adding.set(false);
+      if (stillHere()) this.adding.set(false);
     }
+  }
+
+  /** The link that led to this product left with the previous one: the focus restarts at the title. */
+  private focusTitle(): void {
+    afterNextRender(
+      () => {
+        const active = this.document.activeElement;
+        if (!active || active === this.document.body) this.title()?.nativeElement.focus({ preventScroll: true });
+      },
+      { injector: this.injector },
+    );
   }
 
   private commitSelection(

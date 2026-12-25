@@ -6,10 +6,13 @@
 //! - `delete_product_media` and `delete_draft_product` remove the primary blob and every variant;
 //! - a legacy row (pre-migration: no dimensions, `variants = []`) keeps working unchanged.
 
+mod common;
+
+use common::demo_card;
 use gelyan_core::{
     CreateAdminProductInput, LocalMediaStorage, ProductChannelInput, ProductTranslationInput,
-    create_admin_product, delete_draft_product, delete_product_media, get_storefront_bootstrap,
-    install_demo_data, list_product_media_rows, upload_product_media,
+    create_admin_product, delete_draft_product, delete_product_media, install_demo_data,
+    list_product_media_rows, upload_product_media,
 };
 use gelyan_ext::MediaStorage;
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
@@ -171,17 +174,9 @@ async fn m21_upload_stores_webp_and_avif_variants_without_upscaling(migrator_poo
         .expect("list");
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].variants, media.variants);
-    let bootstrap = get_storefront_bootstrap(&pool, None)
-        .await
-        .expect("bootstrap");
-    if let Some(card) = bootstrap
-        .featured_products
-        .iter()
-        .find(|p| p.id == product_id)
-    {
-        assert_eq!(card.image_url.as_deref(), Some(media.url.as_str()));
-        assert_eq!(card.image_variants, media.variants);
-    }
+    let card = demo_card(&pool, product_id).await;
+    assert_eq!(card.image_url.as_deref(), Some(media.url.as_str()));
+    assert_eq!(card.image_variants, media.variants);
 
     // Deleting a media removes the primary blob and every variant (no orphan files).
     delete_product_media(&pool, &storage, product_id, media.id)

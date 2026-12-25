@@ -5,7 +5,9 @@ import type {
   CartDto,
   CartItemDto,
   StorefrontBootstrapDto,
+  StorefrontHomeDto,
   StorefrontProductDetailDto,
+  StorefrontProductSummaryDto,
 } from '@gelyan/sdk-angular';
 
 import { AccountService } from '../core/account.service';
@@ -43,7 +45,17 @@ export function bootstrapFixture(overrides: Partial<StorefrontBootstrapDto> = {}
       { code: 'stripe', title: 'Carte bancaire' },
     ],
     terms_version: 'demo-v1.0-fr',
-    featured_products: [],
+    main_menu: [
+      {
+        label: 'Homme',
+        path: 'homme',
+        children: [
+          { label: 'Pulls', path: 'homme/pulls' },
+          { label: 'Vestes', path: 'homme/vestes' },
+        ],
+      },
+      { label: 'Maison et entretien', path: 'maison-entretien', children: [] },
+    ],
     listing_filters: { category: ['color', 'size'], search: ['color', 'size'] },
     main_categories: [{ id: 'cat-mobilier', name: 'Mobilier', path: 'mobilier' }],
     countries: [
@@ -62,6 +74,68 @@ export function flushBootstrap(
   for (const req of httpMock.match((r) => r.url.endsWith('/api/store/v1/bootstrap'))) {
     req.flush(bootstrapFixture(overrides));
   }
+}
+
+/** `/bootstrap` answers 503. */
+export function failBootstrap(httpMock: HttpTestingController): void {
+  for (const req of httpMock.match((r) => r.url.endsWith('/api/store/v1/bootstrap'))) {
+    req.flush(null, { status: 503, statusText: 'Service Unavailable' });
+  }
+}
+
+export function summaryFixture(id: string, overrides: Partial<StorefrontProductSummaryDto> = {}): StorefrontProductSummaryDto {
+  return {
+    id,
+    sku: id.toUpperCase(),
+    name: `Produit ${id}`,
+    slug: id,
+    path: id,
+    price: { amount: '89.90', currency: 'EUR' },
+    price_display: `89,90${N}€`,
+    tax_included: true,
+    in_stock: true,
+    ...overrides,
+  } as StorefrontProductSummaryDto;
+}
+
+/** Stored image with its two responsive formats. */
+export function imageFixture(name: string, width: number, height: number) {
+  const variant = (format: 'avif' | 'webp') => ({ format, width: 800, height: 533, url: `/media/${name}-800w.${format}` });
+  return { url: `/media/${name}.webp`, width, height, variants: [variant('avif'), variant('webp')] };
+}
+
+/** `/home` with the four sections filled. */
+export function homeFixture(overrides: Partial<StorefrontHomeDto> = {}): StorefrontHomeDto {
+  return {
+    store_name: 'Boutique France',
+    layout_key: 'campaign',
+    is_fallback: false,
+    campaign: {
+      alt: 'Manteau devant la mer',
+      overline: 'Automne-hiver',
+      title: 'Taillé pour le froid',
+      text: 'Première ligne\nSeconde ligne',
+      links: [
+        { label: 'Voir la collection', path: '/c/homme' },
+        { label: 'Le journal', path: '/legal/journal' },
+      ],
+      wide_image: imageFixture('large', 2400, 1600),
+      mobile_image: imageFixture('mobile', 1600, 2000),
+    },
+    departments: [
+      { label: 'Homme', path: 'homme', image: imageFixture('homme', 800, 800) },
+      { label: 'Maison et entretien', path: 'maison-entretien', image: null },
+    ],
+    new_products: { title: 'Nouveautés', products: [summaryFixture('p1'), summaryFixture('p2')] },
+    editorial: {
+      alt: 'Atelier',
+      title: 'Notre atelier',
+      text: 'Cousu à la main.',
+      link: { label: 'Lire', path: '/legal/atelier' },
+      image: imageFixture('bandeau', 2520, 1080),
+    },
+    ...overrides,
+  } as StorefrontHomeDto;
 }
 
 export function productFixture(overrides: Partial<StorefrontProductDetailDto> = {}): StorefrontProductDetailDto {

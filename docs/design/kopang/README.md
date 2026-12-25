@@ -73,7 +73,7 @@ fonttools varLib.instancer SpaceGrotesk-VariableFont_wght.ttf wght=500:700 -o sg
 pyftsubset sg-tmp.ttf --unicodes="<same range>" --layout-features="kern,liga,calt,tnum,case,ccmp,locl,mark,mkmk" --flavor=woff2 --output-file=space-grotesk-latin-wght-500-700.woff2
 ```
 
-Keep each `OFL.txt`, delete `static/` folders and italic files, preload only Inter (`<link rel="preload" as="font" type="font/woff2" crossorigin>`), record font, version, source and licence in the licensing docs. Never `fonts.googleapis.com` / `fonts.gstatic.com`, never `@fontsource/*`.
+Keep each `OFL.txt`, delete `static/` folders and italic files, preload both (`<link rel="preload" as="font" type="font/woff2" crossorigin>`) with `font-display: optional` (P1.5b: a late swap moved the page on phones), record font, version, source and licence in the licensing docs. Never `fonts.googleapis.com` / `fonts.gstatic.com`, never `@fontsource/*`.
 Metric fallbacks (computed against Liberation Sans / Arial): Inter `size-adjust 106.55% · ascent 90.92% · descent 22.64%`; Space Grotesk `107.41% · 91.62% · 27.19%`.
 
 ## 4. Layout, shape, motion

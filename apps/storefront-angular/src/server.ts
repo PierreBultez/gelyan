@@ -57,6 +57,8 @@ const MAX_PROXY_BODY_BYTES = 1_048_576; // 1 MiB cap for proxied storefront API 
  * and the incoming `X-Forwarded-For` chain is preserved, with the direct peer appended.
  * When `false` (default: SSR is the public edge), any client-supplied `X-Forwarded-For` is
  * discarded and replaced by the real TCP peer address so shoppers can never spoof their IP.
+ * The same switch trusts `X-Forwarded-Proto`: with TLS ended by the proxy, the answers written in
+ * the HTML must carry `https://` origins, or the browser asks for them again and redraws the page.
  */
 const trustIncomingForwardedFor = ['1', 'true', 'yes'].includes(
   (process.env['GELYAN_SSR_TRUST_FORWARDED_FOR'] ?? '').trim().toLowerCase(),
@@ -75,7 +77,11 @@ const allowedHosts = (process.env['NG_ALLOWED_HOSTS'] ?? 'localhost,127.0.0.1,[:
   .map((host) => host.trim())
   .filter((host) => host.length > 0);
 
-const angularApp = new AngularNodeAppEngine({ allowedHosts });
+const angularApp = new AngularNodeAppEngine({
+  allowedHosts,
+  // `undefined` leaves Angular's own `NG_TRUST_PROXY_HEADERS` in charge (nothing trusted by default).
+  trustProxyHeaders: trustIncomingForwardedFor ? ['x-forwarded-proto'] : undefined,
+});
 
 /** Static maintenance page (`public/503.html`): inline CSS + SVG, no JS, no network request. */
 const maintenancePath = join(browserDistFolder, '503.html');

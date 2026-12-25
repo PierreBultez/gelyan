@@ -20,7 +20,8 @@
   src: url("/fonts/inter-latin-wght-400-600.woff2") format("woff2");
   font-weight: 400 600;
   font-style: normal;
-  font-display: swap;
+  /* Titles and breadcrumbs wrap differently in the fallback faces: a late swap would move the page. */
+  font-display: optional;
 }
 
 @font-face {
@@ -28,7 +29,7 @@
   src: url("/fonts/space-grotesk-latin-wght-500-700.woff2") format("woff2");
   font-weight: 500 700;
   font-style: normal;
-  font-display: swap;
+  font-display: optional;
 }
 
 /* Metric-matched fallbacks: limit layout shift (CLS) while the web fonts load.

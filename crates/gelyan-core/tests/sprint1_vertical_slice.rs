@@ -3,10 +3,13 @@
 //! Every business operation runs under the least-privilege runtime role **`gelyan_app`**
 //! via a dedicated pool configured with `SET ROLE gelyan_app` on every connection.
 
+mod common;
+
 use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use common::demo_card;
 use gelyan_core::{
     ConfirmBankTransferInput, DEMO_PRODUCT_SLUG, ExpireOrderOutcome, OrderAxes, PlaceOrderInput,
     add_cart_item, build_search_document_for_store, cancel_order, confirm_bank_transfer,
@@ -179,12 +182,8 @@ async fn demo_install_and_bootstrap_resolve_vertical_slice_under_gelyan_app(pool
     let bootstrap = get_storefront_bootstrap(&app_pool, None)
         .await
         .expect("bootstrap");
-    assert!(!bootstrap.featured_products.is_empty());
-    let demo_card = bootstrap
-        .featured_products
-        .iter()
-        .find(|p| p.id == report.demo_product_id)
-        .expect("demo hoodie must be in featured_products");
+    assert_eq!(bootstrap.currency_code.as_str(), "EUR");
+    let demo_card = demo_card(&app_pool, report.demo_product_id).await;
     assert_eq!(demo_card.price_display, "89,90\u{202F}€");
 
     let resolved = resolve_storefront_path(&app_pool, DEMO_PRODUCT_SLUG, None)
@@ -873,13 +872,8 @@ async fn review_active_promotion_matches_between_bootstrap_resolve_and_cart(pool
 
     let app_pool = connect_as_gelyan_app(&pool).await;
 
-    let bootstrap = get_storefront_bootstrap(&app_pool, None)
-        .await
-        .expect("bootstrap");
-    assert_eq!(
-        bootstrap.featured_products[0].price_display,
-        "69,90\u{202F}€"
-    );
+    let card = demo_card(&app_pool, report.demo_product_id).await;
+    assert_eq!(card.price_display, "69,90\u{202F}€");
 
     let resolved = resolve_storefront_path(&app_pool, DEMO_PRODUCT_SLUG, None)
         .await

@@ -1,6 +1,6 @@
 # Kopang demo storefront and theme finish
 
-**P1.5 · Specification of 23 December 2026 · P1.5a built on 24 December 2026, P1.5b to P1.5d not started.** Implementation handoff for Sprints P1.5a to P1.5d. The [comparison with Magento](../research/p1-5-magento.md) explains where each choice comes from. Coding agents do not need it.
+**P1.5 · Specification of 23 December 2026 · P1.5a built on 24 December 2026, P1.5b on 25 December 2026, P1.5c and P1.5d not started.** Implementation handoff for Sprints P1.5a to P1.5d. The [comparison with Magento](../research/p1-5-magento.md) explains where each choice comes from. Coding agents do not need it.
 
 Section 9 records the owner's decisions.
 
@@ -72,6 +72,17 @@ The three layouts reuse the same four components: only the order changes. The fi
 - The Admin has a preview at 375 and 1280 px. There are no drafts or scheduled versions.
 - `GET /api/store/v1/home` is cookieless and cacheable like the other catalogue endpoints. `featured_products` leaves `/bootstrap`: 24 products no longer travel with every page.
 - When every section is off or empty, the home page shows the store name and the new products. It is never blank. The API then sets `is_fallback` and fills `new_products`. For the same reason, an editorial band without text stays on a phone when it is the only section.
+
+Details fixed in P1.5b, for the Kopang theme:
+
+- « Phone » means below 640 px, for the mobile campaign image and for the band. The campaign frame is 4:5 there, with the text first, then 3:2.
+- A campaign or a band without an image shows its text only, like the Admin preview. A campaign with a mobile image only shows it on phones only.
+- When a band hidden on phones comes first, the next section holds the `h1` and the eager image on phones. Every width has exactly one `h1`.
+- If only `/home` fails, stays silent for 4 seconds or answers without any section, the page shows the store name and the departments. If only `/bootstrap` fails, it shows its content without the menu, and the footer names no seller and no VAT regime. Both answer `200` with `no-store`. If both fail, or if `/bootstrap` fails on another page, the 503 page is served.
+- The browser hydrates from the answers written in the HTML: no second call to `/home` or `/bootstrap`, no layout shift. Behind an HTTPS proxy this needs `GELYAN_SSR_TRUST_FORWARDED_FOR=true`. The settings are asked for again at the first page change of the visit, because the HTML may come from a cache.
+- The checkout asks for `/bootstrap` when it opens. If that fails, the form and what was typed stay, but no order leaves until the CGV version is confirmed. If the CGV changed meanwhile, the shopper accepts them again.
+- « Back » to the home page draws the kept content at once, at the same reading position, then refreshes it.
+- Both fonts are preloaded and `font-display: optional`. On a slow first visit, the page keeps the fallback fonts instead of moving.
 
 ### 3.4 « À porter avec »
 

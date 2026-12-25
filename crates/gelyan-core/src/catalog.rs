@@ -79,7 +79,6 @@ pub struct StorefrontBootstrap {
     pub vat_exemption_mention: Option<String>,
     pub swatch_config: StorefrontSwatchConfig,
     pub countries: Vec<StorefrontCountry>,
-    pub featured_products: Vec<StorefrontProductSummary>,
 }
 
 /// Single swatch option surfaced on a product card (`StorefrontProductSummary.list_swatches`).
@@ -106,7 +105,7 @@ pub struct StorefrontProductCardSwatches {
     pub overflow_count: u32,
 }
 
-/// Compact product card surfaced on the home/bootstrap and category payloads.
+/// Compact product card surfaced on the home page, category, search and « À porter avec » payloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorefrontProductSummary {
     pub id: Uuid,
@@ -552,7 +551,7 @@ pub(crate) struct ActiveStoreRow {
     pub vat_exemption_mention: Option<String>,
 }
 
-/// Fetch storefront bootstrap metadata, active countries, and active featured products (strictly cookieless).
+/// Fetch storefront bootstrap metadata, swatch settings and active countries (strictly cookieless).
 pub async fn get_storefront_bootstrap(
     pool: &PgPool,
     store_code: Option<&str>,
@@ -600,221 +599,6 @@ pub async fn get_storefront_bootstrap(
         })
         .collect();
 
-    let product_rows = sqlx::query!(
-        r#"
-        SELECT
-            p.id,
-            p.sku,
-            p.product_type,
-            pt.name,
-            pt.slug,
-            pt.short_description,
-            COALESCE(ra.path, pt.slug) AS "path!",
-            pp.price AS "price?",
-            pp.tax_included AS "tax_included?",
-            tax.rate AS "tax_rate?",
-            promo.promotional_price AS "promo_price?",
-            promo.tax_included AS "promo_tax_included?",
-            inv.quantity AS "quantity?",
-            inv.reserved_qty AS "reserved_qty?",
-            inv.manage_stock AS "manage_stock?",
-            inv.allow_backorder AS "allow_backorder?"
-        FROM products p
-        JOIN product_channels pc
-          ON pc.product_id = p.id
-         AND pc.channel_id = $1
-         AND pc.is_enabled = TRUE
-        JOIN product_translations pt
-          ON pt.product_id = p.id
-         AND pt.store_id = $2
-        LEFT JOIN LATERAL (
-            SELECT CASE WHEN $4::boolean THEN 0::numeric ELSE (
-                SELECT tr.rate
-                FROM tax_rules tr JOIN tax_classes tc ON tc.id = tr.customer_tax_class_id
-                WHERE tr.product_tax_class_id = p.tax_class_id AND tc.code = 'customer_retail'
-                  AND tr.country_code = $5 AND tr.region_code = '' AND tr.postcode_pattern = ''
-                  AND tr.valid_period @> now()
-                ORDER BY tr.priority DESC, tr.id
-                LIMIT 1
-            ) END AS rate
-        ) tax ON TRUE
-        LEFT JOIN LATERAL (
-            SELECT price, tax_included
-            FROM product_prices
-            WHERE product_id = p.id
-              AND channel_id = $1
-              AND customer_group_id IS NULL
-              AND currency_code = $3
-              AND min_qty = 1
-              AND valid_period @> now()
-            ORDER BY updated_at DESC
-            LIMIT 1
-        ) pp ON p.product_type <> 'configurable'
-        LEFT JOIN LATERAL (
-            SELECT promotional_price, tax_included
-            FROM product_promotions
-            WHERE product_id = p.id
-              AND channel_id = $1
-              AND customer_group_id IS NULL
-              AND currency_code = $3
-              AND valid_period @> now()
-            ORDER BY catalog_amount_on_tax_basis(promotional_price, tax_included, $6, COALESCE(tax.rate, 0)), id
-            LIMIT 1
-        ) promo ON p.product_type <> 'configurable'
-        LEFT JOIN route_aliases ra
-          ON ra.store_id = $2
-         AND ra.target_type = 'product'
-         AND ra.target_id = p.id
-         AND ra.http_status = 200
-        LEFT JOIN inventory_items inv
-          ON inv.product_id = p.id
-         AND inv.source_code = 'default'
-        WHERE p.status = 'active'
-          AND p.visibility IN ('catalog_search', 'catalog')
-          AND (
-              (p.product_type <> 'configurable' AND pp.price IS NOT NULL)
-              OR (
-                  p.product_type = 'configurable'
-                  AND EXISTS (
-                      SELECT 1
-                      FROM products ch
-                      JOIN product_channels ch_pc
-                        ON ch_pc.product_id = ch.id AND ch_pc.channel_id = $1 AND ch_pc.is_enabled = TRUE
-                      JOIN product_prices ch_pp
-                        ON ch_pp.product_id = ch.id AND ch_pp.channel_id = $1
-                       AND ch_pp.customer_group_id IS NULL AND ch_pp.currency_code = $3
-                       AND ch_pp.min_qty = 1 AND ch_pp.valid_period @> now()
-                      WHERE ch.parent_id = p.id AND ch.status = 'active'
-                  )
-              )
-          )
-        ORDER BY p.created_at ASC, p.id ASC
-        LIMIT 24
-        "#,
-        store.channel_id,
-        store.store_id,
-        store.currency_code.trim(),
-        store.is_vat_exempt,
-        store.default_country.trim(),
-        store.default_tax_included,
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(db_err)?;
-
-    let ids: Vec<Uuid> = product_rows.iter().map(|row| row.id).collect();
-    let photos = load_photos(pool, &ids).await?;
-    let eval_ts = OffsetDateTime::now_utc();
-    let mut featured_products = Vec::with_capacity(product_rows.len());
-    for row in product_rows {
-        let (mut image_url, mut image_variants) = card_image(&photos, row.id);
-
-        if row.product_type == "configurable" {
-            let Some(cfg) = load_configurable_card_summary(
-                pool,
-                &store,
-                currency,
-                minor_units,
-                row.id,
-                &swatch_settings,
-                eval_ts,
-                None,
-            )
-            .await?
-            else {
-                continue;
-            };
-            if (image_url.is_none() || cfg.prefer_variant_image)
-                && let Some((url, variants)) = cfg.variant_image
-            {
-                image_url = Some(url);
-                image_variants = variants;
-            }
-            featured_products.push(StorefrontProductSummary {
-                id: row.id,
-                sku: row.sku,
-                product_type: row.product_type,
-                name: row.name,
-                slug: row.slug,
-                path: row.path,
-                short_description: row.short_description,
-                price: cfg.price,
-                price_display: cfg.price_display,
-                has_price_range: cfg.has_price_range,
-                tax_included: cfg.tax_included,
-                in_stock: cfg.in_stock,
-                image_url,
-                image_variants,
-                omnibus: cfg.omnibus,
-                list_swatches: cfg.list_swatches,
-                variant_query: cfg.variant_query,
-            });
-            continue;
-        }
-
-        let (Some(base_price), Some(base_tax_included)) = (row.price, row.tax_included) else {
-            continue;
-        };
-        let (effective_price, tax_included) = simple_price_on_channel_basis(
-            base_price,
-            base_tax_included,
-            row.promo_price,
-            row.promo_tax_included,
-            store.default_tax_included,
-            row.tax_rate,
-            minor_units,
-        );
-        let rounded_price = round_currency(effective_price, minor_units);
-        let money = Money::new(rounded_price, currency);
-        let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
-        let in_stock = match (
-            row.manage_stock,
-            row.allow_backorder,
-            row.quantity,
-            row.reserved_qty,
-        ) {
-            (Some(false), _, _, _) | (_, Some(true), _, _) => true,
-            (Some(true), Some(false), Some(qty), Some(res)) => (qty - res) > Decimal::ZERO,
-            _ => false,
-        };
-        let omnibus = if row.promo_price.is_some() {
-            compute_omnibus_reference_for_locale(
-                pool,
-                row.id,
-                store.channel_id,
-                currency,
-                eval_ts,
-                &store.locale,
-            )
-            .await?
-            .filter(|view| {
-                view.current_price == money && tax_included == store.default_tax_included
-            })
-        } else {
-            None
-        };
-
-        featured_products.push(StorefrontProductSummary {
-            id: row.id,
-            sku: row.sku,
-            product_type: row.product_type,
-            name: row.name,
-            slug: row.slug,
-            path: row.path,
-            short_description: row.short_description,
-            price: money,
-            price_display,
-            has_price_range: false,
-            tax_included,
-            in_stock,
-            image_variants,
-            image_url,
-            omnibus,
-            list_swatches: None,
-            variant_query: None,
-        });
-    }
-
     Ok(StorefrontBootstrap {
         store_id: store.store_id,
         store_code: store.store_code,
@@ -833,7 +617,6 @@ pub async fn get_storefront_bootstrap(
         vat_exemption_mention: store.vat_exemption_mention,
         swatch_config: StorefrontSwatchConfig::from(swatch_settings),
         countries,
-        featured_products,
     })
 }
 

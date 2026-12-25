@@ -1,4 +1,5 @@
-import { Service, computed } from '@angular/core';
+import { Injector, Service, computed, inject, linkedSignal } from '@angular/core';
+import { toObservable } from '@angular/core/rxjs-interop';
 import {
   type ListingCategoryLinkDto,
   type StorefrontBootstrapDto,
@@ -7,6 +8,17 @@ import {
   type StorefrontSwatchConfigDto,
   getStorefrontBootstrapResource,
 } from '@gelyan/sdk-angular';
+import { filter, firstValueFrom } from 'rxjs';
+
+import { lastValue } from './last-value';
+import { transferredResource } from './transferred-resource';
+
+/** Entry of the main menu, with the address of its page. */
+export interface MenuLink {
+  label: string;
+  url: string;
+  children: readonly { label: string; url: string }[];
+}
 
 const DEFAULT_SWATCH_CONFIG: StorefrontSwatchConfigDto = {
   show_out_of_stock_variants: true,
@@ -18,16 +30,40 @@ const DEFAULT_SWATCH_CONFIG: StorefrontSwatchConfigDto = {
 
 /**
  * Single shared `GET /api/store/v1/bootstrap` resource (cookieless, SSR transfer-cached) used by the
- * shell (demo banner, footer legal line) and the pages (VAT regime, countries, featured products,
+ * shell (demo banner, footer legal line) and the pages (VAT regime, countries, main menu,
  * payment methods, published CGV version, public origin).
  */
 @Service()
 export class StoreContextService {
-  readonly bootstrap = getStorefrontBootstrapResource();
+  readonly bootstrap = getStorefrontBootstrapResource(undefined, transferredResource());
 
-  readonly value = computed<StorefrontBootstrapDto | undefined>(() =>
-    this.bootstrap.hasValue() ? this.bootstrap.value() : undefined,
-  );
+  private readonly injector = inject(Injector);
+
+  /** Last good answer: a failed refresh never empties the menu, the footer or an open form. */
+  readonly value = lastValue<StorefrontBootstrapDto>(this.bootstrap);
+  /** The latest request failed; stays `true` while it is tried again. */
+  readonly refreshFailed = linkedSignal<{ loading: boolean; failed: boolean }, boolean>({
+    source: () => ({ loading: this.bootstrap.isLoading(), failed: !!this.bootstrap.error() }),
+    computation: ({ loading, failed }, previous) => (loading ? (previous?.value ?? false) : failed),
+  }).asReadonly();
+  /** Nothing is known about the shop: name nobody, state no VAT regime. */
+  readonly unavailable = computed(() => !this.value() && this.refreshFailed());
+
+  /** Ask for the settings of today, keeping the ones in hand meanwhile. */
+  refresh(): void {
+    if (!this.bootstrap.isLoading()) this.bootstrap.reload();
+  }
+
+  /** `true` once the latest settings are known; a failed request is tried again first. */
+  async confirmed(): Promise<boolean> {
+    if (this.bootstrap.error()) this.refresh();
+    if (this.bootstrap.isLoading()) {
+      await firstValueFrom(
+        toObservable(this.bootstrap.isLoading, { injector: this.injector }).pipe(filter((loading) => !loading)),
+      );
+    }
+    return !this.bootstrap.error();
+  }
 
   readonly demoMode = computed(() => this.value()?.demo_mode ?? false);
   readonly storeCode = computed(() => this.value()?.store_code ?? '');
@@ -54,6 +90,14 @@ export class StoreContextService {
   readonly searchFilterCodes = computed<readonly string[]>(() => this.value()?.listing_filters?.search ?? []);
   /** Top-level categories of the store, read without the search engine (P1.4f). */
   readonly mainCategories = computed<readonly ListingCategoryLinkDto[]>(() => this.value()?.main_categories ?? []);
+  /** Main menu (P1.5a), as ordered by the merchant: header, mobile menu, footer and 404. */
+  readonly mainMenu = computed<readonly MenuLink[]>(() =>
+    (this.value()?.main_menu ?? []).map(({ label, path, children }) => ({
+      label,
+      url: `/c/${path}`,
+      children: children.map((child) => ({ label: child.label, url: `/c/${child.path}` })),
+    })),
+  );
   readonly currencySymbol = computed(() => this.value()?.currency_symbol ?? '€');
   /** Store-wide swatch display behavior (`core_catalog_swatches`). */
   readonly swatchConfig = computed<StorefrontSwatchConfigDto>(

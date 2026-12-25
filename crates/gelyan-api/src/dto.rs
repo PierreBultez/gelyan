@@ -304,7 +304,6 @@ pub struct StorefrontBootstrapDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seller_siren: Option<String>,
     pub swatch_config: StorefrontSwatchConfigDto,
-    pub featured_products: Vec<StorefrontProductSummaryDto>,
     pub countries: Vec<StorefrontCountryDto>,
     /// Attribute filters of listings (P1.4f): the storefront forwards only these URL parameters.
     pub listing_filters: StorefrontListingFiltersDto,
@@ -398,7 +397,6 @@ impl StorefrontBootstrapDto {
             registered_office: None,
             seller_siren: None,
             swatch_config: v.swatch_config.into(),
-            featured_products: v.featured_products.into_iter().map(Into::into).collect(),
             countries: v.countries.into_iter().map(Into::into).collect(),
         }
     }

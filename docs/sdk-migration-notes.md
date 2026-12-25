@@ -3,6 +3,14 @@
 The generated SDKs follow the OpenAPI contract and may change a function signature when a new
 query parameter is added. This file records the breaking changes that need a consumer-side edit.
 
+## P1.5b — storefront content
+
+**Breaking: `StorefrontBootstrapDto.featured_products` is removed** from `GET /api/store/v1/bootstrap` and from both SDKs. No function changes its signature.
+
+- To show recent products, call `getStorefrontHome({ store? })` and read `new_products.products` (4 or 8 products, chosen by the merchant). The cards have the same type, `StorefrontProductSummaryDto`.
+- To show the products of a category, call `listStorefrontCategoryProducts(id)`.
+- Angular SSR: `/bootstrap`, and any payload with a dated price reduction, answer `no-cache`, which Angular's transfer cache skips by default. The browser then asks again and redraws the page. See `isPublicCatalogRequest` and `transferredResource()` in `apps/storefront-angular/src/app/core/transferred-resource.ts` for the fix used by the official theme. Behind an HTTPS proxy, also trust `X-Forwarded-Proto` (`GELYAN_SSR_TRUST_FORWARDED_FOR`).
+
 ## P1.5a — store content
 
 No existing function changes its signature. What a theme can use or should check:
@@ -11,7 +19,7 @@ No existing function changes its signature. What a theme can use or should check
 - **Home page.** `getStorefrontHome({ store? })` returns `layout_key` and up to four sections. A section that is off or empty is `null`. Fall back to your own default for an unknown `layout_key`. When `is_fallback` is true, show the store name above `new_products`.
 - **Linked products.** The product payload gains `related_products`, already filtered and limited to four.
 - **Variant media are resolved.** `configurable.variants[].media` now holds the photos of the same colour, or the parent's, when the variant has none. A theme that looked for the first variant with media to preview a colour must skip a variant that only carries the parent's photos.
-- **`featured_products`** stays in `/bootstrap` until P1.5b, which removes it. Read `new_products` from the home page instead.
+- **`featured_products`** was still in `/bootstrap` here. P1.5b removes it (see above).
 
 ## P1.4i — announced cart reductions
 

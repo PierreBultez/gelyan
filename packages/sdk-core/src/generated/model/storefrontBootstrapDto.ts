@@ -13,7 +13,6 @@ import type { SellerNoticeDto } from './sellerNoticeDto';
 import type { StorefrontCountryDto } from './storefrontCountryDto';
 import type { StorefrontListingFiltersDto } from './storefrontListingFiltersDto';
 import type { StorefrontPaymentMethodDto } from './storefrontPaymentMethodDto';
-import type { StorefrontProductSummaryDto } from './storefrontProductSummaryDto';
 import type { StorefrontShippingMethodDto } from './storefrontShippingMethodDto';
 import type { StorefrontSwatchConfigDto } from './storefrontSwatchConfigDto';
 
@@ -38,7 +37,6 @@ export interface StorefrontBootstrapDto {
   demo_mode: boolean;
   /** Enabled relay carriers as recipients of contact/order data (only activated ones). */
   enabled_relay_carriers?: string[];
-  featured_products: StorefrontProductSummaryDto[];
   guarantee_text: string;
   is_vat_exempt: boolean;
   legal_entity_name: string;

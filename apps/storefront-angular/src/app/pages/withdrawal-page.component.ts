@@ -3,10 +3,12 @@ import { Component, ElementRef, inject, signal } from '@angular/core';
 import { FormField, FormRoot, applyEach, email, form, max, maxLength, min, required, validate } from '@angular/forms/signals';
 import { NgTemplateOutlet } from '@angular/common';
 import { GelyanAPIService, type WithdrawalDeclarationDto, type WithdrawalReceiptDto } from '@gelyan/sdk-angular';
+import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 
 import { SeoService } from '../core/seo.service';
 import { StoreContextService } from '../core/store-context.service';
+import { AlertComponent } from '../ui/alert.component';
 
 interface Draft {
   given_name: string;
@@ -19,7 +21,7 @@ interface Draft {
 
 @Component({
   selector: 'gelyan-withdrawal-page',
-  imports: [FormRoot, FormField, NgTemplateOutlet],
+  imports: [AlertComponent, FormRoot, FormField, NgTemplateOutlet, RouterLink],
   templateUrl: './withdrawal-page.component.html',
   styles: [`
     .statement { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -84,6 +86,11 @@ export class WithdrawalPageComponent {
 
   constructor() {
     inject(SeoService).setPage({ title: 'Renoncer au contrat', noindex: true });
+  }
+
+  /** The button leaves with the error: the focus goes to the title, above the form. */
+  protected async retry() {
+    if (await this.store.confirmed()) this.focus('withdrawal-title');
   }
 
   protected addItem() {

@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, ElementRef, computed, inject, input, linkedSignal, viewChildren } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import type {
@@ -15,7 +16,7 @@ import { IconComponent } from './icon.component';
 import { MediaImageComponent } from './media-image.component';
 import { PriceBlockComponent } from './price-block.component';
 
-/** Card input shared by bootstrap featured products, category listings and search hits. */
+/** Card input shared by the home page, category listings, search hits and « À porter avec ». */
 export interface ProductCardData {
   name: string;
   path: string;
@@ -48,7 +49,7 @@ const MOBILE_SWATCH_CAP = 2;
  */
 @Component({
   selector: 'kp-product-card',
-  imports: [RouterLink, IconComponent, MediaImageComponent, PriceBlockComponent, StockBadgeComponent],
+  imports: [NgTemplateOutlet, RouterLink, IconComponent, MediaImageComponent, PriceBlockComponent, StockBadgeComponent],
   host: { class: 'kp-card' },
   template: `
     <div class="kp-img kp-r-45">
@@ -131,9 +132,14 @@ const MOBILE_SWATCH_CAP = 2;
       @if (product().overline) {
         <p class="kp-overline kp-muted">{{ product().overline }}</p>
       }
-      <h3 class="kp-card__title">
+      @if (titleLevel() === 2) {
+        <h2 class="kp-card__title"><ng-container [ngTemplateOutlet]="title" /></h2>
+      } @else {
+        <h3 class="kp-card__title"><ng-container [ngTemplateOutlet]="title" /></h3>
+      }
+      <ng-template #title>
         <a [routerLink]="['/p', product().path]" [queryParams]="titleQueryParams()">{{ product().name }}</a>
-      </h3>
+      </ng-template>
       <kp-price-block
         [priceDisplay]="product().price_display"
         [omnibus]="product().omnibus"
@@ -155,6 +161,9 @@ export class ProductCardComponent {
   readonly product = input.required<ProductCardData>();
   /** First card above the fold (likely LCP): eager + SSR preload instead of lazy. */
   readonly priority = input(false);
+
+  /** `2` right under the `h1` of the page. */
+  readonly titleLevel = input<2 | 3>(3);
 
   private readonly store = inject(StoreContextService);
   private readonly swatchButtons = viewChildren<ElementRef<HTMLButtonElement>>('swatchBtn');
@@ -223,7 +232,8 @@ export class ProductCardComponent {
   });
 
   protected readonly taxLine = computed(() => {
-    if (this.store.vatExemptionMention()) {
+    // Without `/bootstrap`, the VAT regime of the shop is unknown: say nothing.
+    if (this.store.vatExemptionMention() || this.store.unavailable()) {
       return '';
     }
     return this.product().tax_included === false ? 'HT' : 'TTC';
