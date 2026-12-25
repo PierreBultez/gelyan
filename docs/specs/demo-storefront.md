@@ -220,7 +220,7 @@ The choice is made at installation:
 4. Print a JSON report: counts, missing photos and duration.
 
 - The cache is `var/cache/demo-assets/`, ignored by Git. A cached file with a wrong digest is downloaded again.
-- **Pack size**: 160,628,523 bytes for the 232 supplied photos, about 191 MB expected for 276 (measured on 25 December 2026, extrapolated for the last 44).
+- **Pack size**: 160,623,002 bytes for the 232 supplied photos, about 191 MB expected for 276 (measured on 25 December 2026, extrapolated for the last 44).
 - If step 3 fails, the catalogue is usable and incomplete. The report says to recreate the database. There is no resume.
 - `--photos <directory>` accepts missing photos: they become empty slots, listed in the report. A photo that is present but invalid refuses the installation.
 - The command connects with the `gelyan_migrator` role, the only one allowed to write past prices and publication dates.
