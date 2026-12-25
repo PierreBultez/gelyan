@@ -29,3 +29,18 @@ Product cards show the price per litre, kilogram or metre, like the product page
    ✅ Everything stops.
 
 The automated journeys (`npm run test:e2e -- 31-card-unit-price`, `3 passed`) also cover the home page, 375 and 1280 px, and axe.
+
+## Retest after fix (red CI on 25 December 2026)
+
+The first image of a page could use the system fonts, then move when the style sheet arrived. With the shop of step 1 running:
+
+1. Check that the style sheet now comes before the first image:
+
+   ```bash
+   curl -s http://localhost:4200/ | grep -o '<link[^>]*stylesheet[^>]*>'
+   ```
+
+   ✅ One line, without `media="print"`.
+
+2. Replay step 2.
+   ✅ Same result as before.
