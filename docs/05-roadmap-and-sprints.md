@@ -233,6 +233,7 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
 - **P1.6 — Production Security, Operations & v1.0 Release Gate**:
   - Admin TOTP 2FA, Audit Log (`admin_audit_logs`), anti-bot protection (`CaptchaProvider`).
   - **PostgreSQL 18 Backup & Restore Runbook** (`pg_dump`/`pg_restore` tested under `Europe/Paris` timezone & DST dates + PITR verification test).
+  - **Complete the [production deployment guide](production-deployment.md)** for merchants and developers who install Gelyan. The HTTPS proxy section is written. Still to write: build and install on a server, service supervision, first start, upgrades, monitoring, backups. Follow it from start to finish on a clean server before v1.0.
   - Final WCAG 2.1 AA / RGAA accessibility audit, SSR caching & `allowedHosts` verification, and Core Web Vitals tuning on `apps/storefront-angular`.
 - **P1.7 — Live carrier acceptance and label activation**:
   - Before activation, make the temporary label file sweep resume across passes beyond 10,000 directory entries ([P14H-008](https://github.com/PierreBultez/gelyan/pull/71#discussion_r4993827705)). Rehearse the [restore procedure](consumer-operations.md) with the server stopped during label job release ([P14H-009](https://github.com/PierreBultez/gelyan/pull/71#discussion_r4993827709)).
