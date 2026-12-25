@@ -8,7 +8,7 @@ import {
   type StorefrontSwatchConfigDto,
   getStorefrontBootstrapResource,
 } from '@gelyan/sdk-angular';
-import { filter, firstValueFrom } from 'rxjs';
+import { filter, firstValueFrom, map, of, timeout } from 'rxjs';
 
 import { lastValue } from './last-value';
 import { transferredResource } from './transferred-resource';
@@ -19,6 +19,9 @@ export interface MenuLink {
   url: string;
   children: readonly { label: string; url: string }[];
 }
+
+/** How long a shopper waits for the settings before being told that the shop does not answer. */
+const ANSWER_TIMEOUT_MS = 8_000;
 
 const DEFAULT_SWATCH_CONFIG: StorefrontSwatchConfigDto = {
   show_out_of_stock_variants: true,
@@ -41,11 +44,12 @@ export class StoreContextService {
 
   /** Last good answer: a failed refresh never empties the menu, the footer or an open form. */
   readonly value = lastValue<StorefrontBootstrapDto>(this.bootstrap);
-  /** The latest request failed; stays `true` while it is tried again. */
-  readonly refreshFailed = linkedSignal<{ loading: boolean; failed: boolean }, boolean>({
+  private readonly failure = linkedSignal<{ loading: boolean; failed: boolean }, boolean>({
     source: () => ({ loading: this.bootstrap.isLoading(), failed: !!this.bootstrap.error() }),
     computation: ({ loading, failed }, previous) => (loading ? (previous?.value ?? false) : failed),
-  }).asReadonly();
+  });
+  /** The latest request failed or stayed silent; stays `true` while it is tried again. */
+  readonly refreshFailed = this.failure.asReadonly();
   /** Nothing is known about the shop: name nobody, state no VAT regime. */
   readonly unavailable = computed(() => !this.value() && this.refreshFailed());
 
@@ -54,15 +58,30 @@ export class StoreContextService {
     if (!this.bootstrap.isLoading()) this.bootstrap.reload();
   }
 
-  /** `true` once the latest settings are known; a failed request is tried again first. */
+  /**
+   * `true` once the latest settings are known; a failed request is tried again first. A server that
+   * stays silent counts as failed after `ANSWER_TIMEOUT_MS`.
+   */
   async confirmed(): Promise<boolean> {
-    if (this.bootstrap.error()) this.refresh();
+    if (this.refreshFailed()) this.refresh();
     if (this.bootstrap.isLoading()) {
-      await firstValueFrom(
-        toObservable(this.bootstrap.isLoading, { injector: this.injector }).pipe(filter((loading) => !loading)),
+      const answered = await firstValueFrom(
+        toObservable(this.bootstrap.isLoading, { injector: this.injector }).pipe(
+          filter((loading) => !loading),
+          map(() => true),
+          timeout({ first: ANSWER_TIMEOUT_MS, with: () => of(false) }),
+        ),
       );
+      if (!answered) this.giveUp();
     }
-    return !this.bootstrap.error();
+    return !this.refreshFailed();
+  }
+
+  /** Abort the silent request: `reload()` does nothing while one is pending, so no retry could start. */
+  private giveUp(): void {
+    if (!this.bootstrap.isLoading()) return;
+    this.bootstrap.set(this.value());
+    this.failure.set(true);
   }
 
   readonly demoMode = computed(() => this.value()?.demo_mode ?? false);

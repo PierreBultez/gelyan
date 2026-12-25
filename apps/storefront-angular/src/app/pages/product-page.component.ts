@@ -665,6 +665,8 @@ export class ProductPageComponent {
   protected readonly qty = signal(1);
   protected readonly activeIndex = signal(0);
   protected readonly adding = signal(false);
+  /** Latest add to cart: only that one ends the busy state of the button. */
+  private latestAdd = 0;
   protected readonly errorMsg = signal<string | null>(null);
 
   /** Current partial or complete axis selection (`axis_code -> option_code`). */
@@ -957,6 +959,7 @@ export class ProductPageComponent {
     if (this.adding()) {
       return;
     }
+    const add = ++this.latestAdd;
     this.adding.set(true);
     this.errorMsg.set(null);
     // The shopper may have opened another page meanwhile: its cart badge changes, nothing else.
@@ -970,7 +973,8 @@ export class ProductPageComponent {
         this.errorMsg.set(problemMessage(err, 'Impossible d’ajouter ce produit au panier. Réessayez.'));
       }
     } finally {
-      if (stillHere()) this.adding.set(false);
+      // Even away from its page: « Back » may show the same product again.
+      if (add === this.latestAdd) this.adding.set(false);
     }
   }
 

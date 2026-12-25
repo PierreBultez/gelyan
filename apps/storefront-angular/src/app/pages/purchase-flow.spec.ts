@@ -10,6 +10,7 @@ import { CartStateService, type OrderSnapshot } from '../core/cart-state.service
 import { EXTERNAL_REDIRECT } from '../core/external-redirect';
 import { StoreContextService } from '../core/store-context.service';
 import {
+  bootstrapFixture,
   cartFixture,
   cartItemFixture,
   failBootstrap,
@@ -496,6 +497,53 @@ describe('CheckoutPageComponent', () => {
     httpMock.expectNone('/api/store/v1/checkout/place-order');
     flushBootstrap(httpMock);
     await settle(fixture);
+    httpMock.expectOne('/api/store/v1/checkout/place-order');
+  });
+
+  it('gives the button back when the check of the CGV never answers, and orders only on a new submit', async () => {
+    const { el, submit, httpMock, fixture } = await openCheckout(withShipping());
+    const bootstrap = (r: { url: string }) => r.url.endsWith('/bootstrap');
+    const unverified = () => el.querySelector<HTMLElement>('[data-testid=terms-unverified]');
+    const button = () => el.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    /** Runs `act`, then lets 8 s pass without any answer. */
+    const silence = async (act: () => void) => {
+      vi.useFakeTimers();
+      try {
+        act();
+        await vi.advanceTimersByTimeAsync(7_000);
+        fixture.detectChanges();
+        expect(button().getAttribute('aria-busy')).toBe(act === send ? 'true' : null);
+        await vi.advanceTimersByTimeAsync(1_500);
+        fixture.detectChanges();
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    const send = () => button().click();
+
+    TestBed.inject(StoreContextService).refresh();
+    fixture.detectChanges();
+    const silent = httpMock.expectOne(bootstrap);
+    await silence(send);
+    expect(unverified()?.textContent).toContain('Réessayer');
+    expect(button().getAttribute('aria-busy')).toBeNull();
+    expect(el.querySelector<HTMLInputElement>('#email')!.value).toBe('erik@example.test');
+    expect(el.querySelector<HTMLInputElement>('#terms')!.checked).toBe(true);
+    // The request is given up: a late answer has nobody left to order for.
+    expect(silent.cancelled).toBe(true);
+    httpMock.expectNone('/api/store/v1/checkout/place-order');
+
+    // « Réessayer » asks again, and is bounded too.
+    await silence(() => unverified()!.querySelector('button')!.click());
+    expect(httpMock.expectOne(bootstrap).cancelled).toBe(true);
+    expect(unverified()).not.toBeNull();
+
+    unverified()!.querySelector('button')!.click();
+    (await nextRequest(fixture, httpMock, bootstrap)).flush(bootstrapFixture());
+    await settle(fixture);
+    expect(unverified()).toBeNull();
+    httpMock.expectNone('/api/store/v1/checkout/place-order');
+    await submit();
     httpMock.expectOne('/api/store/v1/checkout/place-order');
   });
 
