@@ -49,10 +49,17 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
 - `GELYAN_DEV_LOG_FILE=<path>` also appends every service log line (`[api]`, `[store]`, …) to that
   file; the E2E run uses `.gelyan-e2e/services.log` to check that no secret is logged.
 
-- It uses its own database `gelyan_dev` (created on first run with the enriched demo fixture and two
+- It uses its own database `gelyan_dev` (created on first run with the Kopang demo shop and two
   Admin accounts printed at startup: `super_admin` and `operator`), local dev media under
   `.gelyan-dev/media`, and Meilisearch CE state under `.gelyan-dev/meilisearch`; your `gelyan`
   database and `.env` are never touched.
+- What a new database holds is your choice: the demo shop without photos (default until the photo pack
+  is published in P1.5d), `-- --photos <folder or pack>` for the demo with the photos you have, or
+  `-- --blank` for a shop without products. On an existing database, add `--fresh`: it erases it.
+  Encoding a folder of 232 originals takes about seven minutes; make a pack once
+  (`target/debug/gelyan-cli demo pack-photos --dir <folder> --out <file>.tar.zst --allow-missing`) and
+  each later installation takes seconds. The report is `.gelyan-dev/demo-install.json`.
+- After pulling changes to the generated SDKs, run `npm run sdk:build` before `npm run dev`.
 - If `meilisearch` is installed (see §2b), `npm run dev` starts Meilisearch CE automatically on
   `127.0.0.1:7700` with a dev master key, runs `gelyan-cli search reindex` against `gelyan_dev`,
   and prefixes its logs with `[search]`. If missing, it prints a clear warning pointing here and
@@ -195,8 +202,10 @@ cargo run -p gelyan-cli -- migrate
 # Either seed a clean empty store:
 cargo run -p gelyan-cli -- seed
 
-# Or install the demo product fixture (strictly refuses non-empty databases):
-cargo run -p gelyan-cli -- demo install
+# Or install the Kopang demo shop, 100 products (strictly refuses non-empty databases):
+cargo run -p gelyan-cli -- demo install --without-photos
+# ... or with photos you already have, a folder of originals or a pack:
+cargo run -p gelyan-cli -- demo install --photos var/demo-assets/originals
 
 # Create an initial Admin account (Argon2id, case-insensitive email; min 12-char password):
 GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \

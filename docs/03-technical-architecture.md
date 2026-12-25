@@ -79,7 +79,7 @@ gelyan/
 │   ├── gelyan-ext/                       # Stable extension traits — ZERO Axum dependency
 │   ├── gelyan-core/                      # Business services, sqlx 0.9 queries, sqlx.toml, .sqlx/, migrations/
 │   ├── gelyan-api/                       # Axum routes, ApiModuleExtension HTTP adapter, auth, utoipa 6 OpenAPI
-│   ├── gelyan-cli/                       # Admin CLI (clap): migrate, seed, demo install, admin, search reindex, openapi export
+│   ├── gelyan-cli/                       # Admin CLI (clap): migrate, seed, demo (install, check-photos, pack-photos), admin, search reindex, openapi export
 │   ├── gelyan-server/                    # Reference assembly binary (core + api + modules + /admin static)
 │   ├── gelyan-payment-bank-transfer/     # Official payment crate: Bank Transfer (manual admin fund confirmation)
 │   ├── gelyan-payment-stripe/            # Official payment crate: Stripe Checkout Sessions via thin reqwest client
