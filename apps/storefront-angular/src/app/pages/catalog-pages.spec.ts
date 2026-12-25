@@ -559,6 +559,57 @@ describe('« À porter avec »', () => {
     expect(el.textContent).not.toContain('Impossible d’ajouter');
   });
 
+  /** Every add to cart stays pending until its `answers` entry is called. */
+  function pendingAdds() {
+    const answers: (() => void)[] = [];
+    vi.spyOn(TestBed.inject(CartStateService), 'addItem').mockImplementation(
+      () => new Promise((resolve) => answers.push(() => resolve(undefined as never))),
+    );
+    return answers;
+  }
+  const addButton = (el: HTMLElement) =>
+    [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => /Ajout en cours|Ajouter au panier/.test(b.textContent ?? ''))!;
+  const productA = { kind: 'product', http_status: 200, canonical_path: 'hoodie', product: productFixture() };
+
+  it('gives the add button back when an add ends on a failed product page, then « Back »', async () => {
+    const { fixture, el, httpMock } = await renderProduct();
+    const answers = pendingAdds();
+    const navigate = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    const firstPath = fixture.componentInstance.path();
+    addButton(el).click();
+    fixture.detectChanges();
+    expect(addButton(el).textContent).toContain('Ajout en cours');
+    (await openNext(fixture, httpMock)).flush(null, { status: 503, statusText: 'Service Unavailable' });
+    await settle(fixture);
+    answers[0]!();
+    await settle(fixture);
+
+    fixture.componentRef.setInput('path', firstPath);
+    (await nextRequest(fixture, httpMock, (r) => r.urlWithParams.endsWith(`/resolve?path=${firstPath}`))).flush(productA);
+    await settle(fixture);
+    expect(addButton(el).textContent).toContain('Ajouter au panier');
+    expect(addButton(el).getAttribute('aria-busy')).toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('an older add never ends the busy state of a newer one', async () => {
+    const { fixture, el, httpMock } = await renderProduct();
+    const answers = pendingAdds();
+    vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    addButton(el).click();
+    (await openNext(fixture, httpMock)).flush(productB);
+    await settle(fixture);
+    addButton(el).click();
+    fixture.detectChanges();
+    expect(answers).toHaveLength(2);
+    answers[0]!();
+    await settle(fixture);
+    expect(addButton(el).textContent).toContain('Ajout en cours');
+    answers[1]!();
+    await settle(fixture);
+    expect(addButton(el).textContent).toContain('Ajouter au panier');
+  });
+
   it('hides the section without a linked product', async () => {
     const { el } = await renderProduct({ related_products: [] });
     expect(el.querySelector('[data-testid="related-products"]')).toBeNull();
