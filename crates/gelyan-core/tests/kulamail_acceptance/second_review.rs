@@ -1162,14 +1162,16 @@ async fn p13e_015_a_sweep_ends_on_time(pool: PgPool) {
         .with_full_key()
         .await;
     let emails = due_messages(&pool, &shop, 4).await;
-    shop.stub.slow_lookups(Some(Duration::from_millis(700)));
+    // The second lookup would end after 12 s: the sweep cuts it at 9 s. The last tenth of the
+    // limit gives the message back, so it leaves a loaded database one second to write.
+    shop.stub.slow_lookups(Some(Duration::from_secs(6)));
     let started = std::time::Instant::now();
     let checked = shop
         .kula
-        .sweep_within(Duration::from_millis(1_000))
+        .sweep_within(Duration::from_secs(10))
         .await
         .unwrap();
-    assert!(started.elapsed() < Duration::from_millis(1_500));
+    assert!(started.elapsed() < Duration::from_secs(11));
     assert_eq!((checked, shop.stub.lookups().len()), (1, 2));
     // The interrupted one comes back later, uncounted. The others are still due.
     let mut rows = Vec::new();
