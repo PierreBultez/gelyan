@@ -214,7 +214,7 @@ pub(crate) fn public_cacheable_json_with<T: serde::Serialize>(
     Ok(resp)
 }
 
-/// Cookieless storefront bootstrap returning store metadata and featured active products.
+/// Cookieless storefront bootstrap returning store metadata, the main menu and public settings.
 #[utoipa::path(
     get,
     path = "/api/store/v1/bootstrap",

@@ -1756,16 +1756,20 @@ async fn end_to_end_configurable_pricing_omnibus_gpsr_cart_virtual_checkout_and_
             json!(["Tenir loin du feu"])
         );
     }
-    // Bootstrap exposes swatch_config & list_swatches on featured configurable
+    // Bootstrap exposes swatch_config; the new products of the home page expose list_swatches
     let boot = get_storefront_bootstrap(&pool, None)
         .await
         .expect("bootstrap");
     assert!(boot.swatch_config.show_out_of_stock_variants);
-    let card = boot
-        .featured_products
+    let home = gelyan_core::store_home::get_storefront_home(&pool, None)
+        .await
+        .expect("home");
+    let card = home
+        .new_products
         .iter()
+        .flat_map(|section| &section.products)
         .find(|p| p.id == parent.id)
-        .expect("parent in featured");
+        .expect("parent in the new products");
     assert!(card.list_swatches.is_some());
 
     // 5. Meilisearch settings & parent document aggregation

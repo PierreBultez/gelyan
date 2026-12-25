@@ -15,7 +15,7 @@ import { IconComponent } from './icon.component';
 import { MediaImageComponent } from './media-image.component';
 import { PriceBlockComponent } from './price-block.component';
 
-/** Card input shared by bootstrap featured products, category listings and search hits. */
+/** Card input shared by the home page, category listings, search hits and « À porter avec ». */
 export interface ProductCardData {
   name: string;
   path: string;
@@ -223,7 +223,8 @@ export class ProductCardComponent {
   });
 
   protected readonly taxLine = computed(() => {
-    if (this.store.vatExemptionMention()) {
+    // Without `/bootstrap`, the VAT regime of the shop is unknown: say nothing.
+    if (this.store.vatExemptionMention() || this.store.bootstrap.error()) {
       return '';
     }
     return this.product().tax_included === false ? 'HT' : 'TTC';

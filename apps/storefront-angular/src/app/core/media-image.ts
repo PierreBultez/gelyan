@@ -55,16 +55,19 @@ export function webpDescriptors(variants: readonly MediaVariant[]): string {
     .join(', ');
 }
 
+/** Full `srcset` of one format, ascending, or `''`. */
+function srcsetOf(variants: readonly MediaVariant[], format: string): string {
+  return widthsOf(variants, format)
+    .map((w) => `${variants.find((v) => v.format === format && v.width === w)!.url} ${w}w`)
+    .join(', ');
+}
+
 /** Full `srcset` of the AVIF candidates for a `<source type="image/avif">`, or `''`. */
 export function avifSrcset(variants: readonly MediaVariant[]): string {
-  const byWidth = new Map<number, string>();
-  for (const v of variants) {
-    if (v.format === 'avif' && Number.isInteger(v.width) && v.width > 0 && !byWidth.has(v.width)) {
-      byWidth.set(v.width, v.url);
-    }
-  }
-  return [...byWidth.entries()]
-    .sort(([a], [b]) => a - b)
-    .map(([w, url]) => `${url} ${w}w`)
-    .join(', ');
+  return srcsetOf(variants, 'avif');
+}
+
+/** Full `srcset` of the WebP candidates, for an image outside `NgOptimizedImage`, or `''`. */
+export function webpSrcset(variants: readonly MediaVariant[]): string {
+  return srcsetOf(variants, 'webp');
 }

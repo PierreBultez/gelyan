@@ -97,13 +97,7 @@ async fn full_http_vertical_slice_and_ssr_cache_headers_and_isolated_admin_route
     let boot_dto: StorefrontBootstrapDto =
         serde_json::from_slice(&to_bytes(resp_boot.into_body(), 64 * 1024).await.unwrap()).unwrap();
     assert!(boot_dto.demo_mode);
-    assert!(!boot_dto.featured_products.is_empty());
-    assert!(
-        boot_dto
-            .featured_products
-            .iter()
-            .any(|p| p.slug == DEMO_PRODUCT_SLUG)
-    );
+    assert!(!boot_dto.main_menu.is_empty());
     assert!(boot_dto.countries.iter().any(|c| c.code == "FR"));
     assert!(boot_dto.countries.iter().any(|c| c.code == "GP"));
 

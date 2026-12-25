@@ -28,15 +28,20 @@ export function bindListingResponse(error: Signal<unknown>, cacheMode: Signal<Li
     }
     const mode = typedUnavailable ? 'no-store' : cacheMode();
     if (mode) {
-      // Angular only adds its default `Content-Type` when no header was set: keep the document
-      // recognizable as HTML by `server.ts` (which applies the cache mode and strips the marker).
-      responseInit.headers = {
-        'Content-Type': 'text/html;charset=UTF-8',
-        ...(responseInit.headers as Record<string, string> | undefined),
-        [LISTING_CACHE_HEADER]: mode,
-      };
+      setHtmlCacheMode(responseInit, mode);
     }
   });
+}
+
+/** Tells `server.ts` how long the HTML may be cached; also used by a home page with a part missing. */
+export function setHtmlCacheMode(responseInit: ResponseInit, mode: ListingCacheMode): void {
+  // Angular only adds its default `Content-Type` when no header was set: keep the document
+  // recognizable as HTML by `server.ts` (which applies the cache mode and strips the marker).
+  responseInit.headers = {
+    'Content-Type': 'text/html;charset=UTF-8',
+    ...(responseInit.headers as Record<string, string> | undefined),
+    [LISTING_CACHE_HEADER]: mode,
+  };
 }
 
 /** `true` for a `404` API answer. */

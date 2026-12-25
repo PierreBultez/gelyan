@@ -7,9 +7,8 @@ import { ActivatedRoute, Router, UrlSegment, convertToParamMap, provideRouter } 
 import { BehaviorSubject, of } from 'rxjs';
 
 import { provideGelyanImageLoader } from '../core/media-image';
-import { bootstrapFixture, flushBootstrap, listingFixture, nextRequest, productFixture, settle } from '../testing/fixtures';
+import { bootstrapFixture, flushBootstrap, listingFixture, nextRequest, productFixture, settle, summaryFixture } from '../testing/fixtures';
 import { CategoryPageComponent } from './category-page.component';
-import { HomeComponent } from './home.component';
 import { ProductPageComponent } from './product-page.component';
 
 const N = ' ';
@@ -504,22 +503,20 @@ describe('CategoryPageComponent', () => {
   });
 });
 
-describe('HomeComponent', () => {
-  afterEach(() => TestBed.inject(HttpTestingController).verify());
+describe('« À porter avec »', () => {
+  it('shows the linked products with the usual card, in the API order', async () => {
+    const { el } = await renderProduct({ related_products: [summaryFixture('b'), summaryFixture('a', { in_stock: false })] });
+    const section = el.querySelector('[data-testid="related-products"]')!;
+    expect(section.querySelector('h2')?.textContent).toContain('À porter avec');
+    expect([...section.querySelectorAll('kp-product-card a[href]')].map((a) => a.getAttribute('href')))
+      .toEqual(['/p/b', '/p/a']);
+    expect(section.textContent).toContain('Rupture');
+  });
 
-  it('renders featured products from /bootstrap', async () => {
-    const httpMock = setup();
-    const fixture = TestBed.createComponent(HomeComponent);
-    fixture.detectChanges();
-    flushBootstrap(httpMock, {
-      featured_products: [
-        { id: 'p1', sku: 'A', name: 'Hoodie', slug: 'hoodie', path: 'hoodie', price: { amount: '89.90', currency: 'EUR' }, price_display: `89,90${N}€`, tax_included: true, in_stock: true },
-      ] as never,
-    });
-    await settle(fixture);
-    const el: HTMLElement = fixture.nativeElement;
-    expect(el.querySelector('h1')?.textContent).toContain('Taillés pour durer');
-    expect(el.textContent).toContain(`89,90${N}€`);
+  it('hides the section without a linked product', async () => {
+    const { el } = await renderProduct({ related_products: [] });
+    expect(el.querySelector('[data-testid="related-products"]')).toBeNull();
+    expect(el.textContent).not.toContain('À porter avec');
   });
 });
 

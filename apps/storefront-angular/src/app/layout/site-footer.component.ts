@@ -4,14 +4,14 @@ import { RouterLink } from '@angular/router';
 
 import { MediatorComponent } from '../ui/mediator.component';
 import { TrackerChoices } from '../core/tracker-choices';
-import { MAIN_NAVIGATION } from '../core/navigation';
 import { StoreContextService } from '../core/store-context.service';
 import { withFinalStop } from '../ui/badges.component';
 
 /**
  * Footer (README §5): ink surface, inverse wordmark, permanent « Renoncer au contrat ici » link
  * (Art. L221-18 / D221-5, visible without login), price-basis line. The withdrawal link opens the
- * merchant's external withdrawal page when configured and the native form when active.
+ * merchant's external withdrawal page when configured and the native form when active (or when
+ * `/bootstrap` failed: the link never disappears).
  */
 @Component({
   selector: 'kp-site-footer',
@@ -39,14 +39,16 @@ import { withFinalStop } from '../ui/badges.component';
               </p>
             }
           </div>
-          <div>
-            <p class="kp-footer__h">Boutique</p>
-            <ul class="kp-footer__list">
-              @for (link of navigation; track link.path) {
-                <li><a [routerLink]="link.path">{{ link.label }}</a></li>
-              }
-            </ul>
-          </div>
+          @if (store.mainMenu().length) {
+            <div>
+              <p class="kp-footer__h">Boutique</p>
+              <ul class="kp-footer__list">
+                @for (link of store.mainMenu(); track link.url) {
+                  <li><a [routerLink]="link.url">{{ link.label }}</a></li>
+                }
+              </ul>
+            </div>
+          }
           <div>
             <p class="kp-footer__h">Aide</p>
             <ul class="kp-footer__list">
@@ -105,7 +107,7 @@ import { withFinalStop } from '../ui/badges.component';
                 rel="noopener noreferrer"
                 >Renoncer au contrat ici<span class="sr-only"> (nouvel onglet)</span></a
               >
-            } @else if (store.nativeWithdrawal()) {
+            } @else if (store.nativeWithdrawal() || store.bootstrap.error()) {
               <a class="kp-withdraw" data-testid="withdrawal-link" routerLink="/retractation"
                 >Renoncer au contrat ici</a
               >
@@ -122,7 +124,6 @@ export class SiteFooterComponent {
   readonly compact = input(false);
   protected readonly choices = inject(TrackerChoices);
   protected readonly store = inject(StoreContextService);
-  protected readonly navigation = MAIN_NAVIGATION;
   protected readonly year = new Date().getFullYear();
 
   protected priceBasis(): string {

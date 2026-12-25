@@ -8,8 +8,9 @@
 
 use gelyan_core::{
     CreateAdminProductInput, LocalMediaStorage, ProductChannelInput, ProductTranslationInput,
-    create_admin_product, delete_draft_product, delete_product_media, get_storefront_bootstrap,
-    install_demo_data, list_product_media_rows, upload_product_media,
+    ResolvedStorefrontRoute, StorefrontProductSummary, create_admin_product, delete_draft_product,
+    delete_product_media, install_demo_data, list_product_media_rows, resolve_storefront_path,
+    upload_product_media,
 };
 use gelyan_ext::MediaStorage;
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
@@ -76,6 +77,21 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// The demo hoodie as a product card: what the category page of the storefront lists.
+async fn demo_card(pool: &PgPool, product_id: Uuid) -> StorefrontProductSummary {
+    match resolve_storefront_path(pool, "vetements/hauts-hoodies", None)
+        .await
+        .expect("resolve category")
+    {
+        ResolvedStorefrontRoute::Category { category, .. } => category
+            .products
+            .into_iter()
+            .find(|p| p.id == product_id)
+            .expect("demo hoodie in its category"),
+        other => panic!("expected Category route, got {other:?}"),
+    }
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
@@ -171,17 +187,9 @@ async fn m21_upload_stores_webp_and_avif_variants_without_upscaling(migrator_poo
         .expect("list");
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].variants, media.variants);
-    let bootstrap = get_storefront_bootstrap(&pool, None)
-        .await
-        .expect("bootstrap");
-    if let Some(card) = bootstrap
-        .featured_products
-        .iter()
-        .find(|p| p.id == product_id)
-    {
-        assert_eq!(card.image_url.as_deref(), Some(media.url.as_str()));
-        assert_eq!(card.image_variants, media.variants);
-    }
+    let card = demo_card(&pool, product_id).await;
+    assert_eq!(card.image_url.as_deref(), Some(media.url.as_str()));
+    assert_eq!(card.image_variants, media.variants);
 
     // Deleting a media removes the primary blob and every variant (no orphan files).
     delete_product_media(&pool, &storage, product_id, media.id)

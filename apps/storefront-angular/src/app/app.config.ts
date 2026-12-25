@@ -11,11 +11,13 @@ import { routes } from './app.routes';
 import { apiOriginInterceptor, cartTokenInterceptor, forwardedForInterceptor } from './core/api-origin';
 import { provideEarlyForms } from './core/early-forms';
 import { provideGelyanImageLoader } from './core/media-image';
+import { ABSOLUTE_RESOURCE_URLS, isPublicCatalogRequest } from './core/transferred-resource';
 
 export const appConfig: ApplicationConfig = {
   providers: [
     provideBrowserGlobalErrorListeners(),
     provideGelyanImageLoader(),
+    { provide: ABSOLUTE_RESOURCE_URLS, useValue: true },
     provideRouter(
       routes,
       withComponentInputBinding(),
@@ -25,6 +27,10 @@ export const appConfig: ApplicationConfig = {
       withEventReplay(),
       withHttpTransferCacheOptions({
         includeHeaders: ['cache-control'],
+        // `/bootstrap`, and any answer showing a dated price reduction, are `no-cache`: a cache must
+        // ask again, but the page being hydrated was drawn from this very answer.
+        includeNonCacheableRequests: true,
+        filter: isPublicCatalogRequest,
       }),
     ),
     provideEarlyForms(),

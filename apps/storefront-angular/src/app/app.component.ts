@@ -1,5 +1,5 @@
 import { isPlatformServer } from '@angular/common';
-import { Component, PLATFORM_ID, RESPONSE_INIT, afterNextRender, effect, inject } from '@angular/core';
+import { Component, PLATFORM_ID, REQUEST, RESPONSE_INIT, afterNextRender, effect, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
@@ -53,9 +53,12 @@ export class AppComponent {
 
   constructor() {
     // API unreachable during SSR: answer 503 so server.ts serves the static maintenance page
-    // (README §6 « 503 ») instead of caching a broken catalog page.
+    // (README §6 « 503 ») instead of caching a broken catalog page. The home page decides by itself:
+    // it stays usable when only one of `/home` and `/bootstrap` fails.
     const responseInit = inject(RESPONSE_INIT, { optional: true });
-    if (isPlatformServer(inject(PLATFORM_ID)) && responseInit) {
+    const request = inject(REQUEST, { optional: true });
+    const isHome = !!request && new URL(request.url).pathname === '/';
+    if (isPlatformServer(inject(PLATFORM_ID)) && responseInit && !isHome) {
       effect(() => {
         if (this.store.bootstrap.error()) {
           responseInit.status = 503;

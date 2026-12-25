@@ -47,19 +47,8 @@ const BOOTSTRAP_PAYLOAD = {
   legal_entity_name: 'Default Legal Entity',
   is_vat_exempt: false,
   demo_mode: true,
-  featured_products: [
-    {
-      id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b99',
-      sku: 'KPG-HOODIE-001',
-      name: 'Hoodie Essentiel Kopang — Noir',
-      slug: DEMO_SLUG,
-      path: DEMO_SLUG,
-      short_description: 'Coton biologique épais 420 g/m².',
-      price: { amount: '89.90', currency: 'EUR' },
-      price_display: '89.90',
-      tax_included: true,
-      in_stock: true,
-    },
+  main_menu: [
+    { label: 'Vêtements', path: 'vetements', children: [{ label: 'Chaussures', path: 'vetements/chaussures' }] },
   ],
   countries: [
     { code: 'FR', name_fr: 'France', name_en: 'France', is_eu_vat_territory: true },
@@ -113,6 +102,49 @@ const RESOLVE_PAYLOAD = {
       },
     ],
   },
+};
+
+const HOME_IMAGE = (name, width, height) => ({
+  url: `/media/stores/s/${name}.webp`,
+  width,
+  height,
+  variants: ['avif', 'webp'].map((format) => ({
+    format,
+    width: 800,
+    height: Math.round((800 * height) / width),
+    url: `/media/stores/s/${name}-800w.${format}`,
+  })),
+});
+
+const HOME_PAYLOAD = {
+  store_name: 'Boutique France',
+  layout_key: 'campaign',
+  is_fallback: false,
+  campaign: {
+    alt: 'Manteau devant la mer',
+    title: 'Taillé pour le froid',
+    links: [{ label: 'Voir la collection', path: '/c/vetements' }],
+    wide_image: HOME_IMAGE('large', 2400, 1600),
+    mobile_image: HOME_IMAGE('mobile', 1600, 2000),
+  },
+  departments: [{ label: 'Vêtements', path: 'vetements', image: null }],
+  new_products: {
+    title: 'Nouveautés',
+    products: [
+      {
+        id: '0193c9d1-8f5a-7a32-9b1c-4d5e6f7a8b99',
+        sku: 'KPG-HOODIE-001',
+        name: 'Hoodie Essentiel Kopang — Noir',
+        slug: DEMO_SLUG,
+        path: DEMO_SLUG,
+        price: { amount: '89.90', currency: 'EUR' },
+        price_display: '89.90',
+        tax_included: true,
+        in_stock: true,
+      },
+    ],
+  },
+  editorial: null,
 };
 
 const CONFIGURABLE_RESOLVE_PAYLOAD = {
@@ -252,7 +284,10 @@ async function waitForServer(url, timeoutMs = 10_000) {
 
 let resolveCalls = 0;
 let bootstrapCalls = 0;
+let homeCalls = 0;
 let adminCalls = 0;
+/** Public endpoints answered with a 503 by the API. */
+const failing = new Set();
 
 // 1. Start internal API origin (distinct port from SSR server to prove HTTP_TRANSFER_CACHE_ORIGIN_MAP).
 const apiServer = createServer((req, res) => {
@@ -266,7 +301,7 @@ const apiServer = createServer((req, res) => {
   }
 
   // Verify cookieless & tokenless public storefront requests.
-  if (url.pathname === '/api/store/v1/bootstrap' || url.pathname === '/api/store/v1/resolve') {
+  if (['/api/store/v1/bootstrap', '/api/store/v1/home', '/api/store/v1/resolve'].includes(url.pathname)) {
     assert.equal(req.headers['cookie'], undefined, 'public SSR endpoint must NOT receive Cookie');
     assert.equal(
       req.headers['x-cart-token'],
@@ -275,18 +310,32 @@ const apiServer = createServer((req, res) => {
     );
   }
 
+  if (failing.has(url.pathname)) {
+    res.writeHead(503, { 'content-type': 'application/problem+json' });
+    res.end(JSON.stringify({ type: 'urn:gelyan:error:service_unavailable', status: 503 }));
+    return;
+  }
+
+  if (url.pathname === '/api/store/v1/home') {
+    homeCalls += 1;
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, no-cache' });
+    res.end(JSON.stringify(HOME_PAYLOAD));
+    return;
+  }
+
   if (url.pathname === '/api/store/v1/bootstrap') {
     bootstrapCalls += 1;
     // m23: conditional revalidation, mirrored from the Rust API contract.
     const inm = req.headers['if-none-match'] ?? '';
     if (inm.split(',').some((t) => t.trim().replace(/^W\//, '') === BOOTSTRAP_ETAG)) {
-      res.writeHead(304, { etag: BOOTSTRAP_ETAG, 'cache-control': 'public, max-age=60' });
+      res.writeHead(304, { etag: BOOTSTRAP_ETAG, 'cache-control': 'no-cache' });
       res.end();
       return;
     }
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'public, max-age=60',
+      // As the real API: `/bootstrap` carries the terms version (a cache must ask again).
+      'cache-control': 'no-cache',
       etag: BOOTSTRAP_ETAG,
     });
     res.end(JSON.stringify(BOOTSTRAP_PAYLOAD));
@@ -503,7 +552,7 @@ try {
     assert.equal(revalidated.status, 304, `expected 304 through the proxy, got ${revalidated.status}`);
     assert.equal(revalidated.body.byteLength, 0, '304 must have an empty body');
     assert.equal(revalidated.headers['etag'], BOOTSTRAP_ETAG);
-    assert.equal(revalidated.headers['cache-control'], 'public, max-age=60');
+    assert.equal(revalidated.headers['cache-control'], 'no-cache');
     assert.equal(revalidated.headers['set-cookie'], undefined);
   }
   console.log('✓ SSR proxy forwards If-None-Match and relays ETag + 304 Not Modified');
@@ -713,6 +762,69 @@ try {
     `Expected exactly 1 server /bootstrap call for configurable deep-link (SSR only, 0 client duplicate), got ${bootstrapCalls}`,
   );
   console.log('✓ Configurable deep-link SSR hydration passed (0 duplicate calls, parent canonical, ProductGroup JSON-LD)');
+
+  // 7. Home page: rendered on the server, one preload per width, no second call on hydration.
+  homeCalls = 0;
+  bootstrapCalls = 0;
+  // A visitor with a cart: neither the cookie nor the token reaches `/home` (asserted by the API).
+  const homeRes = await fetch(publicSsrOrigin, { headers: { cookie: 'gelyan_cart_token=secret' } });
+  const homeHtml = await homeRes.text();
+  assert.equal(homeRes.status, 200);
+  assert.equal(homeRes.headers.get('set-cookie'), null, 'the home page must not set cookies');
+  const homeCache = homeRes.headers.get('cache-control');
+  assert.match(homeCache, /public/);
+  assert.deepEqual(
+    [...homeHtml.matchAll(/data-section="([a-z_]+)"/g)].map((m) => m[1]),
+    ['campaign', 'departments', 'new_products'],
+  );
+  assert.match(homeHtml, /<h1[^>]*>Taillé pour le froid<\/h1>/);
+  assert.match(homeHtml, /href="\/c\/vetements\/chaussures"/, 'sub-categories are in the server HTML');
+  const homePreloads = homeHtml.match(/<link[^>]*rel="preload"[^>]*as="image"[^>]*>/g) ?? [];
+  assert.equal(homePreloads.length, 2, `one image preload per width: ${homePreloads}`);
+  assert.match(homePreloads[0], /mobile-800w\.webp 800w/);
+  assert.match(homePreloads[0], /media="\(max-width: 39\.99rem\)"/);
+  assert.match(homePreloads[1], /large-800w\.webp 800w/);
+  assert.match(homePreloads[1], /media="\(min-width: 40rem\)"/);
+  assert.deepEqual([homeCalls, bootstrapCalls], [1, 1], 'one /home and one /bootstrap call per render');
+
+  const homePage = browser.newPage();
+  const homeClientRequests = [];
+  const homeOrigFetch = homePage.mainFrame.window.fetch.bind(homePage.mainFrame.window);
+  homePage.mainFrame.window.fetch = (input, init) => {
+    homeClientRequests.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    return homeOrigFetch(input, init);
+  };
+  await homePage.goto(`${publicSsrOrigin}/`);
+  await homePage.waitUntilComplete();
+  await new Promise((r) => setTimeout(r, 400));
+  assert.ok(homePage.mainFrame.document.body?.textContent?.includes('Taillé pour le froid'));
+  assert.deepEqual(
+    homeClientRequests.filter((u) => /\/api\/store\/v1\/(home|bootstrap)/.test(u)),
+    [],
+    'the browser must not call /home or /bootstrap again',
+  );
+  assert.deepEqual([homeCalls, bootstrapCalls], [2, 2]);
+  console.log('✓ Home page rendered on the server, preloaded per width, 0 duplicate /home and /bootstrap calls');
+
+  // 8. One of the two calls fails: the page stays usable and no cache keeps it.
+  for (const [path, kept] of [
+    ['/api/store/v1/home', ['Boutique France', 'href="/c/vetements"', 'href="/recherche"']],
+    ['/api/store/v1/bootstrap', ['Taillé pour le froid', 'Hoodie Essentiel Kopang — Noir', 'href="/retractation"']],
+  ]) {
+    failing.add(path);
+    const res = await fetch(publicSsrOrigin);
+    const body = await res.text();
+    failing.delete(path);
+    assert.equal(res.status, 200, `${path} down: the home page answers 200`);
+    assert.equal(res.headers.get('cache-control'), 'no-store', `${path} down: not cached`);
+    assert.equal(res.headers.get('x-gelyan-listing-cache'), null, 'the internal marker is not sent');
+    for (const text of kept) assert.ok(body.includes(text), `${path} down: the page keeps ${text}`);
+  }
+  failing.add('/api/store/v1/home').add('/api/store/v1/bootstrap');
+  assert.equal((await fetch(publicSsrOrigin)).status, 503, 'both down: maintenance page');
+  failing.clear();
+  assert.equal((await fetch(publicSsrOrigin)).headers.get('cache-control'), homeCache, 'back to the normal cache');
+  console.log('✓ Home page stays usable without /home or /bootstrap, and is not cached');
 
   await browser.close();
   console.log('✓ Client hydration completed with ZERO duplicate /resolve and /bootstrap network calls');

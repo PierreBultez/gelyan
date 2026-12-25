@@ -14952,7 +14952,7 @@ export const getGetStorefrontBootstrapUrl = (params?: GetStorefrontBootstrapPara
 }
 
 /**
- * @summary Cookieless storefront bootstrap returning store metadata and featured active products.
+ * @summary Cookieless storefront bootstrap returning store metadata, the main menu and public settings.
  */
 export const getStorefrontBootstrap = async (params?: GetStorefrontBootstrapParams, options?: RequestInit): Promise<getStorefrontBootstrapResponse> => {
 

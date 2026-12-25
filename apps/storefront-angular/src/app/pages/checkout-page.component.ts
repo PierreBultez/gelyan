@@ -1052,6 +1052,8 @@ export class CheckoutPageComponent implements OnInit {
 
   constructor() {
     inject(SeoService).setPage({ title: 'Commande', noindex: true });
+    // The answer in hand may come from cached HTML: an order needs the CGV version of today.
+    this.store.bootstrap.reload();
 
     // Browser « Back » from Stripe restores this page from the bfcache: offer the retry screen.
     const view = this.document.defaultView;

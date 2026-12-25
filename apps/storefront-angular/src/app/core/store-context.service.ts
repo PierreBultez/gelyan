@@ -8,6 +8,15 @@ import {
   getStorefrontBootstrapResource,
 } from '@gelyan/sdk-angular';
 
+import { transferredResource } from './transferred-resource';
+
+/** Entry of the main menu, with the address of its page. */
+export interface MenuLink {
+  label: string;
+  url: string;
+  children: readonly { label: string; url: string }[];
+}
+
 const DEFAULT_SWATCH_CONFIG: StorefrontSwatchConfigDto = {
   show_out_of_stock_variants: true,
   show_swatches_in_product_list: true,
@@ -18,12 +27,12 @@ const DEFAULT_SWATCH_CONFIG: StorefrontSwatchConfigDto = {
 
 /**
  * Single shared `GET /api/store/v1/bootstrap` resource (cookieless, SSR transfer-cached) used by the
- * shell (demo banner, footer legal line) and the pages (VAT regime, countries, featured products,
+ * shell (demo banner, footer legal line) and the pages (VAT regime, countries, main menu,
  * payment methods, published CGV version, public origin).
  */
 @Service()
 export class StoreContextService {
-  readonly bootstrap = getStorefrontBootstrapResource();
+  readonly bootstrap = getStorefrontBootstrapResource(undefined, transferredResource());
 
   readonly value = computed<StorefrontBootstrapDto | undefined>(() =>
     this.bootstrap.hasValue() ? this.bootstrap.value() : undefined,
@@ -54,6 +63,14 @@ export class StoreContextService {
   readonly searchFilterCodes = computed<readonly string[]>(() => this.value()?.listing_filters?.search ?? []);
   /** Top-level categories of the store, read without the search engine (P1.4f). */
   readonly mainCategories = computed<readonly ListingCategoryLinkDto[]>(() => this.value()?.main_categories ?? []);
+  /** Main menu (P1.5a), as ordered by the merchant: header, mobile menu, footer and 404. */
+  readonly mainMenu = computed<readonly MenuLink[]>(() =>
+    (this.value()?.main_menu ?? []).map(({ label, path, children }) => ({
+      label,
+      url: `/c/${path}`,
+      children: children.map((child) => ({ label: child.label, url: `/c/${child.path}` })),
+    })),
+  );
   readonly currencySymbol = computed(() => this.value()?.currency_symbol ?? '€');
   /** Store-wide swatch display behavior (`core_catalog_swatches`). */
   readonly swatchConfig = computed<StorefrontSwatchConfigDto>(

@@ -25609,7 +25609,7 @@
         "tags": [
           "storefront"
         ],
-        "summary": "Cookieless storefront bootstrap returning store metadata and featured active products.",
+        "summary": "Cookieless storefront bootstrap returning store metadata, the main menu and public settings.",
         "operationId": "getStorefrontBootstrap",
         "parameters": [
           {
@@ -44619,7 +44619,6 @@
           "demo_mode",
           "payment_methods",
           "swatch_config",
-          "featured_products",
           "countries",
           "listing_filters"
         ],
@@ -44677,12 +44676,6 @@
               "type": "string"
             },
             "description": "Enabled relay carriers as recipients of contact/order data (only activated ones)."
-          },
-          "featured_products": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/StorefrontProductSummaryDto"
-            }
           },
           "guarantee_text": {
             "type": "string"

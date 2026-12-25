@@ -370,9 +370,9 @@ export function toggleOption(state: ListingUrlState, code: string, value: string
 }
 
 /**
- * Response header an SSR listing page sets for `server.ts` (never sent to the browser):
- * `degraded` = SQL fallback while search is down (short public cache), `no-store` = search
- * unavailable message (never cached).
+ * Response header an SSR listing or home page sets for `server.ts` (never sent to the browser):
+ * `degraded` = SQL fallback while search is down (short public cache), `no-store` = a part
+ * of the page is missing: search, home content or `/bootstrap` (never cached).
  */
 export const LISTING_CACHE_HEADER = 'x-gelyan-listing-cache';
 export type ListingCacheMode = 'degraded' | 'no-store';

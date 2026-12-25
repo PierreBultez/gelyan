@@ -28,6 +28,7 @@ import { problemMessage } from '../core/problem';
 import { SeoService } from '../core/seo.service';
 import { StoreContextService } from '../core/store-context.service';
 import { bindStorefrontRouteStatus } from '../core/storefront-route';
+import { transferredResource } from '../core/transferred-resource';
 import { AlertComponent } from '../ui/alert.component';
 import { StockBadgeComponent, WithdrawalNoticeComponent } from '../ui/badges.component';
 import { BreadcrumbComponent, type Crumb, breadcrumbJsonLd } from '../ui/breadcrumb.component';
@@ -35,6 +36,7 @@ import { ButtonComponent } from '../ui/button.component';
 import { IconComponent } from '../ui/icon.component';
 import { MediaImageComponent } from '../ui/media-image.component';
 import { PriceBlockComponent } from '../ui/price-block.component';
+import { ProductCardComponent } from '../ui/product-card.component';
 import { QuantityComponent } from '../ui/quantity.component';
 import {
   type VariantSelection,
@@ -213,6 +215,7 @@ function variantDisplaySuffix(
     MediaImageComponent,
     NotFoundPageComponent,
     PriceBlockComponent,
+    ProductCardComponent,
     QuantityComponent,
     StockBadgeComponent,
     VariantSelectorComponent,
@@ -620,6 +623,16 @@ function variantDisplaySuffix(
           </cdk-accordion>
         </div>
       </div>
+      @if (product.related_products?.length) {
+        <section class="kp-section pb-0" aria-labelledby="related-title" data-testid="related-products">
+          <h2 id="related-title" class="kp-h2 mb-4">À porter avec</h2>
+          <div class="kp-grid kp-grid--4">
+            @for (related of product.related_products; track related.id) {
+              <kp-product-card [product]="related" />
+            }
+          </div>
+        </section>
+      }
     }
   `,
 })
@@ -638,7 +651,7 @@ export class ProductPageComponent {
   private readonly variantSelector = viewChild(VariantSelectorComponent);
 
   protected readonly resolveParams = computed(() => ({ path: this.path() }));
-  protected readonly resolved = resolveStorefrontPathResource(this.resolveParams);
+  protected readonly resolved = resolveStorefrontPathResource(this.resolveParams, transferredResource());
 
   protected readonly maxQty = MAX_QTY_PER_ORDER;
   protected readonly qty = signal(1);
@@ -829,6 +842,11 @@ export class ProductPageComponent {
       const syncKey = `${product.id}|${qpSig}`;
       if (this.lastRouteSyncKey === syncKey) {
         return;
+      }
+      if (!this.lastRouteSyncKey?.startsWith(`${product.id}|`)) {
+        // « À porter avec » leads from product to product on the same component.
+        this.qty.set(1);
+        this.errorMsg.set(null);
       }
       this.lastRouteSyncKey = syncKey;
       this.activeIndex.set(0);
