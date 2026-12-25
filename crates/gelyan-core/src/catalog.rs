@@ -117,6 +117,9 @@ pub struct StorefrontProductSummary {
     pub short_description: Option<String>,
     pub price: Money,
     pub price_display: String,
+    /// Price per litre, kilogram or metre of the offer that supplies `price` (`29,80 € / l`).
+    /// `None` for products sold by the piece or the pair.
+    pub unit_price_display: Option<String>,
     pub has_price_range: bool,
     pub tax_included: bool,
     pub in_stock: bool,
@@ -1298,6 +1301,21 @@ pub(crate) struct CardMatches<'a> {
     pub chosen_by_shopper: bool,
 }
 
+/// Unit price of a product card. A piece or a pair is left out: it would repeat the price.
+fn card_unit_price_display(
+    price: Money,
+    minor_units: u32,
+    unit_measure: Option<&str>,
+    unit_quantity: Option<Decimal>,
+    locale: &str,
+) -> Option<String> {
+    if matches!(unit_measure.map(str::trim), Some("piece" | "pair")) {
+        return None;
+    }
+    compute_unit_price_for_locale(price, minor_units, unit_measure, unit_quantity, locale)
+        .map(|unit| unit.unit_price_display)
+}
+
 /// Storefront cards of `ids`, in the same order, built exactly like the category cards (price,
 /// promotion and prior price, stock, image, swatches). Products that are no longer listable
 /// (inactive, outside `visibility` — the index may lag behind a visibility change —, disabled
@@ -1328,6 +1346,8 @@ pub(crate) async fn load_storefront_cards(
             pt.name,
             pt.slug,
             pt.short_description,
+            p.unit_measure,
+            p.unit_quantity,
             COALESCE(ra.path, pt.slug) AS "path!",
             pp.price AS "price?",
             pp.tax_included AS "tax_included?",
@@ -1448,6 +1468,7 @@ pub(crate) async fn load_storefront_cards(
                     short_description: row.short_description,
                     price: cfg.price,
                     price_display: cfg.price_display,
+                    unit_price_display: cfg.unit_price_display,
                     has_price_range: cfg.has_price_range,
                     tax_included: cfg.tax_included,
                     in_stock: cfg.in_stock,
@@ -1476,6 +1497,13 @@ pub(crate) async fn load_storefront_cards(
         let rounded_price = round_currency(effective_price, minor_units);
         let money = Money::new(rounded_price, currency);
         let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
+        let unit_price_display = card_unit_price_display(
+            money,
+            minor_units,
+            row.unit_measure.as_deref(),
+            row.unit_quantity,
+            &store.locale,
+        );
         let in_stock = match (
             row.manage_stock,
             row.allow_backorder,
@@ -1514,6 +1542,7 @@ pub(crate) async fn load_storefront_cards(
                 short_description: row.short_description,
                 price: money,
                 price_display,
+                unit_price_display,
                 has_price_range: false,
                 tax_included,
                 in_stock,
@@ -1610,6 +1639,7 @@ pub(crate) struct ConfigurableParentMeta {
 pub(crate) struct ConfigurableCardSummary {
     pub price: Money,
     pub price_display: String,
+    pub unit_price_display: Option<String>,
     pub has_price_range: bool,
     pub tax_included: bool,
     pub in_stock: bool,
@@ -2166,6 +2196,14 @@ pub(crate) async fn load_configurable_card_summary(
     let money = Money::new(rounded, currency);
     let price_display = money.display_for_locale_with_minor_units(&store.locale, minor_units);
 
+    let unit_price_display = card_unit_price_display(
+        money,
+        minor_units,
+        min_child.unit_measure.as_deref(),
+        min_child.unit_quantity,
+        &store.locale,
+    );
+
     // A reference must belong to the exact SKU supplying the displayed starting price.
     let rates = BTreeMap::from([(min_child.id, min_child.tax_rate)]);
     let unique_minimum = !children.iter().any(|other| {
@@ -2238,6 +2276,7 @@ pub(crate) async fn load_configurable_card_summary(
     Ok(Some(ConfigurableCardSummary {
         price: money,
         price_display,
+        unit_price_display,
         has_price_range: agg.has_price_range,
         tax_included: min_child.tax_included,
         in_stock: agg.in_stock,

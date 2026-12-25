@@ -1,0 +1,83 @@
+import { type APIRequestContext, type Page, expect as baseExpect, test } from '@playwright/test';
+
+import { E2E, VIEWPORTS, adminApi, dismissCookieNotice, expectNoAxeViolations } from '../support/env';
+
+/** Price per litre, kilogram or metre on the product cards: category, search, home, « À porter avec ». */
+test.describe.configure({ timeout: 120_000 });
+const expect = baseExpect.configure({ timeout: 20_000 });
+
+const SOAP = 'lessive-delicate-bio-500ml';
+const HOODIE = '/p/hoodie-essentiel-kopang-noir';
+
+let api: APIRequestContext;
+
+test.beforeAll(async () => {
+  api = await adminApi();
+});
+test.afterAll(async () => {
+  await api.dispose();
+});
+
+/** By path: other specs create products that share a name. */
+const cardOf = (page: Page, path: string) =>
+  page.locator('kp-product-card').filter({ has: page.locator(`.kp-card__title a[href^="/p/${path}"]`) });
+
+/** The card shows a price and its unit price, both inside the card. */
+async function expectUnitPrice(page: Page, path: string, unit: RegExp): Promise<void> {
+  const card = cardOf(page, path);
+  const line = card.getByTestId('unit-price');
+  await expect(line).toHaveText(unit);
+  await line.scrollIntoViewIfNeeded();
+  const [inner, outer] = [(await line.boundingBox())!, (await card.boundingBox())!];
+  expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+}
+
+const PER_LITRE = /^soit \d+,\d{2}\s€ \/ l$/;
+
+for (const viewport of VIEWPORTS) {
+  test(`cards show the price per litre, not per piece (${viewport.name})`, async ({ page }) => {
+    await dismissCookieNotice(page);
+    await page.setViewportSize(viewport);
+
+    await page.goto('/c/entretien', { waitUntil: 'networkidle' });
+    await expectUnitPrice(page, SOAP, PER_LITRE);
+    await expectNoAxeViolations(page, `category with a unit price ${viewport.name}`);
+
+    await page.goto('/recherche?q=lessive', { waitUntil: 'networkidle' });
+    await expectUnitPrice(page, SOAP, PER_LITRE);
+
+    await page.goto('/c/vetements/hauts-hoodies', { waitUntil: 'networkidle' });
+    await expect(page.locator('kp-product-card').first()).toBeVisible();
+    await expect(page.getByTestId('unit-price')).toHaveCount(0);
+  });
+}
+
+test('the home page and « À porter avec » show it too', async ({ page }) => {
+  await dismissCookieNotice(page);
+  const home = await (await api.get(`${E2E.apiUrl}/api/store/v1/home`)).json();
+  const shown = home.new_products.products.find((product: any) => product.product_type === 'simple');
+  const productUrl = `/api/admin/v1/products/${shown.id}`;
+  const before = await (await api.get(productUrl)).json();
+  const hoodie = await (await api.get(`${E2E.apiUrl}/api/store/v1/resolve?path=hoodie-essentiel-kopang-noir`)).json();
+  const linksUrl = `/api/admin/v1/products/${hoodie.product.id}/links`;
+  const soap = (await (await api.get('/api/admin/v1/products?q=KPG-CARE-004')).json()).items[0];
+  try {
+    const patch = await api.patch(productUrl, { data: { unit_measure: 'kg', unit_quantity: '0.5' } });
+    expect(patch.ok(), await patch.text()).toBe(true);
+    const put = await api.put(linksUrl, { data: { linked_product_ids: [soap.id] } });
+    expect(put.ok(), await put.text()).toBe(true);
+    for (const viewport of VIEWPORTS) {
+      await page.setViewportSize(viewport);
+      await page.goto('/', { waitUntil: 'networkidle' });
+      await expectUnitPrice(page, shown.path, /^soit [\d\s]+,\d{2}\s€ \/ kg$/);
+      await page.goto(HOODIE, { waitUntil: 'networkidle' });
+      await expectUnitPrice(page, SOAP, PER_LITRE);
+    }
+  } finally {
+    await api.put(linksUrl, { data: { linked_product_ids: [] } });
+    await api.patch(productUrl, {
+      data: { unit_measure: before.unit_measure ?? null, unit_quantity: before.unit_quantity ?? null },
+    });
+  }
+});

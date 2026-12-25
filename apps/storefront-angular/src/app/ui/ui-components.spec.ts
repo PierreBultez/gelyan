@@ -110,6 +110,16 @@ describe('kp-product-card', () => {
     return fixture.nativeElement as HTMLElement;
   };
 
+  it('shows the price per litre given by the API', async () => {
+    const litre = await card({ unit_price_display: `158,00${N}€ / l` });
+    expect(litre.querySelector('[data-testid=unit-price]')?.textContent).toBe(`soit 158,00${N}€ / l`);
+  });
+
+  it('shows no unit price when the API gives none', async () => {
+    const el = await card();
+    expect(el.querySelector('[data-testid=unit-price]')).toBeNull();
+  });
+
   it('has a decorative image (the title link names the product) and « TTC » after the price', async () => {
     const el = await card({ image_url: '/media/a.webp', in_stock: true });
     expect(el.querySelector('img')?.getAttribute('alt')).toBe('');

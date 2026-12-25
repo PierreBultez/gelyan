@@ -5,7 +5,6 @@ import { RouterLink } from '@angular/router';
 import type {
   AppliedListingFilterDto,
   StorefrontListingDto,
-  StorefrontProductSummaryDto,
 } from '@gelyan/sdk-angular';
 
 import {
@@ -18,7 +17,7 @@ import {
 } from '../core/listing-url';
 import { IconComponent } from './icon.component';
 import { ListingFiltersComponent } from './listing-filters.component';
-import { type ProductCardData, ProductCardComponent } from './product-card.component';
+import { ProductCardComponent } from './product-card.component';
 
 /** `n produit(s)` in French. */
 export function productCountLabel(n: number): string {
@@ -29,24 +28,6 @@ export function productCountLabel(n: number): string {
 export function resultsAnnouncement(n: number): string {
   if (n === 0) return 'Aucun produit trouvé';
   return n === 1 ? '1 produit trouvé' : `${n} produits trouvés`;
-}
-
-/** Card data of a listing item (prices rendered verbatim). */
-export function listingCard(p: StorefrontProductSummaryDto): ProductCardData {
-  return {
-    name: p.name,
-    path: p.path,
-    price_display: p.price_display,
-    in_stock: p.in_stock,
-    product_type: p.product_type,
-    has_price_range: p.has_price_range,
-    list_swatches: p.list_swatches,
-    image_url: p.image_url,
-    image_variants: p.image_variants,
-    omnibus: p.omnibus,
-    tax_included: p.tax_included,
-    variant_query: p.variant_query,
-  };
 }
 
 interface FilterDialogData {
@@ -277,7 +258,7 @@ export class ListingResultsComponent {
   protected readonly applied = computed<readonly AppliedListingFilterDto[]>(() => this.listing()?.applied ?? []);
   protected readonly lastApplied = computed(() => this.applied().at(-1) ?? null);
   protected readonly activeFilterCount = computed(() => this.applied().length);
-  protected readonly cards = computed(() => (this.listing()?.items ?? []).map(listingCard));
+  protected readonly cards = computed(() => this.listing()?.items ?? []);
   protected readonly countLabel = computed(() => productCountLabel(this.listing()?.total ?? 0));
   /** Announced after every change (no focus move). */
   protected readonly announcement = computed(() => {

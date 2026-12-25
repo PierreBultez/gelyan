@@ -348,6 +348,7 @@ All public catalog endpoints (`GET /bootstrap`, `GET /resolve`, `GET /search`) r
 Used on the new products of the home page, « À porter avec », category pages, and search results. Adds:
 - `product_type: String`
 - `has_price_range: bool` (when `true`, card displays *« À partir de {price_display} »*)
+- `unit_price_display: Option<String>` (`22,00 € / l`): price per kilogram, litre or metre of the offer that supplies `price` — the promotional price, or the lowest-priced variant for a configurable. `None` for a product sold by the piece or the pair, where it would repeat the price. The product page shows it in every case.
 - `list_swatches: Option<StorefrontProductCardSwatches>` (populated when `product_type == "configurable"` and `show_swatches_in_product_list == true`, picking the primary `show_in_product_list = TRUE` axis by `product_variant_axes.position ASC`):
   - `attribute_code: String`
   - `attribute_label: String`
