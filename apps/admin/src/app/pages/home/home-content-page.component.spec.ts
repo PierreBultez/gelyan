@@ -81,6 +81,12 @@ describe('HomeContentPageComponent', () => {
   beforeEach(() => canManageCms.set(true));
   afterEach(() => http.verify());
 
+  it('previews the price per litre of a new product, like the shop', async () => {
+    const products = [{ id: 'p1', name: 'Lessive', price_display: '11,00 €', unit_price_display: '22,00 € / l' }];
+    await open(content({ preview_products: products as unknown as AdminHomeContentDto['preview_products'] }));
+    expect(el().querySelector('[data-section=new_products]')?.textContent).toContain('soit 22,00 € / l');
+  });
+
   it('previews the sections in the order of the layout, at both widths', async () => {
     await open();
     expect(sections()).toEqual(['campaign', 'departments', 'editorial']);

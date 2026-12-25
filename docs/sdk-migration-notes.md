@@ -3,6 +3,10 @@
 The generated SDKs follow the OpenAPI contract and may change a function signature when a new
 query parameter is added. This file records the breaking changes that need a consumer-side edit.
 
+## After P1.5b — unit price on cards
+
+Additive: `StorefrontProductSummaryDto` gains the optional `unit_price_display` (`22,00 € / l`). Show it next to `price_display` on every product card, as it is. It is absent for products sold by the piece or the pair.
+
 ## P1.5b — storefront content
 
 **Breaking: `StorefrontBootstrapDto.featured_products` is removed** from `GET /api/store/v1/bootstrap` and from both SDKs. No function changes its signature.

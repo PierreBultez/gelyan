@@ -72,6 +72,7 @@ import { type HomeDraft, homeLayoutOrder, homeSections } from './home-content.mo
                         }
                         <p class="mt-2 break-words">{{ product.name }}</p>
                         <p class="tabular-nums">{{ product.price_display }}</p>
+                        @if (product.unit_price_display; as unit) { <p class="text-sm tabular-nums">soit {{ unit }}</p> }
                       </li>
                     }
                   </ul>
