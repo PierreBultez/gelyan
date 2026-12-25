@@ -78,9 +78,11 @@ Details fixed in P1.5b, for the Kopang theme:
 - « Phone » means below 640 px, for the mobile campaign image and for the band. The campaign frame is 4:5 there, with the text first, then 3:2.
 - A campaign or a band without an image shows its text only, like the Admin preview. A campaign with a mobile image only shows it on phones only.
 - When a band hidden on phones comes first, the next section holds the `h1` and the eager image on phones. Every width has exactly one `h1`.
-- If only `/home` fails, the page shows the store name and the departments. If only `/bootstrap` fails, it shows its content without the menu. Both answer `200` with `no-store`. If both fail, or if `/bootstrap` fails on another page, the 503 page is served.
-- The browser hydrates from the answers written in the HTML: no second call to `/home` or `/bootstrap`, no layout shift. The checkout asks for `/bootstrap` again when it opens, because an order needs the current CGV version and catalogue HTML may be cached.
-- The display font is preloaded on the home page only: the large title breaks differently in the fallback font.
+- If only `/home` fails, stays silent for 4 seconds or answers without any section, the page shows the store name and the departments. If only `/bootstrap` fails, it shows its content without the menu, and the footer names no seller and no VAT regime. Both answer `200` with `no-store`. If both fail, or if `/bootstrap` fails on another page, the 503 page is served.
+- The browser hydrates from the answers written in the HTML: no second call to `/home` or `/bootstrap`, no layout shift. Behind an HTTPS proxy this needs `GELYAN_SSR_TRUST_FORWARDED_FOR=true`. The settings are asked for again at the first page change of the visit, because the HTML may come from a cache.
+- The checkout asks for `/bootstrap` when it opens. If that fails, the form and what was typed stay, but no order leaves until the CGV version is confirmed. If the CGV changed meanwhile, the shopper accepts them again.
+- « Back » to the home page draws the kept content at once, at the same reading position, then refreshes it.
+- Both fonts are preloaded and `font-display: optional`. On a slow first visit, the page keeps the fallback fonts instead of moving.
 
 ### 3.4 « À porter avec »
 

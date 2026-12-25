@@ -9,7 +9,7 @@ query parameter is added. This file records the breaking changes that need a con
 
 - To show recent products, call `getStorefrontHome({ store? })` and read `new_products.products` (4 or 8 products, chosen by the merchant). The cards have the same type, `StorefrontProductSummaryDto`.
 - To show the products of a category, call `listStorefrontCategoryProducts(id)`.
-- Angular SSR: `/bootstrap`, and any payload with a dated price reduction, answer `no-cache`, which Angular's transfer cache skips by default. The browser then asks again and redraws the page. See `isPublicCatalogRequest` and `transferredResource()` in `apps/storefront-angular/src/app/core/transferred-resource.ts` for the fix used by the official theme.
+- Angular SSR: `/bootstrap`, and any payload with a dated price reduction, answer `no-cache`, which Angular's transfer cache skips by default. The browser then asks again and redraws the page. See `isPublicCatalogRequest` and `transferredResource()` in `apps/storefront-angular/src/app/core/transferred-resource.ts` for the fix used by the official theme. Behind an HTTPS proxy, also trust `X-Forwarded-Proto` (`GELYAN_SSR_TRUST_FORWARDED_FOR`).
 
 ## P1.5a — store content
 

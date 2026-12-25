@@ -52,13 +52,13 @@ Catalogue pages may stay up to one minute in the browser cache. After a change i
 
    ✅ *Éditions & Livres* is gone from the header, the home tiles, the footer and the 404 page.
 
-9. **« À porter avec » (browser).** On `http://localhost:8090/admin/products`, open **Pull marin Kopang** (SKU `KP-PULL-MARIN`, the parent product). In **À porter avec**, search `KPG` and add *Chaussure Toile d'Été — Écru*, then *Lookbook Printemps-Été — Édition Imprimée*. Open `http://localhost:4200/p/pull-marin-kopang`, then `http://localhost:4200/p/lookbook-printemps-ete`.
+9. **« À porter avec » (browser).** On `http://localhost:8090/admin/products`, open **Pull marin Kopang** (SKU `KP-PULL-MARIN`, the parent product). In **À porter avec**, search `KPG` and add *Chaussure Toile d'Été — Écru*, then *Lookbook Printemps-Été — Édition Imprimée*. Open `http://localhost:4200/p/pull-marin-kopang`, then `http://localhost:4200/p/lookbook-printemps-ete-edition-imprimee`.
 
-   ✅ The first page ends with **À porter avec**: the shoe, then the Lookbook. The second page has no such section.
+   ✅ The first page ends with **À porter avec**: the shoe, then the Lookbook. The second page shows the title *Lookbook Printemps-Été — Édition Imprimée*, without such a section.
 
 10. **No second call (browser).** Open the developer tools, tab **Network**, type `api/store` in the filter and reload `http://localhost:4200/`.
 
-    ✅ No request to `/home` or `/bootstrap`: the page uses what the server sent.
+    ✅ No request to `/home` or `/bootstrap`: the page uses what the server sent. Your first click to another page then asks for `/bootstrap` once, to get the current settings.
 
 11. **The server sends the full page, without a cookie (terminal 2).**
 
@@ -88,21 +88,21 @@ Catalogue pages may stay up to one minute in the browser cache. After a change i
 
     ✅ No message.
 
-15. **One part of the API fails (terminal 2).** The script starts the shop in front of a fake API and makes `/home`, `/bootstrap`, then both fail.
+15. **One part of the API fails (terminal 2).** The script starts the shop in front of a fake API and makes `/home`, `/bootstrap`, then both fail. It also starts the shop behind a simulated HTTPS proxy.
 
     ```bash
     npm run test:ssr-smoke
     ```
 
-    ✅ Shows `✓ Home page stays usable without /home or /bootstrap, and is not cached` and ends with `ALL SSR HYDRATION SMOKE CHECKS PASSED.`
+    ✅ Shows `✓ Home page stays usable without /home or /bootstrap, and is not cached`, `✓ Transferred answers follow X-Forwarded-Proto from a trusted proxy only`, and ends with `ALL SSR HYDRATION SMOKE CHECKS PASSED.`
 
-16. **Automated journeys of the sprint (terminal 2).** Two minutes; uses its own database `gelyan_e2e`.
+16. **Automated journeys of the sprint (terminal 2).** Three minutes; needs `openssl`; uses its own database `gelyan_e2e`.
 
     ```bash
     GELYAN_E2E_PREBUILT=1 npx playwright test -c e2e/playwright.config.ts 30-p1-5b
     ```
 
-    ✅ `14 passed`: keyboard, axe, layout shift, layouts, sections, Admin changes, API failures.
+    ✅ `19 passed`: keyboard, mouse, axe, layout shift (also behind HTTPS and with late fonts), layouts, sections, « Back », Admin changes, API failures.
 
 17. **Full gate (terminal 2).**
 
@@ -110,7 +110,7 @@ Catalogue pages may stay up to one minute in the browser cache. After a change i
     psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c 'CREATE DATABASE gelyan_p15b_check' && RUST_TEST_THREADS=6 DATABASE_URL=postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_p15b_check ./scripts/check-all.sh
     ```
 
-    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,323 passed, 0 failed, 16 ignored: benches and live carrier tests; Vitest storefront 333, Admin 495; Playwright + axe 194; Factur-X 11 PASS). Allow about 30 minutes.
+    ✅ Ends with `ALL DEFINITION-OF-DONE CHECKS PASSED.` (Rust 1,323 passed, 0 failed, 16 ignored: benches and live carrier tests; Vitest storefront 353, Admin 495; Playwright + axe 199; Factur-X 11 PASS). Allow about 30 minutes.
 
 18. **Remove the test database (terminal 2).**
 
@@ -119,3 +119,23 @@ Catalogue pages may stay up to one minute in the browser cache. After a change i
     ```
 
     ✅ Prints `DROP DATABASE`.
+
+## Retest after fix (review of 25 December 2026)
+
+Replay step 9 (its second address was wrong) and steps 15 to 18. Then, with the stack of step 1 running:
+
+1. **Phone menu with a mouse (browser, 375 px wide, touch simulation off).** Open `http://localhost:4200/`, open the menu, then the arrow next to **Vêtements**. Press the mouse button on **Entretien textile**, wait a moment, release.
+
+   ✅ The page *Entretien textile* opens at the first click.
+
+2. **Back to the home page (browser).** Open `http://localhost:4200/`, scroll to the last new product, click it, then use the Back button.
+
+   ✅ The same product is on the screen again.
+
+3. **The checkout survives an outage (browser).** Open `http://localhost:4200/p/hoodie-essentiel-kopang-noir` and click **Ajouter au panier**. In the developer tools, tab **Network**, block the requests whose address contains `/api/store/v1/bootstrap` (Chrome: *Network request blocking*). In the cart, click the button that leads to the order.
+
+   ✅ The form is there, with the message *Conditions de vente non vérifiées*. Type an e-mail address: it stays.
+
+4. **The order is possible again (browser).** Remove the blocking, then click **Réessayer**.
+
+   ✅ The message disappears and the e-mail address is still there.

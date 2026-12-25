@@ -332,7 +332,7 @@ All endpoints obey existing Admin auth, CSRF (`X-Gelyan-Client`), `Cache-Control
 
 ## 6. Storefront API, Selection Matrix, Gallery Switching & SEO (`/api/store/v1`)
 
-All public catalog endpoints (`GET /bootstrap`, `GET /resolve`, `GET /search`) remain **100% cookieless** with `ETag` + `Cache-Control: public, max-age=60` and zero `Set-Cookie` (preserving Angular v22 SSR `HTTP_TRANSFER_CACHE_ORIGIN_MAP`).
+All public catalog endpoints (`GET /bootstrap`, `GET /resolve`, `GET /search`) remain **100% cookieless** with an `ETag` and zero `Set-Cookie`. They answer `Cache-Control: public, max-age=60`, except `/bootstrap` (`no-cache`: it carries the CGV version) and any payload showing a dated price reduction (`public, no-cache`).
 
 ### 6.1. Bootstrap Additions (`GET /api/store/v1/bootstrap`)
 
