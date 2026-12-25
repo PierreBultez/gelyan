@@ -1,5 +1,6 @@
 import { type BrowserContext, expect as baseExpect, type Locator, type Page } from '@playwright/test';
 
+import { PLAID } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -60,7 +61,7 @@ test.beforeAll(async ({ browser }) => {
   // A dedicated pending bank transfer order: never depends on what other specs left behind.
   const shopper = await browser.newPage();
   await dismissCookieNotice(shopper);
-  await addToCart(shopper, 'hoodie-essentiel-kopang-noir');
+  await addToCart(shopper, PLAID.slug);
   await shopper.goto('/checkout');
   await fillCheckoutForm(shopper, CUSTOMER_EMAIL);
   await choose(shopper, 'radio', /Colis suivi France/);
@@ -79,7 +80,7 @@ test.beforeAll(async ({ browser }) => {
     const order = ((await orders.json()) as { items: { id: string; order_number: string }[] }).items[0];
     expect(order.order_number).toBe(number);
     pendingOrder = { id: order.id, number };
-    const products = await api.get('/api/admin/v1/products?q=KPG-HOODIE-001&limit=1');
+    const products = await api.get(`/api/admin/v1/products?q=${PLAID.sku}&limit=1`);
     expect(products.ok()).toBe(true);
     product = ((await products.json()) as { items: { id: string; name: string }[] }).items[0];
   } finally {

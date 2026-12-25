@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import { expect as baseExpect, type Locator, type Page, test } from '@playwright/test';
 
+import { CAP, PULLS, ROLL_NECK } from '../support/catalog';
 import { E2E, VIEWPORTS, adminApi, adminTest, dismissCookieNotice, expectNoAxeViolations } from '../support/env';
 
 /**
@@ -22,12 +23,38 @@ test.describe.configure({ mode: 'serial', timeout: 180_000 });
 test.use({ actionTimeout: 20_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
 
-const PULLS = '/c/vetements/pulls';
-const MARIN = 'Pull marin Kopang';
-const GRIS = 'Pull col rond — Gris granit';
-const SABLE = 'Pull léger — Sable';
-const EPAIS = 'Pull épais — Noir';
-const SOIR = 'Pull du soir — Bleu nuit';
+const LISTING = `/c/${PULLS.category}`;
+const { rollNeck: ROLL, vest: VEST, cable: CABLE, cardigan: CARDIGAN, jacquard: JACQUARD, mohair: MOHAIR } = PULLS;
+const names = (...products: { name: string }[]) => products.map((product) => product.name).sort();
+
+test.beforeAll(async ({ playwright }) => {
+  // Two cases the demo shop does not have: archived variants (no black in XS), and a product
+  // listed in its category but never in search results.
+  const api = await adminApi();
+  const shop = await playwright.request.newContext({ baseURL: E2E.apiUrl });
+  try {
+    for (const [sku, change] of [
+      [`${ROLL.sku}-NOIR-XS`, { status: 'archived' }],
+      [`${CARDIGAN.sku}-NOIR-XS`, { status: 'archived' }],
+      [JACQUARD.sku, { visibility: 'catalog' }],
+    ] as const) {
+      const { items } = await (await api.get(`/api/admin/v1/products?q=${sku}&include_variants=true`)).json();
+      const { id } = items.find((product: { sku: string }) => product.sku === sku);
+      const response = await api.patch(`/api/admin/v1/products/${id}`, { data: change });
+      expect(response.ok(), await response.text()).toBe(true);
+    }
+    // The search index follows after its job.
+    await expect(async () => {
+      const found = await (await shop.get('/api/store/v1/search?q=jacquard')).json();
+      expect(found.items.map((item: { name: string }) => item.name)).not.toContain(JACQUARD.name);
+      const black = await (await shop.get('/api/store/v1/search?q=cardigan&f.color=noir&f.size=xs')).json();
+      expect(black.items.map((item: { name: string }) => item.name)).not.toContain(CARDIGAN.name);
+    }).toPass({ timeout: 60_000 });
+  } finally {
+    await api.dispose();
+    await shop.dispose();
+  }
+});
 
 function cards(page: Page): Locator {
   return page.locator('main kp-product-card');
@@ -53,10 +80,10 @@ async function tick(page: Page, facet: string, code: string): Promise<void> {
 
 test('S1 + S2: OR inside a filter, AND between filters, disjunctive counts, inclusive price bounds (1280 px)', async ({ page }) => {
   await dismissCookieNotice(page);
-  await page.goto(PULLS);
+  await page.goto(LISTING);
   await expect(page.getByRole('heading', { level: 1, name: 'Pulls' })).toBeVisible();
-  await expect(page.getByTestId('product-count')).toHaveText('5 produits');
-  expect(await cardNames(page)).toEqual([EPAIS, GRIS, SOIR, SABLE, MARIN].sort());
+  await expect(page.getByTestId('product-count')).toHaveText('6 produits');
+  expect(await cardNames(page)).toEqual(names(ROLL, VEST, CABLE, CARDIGAN, JACQUARD, MOHAIR));
 
   // Panel order: price, availability, then the merchant attributes; no category filter here.
   const legends = (await panel(page).locator('legend').allTextContents()).map((t) => t.trim());
@@ -64,10 +91,10 @@ test('S1 + S2: OR inside a filter, AND between filters, disjunctive counts, incl
   expect(legends).toContain('Couleur');
   await expect(panel(page).locator('fieldset[data-facet="category"]')).toHaveCount(0);
 
-  // The configurable counts once per colour of its ACTIVE variants (bleu-nuit/m is archived).
+  // The configurable counts once per colour of its ACTIVE variants (two black ones are archived).
   const color = panel(page).locator('fieldset[data-facet="color"]');
   await expect(color.locator('label', { has: page.locator('[data-option="noir"]') })).toContainText('(2)');
-  await expect(color.locator('label', { has: page.locator('[data-option="gris-granit"]') })).toContainText('(2)');
+  await expect(color.locator('label', { has: page.locator('[data-option="ecru"]') })).toContainText('(2)');
   await expect(color.locator('label', { has: page.locator('[data-option="bleu-nuit"]') })).toContainText('(1)');
 
   // Focus stays on the box while the URL, list and announcement change (no scroll to the top).
@@ -78,93 +105,93 @@ test('S1 + S2: OR inside a filter, AND between filters, disjunctive counts, incl
   await expect(page.getByTestId('product-count')).toHaveText('2 produits');
   await expect(page.getByTestId('results-announcement')).toHaveText('2 produits trouvés');
   await expect(option(page, 'color', 'noir')).toBeFocused();
-  expect(await cardNames(page)).toEqual([EPAIS, MARIN].sort());
+  expect(await cardNames(page)).toEqual(names(ROLL, CARDIGAN));
   // Disjunctive: the colour counts ignore the colour selection itself.
-  await expect(color.locator('label', { has: page.locator('[data-option="gris-granit"]') })).toContainText('(2)');
+  await expect(color.locator('label', { has: page.locator('[data-option="ecru"]') })).toContainText('(2)');
 
-  await tick(page, 'color', 'gris-granit');
-  await expect(page).toHaveURL(/\?color=gris-granit,noir$/);
+  await tick(page, 'color', 'ecru');
+  await expect(page).toHaveURL(/\?color=ecru,noir$/);
   await expect(page.getByTestId('product-count')).toHaveText('3 produits');
-  expect(await cardNames(page)).toEqual([EPAIS, GRIS, MARIN].sort());
+  expect(await cardNames(page)).toEqual(names(ROLL, CABLE, CARDIGAN));
 
   // AND with another attribute; the configurable is still listed once.
-  await tick(page, 'size', 'm');
-  await expect(page).toHaveURL(/\?color=gris-granit,noir&size=m$/);
+  await tick(page, 'size', 'xs');
+  await expect(page).toHaveURL(/\?color=ecru,noir&size=xs$/);
   await expect(page.getByTestId('product-count')).toHaveText('2 produits');
-  expect(await cardNames(page)).toEqual([GRIS, MARIN].sort());
-  await expect(cards(page).filter({ hasText: MARIN })).toHaveCount(1);
+  expect(await cardNames(page)).toEqual(names(ROLL, CABLE));
+  await expect(cards(page).filter({ hasText: ROLL.name })).toHaveCount(1);
 
   // Chips: one per value, removable, and « Tout effacer ».
   const chips = page.getByTestId('applied-filters');
   await expect(chips.getByRole('button', { name: /Retirer le filtre/ })).toHaveCount(3);
   await chips.getByRole('button', { name: 'Tout effacer' }).click();
-  await expect(page).toHaveURL(new RegExp(`${PULLS}$`));
-  await expect(page.getByTestId('product-count')).toHaveText('5 produits');
+  await expect(page).toHaveURL(new RegExp(`${LISTING}$`));
+  await expect(page.getByTestId('product-count')).toHaveText('6 produits');
 
   // S2: bounds = cheapest and dearest displayed prices (TTC on this B2C store), inclusive.
   const price = panel(page).locator('fieldset[data-facet="price"]');
-  await expect(price.getByLabel('Minimum (€)')).toHaveValue('49');
-  await expect(price.getByLabel('Maximum (€)')).toHaveValue('99');
-  await expect(price).toContainText(/De 49,00\s€ à 99,00\s€/);
-  await price.getByLabel('Maximum (€)').fill('59');
+  await expect(price.getByLabel('Minimum (€)')).toHaveValue('79');
+  await expect(price.getByLabel('Maximum (€)')).toHaveValue('149');
+  await expect(price).toContainText(/De 79,00\s€ à 149,00\s€/);
+  await price.getByLabel('Maximum (€)').fill('99');
   await price.getByLabel('Maximum (€)').press('Enter');
   await price.getByLabel('Maximum (€)').blur();
-  await expect(page).toHaveURL(/\?prix=-5900$/);
+  await expect(page).toHaveURL(/\?prix=-9900$/);
   await expect(page.getByTestId('product-count')).toHaveText('2 produits');
-  expect(await cardNames(page)).toEqual([GRIS, SABLE].sort());
+  expect(await cardNames(page)).toEqual(names(ROLL, VEST));
   // The bounds come from the statistics computed without the price filter.
-  await expect(price).toContainText(/De 49,00\s€ à 99,00\s€/);
-  await expect(price.getByRole('slider', { name: 'Prix maximum' })).toHaveValue('59');
+  await expect(price).toContainText(/De 79,00\s€ à 149,00\s€/);
+  await expect(price.getByRole('slider', { name: 'Prix maximum' })).toHaveValue('99');
 
   // Sort: a native select, French URL slug.
   await page.getByTestId('applied-filters').getByRole('button', { name: 'Tout effacer' }).click();
-  await expect(page).toHaveURL(new RegExp(`${PULLS}$`));
+  await expect(page).toHaveURL(new RegExp(`${LISTING}$`));
   await page.getByLabel('Trier par').selectOption({ label: 'Prix croissant' });
   await expect(page).toHaveURL(/\?tri=prix-croissant$/);
-  await expect(cards(page).first()).toContainText(SABLE);
+  await expect(cards(page).first()).toContainText(ROLL.name);
 
-  // « En stock uniquement » hides the sold-out « Pull épais ».
+  // « En stock uniquement » hides the sold-out mohair pull.
   await panel(page).locator('label', { has: page.getByTestId('in-stock-switch') }).click();
   await expect(page).toHaveURL(/stock=1/);
-  await expect(page.getByTestId('product-count')).toHaveText('4 produits');
-  expect(await cardNames(page)).not.toContain(EPAIS);
+  await expect(page.getByTestId('product-count')).toHaveText('5 produits');
+  expect(await cardNames(page)).not.toContain(MOHAIR.name);
 });
 
 test('S3: shared filtered URL rendered by SSR, canonical 301, robots and public cookieless cache', async ({ browser, request }) => {
-  const moved = await request.get(`${PULLS}?size=m&color=noir,gris-granit&page=1`, {
+  const moved = await request.get(`${LISTING}?size=xs&color=noir,ecru&page=1`, {
     maxRedirects: 0,
     headers: { Accept: 'text/html' },
   });
   expect(moved.status()).toBe(301);
-  expect(moved.headers()['location']).toBe(`${PULLS}?color=gris-granit,noir&size=m`);
+  expect(moved.headers()['location']).toBe(`${LISTING}?color=ecru,noir&size=xs`);
 
-  const filtered = await request.get(`${PULLS}?color=gris-granit,noir&size=m`, { headers: { Accept: 'text/html' } });
+  const filtered = await request.get(`${LISTING}?color=ecru,noir&size=xs`, { headers: { Accept: 'text/html' } });
   expect(filtered.status()).toBe(200);
   expect(filtered.headers()['set-cookie']).toBeUndefined();
   expect(filtered.headers()['cache-control']).toMatch(/^public/);
   const html = await filtered.text();
   expect(html).toMatch(/<meta name="robots" content="noindex, follow">/);
-  expect(html).toMatch(/<link rel="canonical" href="[^"]*\/c\/vetements\/pulls">/);
+  expect(html).toMatch(/<link rel="canonical" href="[^"]*\/c\/femme\/pulls">/);
 
   // The server-rendered DOM alone (no JavaScript) lists exactly the filtered products.
   const noJs = await browser.newContext({ javaScriptEnabled: false });
   const ssr = await noJs.newPage();
-  await ssr.goto(`${PULLS}?color=gris-granit,noir&size=m`);
-  expect(await cardNames(ssr)).toEqual([GRIS, MARIN].sort());
+  await ssr.goto(`${LISTING}?color=ecru,noir&size=xs`);
+  expect(await cardNames(ssr)).toEqual(names(ROLL, CABLE));
   await expect(ssr.getByTestId('product-count')).toHaveText('2 produits');
   await expect(ssr.getByTestId('applied-filters').getByRole('button', { name: /Retirer le filtre/ })).toHaveCount(3);
   await ssr.goto('/recherche?q=pull');
   const searched = await cardNames(ssr);
-  expect(searched).toContain(MARIN);
+  expect(searched).toContain(CABLE.name);
   // `visibility = catalog`: listed in its category, never in search results.
-  expect(searched).not.toContain(SOIR);
+  expect(searched).not.toContain(JACQUARD.name);
   await noJs.close();
 
-  const plain = await (await request.get(PULLS, { headers: { Accept: 'text/html' } })).text();
+  const plain = await (await request.get(LISTING, { headers: { Accept: 'text/html' } })).text();
   // The E2E stack runs in demo mode: every page is noindex, including an otherwise
   // indexable category. The real-store Vitest fixture checks the absence of this meta.
   expect(plain).toMatch(/<meta name="robots" content="noindex">/);
-  expect(plain).toMatch(/<link rel="canonical" href="[^"]*\/c\/vetements\/pulls">/);
+  expect(plain).toMatch(/<link rel="canonical" href="[^"]*\/c\/femme\/pulls">/);
 
   const search = await request.get('/recherche?q=pull', { headers: { Accept: 'text/html' } });
   expect(search.status()).toBe(200);
@@ -195,10 +222,10 @@ test('S7: hostile parameter values never break a listing', async ({ page, reques
   expect((await bad.json()).type).toBe('urn:gelyan:error:invalid_listing_query');
 
   await dismissCookieNotice(page);
-  await page.goto(`${PULLS}?color=${encodeURIComponent('noir" OR color != "x')}`);
+  await page.goto(`${LISTING}?color=${encodeURIComponent('noir" OR color != "x')}`);
   await expect(page.getByRole('heading', { level: 1, name: 'Pulls' })).toBeVisible();
   // An unknown option code is ignored, never interpreted.
-  await expect(page.getByTestId('product-count')).toHaveText('5 produits');
+  await expect(page.getByTestId('product-count')).toHaveText('6 produits');
 });
 
 for (const viewport of VIEWPORTS) {
@@ -207,8 +234,8 @@ for (const viewport of VIEWPORTS) {
 
     test('category, search, empty states and header search pass axe; the mobile dialog filters by keyboard', async ({ page }) => {
       await dismissCookieNotice(page);
-      await page.goto(PULLS);
-      await expect(page.getByTestId('product-count')).toHaveText('5 produits');
+      await page.goto(LISTING);
+      await expect(page.getByTestId('product-count')).toHaveText('6 produits');
       await expectNoAxeViolations(page, `pulls ${viewport.name}`);
 
       if (viewport.width < 768) {
@@ -249,12 +276,12 @@ for (const viewport of VIEWPORTS) {
 
       // Header instant search keeps its suggestions and adds « Voir tous les résultats ».
       const search = page.getByRole('combobox', { name: 'Rechercher un produit' }).filter({ visible: true }).first();
-      await search.fill('pull');
-      await expect(page.getByRole('option', { name: new RegExp(MARIN) })).toBeVisible();
+      await search.fill('torsades');
+      await expect(page.getByRole('option', { name: new RegExp(CABLE.name) })).toBeVisible();
       await page.getByTestId('search-see-all').filter({ visible: true }).click();
-      await expect(page).toHaveURL(/\/recherche\?q=pull$/);
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Résultats pour « pull »');
-      await expect(cards(page).filter({ hasText: MARIN })).toHaveCount(1);
+      await expect(page).toHaveURL(/\/recherche\?q=torsades$/);
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Résultats pour « torsades »');
+      await expect(cards(page).filter({ hasText: CABLE.name })).toHaveCount(1);
       // The category filter exists on the search page only.
       if (viewport.width >= 768) {
         await expect(panel(page).locator('fieldset[data-facet="category"]')).toHaveCount(1);
@@ -262,26 +289,28 @@ for (const viewport of VIEWPORTS) {
       await expectNoAxeViolations(page, `search results ${viewport.name}`);
 
       // Enter without a highlighted suggestion opens the results page as well.
-      await search.fill('chaussure');
+      await search.fill(CAP.search);
       await search.press('Enter');
-      await expect(page).toHaveURL(/\/recherche\?q=chaussure$/);
-      await expect(cards(page).first()).toContainText('Chaussure');
+      await expect(page).toHaveURL(new RegExp(`/recherche\\?q=${CAP.search}$`));
+      await expect(cards(page).first()).toContainText(CAP.name);
 
       await page.goto('/recherche?q=zzqxwv');
       await expect(page.getByTestId('search-no-results')).toContainText('« zzqxwv »');
       await expect(page.getByTestId('search-no-results').getByRole('link').first()).toBeVisible();
       await expectNoAxeViolations(page, `no results ${viewport.name}`);
 
-      // S exists only in black. The displayed price and stock must belong to grey M.
-      await page.goto(`${PULLS}?color=gris-granit&size=s`);
-      await expect(page.getByTestId('empty-filtered')).toBeVisible();
-      await page.goto(`${PULLS}?color=gris-granit&size=m`);
+      // XS exists in every colour but black. The displayed price and stock belong to the chosen colour.
+      await page.goto(`${LISTING}?color=rouille&size=m`);
+      await expect(page.getByTestId('product-count')).toHaveText('1 produit');
+      await expect(cards(page).filter({ hasText: ROLL.name })).toContainText(ROLL_NECK.sale);
+      await page.goto(`${LISTING}?color=noir&size=m`);
       await expect(page.getByTestId('product-count')).toHaveText('2 produits');
-      await expect(cards(page).filter({ hasText: MARIN })).toContainText('74,00');
-      await page.goto(`${PULLS}?color=gris-granit&size=l&stock=1`);
+      await expect(cards(page).filter({ hasText: ROLL.name })).toContainText(ROLL_NECK.price);
+      await expect(cards(page).filter({ hasText: ROLL.name })).not.toContainText(ROLL_NECK.sale);
+      await page.goto(`${LISTING}?color=gris-granit&size=l&stock=1`);
       await expect(page.getByTestId('empty-filtered')).toBeVisible();
 
-      await page.goto(`${PULLS}?color=noir&size=xl`);
+      await page.goto(`${LISTING}?color=noir&size=xs`);
       await expect(page.getByTestId('empty-filtered')).toBeVisible();
       await page.getByTestId('empty-filtered').getByRole('button', { name: /Retirer le filtre/ }).click();
       await expect(page).toHaveURL(/\?color=noir$/);
@@ -322,7 +351,7 @@ adminTest('S4: an Admin synonym changes the search results after the reindex job
   // After the job: the synonym widens the search.
   await expect(async () => {
     const res = await (await request.get('/api/store/v1/search?q=chandail')).json();
-    expect(res.items.map((i: { name: string }) => i.name)).toContain(MARIN);
+    expect(res.items.map((i: { name: string }) => i.name)).toContain(CABLE.name);
   }).toPass({ timeout: 60_000 });
   await expect(page.getByTestId('reindex-status')).toHaveText('Terminé', { timeout: 30_000 });
 
@@ -411,7 +440,7 @@ test.describe('S5: search engine down', () => {
 
   test('the category falls back to SQL without filters, search says it is unavailable, never a 500', async ({ page, request }) => {
     const store = `http://127.0.0.1:${DOWN_STORE_PORT}`;
-    const html = await request.get(`${store}${PULLS}`, { headers: { Accept: 'text/html' } });
+    const html = await request.get(`${store}${LISTING}`, { headers: { Accept: 'text/html' } });
     expect(html.status()).toBe(200);
     // Degraded page: short public cache only.
     expect(html.headers()['cache-control']).toBe('public, max-age=15');
@@ -420,7 +449,7 @@ test.describe('S5: search engine down', () => {
     expect(html.headers()['x-gelyan-listing-cache']).toBeUndefined();
     const body = await html.text();
     expect(body).toContain('Filtres momentanément indisponibles');
-    expect(body).toContain(MARIN);
+    expect(body).toContain(CABLE.name);
 
     const api = await request.get(`http://127.0.0.1:${DOWN_API_PORT}/api/store/v1/search?q=pull`);
     expect(api.status()).toBe(503);
@@ -436,9 +465,9 @@ test.describe('S5: search engine down', () => {
     await dismissCookieNotice(page);
     for (const viewport of VIEWPORTS) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      await page.goto(`${store}${PULLS}`);
+      await page.goto(`${store}${LISTING}`);
       await expect(page.getByTestId('facets-unavailable')).toBeVisible();
-      await expect(page.getByTestId('product-count')).toHaveText('5 produits');
+      await expect(page.getByTestId('product-count')).toHaveText('6 produits');
       await expect(page.locator('kp-listing-filters')).toHaveCount(0);
       await expectNoAxeViolations(page, `fallback ${viewport.name}`);
       await page.goto(`${store}/recherche?q=pull`);

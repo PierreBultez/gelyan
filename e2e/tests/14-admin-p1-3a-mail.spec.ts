@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { type BrowserContext, expect as baseExpect, type Page } from '@playwright/test';
 
+import { PLAID } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -24,7 +25,7 @@ test.describe.configure({ mode: 'serial', timeout: 180_000 });
 const expect = baseExpect.configure({ timeout: 65_000 });
 
 const CUSTOMER_EMAIL = 'courriel-p13a@example.test';
-const PRODUCT_PATH = 'hoodie-essentiel-kopang-noir';
+const PRODUCT_PATH = PLAID.slug;
 const admin = (path: string) => `${E2E.apiUrl}/admin${path}`;
 
 let orderNumber = '';

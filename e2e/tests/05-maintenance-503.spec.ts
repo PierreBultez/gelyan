@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 
 import { expect, test } from '@playwright/test';
 
+import { DEPARTMENT } from '../support/catalog';
 import { VIEWPORTS, expectNoAxeViolations } from '../support/env';
 
 /**
@@ -28,7 +29,7 @@ test.afterAll(() => {
 });
 
 test('API down: HTML navigations get the static 503 page with Retry-After; the API proxy answers RFC 9457', async ({ request }) => {
-  const html = await request.get(`http://127.0.0.1:${DOWN_PORT}/c/vetements`, { headers: { Accept: 'text/html' } });
+  const html = await request.get(`http://127.0.0.1:${DOWN_PORT}/c/${DEPARTMENT.slug}`, { headers: { Accept: 'text/html' } });
   expect(html.status()).toBe(503);
   expect(html.headers()['retry-after']).toBe('120');
   expect(html.headers()['cache-control']).toBe('no-store');

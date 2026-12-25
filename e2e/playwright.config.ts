@@ -6,7 +6,8 @@ import { E2E } from './support/env';
  * Gelyan Sprint 4 E2E + axe WCAG 2.1 AA suite (100 % native, zero Docker).
  *
  * The whole stack is started by `scripts/dev.sh --fresh --stripe-mock` on a DISPOSABLE database
- * (`gelyan_e2e`, re-created on every run from `gelyan-cli demo install`) and on dedicated ports, so
+ * (`gelyan_e2e`, re-created on every run from `gelyan-cli demo install`, with the six
+ * small photos of `fixtures/demo-photos` and no network access) and on dedicated ports, so
  * it never touches the owner's `gelyan` / `gelyan_dev` databases nor a running dev stack. Stripe is
  * the local HTTP mock (`STRIPE_API_BASE_URL`, `sk_test_` keys only, signed webhooks).
  *
@@ -16,6 +17,7 @@ import { E2E } from './support/env';
  */
 export default defineConfig({
   testDir: './tests',
+  globalSetup: './support/global-setup.ts',
   outputDir: './test-results',
   fullyParallel: false,
   workers: 1,
@@ -35,7 +37,7 @@ export default defineConfig({
   },
   webServer: {
     command:
-      'bash scripts/dev.sh --fresh --stripe-mock --mondial-relay-mock --chronopost-mock' +
+      'bash scripts/dev.sh --fresh --photos e2e/fixtures/demo-photos --stripe-mock --mondial-relay-mock --chronopost-mock' +
       (process.env['GELYAN_E2E_PREBUILT'] === '1' ? ' --no-build' : ''),
     cwd: '..',
     url: `${E2E.storeUrl}/`,
