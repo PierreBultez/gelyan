@@ -112,3 +112,16 @@ The photo pack is not published before P1.5d. Steps 4 and 5 make a provisional o
     ✅ `http://localhost:4200/` opens without any product. Stop with Ctrl+C when you are done.
 
 The coupon `KOPANG10` cannot be tried on the first day: an announced reduction needs 30 recorded days of prices. The test `the_coupon_waits_for_thirty_recorded_days_then_reduces_accessories` moves the clock and proves it.
+
+## Retest after fix
+
+The first CI run failed on two Playwright tests that a slow machine makes fail. Only `e2e/` changed:
+the shop, the Admin and the installation are the same, so no scenario above needs a new pass.
+
+1. Replay the two journeys and the coupon checkout (disposable `gelyan_e2e` database).
+
+   ```bash
+   npm run test:e2e -- tests/10- tests/11- tests/23-
+   ```
+
+   ✅ No failed test.

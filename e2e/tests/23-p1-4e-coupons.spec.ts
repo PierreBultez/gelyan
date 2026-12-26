@@ -280,12 +280,7 @@ test('P5 + P2: storefront coupon apply, replace (not_applicable reason), remove,
   await expect(page.getByTestId('checkout-discount-line')).toContainText(CODE_WELCOME);
   await expect(page.getByTestId('checkout-discounts')).toContainText('Remises déjà déduites');
 
-  // A delivery method chosen while the postcode still updates the rates would be lost.
-  const rates = page
-    .waitForResponse((r) => r.url().endsWith('/cart/destination') && (r.request().postData() ?? '').includes('35000'))
-    .then(() => page.waitForResponse((r) => r.url().endsWith('/cart/shipping-rates')));
   await fillCheckoutForm(page, 'coupon-e2e@example.test');
-  await rates;
   await choose(page, 'checkbox', /conditions générales de vente/);
   await choose(page, 'radio', /Colis suivi France/);
   await choose(page, 'radio', /Virement bancaire/);

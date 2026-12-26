@@ -127,13 +127,21 @@ export async function expectNoAxeViolations(page: Page, label: string): Promise<
   expect(summary, `axe WCAG 2.1 AA violations on ${label}`).toEqual([]);
 }
 
-/** Fill the checkout form with a valid French address (shipping + payment chosen by the caller). */
+/**
+ * Fill the checkout form with a valid French address (shipping + payment chosen by the caller).
+ * Returns once the postcode has updated the cart and its rates: a delivery method chosen during
+ * that update would be lost.
+ */
 export async function fillCheckoutForm(page: Page, email: string): Promise<void> {
   await page.getByLabel('Adresse e-mail').fill(email);
   await page.getByLabel('Prénom').fill('Erik');
   await page.getByLabel('Nom', { exact: true }).fill('Lund');
   await page.getByLabel('Adresse', { exact: true }).fill('12 rue des Fjords');
-  await page.getByLabel('Code postal').fill('35000');
+  const shipped = (await page.getByTestId('shipping-fieldset').count()) > 0;
+  const updated = page
+    .waitForResponse((r) => r.url().endsWith('/cart/destination') && (r.request().postData() ?? '').includes('35000'))
+    .then(() => (shipped ? page.waitForResponse((r) => r.url().endsWith('/cart/shipping-rates')) : null));
+  await Promise.all([updated, page.getByLabel('Code postal').fill('35000')]);
   await page.getByLabel('Ville').fill('Rennes');
 }
 
