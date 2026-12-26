@@ -191,7 +191,50 @@ async fn d8_a_single_command_fills_the_shop(pool: PgPool) {
             );
         }
         assert!(page.related_products.len() <= 4);
+        // Books and the online workshop are the only ones without a safety warning.
+        let harmless = ["KPG-ATELIER", "KPG-NORD", "KPG-FIKSE"].contains(&sku.as_str());
+        assert_eq!(page.gpsr_safety_warnings_i18n.is_none(), harmless, "{sku}");
     }
+    let candle = page(&pool, "KPG-BOUGIE").await;
+    assert!(
+        candle.gpsr_safety_warnings_i18n.expect("warning")["fr"]
+            .as_str()
+            .is_some_and(|text| text.contains("bougie allumée"))
+    );
+
+    // « À porter avec », in the order of `products.csv`.
+    let related: Vec<_> = page(&pool, "KPG-SKARV")
+        .await
+        .related_products
+        .into_iter()
+        .map(|p| p.sku)
+        .collect();
+    assert_eq!(related, ["KPG-VARDE", "KPG-MYR", "KPG-TORV"]);
+
+    // The eight filters of §5.1, after category, price and availability.
+    let filters: Vec<(String, Option<i32>)> = sqlx::query_as(
+        "SELECT code, facet_position FROM attribute_definitions WHERE is_filterable ORDER BY facet_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("filters");
+    assert_eq!(filters.len(), 8, "{filters:?}");
+    assert_eq!(filters[0], ("color".to_owned(), Some(30)));
+    assert!(!filters.iter().any(|(code, _)| code == "composition"));
+
+    let seller: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT legal_name, siren, vat_number FROM legal_entities")
+            .fetch_one(&pool)
+            .await
+            .expect("seller");
+    assert_eq!(
+        seller,
+        (
+            "Kopang — Démonstration".to_owned(),
+            Some("000000000".to_owned()),
+            Some("FR12000000000".to_owned())
+        )
+    );
 
     // Eight new products come first on the home page, none on sale.
     let home = get_storefront_home(&pool, None).await.expect("home");
@@ -224,16 +267,30 @@ async fn d8_a_single_command_fills_the_shop(pool: PgPool) {
     assert_eq!(jobs, [("search.reindex_store".to_owned(), 1)]);
 
     // The pages are published, and the shop holds no customer, order, invoice or cart.
-    for path in [
-        "notre-histoire",
-        "guide-des-tailles",
-        "aide/livraison-retours",
+    // `aide/livraison-retours` answers without a text after `seed` too: its text is the proof.
+    for (path, text) in [
+        (
+            "notre-histoire",
+            include_str!("../data/demo/pages/notre-histoire.html"),
+        ),
+        (
+            "guide-des-tailles",
+            include_str!("../data/demo/pages/guide-des-tailles.html"),
+        ),
+        (
+            "aide/livraison-retours",
+            include_str!("../data/demo/pages/livraison-retours.html"),
+        ),
     ] {
+        let Ok(ResolvedStorefrontRoute::CmsPage { page, .. }) =
+            resolve_storefront_path(&pool, path, None).await
+        else {
+            panic!("{path} is not a page");
+        };
+        let heading = text.split(['<', '>']).map(str::trim).find(|t| t.len() > 20);
         assert!(
-            matches!(
-                resolve_storefront_path(&pool, path, None).await,
-                Ok(ResolvedStorefrontRoute::CmsPage { .. })
-            ),
+            page.body_html
+                .is_some_and(|body| body.contains(heading.expect("sentence"))),
             "{path}"
         );
     }
@@ -281,6 +338,94 @@ async fn d8_a_second_installation_is_refused_and_changes_nothing(pool: PgPool) {
     }
     assert_eq!(state().await, before);
     assert_eq!(count(&pool, "product_media").await, 0);
+}
+
+/// Anything a merchant wrote refuses the demo, even without a single product.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn d8_the_work_of_a_merchant_is_never_overwritten(pool: PgPool) {
+    let media = tempfile::tempdir().expect("media");
+    let written = [
+        (
+            "delivery page",
+            "INSERT INTO cms_page_versions (page_id, version_number, title, body_html)
+             SELECT id, 1, 'Mes délais', '<p>Mon texte</p>' FROM cms_pages
+             WHERE page_key = 'delivery_returns'",
+        ),
+        (
+            "home page",
+            "INSERT INTO store_home_content (store_id, revision, layout_key, sections)
+             SELECT id, 1, 'campaign', '{}' FROM stores",
+        ),
+        (
+            "category",
+            "INSERT INTO categories (parent_id, path) SELECT id, 'x' FROM categories",
+        ),
+        (
+            "attribute",
+            "INSERT INTO attribute_definitions (code, label_i18n, data_type)
+             VALUES ('taille', '{\"fr\":\"Taille\"}', 'text')",
+        ),
+    ];
+    let mut pool = pool;
+    for (what, sql) in written {
+        gelyan_core::seed_baseline(&pool).await.expect("seed");
+        let added = sqlx::query(sql).execute(&pool).await;
+        assert_eq!(added.expect(what).rows_affected(), 1, "{what}");
+        let err = install_demo(
+            &pool,
+            &LocalMediaStorage::new(media.path()),
+            &DemoPhotos::None,
+            |_, _| {},
+        )
+        .await
+        .expect_err(what);
+        assert_eq!(code_of(&err), "demo_requires_empty_database", "{what}");
+        assert_eq!(count(&pool, "products").await, 0, "{what}");
+        pool = emptied(&pool).await;
+    }
+}
+
+/// A media folder that refuses files is known before the first row.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn an_unusable_media_folder_refuses_the_installation(pool: PgPool) {
+    let work = tempfile::tempdir().expect("work");
+    let file = work.path().join("file");
+    std::fs::write(&file, b"not a folder").expect("file");
+    let err = install_demo(
+        &pool,
+        &LocalMediaStorage::new(file.join("media")),
+        &DemoPhotos::Local(fixture_photos()),
+        |_, _| {},
+    )
+    .await
+    .expect_err("refused");
+    assert_eq!(code_of(&err), "demo_media_not_writable");
+    assert_eq!(count(&pool, "channels").await, 0);
+}
+
+/// Whatever fails after the catalogue, the message says what to do.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn a_late_failure_says_to_recreate_the_database(pool: PgPool) {
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_rule() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION 'no coupon today'; END $$;
+         CREATE TRIGGER refuse_rule BEFORE INSERT ON sales_rules
+         FOR EACH ROW EXECUTE FUNCTION refuse_rule()",
+    )
+    .execute(&pool)
+    .await
+    .expect("trigger");
+    let media = tempfile::tempdir().expect("media");
+    let message = install_demo(
+        &pool,
+        &LocalMediaStorage::new(media.path()),
+        &DemoPhotos::None,
+        |_, _| {},
+    )
+    .await
+    .expect_err("no coupon")
+    .to_string();
+    assert!(message.contains("Recreate the database"), "{message}");
 }
 
 /// One assertion per row of §5.2: price, reference, stock and message.
@@ -844,57 +989,106 @@ async fn d9_a_trapped_archive_is_refused_before_any_write(pool: PgPool) {
     twice.push(twice[1].clone());
     let mut incomplete = regular(&genuine);
     incomplete.pop();
+    // The same pack, all of it renamed to a photo that is still to be generated.
+    let renamed =
+        |text: &str| text.replace("kpg-hoodie__noir__packshot", "kpg-bjork__rouille__packshot");
+    let mut to_generate = regular(&genuine);
+    for (name, _, _) in &mut to_generate {
+        *name = renamed(name);
+    }
+    to_generate[0].1 = renamed(&String::from_utf8_lossy(&genuine[0].1)).into_bytes();
+    // A damaged image whose size and digest are right in the manifest.
+    let damaged = |extension: &str, damage: &dyn Fn(&mut Vec<u8>)| {
+        let index = genuine
+            .iter()
+            .position(|(name, _)| name.ends_with(extension))
+            .expect("image");
+        let mut bytes = genuine[index].1.clone();
+        damage(&mut bytes);
+        let mut list = with_manifest(&|m| {
+            let files = m["photos"][0]["files"].as_array_mut().expect("files");
+            let file = files
+                .iter_mut()
+                .find(|f| f["path"] == genuine[index].0.as_str())
+                .expect("file");
+            file["size"] = bytes.len().into();
+            file["sha256"] = hex::encode(Sha256::digest(&bytes)).into();
+        });
+        list[index].1 = bytes;
+        list
+    };
+    let half = |bytes: &mut Vec<u8>| bytes.truncate(bytes.len() / 2);
     let cases = [
         (
             "parent folder",
+            "is not in the manifest",
             evil("../evil.webp", tar::EntryType::Regular),
         ),
         (
             "parent folder inside",
+            "is not in the manifest",
             evil("photos/../../evil.webp", tar::EntryType::Regular),
         ),
         (
             "absolute path",
+            "is not in the manifest",
             evil("/tmp/evil.webp", tar::EntryType::Regular),
         ),
         (
             "extra file",
+            "is not in the manifest",
             evil("photos/extra.webp", tar::EntryType::Regular),
         ),
-        ("folder", evil("photos/", tar::EntryType::Directory)),
+        (
+            "folder",
+            "is not a plain file",
+            evil("photos/", tar::EntryType::Directory),
+        ),
         (
             "symbolic link",
+            "is not a plain file",
             evil("photos/link", tar::EntryType::Symlink),
         ),
-        ("hard link", evil("photos/link", tar::EntryType::Link)),
+        (
+            "hard link",
+            "is not a plain file",
+            evil("photos/link", tar::EntryType::Link),
+        ),
         (
             "link under a known name",
+            "is not a plain file",
             replace(1, None, None, tar::EntryType::Symlink),
         ),
         (
             "wrong digest",
+            "does not match its SHA-256",
             replace(1, None, Some(flipped), tar::EntryType::Regular),
         ),
         (
             "oversized entry",
+            "has another size",
             replace(1, None, Some(longer), tar::EntryType::Regular),
         ),
-        ("entry twice", twice),
-        ("missing file", incomplete),
+        ("entry twice", "is repeated", twice),
+        ("missing file", "is missing", incomplete),
         (
             "no manifest first",
+            "must be the manifest",
             replace(0, Some("photos/a.webp"), None, tar::EntryType::Regular),
         ),
         (
             "manifest path with a parent folder",
+            "unexpected list of files",
             with_manifest(&|m| m["photos"][0]["files"][0]["path"] = "../evil.webp".into()),
         ),
         (
             "manifest without a tool",
+            "incomplete origin",
             with_manifest(&|m| m["photos"][0]["tool"] = "".into()),
         ),
         (
             "manifest without a licence",
+            "licence",
             with_manifest(&|m| {
                 m["photos"][0]
                     .as_object_mut()
@@ -904,18 +1098,35 @@ async fn d9_a_trapped_archive_is_refused_before_any_write(pool: PgPool) {
         ),
         (
             "photo nobody expects",
+            "unknown photo",
             with_manifest(&|m| m["photos"][0]["file"] = "kpg-inconnu.jpg".into()),
         ),
-        (
-            "photo that is not accepted",
-            with_manifest(&|m| m["photos"][0]["file"] = "kpg-bjork__rouille__packshot.jpg".into()),
-        ),
+        ("photo that is not accepted", "unknown photo", to_generate),
         (
             "announced as huge",
+            "oversized",
             with_manifest(&|m| m["photos"][0]["files"][0]["size"] = 11_000_000_000_u64.into()),
         ),
+        (
+            "webp cut short",
+            "is not the image it says",
+            damaged(".webp", &half),
+        ),
+        (
+            "avif cut short",
+            "is not the image it says",
+            damaged(".avif", &half),
+        ),
+        (
+            "avif without its size",
+            "is not the image it says",
+            damaged(".avif", &|bytes| {
+                let at = bytes.windows(4).position(|w| w == b"ispe").expect("ispe");
+                bytes[at + 11] ^= 1;
+            }),
+        ),
     ];
-    for (what, list) in cases {
+    for (what, reason, list) in cases {
         let borrowed: Vec<_> = list
             .iter()
             .map(|(n, b, k)| (n.as_str(), b.as_slice(), *k))
@@ -923,6 +1134,7 @@ async fn d9_a_trapped_archive_is_refused_before_any_write(pool: PgPool) {
         raw_archive(&bad, &borrowed);
         let err = refused(&pool, DemoPhotos::Local(bad.clone())).await;
         assert_eq!(code_of(&err), "demo_photo_pack_invalid", "{what}: {err}");
+        assert!(err.to_string().contains(reason), "{what}: {err}");
     }
     // Not an archive, then an archive cut in the middle.
     let whole = std::fs::read(&good).expect("pack");
@@ -952,12 +1164,17 @@ enum Serve {
     /// Sends more than expected without announcing it.
     Endless,
     Missing,
-    RedirectToHttp,
+    /// To another address of this machine that would serve the right file, without HTTPS.
+    RedirectToHttp(&'static str),
 }
 
 /// A local file server that counts its connections.
 async fn serve(content: Vec<u8>, how: Serve) -> (String, Arc<AtomicUsize>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+    serve_on("127.0.0.1:0", content, how).await
+}
+
+async fn serve_on(address: &str, content: Vec<u8>, how: Serve) -> (String, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind(address)
         .await
         .expect("listener");
     let url = format!(
@@ -975,9 +1192,8 @@ async fn serve(content: Vec<u8>, how: Serve) -> (String, Arc<AtomicUsize>) {
             let length = body.len();
             let head = match how {
                 Serve::Missing => "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n".to_owned(),
-                Serve::RedirectToHttp => {
-                    "HTTP/1.1 302 Found\r\nlocation: http://192.0.2.1/pack\r\ncontent-length: 0\r\n\r\n"
-                        .to_owned()
+                Serve::RedirectToHttp(target) => {
+                    format!("HTTP/1.1 302 Found\r\nlocation: {target}\r\ncontent-length: 0\r\n\r\n")
                 }
                 Serve::Endless => "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n".to_owned(),
                 Serve::TooBig => {
@@ -989,7 +1205,7 @@ async fn serve(content: Vec<u8>, how: Serve) -> (String, Arc<AtomicUsize>) {
                 Serve::Cut => body.truncate(length / 2),
                 Serve::Altered => body[length / 2] ^= 1,
                 Serve::TooBig | Serve::Endless => body.push(0),
-                Serve::Missing | Serve::RedirectToHttp => body.clear(),
+                Serve::Missing | Serve::RedirectToHttp(_) => body.clear(),
                 Serve::Whole => {}
             }
             let _ = socket.write_all(head.as_bytes()).await;
@@ -1021,13 +1237,15 @@ async fn d11_a_bad_download_leaves_the_database_empty_and_a_good_one_is_cached(p
         cache_dir: cache.clone(),
     };
 
+    // Neither HTTPS nor `127.0.0.1`: the right file is there, and must never be asked for.
+    let (elsewhere, reached) = serve_on("127.0.0.2:0", bytes.clone(), Serve::Whole).await;
     for how in [
         Serve::Cut,
         Serve::Altered,
         Serve::TooBig,
         Serve::Endless,
         Serve::Missing,
-        Serve::RedirectToHttp,
+        Serve::RedirectToHttp(Box::leak(elsewhere.into_boxed_str())),
     ] {
         let (url, connections) = serve(bytes.clone(), how).await;
         let message = refused(&pool, download(url)).await.to_string();
@@ -1038,6 +1256,7 @@ async fn d11_a_bad_download_leaves_the_database_empty_and_a_good_one_is_cached(p
         assert_eq!(connections.load(Ordering::SeqCst), 1);
         assert_eq!(listing(&cache).len(), 0, "no partial file stays");
     }
+    assert_eq!(reached.load(Ordering::SeqCst), 0, "redirection followed");
     // Only this machine may be reached without HTTPS.
     let err = refused(&pool, download("http://example.org/pack".to_owned())).await;
     assert!(err.to_string().contains("HTTPS"), "{err}");

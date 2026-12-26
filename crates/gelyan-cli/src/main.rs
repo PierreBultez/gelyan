@@ -124,6 +124,9 @@ enum DemoCommands {
         /// Folder that keeps the downloaded photo pack.
         #[arg(long, default_value = "var/cache/demo-assets")]
         cache_dir: PathBuf,
+        /// Check the photos, then stop: no database is needed and nothing is installed.
+        #[arg(long)]
+        check_only: bool,
     },
     /// Compare a folder of originals with the expected photos. Changes nothing.
     CheckPhotos {
@@ -363,6 +366,7 @@ async fn run_demo(database_url: Option<String>, command: DemoCommands) -> Result
             without_photos,
             photos,
             cache_dir,
+            check_only,
         } => {
             let photos = match photos {
                 Some(path) => gelyan_core::DemoPhotos::Local(path),
@@ -372,6 +376,9 @@ async fn run_demo(database_url: Option<String>, command: DemoCommands) -> Result
                     cache_dir,
                 },
             };
+            if check_only {
+                return print_json(&gelyan_core::preview_demo_photos(&photos).await?);
+            }
             // Past prices and publication dates belong to the owner of the schema.
             let db_url = resolve_database_url(database_url, true)?;
             let pool = gelyan_core::connect_pool(&db_url, 4).await?;

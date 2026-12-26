@@ -190,6 +190,12 @@ CLI=(target/debug/gelyan-cli --database-url "$MIG_URL")
 
 # --- 3. Database & local dev state --------------------------------------------------------
 db_exists=$(psql "${MIG_ROOT}/postgres" -Atqc "SELECT 1 FROM pg_database WHERE datname = '${DB}'")
+if [[ "$CONTENT" == photos ]] && { $FRESH || [[ "$db_exists" != "1" ]]; }; then
+  # Before anything is erased: unusable photos must not cost the current database.
+  step "Checking the photos of ${PHOTOS}"
+  "${CLI[@]}" demo install --photos "$PHOTOS" --check-only >/dev/null ||
+    fail "these photos cannot be used (see the message above): nothing was erased"
+fi
 if $FRESH; then
   if [[ "$db_exists" == "1" ]]; then
     step "Dropping database ${DB} (--fresh)"
@@ -202,12 +208,31 @@ mkdir -p "$MEDIA_DIR"
 INSTALLED=false
 INSTALL_REPORT="${DEV_STATE_DIR}/demo-install.json"
 
+# A database whose filling failed or was interrupted: the next run would reuse it half-made.
+FILL_PID=""
+drop_unfinished() {
+  trap '' INT TERM HUP
+  trap - EXIT
+  if [[ -n "$FILL_PID" ]]; then
+    kill "$FILL_PID" 2>/dev/null || true
+    wait "$FILL_PID" 2>/dev/null || true
+  fi
+  psql "${MIG_ROOT}/postgres" -qc "DROP DATABASE IF EXISTS ${DB} WITH (FORCE)"
+  # --fresh emptied this folder: what it holds belongs to the database removed here.
+  if $FRESH; then rm -rf "$MEDIA_DIR"; fi
+  warn "database ${DB} was not completely filled: it was removed"
+}
+
 if [[ "$db_exists" != "1" ]]; then
   case "${CONTENT:-without-photos}" in
     blank) step "Creating database ${DB} without products (--blank) and Admin accounts" ;;
     photos) step "Creating database ${DB} with the demo shop, the photos of ${PHOTOS} and Admin accounts" ;;
     *) step "Creating database ${DB} with the demo shop, without photos, and Admin accounts" ;;
   esac
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap drop_unfinished EXIT
   psql "${MIG_ROOT}/postgres" -qc "CREATE DATABASE ${DB}"
   "${CLI[@]}" migrate >/dev/null
   INSTALLED=true
@@ -216,11 +241,12 @@ if [[ "$db_exists" != "1" ]]; then
     photos) INSTALL=(demo install --photos "$PHOTOS") ;;
     *) INSTALL=(demo install --without-photos) ;;
   esac
-  if ! GELYAN_MEDIA_DIR="$MEDIA_DIR" "${CLI[@]}" "${INSTALL[@]}" >"$INSTALL_REPORT"; then
-    # Leave no half-made database behind: the next run would reuse it.
-    psql "${MIG_ROOT}/postgres" -qc "DROP DATABASE ${DB} WITH (FORCE)"
-    fail "the database could not be filled (see the message above): ${DB} was removed again"
-  fi
+  # In the background: `wait` lets a signal act at once instead of after the installation.
+  GELYAN_MEDIA_DIR="$MEDIA_DIR" "${CLI[@]}" "${INSTALL[@]}" >"$INSTALL_REPORT" &
+  FILL_PID="$!"
+  wait "$FILL_PID" || fail "the database could not be filled (see the message above)"
+  FILL_PID=""
+  trap - HUP INT TERM EXIT
 else
   [[ -z "$CONTENT" ]] || fail "database ${DB} already exists: add --fresh to recreate it with --${CONTENT} (this erases it)"
   step "Reusing database ${DB} (applying pending migrations)"

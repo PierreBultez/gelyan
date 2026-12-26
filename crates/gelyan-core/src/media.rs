@@ -699,6 +699,13 @@ pub(crate) fn webp_dimensions(raw_bytes: &[u8]) -> Option<(u32, u32)> {
         .ok()
 }
 
+/// Dimensions of a WebP file whose pixels were all decoded, or nothing when it is damaged. Uses
+/// libwebp: a pack holds about a thousand files. Check [`webp_dimensions`] first to bound them.
+pub(crate) fn decoded_webp_dimensions(raw_bytes: &[u8]) -> Option<(u32, u32)> {
+    let image = webp::Decoder::new(raw_bytes).decode()?;
+    Some((image.width(), image.height()))
+}
+
 fn encode_primary_webp(
     resized: &DynamicImage,
     quality: u8,

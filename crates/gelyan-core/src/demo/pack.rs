@@ -438,10 +438,12 @@ fn media_set(
             ("webp", "image/webp")
         };
         // The media are served as they are: their content must be what the name says.
+        let announced = Some((file.width, file.height));
         let genuine = if format == "avif" {
-            bytes.get(4..12) == Some(b"ftypavif")
+            avif_dimensions(&bytes) == announced
         } else {
-            crate::media::webp_dimensions(&bytes) == Some((file.width, file.height))
+            crate::media::webp_dimensions(&bytes) == announced
+                && crate::media::decoded_webp_dimensions(&bytes) == announced
         };
         if !genuine {
             return Err(invalid(format!("'{}' is not the image it says", file.path)));
@@ -466,4 +468,33 @@ fn media_set(
     }
     let main = main.ok_or_else(|| invalid(format!("'{}': no file", packed.file)))?;
     Ok(EncodedMediaSet { main, variants })
+}
+
+/// Boxes of an ISO media file, each with its type and content. Nothing when one is cut short.
+fn boxes(mut bytes: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
+    let mut found = Vec::new();
+    while !bytes.is_empty() {
+        let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+        found.push((bytes.get(4..8)?, bytes.get(8..size)?));
+        bytes = bytes.get(size..)?;
+    }
+    Some(found)
+}
+
+/// Dimensions of a complete AVIF file. No AV1 decoder is available: this proves that the file is
+/// whole and well-formed, not that its pixels are.
+fn avif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    fn child<'a>(content: &'a [u8], kind: &[u8]) -> Option<&'a [u8]> {
+        boxes(content)?
+            .into_iter()
+            .find_map(|(found, body)| (found == kind).then_some(body))
+    }
+    if !child(bytes, b"ftyp")?.starts_with(b"avif") || child(bytes, b"mdat")?.is_empty() {
+        return None;
+    }
+    // `meta` and `ispe` start with four bytes of version and flags.
+    let properties = child(child(child(bytes, b"meta")?.get(4..)?, b"iprp")?, b"ipco")?;
+    let size = child(properties, b"ispe")?;
+    let side = |at: usize| Some(u32::from_be_bytes(size.get(at..at + 4)?.try_into().ok()?));
+    Some((side(4)?, side(8)?))
 }

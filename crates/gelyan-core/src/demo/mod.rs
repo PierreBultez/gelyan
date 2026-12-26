@@ -83,6 +83,49 @@ enum CheckedPhotos {
     Encoded(Vec<(DemoPhoto, EncodedMediaSet)>),
 }
 
+impl CheckedPhotos {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Originals(photos) => photos.is_empty(),
+            Self::Encoded(photos) => photos.is_empty(),
+        }
+    }
+}
+
+/// What an installation would do with these photos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DemoPhotosPreview {
+    /// Photos that would be shown as an empty slot.
+    pub missing_photos: Vec<String>,
+    /// Files of the folder that match no expected photo.
+    pub ignored_files: Vec<String>,
+}
+
+/// Run the photo checks of [`install_demo`] alone: no database, nothing written. A script can then
+/// refuse unusable photos before it drops a database.
+pub async fn preview_demo_photos(photos: &DemoPhotos) -> Result<DemoPhotosPreview, GelyanError> {
+    let (_, missing_photos, ignored_files) = check_photos(photos).await?;
+    Ok(DemoPhotosPreview {
+        missing_photos,
+        ignored_files,
+    })
+}
+
+/// Write then delete a small file, so an unusable media folder is known before the first row.
+async fn ensure_media_writable(storage: &dyn MediaStorage) -> Result<(), GelyanError> {
+    let key = format!("demo-install-{}.tmp", Uuid::now_v7());
+    storage
+        .put(&key, b"demo".to_vec(), "application/octet-stream")
+        .await
+        .map_err(|err| {
+            photos::refused(
+                "demo_media_not_writable",
+                format!("the photos cannot be stored (GELYAN_MEDIA_DIR): {err}. Nothing was written to the database"),
+            )
+        })?;
+    storage.delete(&key).await
+}
+
 /// Fill an empty database with the demo shop. Everything that can be refused is refused before the
 /// first write. `progress` receives the photos done and their total.
 pub async fn install_demo(
@@ -96,6 +139,9 @@ pub async fn install_demo(
     ensure_owner(pool).await?;
     let products = load_products()?;
     let (checked, missing_photos, ignored_files) = check_photos(photos).await?;
+    if !checked.is_empty() {
+        ensure_media_writable(storage).await?;
+    }
 
     let baseline = seed_baseline(pool).await?;
     let mut tx = pool.begin().await.map_err(db_err)?;
@@ -105,18 +151,21 @@ pub async fn install_demo(
     let pages = content::write_pages_tx(&mut tx, &baseline).await?;
     tx.commit().await.map_err(db_err)?;
 
-    let accessories = department(&written, "accessoires")?;
-    let coupon_starts_at = content::create_coupon(pool, &baseline, accessories).await?;
-
-    let stored =
-        store_photos(pool, storage, &baseline, &written, checked, &mut progress)
-            .await
-            .map_err(|err| GelyanError::Internal {
-                message: format!(
-                    "the catalogue is installed but its photos are incomplete: {err}. Recreate the database, then run `demo install` again"
-                ),
-            })?;
-    replace_index_jobs(pool, baseline.store_id).await?;
+    // The catalogue is committed: from here on, any failure leaves an incomplete shop.
+    let (coupon_starts_at, stored) = async {
+        let accessories = department(&written, "accessoires")?;
+        let coupon_starts_at = content::create_coupon(pool, &baseline, accessories).await?;
+        let stored =
+            store_photos(pool, storage, &baseline, &written, checked, &mut progress).await?;
+        replace_index_jobs(pool, baseline.store_id).await?;
+        Ok((coupon_starts_at, stored))
+    }
+    .await
+    .map_err(|err: GelyanError| GelyanError::Internal {
+        message: format!(
+            "the catalogue is installed but the demo shop is incomplete: {err}. Recreate the database, then run `demo install` again"
+        ),
+    })?;
 
     Ok(DemoInstallReport {
         attributes: written.attributes,
@@ -384,9 +433,11 @@ async fn ensure_owner(pool: &PgPool) -> Result<(), GelyanError> {
     ))
 }
 
-/// Strictly refuses any database that already contains catalog, customer, cart, or order records.
+/// Strictly refuses a database that holds anything a merchant wrote: catalogue, customers, carts,
+/// orders, document numbers, but also categories, pages, home page, legal texts and promotions.
+/// What `gelyan-cli seed` writes is accepted.
 ///
-/// This protects immutable accounting tables and real document sequences from accidental demo installation.
+/// This protects the work of the merchant, the accounting tables and the document sequences.
 pub async fn ensure_database_empty_for_demo(pool: &PgPool) -> Result<(), GelyanError> {
     let existing_rows: i64 = sqlx::query_scalar!(
         r#"
@@ -396,6 +447,15 @@ pub async fn ensure_database_empty_for_demo(pool: &PgPool) -> Result<(), GelyanE
             + (SELECT COUNT(*) FROM customers)
             + (SELECT COUNT(*) FROM carts)
             + (SELECT COUNT(*) FROM sequences)
+            + (SELECT COUNT(*) FROM attribute_definitions)
+            + (SELECT COUNT(*) FROM categories c
+               WHERE NOT EXISTS (SELECT 1 FROM stores s WHERE s.root_category_id = c.id))
+            + (SELECT COUNT(*) FROM category_media)
+            + (SELECT COUNT(*) FROM cms_page_versions)
+            + (SELECT COUNT(*) FROM contract_documents)
+            + (SELECT COUNT(*) FROM store_home_content)
+            + (SELECT COUNT(*) FROM store_media)
+            + (SELECT COUNT(*) FROM sales_rules)
         ) AS "total!"
         "#
     )
@@ -409,7 +469,7 @@ pub async fn ensure_database_empty_for_demo(pool: &PgPool) -> Result<(), GelyanE
         return Err(GelyanError::Conflict {
             code: "demo_requires_empty_database".to_owned(),
             message: format!(
-                "refusing to run `demo install` on a non-empty database ({existing_rows} existing catalog/order/customer/cart/sequence records found)"
+                "refusing to run `demo install` on a non-empty database ({existing_rows} existing records found: catalogue, categories, pages, home page, promotions, customers, carts or orders)"
             ),
         });
     }
