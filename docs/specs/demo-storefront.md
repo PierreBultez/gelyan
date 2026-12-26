@@ -214,21 +214,22 @@ The choice is made at installation:
 
 `demo install` then runs these steps:
 
-1. Check the empty database. Fetch the pack if needed, over HTTPS, to a temporary file with a size limit. Verify its SHA-256, then validate the data and every photo. A refusal writes nothing to the database. A failed download names the two options that need no network.
+1. Check the empty database: only what `seed` writes is accepted. A product, category, attribute, page version, legal text, home page, promotion, customer, cart, order or document number refuses the installation. Fetch the pack if needed, over HTTPS, to a temporary file with a size limit. Verify its SHA-256, then validate the data and every photo: each WebP of a pack is decoded, and each AVIF must be complete and have the announced dimensions (its pixels are not decoded). With photos, a test file proves that the media folder accepts writes. A refusal writes nothing to the database. A failed download names the two options that need no network.
 2. Write the catalogue in one transaction, through the catalogue services wherever they exist, so SQL rules and price evidence are the real ones.
 3. Encode each photo **once** and store it. Report progress.
 4. Print a JSON report: counts, missing photos and duration.
 
 - The cache is `var/cache/demo-assets/`, ignored by Git. A cached file with a wrong digest is downloaded again.
 - **Pack size**: 160,623,002 bytes for the 232 supplied photos, about 191 MB expected for 276 (measured on 25 December 2026, extrapolated for the last 44).
-- If step 3 fails, the catalogue is usable and incomplete. The report says to recreate the database. There is no resume.
+- If anything fails after step 2 (coupon, photos, home page), the shop is incomplete. The error says to recreate the database. There is no resume.
 - `--photos <directory>` accepts missing photos: they become empty slots, listed in the report. A photo that is present but invalid refuses the installation.
+- `--check-only` runs the photo checks alone: no database, nothing written. `npm run dev` uses it before `--fresh` erases the current database. It also removes the new database when its filling fails or is interrupted.
 - The command connects with the `gelyan_migrator` role, the only one allowed to write past prices and publication dates.
 - **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. A first measurement (48 photos, four at a time: 141 s) gave 13 min 30 s for 276 originals: too long. As planned for that case, the pack ships the encoded files, and the installation only checks and copies them. Measured on 25 December 2026, debug build:
 
   | Installation | Time | Media on disk |
   | --- | --- | --- |
-  | Pack of 232 photos | 13 s | 203 MB (about 240 MB expected for 276) |
+  | Pack of 232 photos, every image checked (26 December 2026) | 18 s | 203 MB (about 240 MB expected for 276) |
   | Folder of 232 originals, encoded on the spot | 6 min 55 s | 203 MB, same files |
   | `--without-photos` | 9 s | 0 |
 
