@@ -113,11 +113,11 @@ The photo pack is not published before P1.5d. Steps 4 and 5 make a provisional o
 
 The coupon `KOPANG10` cannot be tried on the first day: an announced reduction needs 30 recorded days of prices. The test `the_coupon_waits_for_thirty_recorded_days_then_reduces_accessories` moves the clock and proves it.
 
-## Retest after fix (CI run and review findings P15C-001 to P15C-006)
+## Retest after fix (CI run and review findings P15C-001 to P15C-007)
 
 The first CI run failed on two Playwright tests that a slow machine makes fail. The review then found
-six defects, fixed with the width of a button of the contact page. The steps marked « erases » remove
-`gelyan_dev`.
+six defects, fixed with the width of a button of the contact page, and a second review one more
+(step 3). The steps marked « erases » remove `gelyan_dev`. Step 3 uses the pack made in step 4 above.
 
 1. **Unusable photos no longer cost the database (terminal 1).**
 
@@ -135,7 +135,23 @@ six defects, fixed with the width of a button of the contact page. The steps mar
 
    ✅ `database gelyan_dev was not completely filled: it was removed`.
 
-3. **A page of the merchant is never overwritten (terminal 1, erases).**
+3. **Two runs at once never remove each other's database (terminal 1; temporary database `gelyan_race`).** The first command plays the second run: it creates the database while the photos are being checked.
+
+   ```bash
+   (sleep 3; psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -qc 'CREATE DATABASE gelyan_race') & GELYAN_DEV_DB=gelyan_race GELYAN_DEV_STATE_DIR=/tmp/gelyan-race npm run dev -- --no-build --photos var/cache/demo-assets/provisional.tar.zst
+   ```
+
+   ✅ It stops on `database "gelyan_race" already exists`, without `it was removed`.
+
+4. **The other database is still there (terminal 1).**
+
+   ```bash
+   psql postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres -c 'DROP DATABASE gelyan_race'
+   ```
+
+   ✅ `DROP DATABASE`: it existed, and is now cleaned up.
+
+5. **A page of the merchant is never overwritten (terminal 1, erases).**
 
    ```bash
    npm run dev -- --fresh --blank
@@ -143,7 +159,7 @@ six defects, fixed with the width of a button of the contact page. The steps mar
 
    Open `http://localhost:8090/admin/`, sign in as `owner@gelyan.local` / `OwnerPassword!2026`, then write and publish the page *Livraison et retours* in *Contenu › Pages*.
 
-4. **The demo is refused (terminal 2).**
+6. **The demo is refused (terminal 2).**
 
    ```bash
    target/debug/gelyan-cli --database-url postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan_dev demo install --without-photos
@@ -151,11 +167,11 @@ six defects, fixed with the width of a button of the contact page. The steps mar
 
    ✅ `refusing to run demo install on a non-empty database`. Your page is unchanged.
 
-5. **The contact page fits a phone (browser, 375 px).** Open `http://localhost:4200/aide/contact`.
+7. **The contact page fits a phone (browser, 375 px).** Open `http://localhost:4200/aide/contact`.
 
    ✅ *Télécharger les coordonnées du médiateur* is on two lines. The page does not scroll sideways.
 
-6. **Automatic tests (terminal 2, Ctrl+C in terminal 1 first; disposable `gelyan_e2e` database).**
+8. **Automatic tests (terminal 2, Ctrl+C in terminal 1 first; disposable `gelyan_e2e` database).**
 
    ```bash
    npm run test:e2e -- tests/10- tests/11- tests/23- tests/25-

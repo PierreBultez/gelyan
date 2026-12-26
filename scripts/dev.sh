@@ -229,11 +229,12 @@ if [[ "$db_exists" != "1" ]]; then
     photos) step "Creating database ${DB} with the demo shop, the photos of ${PHOTOS} and Admin accounts" ;;
     *) step "Creating database ${DB} with the demo shop, without photos, and Admin accounts" ;;
   esac
+  # Before the cleanup is armed: a database that another run has just created is not ours to drop.
+  psql "${MIG_ROOT}/postgres" -qc "CREATE DATABASE ${DB}"
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap drop_unfinished EXIT
-  psql "${MIG_ROOT}/postgres" -qc "CREATE DATABASE ${DB}"
   "${CLI[@]}" migrate >/dev/null
   INSTALLED=true
   case "${CONTENT:-without-photos}" in
