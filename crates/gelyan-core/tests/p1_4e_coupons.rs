@@ -41,8 +41,8 @@ use gelyan_core::{
     CreditMemoItemInput, ExpireOrderOutcome, LocalMediaStorage, PlaceOrderInput, RefundMode,
     WorkerConfig, WorkerStepOutcome, add_cart_item_for_customer, apply_cart_coupon_with_services,
     cancel_order, confirm_bank_transfer, create_admin_user, create_credit_memo,
-    expire_unpaid_order, get_admin_order_detail, get_guest_cart_with_services, install_demo_data,
-    list_order_invoices, remove_cart_coupon_with_services,
+    expire_unpaid_order, get_admin_order_detail, get_guest_cart_with_services,
+    install_test_catalog, list_order_invoices, remove_cart_coupon_with_services,
     select_cart_shipping_method_with_pickup_for_customer, update_cart_destination,
 };
 use gelyan_ext::{
@@ -419,7 +419,7 @@ fn base_rule_input(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn sql_invariants_enforced_under_gelyan_app(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 8).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
 
@@ -721,7 +721,7 @@ async fn sql_invariants_enforced_under_gelyan_app(migrator: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 8).await;
     let admin_id = create_test_admin(&migrator).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
@@ -1258,7 +1258,7 @@ async fn p1_exact_vectors_ttc_and_ht_reconcile_cart_order_and_invoice(migrator: 
 
 #[sqlx::test(migrations = "./migrations")]
 async fn p2_offers_are_classified_by_what_one_unit_gets(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
 
@@ -1453,7 +1453,7 @@ async fn p2_offers_are_classified_by_what_one_unit_gets(migrator: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn p3_concurrent_50_place_orders_on_10_use_code_and_cancel_expiry_race(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 65).await;
     let admin_id = create_test_admin(&migrator).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
@@ -2110,7 +2110,7 @@ async fn p3_concurrent_50_place_orders_on_10_use_code_and_cancel_expiry_race(mig
 
 #[sqlx::test(migrations = "./migrations")]
 async fn p4_facturx_bg27_and_partial_then_final_credit_memo_exact(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 8).await;
     let admin_id = create_test_admin(&migrator).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
@@ -2508,7 +2508,7 @@ async fn p4_facturx_bg27_and_partial_then_final_credit_memo_exact(migrator: PgPo
 
 #[sqlx::test(migrations = "./migrations")]
 async fn cart_merge_gdpr_export_anonymisation_dst_and_batch_idempotence(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 8).await;
     let (channel_id, all_groups, guest_group_id, _general_group_id) =
         default_channel_and_groups(&app).await;
@@ -3010,7 +3010,7 @@ async fn cart_merge_gdpr_export_anonymisation_dst_and_batch_idempotence(migrator
 async fn p3_concurrent_per_subject_caps_rename_guard_and_simulation_order_independence(
     migrator: PgPool,
 ) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 24).await;
     let admin_id = create_test_admin(&migrator).await;
     let (channel_id, all_groups, _guest_group_id, _general_group_id) =
@@ -3449,7 +3449,7 @@ async fn p3_concurrent_per_subject_caps_rename_guard_and_simulation_order_indepe
 /// The sealed PDF is dumped for `scripts/check-facturx.sh` (veraPDF + XSD + Schematron).
 #[sqlx::test(migrations = "./migrations")]
 async fn p4_stacked_rules_emit_one_bg27_allowance_per_rule_share(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 8).await;
     let admin_id = create_test_admin(&migrator).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
@@ -3827,7 +3827,7 @@ fn guest_account() -> CheckoutAccount {
 /// and then needs `FOR KEY SHARE` on the rule (usage foreign keys).
 #[sqlx::test(migrations = "./migrations")]
 async fn cr03_admin_rule_edit_and_delete_never_deadlock_with_checkout(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 6).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![];
@@ -3893,7 +3893,7 @@ async fn cr03_admin_rule_edit_and_delete_never_deadlock_with_checkout(migrator: 
 /// and then refused at PlaceOrder.
 #[sqlx::test(migrations = "./migrations")]
 async fn cr02_guest_email_limit_requires_a_code(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let mut input = base_rule_input(
@@ -3937,7 +3937,7 @@ async fn cr02_guest_email_limit_requires_a_code(migrator: PgPool) {
 /// apply is not frozen on the order.
 #[sqlx::test(migrations = "./migrations")]
 async fn cr07_zero_total_refused_and_cr09_unapplied_code_not_frozen(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![Arc::new(FlatTestCarrier {
@@ -4091,7 +4091,7 @@ async fn cr07_zero_total_refused_and_cr09_unapplied_code_not_frozen(migrator: Pg
 /// CR-13: two workers running the same batch at once never generate more than requested.
 #[sqlx::test(migrations = "./migrations")]
 async fn cr13_overlapping_batch_runs_never_overshoot(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 6).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let rule = create_sales_rule(
@@ -4153,7 +4153,7 @@ async fn cr13_overlapping_batch_runs_never_overshoot(migrator: PgPool) {
 /// they serialise instead of deadlocking.
 #[sqlx::test(migrations = "./migrations")]
 async fn cc06_admin_edit_and_delete_of_one_rule_never_deadlock(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 8).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![];
@@ -4190,7 +4190,7 @@ async fn cc06_admin_edit_and_delete_of_one_rule_never_deadlock(migrator: PgPool)
 /// same channel, so the "already used" guard sees that order and no price changes under it.
 #[sqlx::test(migrations = "./migrations")]
 async fn cc03_admin_edits_wait_for_in_flight_checkouts(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 6).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let input = base_rule_input(
@@ -4245,7 +4245,7 @@ async fn cc03_admin_edits_wait_for_in_flight_checkouts(migrator: PgPool) {
 /// per-customer limit reports `promotion_usage_exhausted`, so the storefront keeps the code.
 #[sqlx::test(migrations = "./migrations")]
 async fn cc04_automatic_rule_exhaustion_has_its_own_code(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let customer = Uuid::now_v7();
@@ -4318,7 +4318,7 @@ async fn cc04_automatic_rule_exhaustion_has_its_own_code(migrator: PgPool) {
 /// chunk instead of deadlocking with it (batches, then coupons, then the rule).
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e001_delete_waits_for_a_generation_chunk(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 6).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let input = base_rule_input(
@@ -4392,7 +4392,7 @@ async fn p14e001_delete_waits_for_a_generation_chunk(migrator: PgPool) {
 /// `cart_changed` instead of debiting the new code, and accepts once the cart is priced again.
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e009_renamed_code_is_never_debited_for_the_old_one(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let mut input = base_rule_input(
@@ -4477,7 +4477,7 @@ async fn p14e009_renamed_code_is_never_debited_for_the_old_one(migrator: PgPool)
 /// frozen on an order (it would become an unrenderable Factur-X BT-139 reason).
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e002_control_characters_are_refused_in_labels(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 2).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let input = base_rule_input(
@@ -4517,7 +4517,7 @@ async fn p14e002_control_characters_are_refused_in_labels(migrator: PgPool) {
 /// taken on its net after discounts, in the cart and in the simulator alike.
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e030_oss_threshold_is_decided_after_discounts(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     sqlx::query(
@@ -4642,7 +4642,7 @@ async fn p14e030_oss_threshold_is_decided_after_discounts(migrator: PgPool) {
 /// P14E-011: guessing resistance is bounded over every batch of the channel with the same shape.
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e011_guessing_bound_counts_earlier_batches_of_the_channel(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let mk_rule = |name: &'static str, priority: i32| {
@@ -4694,7 +4694,7 @@ async fn p14e011_guessing_bound_counts_earlier_batches_of_the_channel(migrator: 
 /// stands for one of its own unused codes (or the marked placeholder when no code is typed).
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e013_generated_draft_only_takes_its_own_codes(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let product = create_priced_product(
@@ -4809,7 +4809,7 @@ async fn p14e016_release_only_touches_its_own_window(migrator: PgPool) {
 /// free and unorderable; it is refused, with or without a code or a threshold.
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e033_universal_free_automatic_rule_is_refused(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let mut all_free = base_rule_input(
@@ -4915,7 +4915,7 @@ async fn p14e033_universal_free_automatic_rule_is_refused(migrator: PgPool) {
 /// second occurrence of the repeated autumn hour included.
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e035_unedited_bounds_keep_their_instant(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let mut input = base_rule_input(
@@ -4960,7 +4960,7 @@ async fn p14e035_unedited_bounds_keep_their_instant(migrator: PgPool) {
 /// the rule as committed by that edit, not as it was when its statement started.
 #[sqlx::test(migrations = "./migrations")]
 async fn p14e041_rule_edit_committed_during_the_lock_wait_is_seen(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("demo");
+    install_test_catalog(&migrator).await.expect("demo");
     let app = connect_as_gelyan_app(&migrator, 4).await;
     let (channel_id, groups, _, _) = default_channel_and_groups(&app).await;
     let mut input = base_rule_input(

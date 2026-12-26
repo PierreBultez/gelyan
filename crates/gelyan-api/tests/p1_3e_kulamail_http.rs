@@ -11,7 +11,7 @@ use gelyan_core::mail::{MailJobHandler, MailService};
 use gelyan_core::withdrawals::{Declaration, submit};
 use gelyan_core::{
     AsyncJobHandler, ClaimedAsyncJob, ConfigService, CreateAdminInput, MasterKey, complete_job,
-    create_admin_user, install_demo_data,
+    create_admin_user, install_test_catalog,
 };
 use gelyan_ext::{GelyanBuilder, NoopSearchEngine};
 use serde_json::{Value, json};
@@ -188,7 +188,7 @@ async fn declare(pool: &PgPool, email: &str) -> (Uuid, Uuid) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn kulamail_settings_feedback_and_decisions(owner: PgPool) {
     let pool = runtime_pool(&owner).await;
-    install_demo_data(&pool).await.unwrap();
+    install_test_catalog(&pool).await.unwrap();
     for (email, role) in [
         ("admin-kula@gelyan.local", "admin"),
         ("ops-kula@gelyan.local", "operator"),

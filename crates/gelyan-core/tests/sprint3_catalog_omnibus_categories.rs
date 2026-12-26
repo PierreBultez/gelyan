@@ -11,7 +11,7 @@ use gelyan_core::{
     archive_admin_product, compute_omnibus_reference, create_admin_product,
     create_attribute_definition, create_attribute_option, create_attribute_set, create_category,
     create_product_price, create_product_promotion, delete_draft_product, delete_product_media,
-    get_admin_product, get_category_tree, install_demo_data, move_category, reindex_search,
+    get_admin_product, get_category_tree, install_test_catalog, move_category, reindex_search,
     reorder_product_media, resolve_storefront_path, seed_baseline, update_admin_product,
     update_category, upload_product_media,
 };
@@ -988,7 +988,7 @@ async fn categories_500_rapid_creates_concurrent_move_cycle_safety_and_descendan
 async fn media_lossy_webp_reorder_and_async_search_worker_and_demo(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
     // 1. Demo install enriched fixtures
-    let report = install_demo_data(&migrator_pool)
+    let report = install_test_catalog(&migrator_pool)
         .await
         .expect("demo install");
     // 6 historical products + 5 « Pulls » (P1.4f); 24 hoodie variants + 5 pull variants.
@@ -1121,7 +1121,7 @@ async fn demo_install_with_media_populates_swatch_texture_and_variant_search_sku
     let tmp_dir = std::env::temp_dir().join(format!("gelyan-demo-media-{}", Uuid::now_v7()));
     let storage = LocalMediaStorage::new(&tmp_dir);
 
-    let report = gelyan_core::install_demo_data_with_media(&pool, Some(&storage))
+    let report = gelyan_core::install_test_catalog_with_media(&pool, Some(&storage))
         .await
         .expect("demo install with media");
     // 6 historical products + 5 « Pulls » (P1.4f); 24 hoodie variants + 5 pull variants.
@@ -1167,7 +1167,7 @@ async fn demo_install_with_media_populates_swatch_texture_and_variant_search_sku
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn l1_price_proof_stays_with_its_channel_and_variant(pool: PgPool) {
-    install_demo_data(&pool).await.unwrap();
+    install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let (product, parent, channel): (Uuid, Uuid, Uuid) = sqlx::query_as(
         "SELECT id, parent_id, (SELECT id FROM channels LIMIT 1) FROM products
@@ -1240,7 +1240,7 @@ async fn l1_price_proof_stays_with_its_channel_and_variant(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn l1_archive_and_disabled_channel_leave_gaps_in_public_evidence(pool: PgPool) {
-    let demo = install_demo_data(&pool).await.unwrap();
+    let demo = install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let id = demo.demo_product_id;
     let channel = demo.baseline.channel_id;
@@ -1291,7 +1291,7 @@ async fn l1_archive_and_disabled_channel_leave_gaps_in_public_evidence(pool: PgP
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn l1_channel_and_last_store_gate_publication(pool: PgPool) {
-    let demo = install_demo_data(&pool).await.unwrap();
+    let demo = install_test_catalog(&pool).await.unwrap();
     let app = connect_as_gelyan_app(&pool).await;
     let id = demo.demo_product_id;
     let channel = demo.baseline.channel_id;

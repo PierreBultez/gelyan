@@ -1,5 +1,6 @@
 import { expect as baseExpect, type Page, test } from '@playwright/test';
 
+import { PLAID } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -221,20 +222,22 @@ test('P5 + P2: storefront coupon apply, replace (not_applicable reason), remove,
   await dismissCookieNotice(page);
 
   // P2: Product page must NEVER show a coupon-derived strikethrough or percentage
-  await page.goto(`${E2E.storeUrl}/p/hoodie-essentiel-kopang-noir`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Hoodie Essentiel Kopang');
+  await page.goto(`${E2E.storeUrl}/p/${PLAID.slug}`);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(PLAID.name);
   await expect(page.locator('del')).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText(CODE_WELCOME);
   await expect(page.locator('body')).not.toContainText('Offre bienvenue');
 
   // Add hoodie to cart and go to Cart
-  await addToCart(page, 'hoodie-essentiel-kopang-noir');
+  await addToCart(page, PLAID.slug);
   const initialTotal = (await page.getByTestId('grand-total').textContent())!.trim();
 
   // 1. Apply CODE_WELCOME via keyboard (fill + Enter)
   const couponInput = page.getByTestId('coupon-input');
   await couponInput.focus();
   await couponInput.fill(CODE_WELCOME.toLowerCase());
+  // Enter does nothing while the cart is still loading, like the button.
+  await expect(page.getByTestId('coupon-apply-btn')).toBeEnabled();
   await page.keyboard.press('Enter');
 
   await expect(page.getByTestId('cart-discount-line')).toContainText('Offre bienvenue -10 €');
@@ -319,7 +322,7 @@ for (const viewport of VIEWPORTS) {
   }) => {
     await page.setViewportSize(viewport);
     await dismissCookieNotice(page);
-    await addToCart(page, 'hoodie-essentiel-kopang-noir');
+    await addToCart(page, PLAID.slug);
 
     // Apply CODE_THRESHOLD so the warning banner is visible, then inspect axe
     await page.getByTestId('coupon-input').fill(CODE_THRESHOLD);
@@ -364,7 +367,7 @@ test('P5 Brute-force throttle: 11th wrong code in an hour shows « Trop de tenta
   page,
 }) => {
   await dismissCookieNotice(page);
-  await addToCart(page, 'hoodie-essentiel-kopang-noir');
+  await addToCart(page, PLAID.slug);
 
   const input = page.getByTestId('coupon-input');
   const applyBtn = page.getByTestId('coupon-apply-btn');

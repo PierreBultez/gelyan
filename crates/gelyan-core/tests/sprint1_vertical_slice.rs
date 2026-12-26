@@ -14,7 +14,7 @@ use gelyan_core::{
     ConfirmBankTransferInput, DEMO_PRODUCT_SLUG, ExpireOrderOutcome, OrderAxes, PlaceOrderInput,
     add_cart_item, build_search_document_for_store, cancel_order, confirm_bank_transfer,
     expire_unpaid_order, get_admin_order_detail, get_guest_cart, get_storefront_bootstrap,
-    install_demo_data, place_order, remove_cart_item, resolve_storefront_path, seed_baseline,
+    install_test_catalog, place_order, remove_cart_item, resolve_storefront_path, seed_baseline,
     update_cart_destination,
 };
 use gelyan_ext::{PaymentInitiationContext, PaymentInitiationResult, PaymentProvider};
@@ -176,7 +176,7 @@ async fn insert_test_product(
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn demo_install_and_bootstrap_resolve_vertical_slice_under_gelyan_app(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
 
     let bootstrap = get_storefront_bootstrap(&app_pool, None)
@@ -792,7 +792,7 @@ async fn t7_bank_transfer_confirmation_and_canceled_order_rejection(pool: PgPool
 /// `place_order` succeeds with 0 `409 price_changed`, and unknown country `ZZ` is rejected `422`.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn review_dom_destination_updates_cart_and_rejects_unknown_country_zz(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
     let provider = BankTransferProvider::demo();
 
@@ -851,7 +851,7 @@ async fn review_dom_destination_updates_cart_and_rejects_unknown_country_zz(pool
 /// `/bootstrap`, `/resolve`, and `cart`.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn review_active_promotion_matches_between_bootstrap_resolve_and_cart(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let channel_id: Uuid =
         sqlx::query_scalar("SELECT channel_id FROM stores WHERE is_default = TRUE")
             .fetch_one(&pool)
@@ -1017,7 +1017,7 @@ impl PaymentProvider for FailingPhase2Provider {
 /// with `order_id`, `order_number`, `tracking_token`, and `retryable: true` so nothing is lost.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn review_phase2_failure_returns_retryable_503_preserving_order_credentials(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
 
     let cart = add_cart_item(
@@ -1072,7 +1072,7 @@ async fn review_phase2_failure_returns_retryable_503_preserving_order_credential
 /// Review regression: `GET /cart` without token creates ZERO rows in `carts`.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn review_get_guest_cart_without_token_inserts_zero_rows(pool: PgPool) {
-    let _ = install_demo_data(&pool).await.expect("demo install");
+    let _ = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
 
     for _ in 0..5 {

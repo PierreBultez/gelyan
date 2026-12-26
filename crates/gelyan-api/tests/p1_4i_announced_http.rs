@@ -12,7 +12,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use gelyan_api::{CSRF_CLIENT_HEADER, build_app_router};
 use gelyan_core::offers::OfferEngine;
-use gelyan_core::{CreateAdminInput, create_admin_user, install_demo_data};
+use gelyan_core::{CreateAdminInput, create_admin_user, install_test_catalog};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -96,7 +96,7 @@ async fn login(app: &Router, email: &str) -> String {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn p1_4i_announced_reduction_http_contract(owner: PgPool) {
-    install_demo_data(&owner).await.expect("demo");
+    install_test_catalog(&owner).await.expect("demo");
     let pool = PgPoolOptions::new()
         .max_connections(12)
         .after_connect(|conn, _| {

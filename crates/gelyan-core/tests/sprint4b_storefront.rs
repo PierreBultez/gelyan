@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gelyan_core::{
     CATEGORY_PAGE_SIZE, DEMO_LOOKBOOK_SKU, DEMO_PRODUCT_SKU, DEMO_SHOE_SKU, DEMO_SHOE_SLUG,
     DEMO_SOAP_SKU, ResolvedStorefrontRoute, add_cart_item_with_services,
-    get_guest_cart_with_services, install_demo_data, resolve_storefront_path_page,
+    get_guest_cart_with_services, install_test_catalog, resolve_storefront_path_page,
 };
 use gelyan_ext::ShippingCarrier;
 use gelyan_shipping_standard::StandardShippingCarrier;
@@ -51,7 +51,7 @@ fn carriers() -> Vec<Arc<dyn ShippingCarrier>> {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn requires_shipping_follows_place_order_rule(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
     let carriers = carriers();
     let hoodie = product_id(&pool, DEMO_PRODUCT_SKU).await;
     let reference = product_id(&pool, DEMO_LOOKBOOK_SKU).await;
@@ -147,7 +147,7 @@ async fn requires_shipping_follows_place_order_rule(migrator_pool: PgPool) {
 async fn cart_lines_carry_main_image_withdrawal_flags_and_omnibus(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
     // Seed historical publication proof as the fixture owner. The cart runs as gelyan_app.
-    install_demo_data(&migrator_pool)
+    install_test_catalog(&migrator_pool)
         .await
         .expect("demo install");
     let carriers = carriers();
@@ -228,7 +228,7 @@ async fn cart_lines_carry_main_image_withdrawal_flags_and_omnibus(migrator_pool:
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn breadcrumbs_and_category_pagination(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
 
     let product = resolve_storefront_path_page(&pool, DEMO_SHOE_SLUG, None, 1)
         .await

@@ -3,6 +3,11 @@
 #
 #   npm run dev                 # build + start Meilisearch CE, API/worker (+ /admin) and SSR storefront
 #   npm run dev -- --fresh      # same, but drop & recreate dev DB, Meilisearch data, and local media
+#                               # (same demo shop as the first run, without photos by default)
+#   npm run dev -- --photos <folder or pack>  # demo shop with the photos you already have; any
+#                                 # missing one is an empty slot. Needs a new database (--fresh)
+#   npm run dev -- --without-photos  # demo shop without photos: already the default until P1.5d
+#   npm run dev -- --blank      # new database without products: the base data of `gelyan-cli seed`
 #   npm run dev -- --no-build   # skip the Rust/Angular builds (reuse target/ and dist/)
 #   npm run dev -- --stripe-mock  # also start the local Stripe API mock (e2e/support/stripe-mock.mjs)
 #                                 # and enable Stripe with fake sk_test_ keys (never a live key)
@@ -14,7 +19,7 @@
 #                                        # (e2e/support/chronopost-mock.mjs); combine both freely
 #
 # On first run (or with --fresh) the database is created, migrated, filled with the demo
-# fixture, indexed in Meilisearch CE, and seeded with two Admin accounts. Ctrl+C stops everything.
+# shop, indexed in Meilisearch CE, and seeded with two Admin accounts. Ctrl+C stops everything.
 #
 # Overridable environment variables (defaults are the local dev values from
 # scripts/provision-postgres-dev.sql — never use this script in production):
@@ -49,20 +54,43 @@ STRIPE_MOCK=false
 KULAMAIL_MOCK=false
 MONDIAL_RELAY_MOCK=false
 CHRONOPOST_MOCK=false
-for arg in "$@"; do
+# What a new database holds: the demo shop without photos, the demo shop with PHOTOS, or nothing.
+CONTENT=""
+PHOTOS=""
+choose_content() {
+  if [[ -n "$CONTENT" && "$CONTENT" != "$1" ]]; then
+    echo "Choose one of --photos, --without-photos and --blank." >&2
+    exit 2
+  fi
+  CONTENT="$1"
+}
+while (($#)); do
+  arg="$1"
+  shift
   case "$arg" in
     --fresh) FRESH=true ;;
+    --blank) choose_content blank ;;
+    --without-photos) choose_content without-photos ;;
+    --photos)
+      choose_content photos
+      PHOTOS="${1:-}"
+      if [[ ! -e "$PHOTOS" ]]; then
+        echo "--photos needs an existing folder or pack (got '${PHOTOS}')." >&2
+        exit 2
+      fi
+      shift
+      ;;
     --no-build) BUILD=false ;;
     --stripe-mock) STRIPE_MOCK=true ;;
     --kulamail-mock) KULAMAIL_MOCK=true ;;
     --mondial-relay-mock) MONDIAL_RELAY_MOCK=true ;;
     --chronopost-mock) CHRONOPOST_MOCK=true ;;
     -h | --help)
-      sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,/^set -euo/{/^set -euo/!p}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "Unknown option: $arg (use --fresh, --no-build, --stripe-mock, --kulamail-mock, --mondial-relay-mock, --chronopost-mock or --help)" >&2
+      echo "Unknown option: $arg (use --fresh, --photos <folder or pack>, --without-photos, --blank, --no-build, --stripe-mock, --kulamail-mock, --mondial-relay-mock, --chronopost-mock or --help)" >&2
       exit 2
       ;;
   esac
@@ -171,13 +199,30 @@ if $FRESH; then
   rm -rf "$MEILI_DATA_DIR" "$MEDIA_DIR" "$CATALOG_IMPORT_DIR" "$KULAMAIL_STATE_FILE" "$MAIL_DROP_DIR"
 fi
 mkdir -p "$MEDIA_DIR"
+INSTALLED=false
+INSTALL_REPORT="${DEV_STATE_DIR}/demo-install.json"
 
 if [[ "$db_exists" != "1" ]]; then
-  step "Creating database ${DB} with demo data and Admin accounts"
+  case "${CONTENT:-without-photos}" in
+    blank) step "Creating database ${DB} without products (--blank) and Admin accounts" ;;
+    photos) step "Creating database ${DB} with the demo shop, the photos of ${PHOTOS} and Admin accounts" ;;
+    *) step "Creating database ${DB} with the demo shop, without photos, and Admin accounts" ;;
+  esac
   psql "${MIG_ROOT}/postgres" -qc "CREATE DATABASE ${DB}"
   "${CLI[@]}" migrate >/dev/null
-  GELYAN_MEDIA_DIR="$MEDIA_DIR" "${CLI[@]}" demo install >/dev/null
+  INSTALLED=true
+  case "${CONTENT:-without-photos}" in
+    blank) INSTALL=(seed) ;;
+    photos) INSTALL=(demo install --photos "$PHOTOS") ;;
+    *) INSTALL=(demo install --without-photos) ;;
+  esac
+  if ! GELYAN_MEDIA_DIR="$MEDIA_DIR" "${CLI[@]}" "${INSTALL[@]}" >"$INSTALL_REPORT"; then
+    # Leave no half-made database behind: the next run would reuse it.
+    psql "${MIG_ROOT}/postgres" -qc "DROP DATABASE ${DB} WITH (FORCE)"
+    fail "the database could not be filled (see the message above): ${DB} was removed again"
+  fi
 else
+  [[ -z "$CONTENT" ]] || fail "database ${DB} already exists: add --fresh to recreate it with --${CONTENT} (this erases it)"
   step "Reusing database ${DB} (applying pending migrations)"
   "${CLI[@]}" migrate >/dev/null
 fi
@@ -385,10 +430,15 @@ done
 
 echo
 bold "Gelyan is running — Ctrl+C to stop everything"
+# A --blank database, or one made before the demo shop of P1.5c, has other pages.
+DEMO_LINKS="  Products     none of the demo shop: this database was made with --blank or before P1.5c"
+if [[ "$(psql "$MIG_URL" -Atqc "SELECT 1 FROM products WHERE sku = 'KPG-HOODIE'")" == "1" ]]; then
+  DEMO_LINKS="  Product      http://127.0.0.1:${STORE_PORT}/p/hoodie-kveld
+  Category     http://127.0.0.1:${STORE_PORT}/c/homme"
+fi
 cat <<EOF
   Storefront   http://127.0.0.1:${STORE_PORT}/
-  Product      http://127.0.0.1:${STORE_PORT}/p/chaussure-toile-ete-ecru
-  Category     http://127.0.0.1:${STORE_PORT}/c/vetements/chaussures
+${DEMO_LINKS}
   Admin        http://127.0.0.1:${API_PORT}/admin/
                  ${OWNER_EMAIL} / ${OWNER_PASSWORD}   (super_admin)
                  ${OPS_EMAIL} / ${OPS_PASSWORD}  (operator: catalog R/W, schema & settings R/O)
@@ -416,6 +466,19 @@ cat <<EOF
   Reset        npm run dev -- --fresh
 
 EOF
+if $INSTALLED; then
+  case "${CONTENT:-without-photos}" in
+    blank) ;;
+    photos)
+      bold "Photos: $(sed -n 's/^  "photos_installed": \([0-9]*\),*$/\1/p' "$INSTALL_REPORT") installed. The missing ones are empty slots, listed in ${INSTALL_REPORT}"
+      ;;
+    *)
+      warn "This demo shop has no photos: every product shows an empty slot. The photo pack is not published yet."
+      warn "With photos you already have: npm run dev -- --fresh --photos <folder or pack>"
+      ;;
+  esac
+  echo
+fi
 
 # Meilisearch may be stopped and restarted by hand (search-down walkthrough, P1.4f): it only gets a
 # warning. Any other service stopping stops everything.

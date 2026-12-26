@@ -27,11 +27,11 @@ use gelyan_core::{
     LABEL_RETENTION_DAYS, LabelCarriers, LabelVoidMode, LocalMediaStorage, PlaceOrderInput,
     ShipmentItemInput, ShipmentLabelJobHandler, WorkerConfig, add_cart_item_with_services,
     carrier_reference_for_label, confirm_bank_transfer, create_admin_user, create_shipment,
-    download_shipment_label, erase_label_files_for_request, get_shipment_label, install_demo_data,
-    list_shipment_labels, place_order_for_storefront_with_pickup, purge_due_label_files,
-    recover_label_attempts, request_labels_for_orders, request_shipment_label,
-    retry_shipment_label, select_cart_shipping_method_with_pickup, suggested_label_weight_grams,
-    void_shipment_label,
+    download_shipment_label, erase_label_files_for_request, get_shipment_label,
+    install_test_catalog, list_shipment_labels, place_order_for_storefront_with_pickup,
+    purge_due_label_files, recover_label_attempts, request_labels_for_orders,
+    request_shipment_label, retry_shipment_label, select_cart_shipping_method_with_pickup,
+    suggested_label_weight_grams, void_shipment_label,
 };
 use gelyan_ext::{
     LabelError, LabelFailureReason, LabelFormat, LabelParty, LabelReadiness, LabelReadinessStatus,
@@ -616,7 +616,7 @@ struct Shop {
 impl Shop {
     async fn open(migrator: &PgPool, code: &'static str, method: &'static str) -> Self {
         let app = connect_as_gelyan_app(migrator).await;
-        install_demo_data(&app).await.expect("install demo");
+        install_test_catalog(&app).await.expect("install demo");
         Self::finish(app, migrator, code, method).await
     }
 

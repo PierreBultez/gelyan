@@ -1938,7 +1938,7 @@ mod tests {
     async fn batch_documents_match_individual_reads_with_four_queries_for_simple_products(
         pool: PgPool,
     ) {
-        let demo = crate::install_demo_data(&pool).await.expect("demo");
+        let demo = crate::install_test_catalog(&pool).await.expect("demo");
         let store_id = demo.baseline.store_id;
         let reads = Arc::new(AtomicUsize::new(0));
         let counter = reads.clone();

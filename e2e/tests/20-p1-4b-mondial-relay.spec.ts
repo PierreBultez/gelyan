@@ -1,5 +1,6 @@
 import { expect as baseExpect, request, test } from '@playwright/test';
 
+import { PLAID } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -164,7 +165,7 @@ test('R1 + R3: search 75011, keyboard selection, 15-min cache hit, 7s outage fal
   await dismissCookieNotice(page);
   const externalUrls = attachNoExternalRequestsGuard(page);
 
-  await addToCart(page, 'hoodie-essentiel-kopang-noir');
+  await addToCart(page, PLAID.slug);
   await page.goto('/checkout');
   await expect(page.getByRole('heading', { level: 1, name: 'Commande' })).toBeVisible();
 
@@ -317,7 +318,7 @@ adminTest(
     await expect(page).toHaveURL(/\/compte$/);
 
     // 2. Add hoodie to cart, pick point 000101, then delete 000101 on mock -> PlaceOrder rejected before Phase 1!
-    await addToCart(page, 'hoodie-essentiel-kopang-noir');
+    await addToCart(page, PLAID.slug);
     await page.goto('/checkout');
     await page.getByRole('radio', { name: /Point Relais Mondial Relay/ }).check({ force: true });
     await searchPickupPoints(page, '75011');
@@ -377,7 +378,7 @@ adminTest(
     await dismissCookieNotice(guestPage);
     const guestEmail = `relay.guest.${Date.now()}@example.test`;
     const guestAfter = Date.now();
-    await addToCart(guestPage, 'hoodie-essentiel-kopang-noir');
+    await addToCart(guestPage, PLAID.slug);
     await guestPage.goto('/checkout');
     await guestPage.getByRole('radio', { name: /Point Relais Mondial Relay/ }).check({ force: true });
     await searchPickupPoints(guestPage, '75011');
@@ -458,7 +459,7 @@ adminTest(
     };
     const guestEmail = `relay.billing.${Date.now()}@example.test`;
 
-    await addToCart(page, 'hoodie-essentiel-kopang-noir');
+    await addToCart(page, PLAID.slug);
     await page.goto('/checkout');
     await expect(page.getByRole('heading', { level: 1, name: 'Commande' })).toBeVisible();
 

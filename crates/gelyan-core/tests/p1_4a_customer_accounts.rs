@@ -71,7 +71,7 @@ async fn ctx(migrator: &PgPool) -> Ctx {
 
 /// With the demo catalog (carts and orders).
 async fn ctx_demo(migrator: &PgPool) -> Ctx {
-    gelyan_core::install_demo_data(migrator)
+    gelyan_core::install_test_catalog(migrator)
         .await
         .expect("demo data");
     ctx_seeded(migrator).await

@@ -174,7 +174,10 @@ test('Journey P1.1b — Swatch editor, configurable creation, 4-step wizard (+ N
 
   // 3. Wizard Step 1 (Axes) -> Step 2 (Values + inline "+ Nouvelle option") -> Step 3 -> Step 4
   await expect(page.getByRole('heading', { level: 1, name: 'Créer des variantes' })).toBeVisible();
-  // Ensure Teinte P11 & Format P11 are checked
+  // The wizard preselects the first axes of the shop: keep only Teinte P11 & Format P11.
+  const axes = page.getByRole('list', { name: 'Axes éligibles' }).getByRole('listitem');
+  await expect(axes.filter({ hasText: 'Teinte P11' })).toBeVisible(); // `all()` never waits for the list
+  for (const other of await axes.filter({ hasNotText: 'P11' }).getByRole('checkbox').all()) await other.uncheck();
   for (const axisName of ['Teinte P11', 'Format P11']) {
     const cb = page.locator('li', { hasText: axisName }).getByRole('checkbox').first();
     if (!(await cb.isChecked())) await cb.check();

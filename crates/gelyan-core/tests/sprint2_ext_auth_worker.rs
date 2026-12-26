@@ -15,7 +15,7 @@ use gelyan_core::{
     AsyncJobHandler, AsyncWorker, ClaimedAsyncJob, ConfigService, ConfigValueSource,
     ConfigValueUpdate, CreateAdminInput, MAX_FAILED_LOGIN_ATTEMPTS, MasterKey, PlaceOrderInput,
     WorkerConfig, WorkerStepOutcome, add_cart_item_with_hooks, authenticate_admin,
-    create_admin_user, enqueue_async_job, get_admin_order_detail, install_demo_data,
+    create_admin_user, enqueue_async_job, get_admin_order_detail, install_test_catalog,
     place_order_with_hooks, revoke_admin_session, seed_baseline, sweep_expired_unpaid_orders,
     verify_admin_session,
 };
@@ -588,7 +588,7 @@ impl OrderEventSubscriber for RecordingOrderSubscriber {
 async fn skip_locked_worker_concurrency_retry_dead_letter_hooks_and_unpaid_order_expiry(
     pool: PgPool,
 ) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
 
     // 1. Concurrent SKIP LOCKED processing: 20 workers racing on 10 jobs -> zero double execution.

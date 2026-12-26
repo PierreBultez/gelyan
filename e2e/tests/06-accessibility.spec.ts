@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { CAP, DEPARTMENT, ENGRAVED_BELT, LAUNDRY, PLAID } from '../support/catalog';
 import { VIEWPORTS, addToCart, dismissCookieNotice, expectNoAxeViolations, choose, fillCheckoutForm } from '../support/env';
 
 /**
@@ -21,9 +22,9 @@ for (const viewport of VIEWPORTS) {
       await expect(page.getByRole('button', { name: 'J’ai compris' })).toBeHidden();
 
       for (const path of [
-        '/c/vetements',
-        '/p/chaussure-toile-ete-ecru',
-        '/p/lessive-delicate-bio-500ml',
+        `/c/${DEPARTMENT.slug}`,
+        `/p/${CAP.slug}`,
+        `/p/${LAUNDRY.slug}`,
         '/page-inexistante',
         '/legal/cgv',
         '/retractation',
@@ -45,8 +46,8 @@ for (const viewport of VIEWPORTS) {
       await page.keyboard.press('Tab');
       const ring = await search.evaluate((el) => getComputedStyle(el.closest('.kp-input')!).outlineWidth);
       expect(ring).toBe('3px');
-      await search.fill('chausure');
-      await expect(page.getByRole('option', { name: /Chaussure Toile/ })).toBeVisible();
+      await search.fill(CAP.typo);
+      await expect(page.getByRole('option', { name: new RegExp(CAP.name) })).toBeVisible();
       await expectNoAxeViolations(page, `search open ${viewport.name}`);
       await search.press('Escape');
       await expect(page.getByRole('option')).toHaveCount(0);
@@ -63,8 +64,8 @@ for (const viewport of VIEWPORTS) {
     test('cart, checkout (with validation errors) and bank transfer confirmation', async ({ page }) => {
       await dismissCookieNotice(page);
       // An Art. L221-28 excluded line (notice per line) next to a regular one.
-      await addToCart(page, 'lessive-delicate-bio-500ml');
-      await addToCart(page, 'hoodie-essentiel-kopang-noir');
+      await addToCart(page, ENGRAVED_BELT.slug + ENGRAVED_BELT.variant);
+      await addToCart(page, PLAID.slug);
       await expect(page.getByText('Pas de droit de rétractation pour cet article')).toBeVisible();
       await expectNoAxeViolations(page, `cart ${viewport.name}`);
 

@@ -1,6 +1,8 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
+import { ENGRAVED_BELT, PLAID, ROLL_NECK } from '../support/catalog';
 import { E2E, VIEWPORTS, choose, dismissCookieNotice, expectNoAxeViolations, fillCheckoutForm } from '../support/env';
+import { historyCaughtUp } from '../support/history';
 
 const origin = 'http://127.0.0.1:4301';
 let ssr: ChildProcess;
@@ -39,7 +41,7 @@ for (const viewport of VIEWPORTS) {
   test('L1: colour notice, mediator and sale terms at ' + viewport.width, async ({ page }) => {
     await page.setViewportSize(viewport);
     await dismissCookieNotice(page);
-    await page.goto('/p/lessive-delicate-bio-500ml');
+    await page.goto(`/p/${ENGRAVED_BELT.slug}${ENGRAVED_BELT.variant}`);
     await expect(page.locator('kp-withdrawal-notice')).toBeVisible();
     const notice = page.getByRole('link', { name: /Garantie légale de conformité/ });
     await notice.focus();
@@ -105,7 +107,7 @@ for (const viewport of VIEWPORTS) {
     const before = await traffic();
     const observed = async () => (await traffic()).slice(before.length);
     const cookies = async () => (await page.context().cookies()).filter(c => c.name.startsWith('kp_'));
-    const product = origin + '/p/hoodie-essentiel-kopang-noir';
+    const product = origin + `/p/${PLAID.slug}`;
     await dismissCookieNotice(page); // Dismissing an essential-only notice never grants consent.
     const response = await page.goto(product);
     const html = await response!.text();
@@ -227,29 +229,32 @@ function fixture(query: string) {
 }
 
 test('L1: Omnibus proof across card, detail and selected SKU', async ({ browser }) => {
-  test.setTimeout(150_000);
-  const sku = "(SELECT id FROM products WHERE sku='KPG-HOODIE-CFG-NOIR-M')";
+  test.setTimeout(480_000);
+  await historyCaughtUp();
+  const sku = "(SELECT id FROM products WHERE sku='" + ROLL_NECK.sku + "-ROUILLE-M')";
   const start = '(SELECT lower(valid_period) FROM product_promotions WHERE product_id=' + sku + ' AND valid_period @> now())';
   const current = 'product_id=' + sku + ' AND upper_inf(offered)';
   const snapshot = fixture('SELECT offered FROM product_publications WHERE ' + current);
   expect(snapshot).toMatch(/^\[.+,\)$/);
   const flash = '00000000-0000-4000-8000-000000000055';
-  // Two equal minima, one with an earlier lower price. A parent badge
+  // Every size in this colour shares one sale price, one of them with an earlier lower price. A parent badge
   // would depend on which UUID happened to win the tie.
-  const other = "(SELECT id FROM products WHERE sku='KPG-HOODIE-CFG-NOIR-S')";
-  const tied = '00000000-0000-4000-8000-000000000056';
+  const other = "(SELECT id FROM products WHERE sku='" + ROLL_NECK.sku + "-ROUILLE-S')";
+  // A parent shows a reduction only when one variant alone has the lowest price: outside the tie,
+  // the other sizes leave their promotion for the time of the scenario.
+  const others = "product_id IN (SELECT id FROM products WHERE sku LIKE '" + ROLL_NECK.sku + "-ROUILLE-%' AND sku<>'" + ROLL_NECK.sku + "-ROUILLE-M')";
+  const pause = "UPDATE product_promotions SET valid_period=tstzrange(lower(valid_period),now(),'[)') WHERE upper_inf(valid_period) AND " + others;
+  const resume = "UPDATE product_promotions SET valid_period=tstzrange(lower(valid_period),NULL,'[)') WHERE " + others;
   const scenarios = [
     ['tie', `INSERT INTO product_promotions(id,product_id,channel_id,currency_code,tax_included,promotional_price,valid_period)
-      SELECT v.id::uuid,product_id,channel_id,'EUR',true,v.price,v.period
-      FROM product_prices CROSS JOIN (VALUES
-        ('${flash}',60,tstzrange(now()-interval '10 days',now()-interval '8 days','[)')),
-        ('${tied}',69.90,tstzrange(now()-interval '1 day',now()+interval '1 day','[)'))
-      ) AS v(id,price,period) WHERE product_id=${other}`],
+      SELECT '${flash}',product_id,channel_id,'EUR',true,60,tstzrange(now()-interval '10 days',now()-interval '8 days','[)')
+      FROM product_prices WHERE product_id=${other}`],
     ['missing', 'UPDATE product_publications SET offered=tstzrange(' + start + ",NULL,'[)') WHERE " + current],
     ['false', "INSERT INTO product_promotions(id,product_id,channel_id,currency_code,tax_included,promotional_price,valid_period) SELECT '" + flash + "',product_id,channel_id,'EUR',true,60,tstzrange(now()-interval '10 days',now()-interval '8 days','[)') FROM product_prices WHERE product_id=" + sku],
     ['genuine', 'SELECT 1'],
   ];
   for (const [scenario, sql] of scenarios) {
+    if (scenario !== 'tie') fixture(pause);
     fixture(sql);
     try {
       for (const viewport of VIEWPORTS) {
@@ -257,33 +262,36 @@ test('L1: Omnibus proof across card, detail and selected SKU', async ({ browser 
         const page = await context.newPage();
         await dismissCookieNotice(page);
         const count = scenario === 'genuine' ? 1 : 0;
-        await page.goto(E2E.storeUrl + '/c/vetements/hauts-hoodies');
-        const card = page.locator('kp-product-card').filter({ hasText: 'À partir de' }).filter({ hasText: 'Hoodie Essentiel Kopang' });
-        await expect(card.getByTestId('price')).toContainText('69,90');
+        await page.goto(E2E.storeUrl + `/c/${ROLL_NECK.category}`);
+        const card = page.locator('kp-product-card').filter({ hasText: 'À partir de' }).filter({ hasText: ROLL_NECK.name });
+        await expect(card.getByTestId('price')).toContainText(ROLL_NECK.sale);
         await expect(card.locator('s')).toHaveCount(count);
         await expect(card.locator('.kp-card__badge')).toHaveCount(count);
         await audit(page, 'Liste ' + scenario);
-        await page.goto(E2E.storeUrl + '/p/hoodie-essentiel-kopang');
-        await expect(page.getByTestId('price')).toContainText('69,90');
-        await expect(page.locator('s')).toHaveCount(count);
-        await expect(page.locator('.kp-badge--sale')).toHaveCount(count);
+        await page.goto(E2E.storeUrl + `/p/${ROLL_NECK.slug}`);
+        // The linked products below have their own prices.
+        const detail = page.locator('.kp-pad', { has: page.getByTestId('product-sku') });
+        await expect(detail.getByTestId('price')).toContainText(ROLL_NECK.sale);
+        await expect(detail.locator('s')).toHaveCount(count);
+        await expect(detail.locator('.kp-badge--sale')).toHaveCount(count);
         await audit(page, 'Fiche ' + scenario);
-        for (const option of ['noir', 'm']) {
+        for (const option of ['rouille', 'm']) {
           await page.locator('[data-option="' + option + '"]').focus();
           await page.keyboard.press('Space');
         }
-        await expect(page.getByTestId('product-sku')).toContainText('KPG-HOODIE-CFG-NOIR-M');
+        await expect(page.getByTestId('product-sku')).toContainText(`${ROLL_NECK.sku}-ROUILLE-M`);
         const selected = scenario === 'tie' ? 1 : count;
-        await expect(page.locator('s')).toHaveCount(selected);
-        await expect(page.locator('.kp-badge--sale')).toHaveCount(selected);
-        if (selected) await expect(page.getByTestId('omnibus-ref')).toContainText('79,90');
+        await expect(detail.locator('s')).toHaveCount(selected);
+        await expect(detail.locator('.kp-badge--sale')).toHaveCount(selected);
+        if (selected) await expect(page.getByTestId('omnibus-ref')).toContainText(ROLL_NECK.price);
         await audit(page, 'Variante ' + scenario);
         await context.close();
       }
     } finally {
-      if (scenario === 'tie') fixture(`DELETE FROM product_promotions WHERE id IN ('${flash}','${tied}') AND product_id=${other}`);
+      if (scenario === 'tie') fixture(`DELETE FROM product_promotions WHERE id='${flash}' AND product_id=${other}`);
       if (scenario === 'missing') fixture("UPDATE product_publications SET offered='" + snapshot + "' WHERE " + current);
       if (scenario === 'false') fixture("DELETE FROM product_promotions WHERE id='" + flash + "' AND product_id=" + sku);
+      if (scenario !== 'tie') fixture(resume);
     }
   }
 });

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { CAP } from '../support/catalog';
 import {
   E2E,
   addToCart,
@@ -21,7 +22,7 @@ import {
  */
 test('Stripe: cancel, retry with a new attempt, pay; the signed webhook marks the order paid', async ({ page }) => {
   await dismissCookieNotice(page);
-  await addToCart(page, 'chaussure-toile-ete-ecru');
+  await addToCart(page, CAP.slug);
   await page.goto('/checkout');
   await fillCheckoutForm(page, 'stripe-e2e@example.test');
   await choose(page, 'radio', /Colis suivi France/);
@@ -74,7 +75,7 @@ test('Stripe: cancel, retry with a new attempt, pay; the signed webhook marks th
 
 test('Stripe: browser « Précédent » from the payment page offers to resume the pending order', async ({ page }) => {
   await dismissCookieNotice(page);
-  await addToCart(page, 'chaussure-toile-ete-ecru');
+  await addToCart(page, CAP.slug);
   await page.goto('/checkout');
   await fillCheckoutForm(page, 'stripe-back-e2e@example.test');
   await choose(page, 'radio', /Colis suivi France/);

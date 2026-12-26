@@ -46,7 +46,7 @@ use gelyan_core::terms::{
 use gelyan_core::worker::{ClaimedAsyncJob, complete_job};
 use gelyan_core::{
     AsyncJobHandler, ConfigService, CreateAdminInput, MasterKey, create_admin_user,
-    install_demo_data,
+    install_test_catalog,
 };
 use gelyan_ext::{CaptureEmailTransport, GelyanBuilder, MediaStorage};
 use gelyan_types::GelyanError;
@@ -145,7 +145,7 @@ fn draft(title: &str, body: &str) -> CmsDraftInput {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn schema_seeds_system_pages_and_protects_published_versions(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
 
@@ -461,7 +461,7 @@ async fn schema_seeds_system_pages_and_protects_published_versions(owner: PgPool
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn cms_versions_sanitise_publish_conflict_and_keep_slug_alias(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -614,7 +614,7 @@ async fn cms_versions_sanitise_publish_conflict_and_keep_slug_alias(owner: PgPoo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn draft_slug_rename_stays_private_and_system_history_is_protected(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -724,7 +724,7 @@ async fn draft_slug_rename_stays_private_and_system_history_is_protected(owner: 
 async fn terms_published_from_admin_freeze_contract_documents_and_respect_deployment(
     owner: PgPool,
 ) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -848,7 +848,7 @@ async fn terms_published_from_admin_freeze_contract_documents_and_respect_deploy
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn terms_cache_converges_within_its_ttl_and_invalidates_locally(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -925,7 +925,7 @@ async fn terms_cache_converges_within_its_ttl_and_invalidates_locally(owner: PgP
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn terms_active_reference_follows_republished_versions(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -956,7 +956,7 @@ async fn terms_active_reference_follows_republished_versions(owner: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn inactive_store_terms_do_not_replace_the_active_seller_terms(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -996,7 +996,7 @@ async fn inactive_store_terms_do_not_replace_the_active_seller_terms(owner: PgPo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn live_admin_terms_guard_covers_every_selling_store(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_a = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -1048,7 +1048,7 @@ async fn live_admin_terms_guard_covers_every_selling_store(owner: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn legacy_terms_are_adopted_for_every_selling_store(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_a = report.baseline.store_id;
     let block = mediator();
@@ -1084,7 +1084,7 @@ async fn legacy_terms_are_adopted_for_every_selling_store(owner: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn demo_start_does_not_replace_merchant_terms_bindings(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_a = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -1235,7 +1235,7 @@ async fn demo_start_does_not_replace_merchant_terms_bindings(owner: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn legacy_adoption_ignores_the_demo_document_and_keeps_admin_publications(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -1307,7 +1307,7 @@ async fn legacy_adoption_ignores_the_demo_document_and_keeps_admin_publications(
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn legacy_adoption_refuses_when_only_the_demo_document_exists(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let block = mediator();
@@ -1352,7 +1352,7 @@ async fn legacy_adoption_refuses_when_only_the_demo_document_exists(owner: PgPoo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn deployment_terms_sync_hands_the_real_document_to_the_admin(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -1407,7 +1407,7 @@ async fn deployment_terms_sync_hands_the_real_document_to_the_admin(owner: PgPoo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn mediator_change_requires_a_new_terms_version(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -1475,7 +1475,7 @@ async fn mediator_change_requires_a_new_terms_version(owner: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn reserved_demo_terms_label_is_refused_before_any_write(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -1513,7 +1513,7 @@ async fn reserved_demo_terms_label_is_refused_before_any_write(owner: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn terms_length_limit_is_checked_in_utf8_bytes_with_the_mediator_block(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -1569,7 +1569,7 @@ fn complete_seller() -> UpdateSellerInfoInput {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn seller_update_uses_validation_and_reports_missing_fields(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let info = load_seller_info_for_store(&app, store_id)
@@ -1627,7 +1627,7 @@ async fn seller_update_uses_validation_and_reports_missing_fields(owner: PgPool)
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn concurrent_seller_saves_audit_the_field_overwritten_by_a_stale_form(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let info = load_seller_info_for_store(&app, store_id)
@@ -1675,7 +1675,7 @@ fn contact_input(email: &str) -> ContactMessageInput {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn contact_message_creates_one_merchant_intent_masks_and_purges(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     sqlx::query(
@@ -1848,7 +1848,7 @@ async fn claim_email_job(app: &PgPool, email_id: Uuid) -> Option<ClaimedAsyncJob
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn contact_email_reaches_capture_with_reply_to_and_no_acknowledgement(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     sqlx::query(
@@ -2034,7 +2034,7 @@ fn assert_xsd(xsd: &str, xml: &[u8]) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -2290,7 +2290,7 @@ async fn sitemap_lists_only_indexable_urls_splits_and_keeps_old_files_on_failure
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn sitemap_product_dates_follow_public_schedule_and_price_eligibility(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let (product_id, path, channel_id, currency): (Uuid, String, Uuid, String) = sqlx::query_as(
@@ -2421,7 +2421,7 @@ async fn sitemap_product_dates_follow_public_schedule_and_price_eligibility(owne
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn sitemap_terms_date_follows_each_store_binding_and_identical_restarts(owner: PgPool) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_a = report.baseline.store_id;
     let actor = admin_id(&app).await;
@@ -2532,7 +2532,7 @@ async fn sitemap_terms_date_follows_each_store_binding_and_identical_restarts(ow
 async fn sitemap_children_survive_cached_indexes_and_failed_index_writes_are_cleaned(
     owner: PgPool,
 ) {
-    let report = install_demo_data(&owner).await.expect("demo");
+    let report = install_test_catalog(&owner).await.expect("demo");
     let app = app_pool(&owner).await;
     let store_id = report.baseline.store_id;
     let now = OffsetDateTime::now_utc();

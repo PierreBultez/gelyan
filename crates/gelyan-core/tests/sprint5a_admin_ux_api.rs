@@ -12,9 +12,9 @@ use gelyan_core::{
     count_admin_product_views, create_admin_product, create_admin_user, create_product_price,
     create_product_promotion, create_tax_rule, delete_tax_rule, get_admin_dashboard,
     get_admin_order_detail, get_admin_product, get_admin_product_for_store, hold_order,
-    install_demo_data, list_admin_orders, list_admin_products, list_admin_scopes, list_tax_classes,
-    list_tax_rules, place_order, record_late_bank_transfer_refund, schedule_tax_rate_change,
-    unhold_order, update_admin_product,
+    install_test_catalog, list_admin_orders, list_admin_products, list_admin_scopes,
+    list_tax_classes, list_tax_rules, place_order, record_late_bank_transfer_refund,
+    schedule_tax_rate_change, unhold_order, update_admin_product,
 };
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{Address, CurrencyCode, GelyanError, OrderNextAction};
@@ -112,7 +112,7 @@ async fn create_test_admin(pool: &PgPool) -> Uuid {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn dashboard_search_uses_due_jobs_and_real_completion_times(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    install_demo_data(&app).await.unwrap();
+    install_test_catalog(&app).await.unwrap();
     sqlx::query(
         "INSERT INTO async_jobs (job_type, payload, run_at) SELECT 'search.upsert_product', '{}', now() + interval '1 day' FROM generate_series(1, 21)",
     ).execute(&app).await.unwrap();
@@ -155,7 +155,7 @@ async fn dashboard_search_uses_due_jobs_and_real_completion_times(pool: PgPool) 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn dashboard_counts_only_recent_settled_receipts_by_currency(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.expect("demo fixtures");
+    let demo = install_test_catalog(&app).await.expect("demo fixtures");
     let mut placed = Vec::new();
     for suffix in ["pending", "eur", "usd", "old"] {
         placed.push(
@@ -244,7 +244,7 @@ async fn dashboard_counts_only_recent_settled_receipts_by_currency(pool: PgPool)
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.expect("install demo");
+    let demo = install_test_catalog(&app).await.expect("install demo");
     let admin_id = create_test_admin(&app).await;
 
     // Order 1: bank_transfer pending -> confirm_bank_transfer (needs_action)
@@ -627,7 +627,7 @@ async fn next_action_priority_dashboard_and_view_counts_stay_strictly_consistent
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn order_list_search_escaping_date_range_and_sorting(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.expect("install demo");
+    let demo = install_test_catalog(&app).await.expect("install demo");
 
     let o1 = place_bank_order_custom(
         &app,
@@ -756,7 +756,7 @@ async fn order_list_search_escaping_date_range_and_sorting(pool: PgPool) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.expect("install demo");
+    let demo = install_test_catalog(&app).await.expect("install demo");
 
     let scopes = list_admin_scopes(&app).await.expect("scopes");
     let channel_id = scopes[0].id;
@@ -1121,7 +1121,7 @@ async fn products_completeness_stock_filters_lowest_30d_and_tier_discount(pool: 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn schedule_tax_rate_change_is_atomic_dst_safe_and_guards_overlaps(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    install_demo_data(&app).await.expect("install demo");
+    install_test_catalog(&app).await.expect("install demo");
 
     let rules = list_tax_rules(
         &app,

@@ -9,7 +9,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use gelyan_api::{AppState, AppStateConfig, CSRF_CLIENT_HEADER, build_app_router};
 use gelyan_core::{
     ConfigService, CreateAdminInput, MasterKey, PlaceOrderInput, add_cart_item, create_admin_user,
-    install_demo_data, place_order,
+    install_test_catalog, place_order,
 };
 use gelyan_ext::{GelyanBuilder, NoopSearchEngine};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -91,7 +91,7 @@ async fn mail_queue_is_role_restricted_and_searches_privately(owner: PgPool) {
         .connect_with(options)
         .await
         .expect("runtime role pool");
-    let demo = install_demo_data(&pool).await.expect("demo");
+    let demo = install_test_catalog(&pool).await.expect("demo");
     for (email, password, role) in [
         (
             "admin-mail@gelyan.local",

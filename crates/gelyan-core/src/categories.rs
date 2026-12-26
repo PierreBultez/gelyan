@@ -12,8 +12,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::media::{
-    MediaCleanup, MediaEncodingOptions, REPLACED_IMAGE_CLEANUP_DELAY_MINUTES, StoredImageView,
-    delete_blobs, media_storage_keys, process_uploaded_image_set_off_runtime, store_media_set,
+    EncodedMediaSet, MediaCleanup, MediaEncodingOptions, REPLACED_IMAGE_CLEANUP_DELAY_MINUTES,
+    StoredImageView, delete_blobs, media_storage_keys, process_uploaded_image_set_off_runtime,
+    store_media_set,
 };
 use crate::pricing::{JOB_TYPE_SEARCH_UPSERT_PRODUCT, enqueue_search_product_job_tx};
 use crate::routing::{delete_entity_routes_tx, is_valid_slug, sync_canonical_route_alias_tx};
@@ -852,6 +853,16 @@ pub async fn upload_category_image(
     }
     let encoded =
         process_uploaded_image_set_off_runtime(raw_bytes, MediaEncodingOptions::default()).await?;
+    store_category_image(pool, storage, category_id, encoded).await
+}
+
+/// Second half of [`upload_category_image`], for an image that is already encoded.
+pub(crate) async fn store_category_image(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    category_id: Uuid,
+    encoded: EncodedMediaSet,
+) -> Result<StoredImageView, GelyanError> {
     let storage_key = format!(
         "categories/{category_id}/{}.{}",
         Uuid::now_v7(),

@@ -13,7 +13,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use gelyan_api::{AppState, AppStateConfig, build_storefront_router};
 use gelyan_core::{
-    ConfigService, LocalMediaStorage, MasterKey, install_demo_data, upload_product_media,
+    ConfigService, LocalMediaStorage, MasterKey, install_test_catalog, upload_product_media,
 };
 use gelyan_ext::GelyanBuilder;
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -121,7 +121,7 @@ async fn assert_conditional_contract(app: &Router, uri: &str, cache_control: &st
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m23_bootstrap_and_resolve_etag_revalidation(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
     let app = build_storefront_router(AppState::with_payment_provider(
         app_pool,
@@ -160,7 +160,7 @@ fn synthetic_png(w: u32, h: u32) -> Vec<u8> {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m21_media_variants_are_served_and_exposed_on_resolve(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
     let media_dir =
         std::env::temp_dir().join(format!("gelyan-lot-g-http-{}", uuid::Uuid::now_v7()));

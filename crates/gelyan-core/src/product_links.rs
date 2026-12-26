@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gelyan_types::GelyanError;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::catalog::{
@@ -87,6 +87,18 @@ pub async fn set_product_links(
     product_id: Uuid,
     linked_ids: &[Uuid],
 ) -> Result<Vec<AdminProductLinkView>, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    set_product_links_tx(&mut tx, product_id, linked_ids).await?;
+    tx.commit().await.map_err(db_err)?;
+    list_product_links(pool, product_id).await
+}
+
+/// [`set_product_links`] inside the caller's transaction.
+pub(crate) async fn set_product_links_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    product_id: Uuid,
+    linked_ids: &[Uuid],
+) -> Result<(), GelyanError> {
     if linked_ids.len() > MAX_PRODUCT_LINKS {
         return Err(invalid_links(
             "validation_failed",
@@ -107,13 +119,12 @@ pub async fn set_product_links(
         ));
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
     // Serializes two saves of the same list.
     sqlx::query!(
         "SELECT pg_advisory_xact_lock(hashtextextended('product_links:' || $1::text, 0))",
         product_id.to_string(),
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?;
     let mut wanted: Vec<Uuid> = linked_ids.to_vec();
@@ -122,7 +133,7 @@ pub async fn set_product_links(
         "SELECT id, parent_id FROM products WHERE id = ANY($1)",
         &wanted
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?
     .into_iter()
@@ -135,7 +146,7 @@ pub async fn set_product_links(
         "SELECT linked_product_id FROM product_links WHERE product_id = $1 AND kind = 'related'",
         product_id,
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_err)?
     .into_iter()
@@ -159,7 +170,7 @@ pub async fn set_product_links(
         "DELETE FROM product_links WHERE product_id = $1 AND kind = 'related'",
         product_id
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?;
     sqlx::query!(
@@ -171,11 +182,10 @@ pub async fn set_product_links(
         product_id,
         linked_ids,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?;
-    tx.commit().await.map_err(db_err)?;
-    list_product_links(pool, product_id).await
+    Ok(())
 }
 
 /// Cards of the « À porter avec » section: the first four linked products that are active, visible

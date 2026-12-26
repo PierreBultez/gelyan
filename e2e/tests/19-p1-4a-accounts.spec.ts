@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { type Page, expect as baseExpect, test } from '@playwright/test';
 
+import { PLAID } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -112,7 +113,7 @@ for (const viewport of VIEWPORTS) {
     const email = `compte-${viewport.width}-${Date.now()}@example.test`;
 
     // A guest cart that the sign-in will carry into the account.
-    await addToCart(page, 'hoodie-essentiel-kopang-noir');
+    await addToCart(page, PLAID.slug);
 
     await register(page, email);
     await expectNoAxeViolations(page, `inscription ${viewport.width}`);
@@ -160,7 +161,7 @@ for (const viewport of VIEWPORTS) {
 
     // The account's cart is the merged guest cart.
     await page.goto('/cart');
-    await expect(page.getByTestId('cart-line').first()).toContainText('Hoodie');
+    await expect(page.getByTestId('cart-line').first()).toContainText(PLAID.name);
 
     // Address book.
     await page.goto('/compte/adresses');
@@ -277,7 +278,7 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByText(newEmail, { exact: true })).toBeVisible();
 
     // A cart started after the signed-in checkout (a plain browser cart) is kept at logout.
-    await addToCart(page, 'hoodie-essentiel-kopang-noir');
+    await addToCart(page, PLAID.slug);
 
     // Logout: the cart stays with the account, this browser starts empty.
     await page.goto('/compte');
@@ -295,7 +296,7 @@ for (const viewport of VIEWPORTS) {
     await page.getByRole('button', { name: 'Se connecter' }).click();
     await expect(page).toHaveURL(/\/compte\/commandes$/);
     await page.goto('/cart');
-    await expect(page.getByTestId('cart-line').first()).toContainText('Hoodie');
+    await expect(page.getByTestId('cart-line').first()).toContainText(PLAID.name);
 
     // A6: neither process logged a link the shop sent.
     expectQuietLogs([tokenOf(verification), tokenOf(change)], '/api/store/v1/customer/email-verifications');
@@ -305,7 +306,7 @@ for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
     await dismissCookieNotice(page);
     const email = `suivi-${viewport.width}-${Date.now()}@example.test`;
-    await addToCart(page, 'hoodie-essentiel-kopang-noir');
+    await addToCart(page, PLAID.slug);
     await page.getByRole('link', { name: /Passer la commande/ }).click();
     await fillCheckoutForm(page, email);
     await choose(page, 'radio', /Colis suivi France/);

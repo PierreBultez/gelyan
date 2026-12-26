@@ -8,7 +8,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use gelyan_api::{AppState, AppStateConfig, CSRF_CLIENT_HEADER, build_app_router};
 use gelyan_core::{
     ConfigService, CreateAdminInput, MasterKey, PlaceOrderInput, add_cart_item, create_admin_user,
-    install_demo_data, place_order, record_payment_alert,
+    install_test_catalog, place_order, record_payment_alert,
 };
 use gelyan_ext::{GelyanBuilder, NoopSearchEngine};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -87,7 +87,7 @@ async fn payment_alerts_and_manual_refund_rule_over_http(owner: PgPool) {
         .connect_with(options)
         .await
         .expect("runtime role pool");
-    let demo = install_demo_data(&pool).await.expect("demo");
+    let demo = install_test_catalog(&pool).await.expect("demo");
     create_admin_user(
         &pool,
         &CreateAdminInput {
@@ -330,7 +330,7 @@ async fn invoicing_authentication_roles_csrf_and_openapi(owner: PgPool) {
         .connect_with((*owner.connect_options()).clone())
         .await
         .expect("runtime pool");
-    let demo = install_demo_data(&owner).await.expect("demo fixtures");
+    let demo = install_test_catalog(&owner).await.expect("demo fixtures");
     let registry = Arc::new(GelyanBuilder::new().build().expect("registry"));
     let config = Arc::new(ConfigService::from_registry(
         owner.clone(),

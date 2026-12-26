@@ -16,7 +16,7 @@ use gelyan_core::{
     AsyncWorker, CartWithToken, ConfirmBankTransferInput, CreateShipmentInput, DEMO_PRODUCT_SKU,
     JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF, PlaceOrderInput, PlaceOrderOutput, ShipmentItemInput,
     ShipmentTrackInput, WorkerConfig, add_cart_item_with_services, confirm_bank_transfer,
-    create_shipment, get_admin_order_detail, install_demo_data,
+    create_shipment, get_admin_order_detail, install_test_catalog,
     place_order_for_storefront_with_pickup, select_cart_shipping_method,
     select_cart_shipping_method_with_pickup,
 };
@@ -204,7 +204,7 @@ impl Shop {
             .connect_with((*migrator_pool.connect_options()).clone())
             .await
             .unwrap();
-        install_demo_data(&pool).await.unwrap();
+        install_test_catalog(&pool).await.unwrap();
         let product_id = sqlx::query_scalar("SELECT id FROM products WHERE sku = $1")
             .bind(DEMO_PRODUCT_SKU)
             .fetch_one(&pool)

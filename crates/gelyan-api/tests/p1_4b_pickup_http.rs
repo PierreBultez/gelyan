@@ -361,7 +361,9 @@ async fn admin_login(app: &Router, email: &str) -> String {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn pickup_http_r1_r2_r3_cache_rate_limits_address_book_and_quiet_logs(owner: PgPool) {
-    gelyan_core::install_demo_data(&owner).await.expect("demo");
+    gelyan_core::install_test_catalog(&owner)
+        .await
+        .expect("demo");
     let pool = sqlx::postgres::PgPoolOptions::new()
         .after_connect(|conn, _| {
             Box::pin(async move {

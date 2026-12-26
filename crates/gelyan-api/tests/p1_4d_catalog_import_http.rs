@@ -13,7 +13,7 @@ use gelyan_core::catalog_import::files::ImportFileStore;
 use gelyan_core::catalog_import::runner::CatalogImportRuntime;
 use gelyan_core::{
     ConfigService, CreateAdminInput, LocalMediaStorage, MasterKey, create_admin_user,
-    install_demo_data,
+    install_test_catalog,
 };
 use gelyan_ext::{GelyanBuilder, NoopSearchEngine};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -180,7 +180,7 @@ async fn env(owner: &PgPool, limits: CatalogImportLimits) -> Env {
         .connect_with(options)
         .await
         .expect("runtime role pool");
-    install_demo_data(&pool).await.expect("demo");
+    install_test_catalog(&pool).await.expect("demo");
     for (email, password, role) in [
         (
             "admin-import@gelyan.local",

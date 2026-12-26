@@ -216,7 +216,7 @@ test('R5a Mondial Relay: Admin dialog → created label → PDF digest → parce
   // Server truth before generating: ready capability, A5 format, weight prefilled from the item.
   const initialShipments = await orderShipments(api, orderId);
   const initial = initialShipments.find((item) => item.id === shipment.id)!;
-  expect(initial.suggested_label_weight_grams, '1 × hoodie 580 g').toBe(UNIT_WEIGHT_GRAMS);
+  expect(initial.suggested_label_weight_grams, '1 × plaid 1200 g').toBe(UNIT_WEIGHT_GRAMS);
   expect(initial.label_capability).toMatchObject({
     supported: true,
     ready: true,
@@ -366,7 +366,7 @@ test('R5a Mondial Relay: Admin dialog → created label → PDF digest → parce
   // sentence or storage codes.
   const history = orderHistorySection(page);
   await expect(history).toContainText(
-    `Étiquette demandée · Mondial Relay · référence ${label.carrier_reference} · expédition ${shipment.shipment_number} · poids ${UNIT_WEIGHT_GRAMS} g`,
+    `Étiquette demandée · Mondial Relay · référence ${label.carrier_reference} · expédition ${shipment.shipment_number} · poids ${UNIT_WEIGHT_GRAMS.toLocaleString('fr-FR')} g`,
   );
   const requestHistoryText = await history.innerText();
   expect(requestHistoryText, 'P14H-029: raw English label note never reaches the screen').not.toContain(

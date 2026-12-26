@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
 
+import { CAP, LOOKBOOK } from '../support/catalog';
 import { E2E, adminApi, dismissCookieNotice, storeContext } from '../support/env';
 
-const SKU = 'KPG-BOOK-003';
-const OLD_SLUG = 'lookbook-printemps-ete-edition-imprimee';
-const NEW_SLUG = 'lookbook-printemps-ete-e2e';
+const SKU = LOOKBOOK.sku;
+const OLD_SLUG = LOOKBOOK.slug;
+const NEW_SLUG = `${LOOKBOOK.slug}-e2e`;
 
 test.describe.configure({ mode: 'serial' });
 
@@ -51,19 +52,19 @@ test('Category move answers HTTP 301 for the moved category (ltree path rewritte
   const tree = await (await admin.get(`/api/admin/v1/categories/tree?store_id=${storeId}`)).json();
   const nodes = flatten((tree.items ?? tree.roots ?? tree) as TreeNode[]);
   const root = nodes.find((n) => n.depth === 0)!;
-  const shoes = nodes.find((n) => n.slug === 'chaussures')!;
-  expect(shoes.parent).not.toBe(root.id);
+  const moving = nodes.find((n) => n.slug === CAP.categorySlug)!;
+  expect(moving.parent).not.toBe(root.id);
 
-  const move = await admin.post(`/api/admin/v1/categories/${shoes.id}/move`, {
+  const move = await admin.post(`/api/admin/v1/categories/${moving.id}/move`, {
     data: { store_id: storeId, new_parent_id: root.id },
   });
   expect(move.status()).toBe(200);
   await admin.dispose();
 
-  const old = await request.get('/c/vetements/chaussures', { maxRedirects: 0, headers: { Accept: 'text/html' } });
+  const old = await request.get(`/c/${CAP.category}`, { maxRedirects: 0, headers: { Accept: 'text/html' } });
   expect(old.status()).toBe(301);
-  expect(old.headers()['location']).toBe('/c/chaussures');
-  const moved = await request.get('/c/chaussures', { headers: { Accept: 'text/html' } });
+  expect(old.headers()['location']).toBe(`/c/${CAP.categorySlug}`);
+  const moved = await request.get(`/c/${CAP.categorySlug}`, { headers: { Accept: 'text/html' } });
   expect(moved.status()).toBe(200);
-  expect(await moved.text()).toContain('Chaussure Toile');
+  expect(await moved.text()).toContain(CAP.name);
 });

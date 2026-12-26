@@ -1,0 +1,11 @@
+sku,colour,size,rule,value,min_qty,from_days_ago,to_days_ago,reason
+KPG-HOODIE,vert-foret,XL,stock,0,,,,One variant out of stock
+KPG-RAAH,,48,stock,0,,,,One size out of stock
+KPG-TAKE,,,stock,0,,,,Whole configurable product out of stock
+KPG-VOKS,,,stock,0,,,,Whole simple product out of stock
+KPG-HOODIE,,XXL,price,94.90,,,,More fabric: a variant with its own price
+KPG-BJORK,,,tier_price,84.90,3,,,Quantity price from 3
+KPG-BJORK,,,tier_price,79.90,6,,,Quantity price from 6
+KPG-VINTER,rouille,,promotion,79.00,,5,,Promotion on one colour only
+KPG-VASK,,,promotion,12.00,,20,15,Past promotion: it sets the 30-day reference of the current one
+KPG-VASK,,,promotion,11.00,,5,,Current promotion after an earlier one

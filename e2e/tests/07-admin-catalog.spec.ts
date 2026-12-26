@@ -1,5 +1,6 @@
 import { expect as baseExpect, type APIRequestContext, type Page } from '@playwright/test';
 
+import { PLAID } from '../support/catalog';
 import { adminApi, E2E, expectNoAxeViolations, adminTest as test, VIEWPORTS } from '../support/env';
 
 test.describe.configure({ timeout: 120_000 });
@@ -12,7 +13,7 @@ test.beforeAll(async () => {
   const admin = await adminApi();
   try {
     signedIn = await admin.storageState();
-    const response = await admin.get('/api/admin/v1/products?q=KPG-HOODIE-001');
+    const response = await admin.get(`/api/admin/v1/products?q=${PLAID.sku}`);
     expect(response.ok()).toBe(true);
     const { items } = await response.json() as { items: { id: string; name: string }[] };
     expect(items.length).toBeGreaterThan(0);
@@ -54,7 +55,7 @@ for (const viewport of VIEWPORTS) {
     await checkPage(page, 'products/new', 'Nouveau produit', viewport.width);
 
     await catalogBreadcrumb(page).getByRole('link', { name: 'Produits' }).click();
-    await page.getByRole('searchbox', { name: 'Rechercher un produit' }).fill('KPG-HOODIE-001');
+    await page.getByRole('searchbox', { name: 'Rechercher un produit' }).fill(PLAID.sku);
     await productTable.getByRole('link', { name: product.name, exact: true }).click();
     await expect(page.getByText('Historique des prix', { exact: true })).toBeVisible();
     await checkPage(page, `products/${product.id}`, product.name, viewport.width);
