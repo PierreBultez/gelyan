@@ -191,7 +191,7 @@ class TermsComponent {
           <p>Pour une question ou une réclamation, écrivez au vendeur. Précisez la référence de votre commande si vous la connaissez.</p>
           <kp-mediator />
           @if (store.value()?.mediator) {
-            <button class="kp-btn self-start" type="button" (click)="download()">Télécharger les coordonnées du médiateur</button>
+            <button class="kp-btn max-w-full self-start py-2 text-center whitespace-normal" type="button" (click)="download()">Télécharger les coordonnées du médiateur</button>
           }
           <a class="kp-link self-start" routerLink="/legal/cgv">Conditions générales de vente</a>
         }
