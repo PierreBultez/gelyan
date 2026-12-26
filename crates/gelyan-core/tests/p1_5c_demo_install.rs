@@ -383,6 +383,17 @@ async fn d8_the_work_of_a_merchant_is_never_overwritten(pool: PgPool) {
         assert_eq!(count(&pool, "products").await, 0, "{what}");
         pool = emptied(&pool).await;
     }
+
+    // The server records its terms when it starts: that is not the work of a merchant.
+    gelyan_core::seed_baseline(&pool).await.expect("seed");
+    sqlx::query(
+        "INSERT INTO contract_documents (kind, version, content_text, content_sha256)
+         VALUES ('terms', 'demo', 'Conditions', encode(sha256('Conditions'::bytea), 'hex'))",
+    )
+    .execute(&pool)
+    .await
+    .expect("terms");
+    install(&pool, DemoPhotos::None).await;
 }
 
 /// A media folder that refuses files is known before the first row.

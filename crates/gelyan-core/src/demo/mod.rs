@@ -435,7 +435,8 @@ async fn ensure_owner(pool: &PgPool) -> Result<(), GelyanError> {
 
 /// Strictly refuses a database that holds anything a merchant wrote: catalogue, customers, carts,
 /// orders, document numbers, but also categories, pages, home page, legal texts and promotions.
-/// What `gelyan-cli seed` writes is accepted.
+/// What `gelyan-cli seed` writes is accepted, and so are the terms the server records when it starts
+/// (`contract_documents`).
 ///
 /// This protects the work of the merchant, the accounting tables and the document sequences.
 pub async fn ensure_database_empty_for_demo(pool: &PgPool) -> Result<(), GelyanError> {
@@ -452,7 +453,7 @@ pub async fn ensure_database_empty_for_demo(pool: &PgPool) -> Result<(), GelyanE
                WHERE NOT EXISTS (SELECT 1 FROM stores s WHERE s.root_category_id = c.id))
             + (SELECT COUNT(*) FROM category_media)
             + (SELECT COUNT(*) FROM cms_page_versions)
-            + (SELECT COUNT(*) FROM contract_documents)
+            + (SELECT COUNT(*) FROM terms_publications)
             + (SELECT COUNT(*) FROM store_home_content)
             + (SELECT COUNT(*) FROM store_media)
             + (SELECT COUNT(*) FROM sales_rules)

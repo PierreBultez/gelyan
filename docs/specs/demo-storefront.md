@@ -214,7 +214,7 @@ The choice is made at installation:
 
 `demo install` then runs these steps:
 
-1. Check the empty database: only what `seed` writes is accepted. A product, category, attribute, page version, legal text, home page, promotion, customer, cart, order or document number refuses the installation. Fetch the pack if needed, over HTTPS, to a temporary file with a size limit. Verify its SHA-256, then validate the data and every photo: each WebP of a pack is decoded, and each AVIF must be complete and have the announced dimensions (its pixels are not decoded). With photos, a test file proves that the media folder accepts writes. A refusal writes nothing to the database. A failed download names the two options that need no network.
+1. Check the empty database: only what `seed` and the start of the server write is accepted. A product, category, attribute, page version, published terms, home page, promotion, customer, cart, order or document number refuses the installation. Fetch the pack if needed, over HTTPS, to a temporary file with a size limit. Verify its SHA-256, then validate the data and every photo: each WebP of a pack is decoded, and each AVIF must be complete and have the announced dimensions (its pixels are not decoded). With photos, a test file proves that the media folder accepts writes. A refusal writes nothing to the database. A failed download names the two options that need no network.
 2. Write the catalogue in one transaction, through the catalogue services wherever they exist, so SQL rules and price evidence are the real ones.
 3. Encode each photo **once** and store it. Report progress.
 4. Print a JSON report: counts, missing photos and duration.
