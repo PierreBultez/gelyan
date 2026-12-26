@@ -84,6 +84,8 @@ def render(products, photos):
     e = html.escape
     names = {p["sku"]: p for p in products}
     todo = [p for p in photos if p["status"] == "to_generate"]
+    # Once every photo is supplied, the progress filter and counter have nothing to show.
+    progress = "" if todo else ' style="display:none"'
     parts = []
     for lot, title in LOTS.items():
         rows = [p for p in photos if p["lot"] == lot]
@@ -128,13 +130,13 @@ article{{background:#fff;border:1px solid #767676;padding:16px;margin:12px 0}}ar
 .scroll{{overflow-x:auto}}table{{border-collapse:collapse;min-width:760px;width:100%;font-size:14px}}td,th{{text-align:left;vertical-align:top;border-bottom:1px solid #d2d2cc;padding:8px}}
 </style></head><body><header><h1>Brief photo de la boutique démo Kopang</h1>
 <p>{len(products)} produits, {len(photos)} photos : {len(photos) - len(todo)} déjà fournies, {len(todo)} à générer.</p>
-<ol><li>Les lots 1 à 5 sont validés, à une photo près. Les photos qui restent partent de la première photo du même produit : même produit, mêmes détails.</li>
+<ol><li>Les six lots sont validés depuis le 26 décembre 2026. Pour refaire une photo, pars de la première photo du même produit : même produit, mêmes détails. Son prompt est dans <code>photos.csv</code>.</li>
 <li>Donne au générateur, en image de référence, <code>kpg-cabas__noir__packshot.jpg</code> (décor) et, pour toute autre vue d’un produit, sa première photo livrée, même si c’est la photo portée.</li>
 <li>Enregistre en JPEG, sRGB, 10 Mo au plus, sans texte ni logo, avec le nom exact affiché.</li>
 <li>Dépose les fichiers à plat dans <code>var/demo-assets/originals/</code>. Ce dossier n’est jamais versionné.</li>
 <li>Outil prévu : Nano Banana 3. Signale tout fichier produit avec un autre outil : l’origine de chaque photo est consignée.</li></ol></header>
 <div class="bar"><label>Lot <select id="lot"><option value="">Tous</option>{options}</select></label>
-<label><input type="checkbox" id="left"> Seulement ce qui reste</label><strong id="count" role="status"></strong></div>
+<label{progress}><input type="checkbox" id="left"> Seulement ce qui reste</label><strong id="count" role="status"{progress}></strong></div>
 <main>{"".join(parts)}<section><h2>Les 100 produits</h2><div class="scroll" tabindex="0" role="region" aria-label="Liste des produits"><table><thead><tr><th>N°</th><th>Produit</th><th>Rayon</th><th>Couleurs</th><th>Tailles</th><th>Prix TTC</th></tr></thead><tbody>{listing}</tbody></table></div></section></main>
 <script>
 const KEY='kopang-photo-brief',boxes=[...document.querySelectorAll('[data-id]')];let saved=[];
@@ -162,8 +164,9 @@ def main():
         BRIEF.write_text(page, encoding="utf-8")
     if found:
         sys.exit("\n".join(found))
-    lots = Counter(p["lot"] for p in photos if p["status"] == "to_generate")
-    print(f"{len(products)} products, {len(photos)} photos, to generate by batch: {dict(sorted(lots.items()))}")
+    todo = [p["lot"] for p in photos if p["status"] == "to_generate"]
+    by_batch = f" by batch: {dict(sorted(Counter(todo).items()))}" if todo else ""
+    print(f"{len(products)} products, {len(photos)} photos, {len(todo)} to generate{by_batch}")
 
 
 if __name__ == "__main__":

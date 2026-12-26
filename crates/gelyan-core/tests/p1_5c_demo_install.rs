@@ -780,7 +780,6 @@ async fn d9_check_photos_lists_every_kind_of_problem() {
         (BLACK, BLACK),
         ("kpg-hodie__noir__packshot.jpg", BLACK),
         (GREEN, SQUARE),
-        ("kpg-bjork__rouille__packshot.jpg", BLACK),
     ]);
     image::RgbImage::new(800, 1000)
         .save(dir.path().join("kpg-torv__noir__packshot.jpg"))
@@ -799,9 +798,9 @@ async fn d9_check_photos_lists_every_kind_of_problem() {
     // The square photo is 1600 pixels high: too small, before any question of proportions.
     assert_eq!(report.too_small, [GREEN, "kpg-torv__noir__packshot.jpg"]);
     assert_eq!(report.unreadable, ["kpg-bougie__packshot.jpg"]);
-    assert_eq!(report.not_accepted, ["kpg-bjork__rouille__packshot.jpg"]);
-    assert_eq!(report.missing.len(), 232 - 4);
-    assert_eq!(report.to_generate.len(), 43);
+    assert_eq!(report.missing.len(), 276 - 4);
+    // Every photo is accepted since 26 December 2026.
+    assert!(report.not_accepted.is_empty() && report.to_generate.is_empty());
     assert!(!report.is_clean());
 
     // Large enough, but not 4:5: 1 % of tolerance.
@@ -1000,14 +999,6 @@ async fn d9_a_trapped_archive_is_refused_before_any_write(pool: PgPool) {
     twice.push(twice[1].clone());
     let mut incomplete = regular(&genuine);
     incomplete.pop();
-    // The same pack, all of it renamed to a photo that is still to be generated.
-    let renamed =
-        |text: &str| text.replace("kpg-hoodie__noir__packshot", "kpg-bjork__rouille__packshot");
-    let mut to_generate = regular(&genuine);
-    for (name, _, _) in &mut to_generate {
-        *name = renamed(name);
-    }
-    to_generate[0].1 = renamed(&String::from_utf8_lossy(&genuine[0].1)).into_bytes();
     // A damaged image whose size and digest are right in the manifest.
     let damaged = |extension: &str, damage: &dyn Fn(&mut Vec<u8>)| {
         let index = genuine
@@ -1112,7 +1103,6 @@ async fn d9_a_trapped_archive_is_refused_before_any_write(pool: PgPool) {
             "unknown photo",
             with_manifest(&|m| m["photos"][0]["file"] = "kpg-inconnu.jpg".into()),
         ),
-        ("photo that is not accepted", "unknown photo", to_generate),
         (
             "announced as huge",
             "oversized",

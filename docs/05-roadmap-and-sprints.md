@@ -221,7 +221,7 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
     - Original or CC0 photography & product copy (~100 Kopang Nordic apparel SKUs + **5.5% VAT lookbook/book** for multi-rate EN 16931 VAT + **active promo with > 30 days of relative history** + **configurable with an out-of-stock variant**).
     - Strict **empty-database guard** (refuses non-empty DBs) + visible **Demo Mode** (top warning banner, `noindex, nofollow`, Stripe test keys enforced, zero external emails sent).
     - Wired directly as the canonical dataset for full Playwright E2E and axe WCAG 2.1 AA verification.
-  - **Specified 2026-12-23, P1.5a built 2026-12-24, P1.5b and P1.5c built 2026-12-25**: [demo storefront specification](specs/demo-storefront.md), [100 products](../crates/gelyan-core/data/demo/products.csv), [276 photos](../crates/gelyan-core/data/demo/photos.csv), [French photo brief](design/kopang/demo/photo-brief.html) and [comparison with Magento](research/p1-5-magento.md). Its §9 records the owner's decisions. Sprints run in order; the owner produces the photos in parallel.
+  - **Specified 2026-12-23, P1.5a built 2026-12-24, P1.5b and P1.5c built 2026-12-25**: [demo storefront specification](specs/demo-storefront.md), [100 products](../crates/gelyan-core/data/demo/products.csv), [276 photos](../crates/gelyan-core/data/demo/photos.csv), [French photo brief](design/kopang/demo/photo-brief.html) and [comparison with Magento](research/p1-5-magento.md). Its §9 records the owner's decisions. Sprints run in order. The owner supplied the 276 photos, the last ones on 2026-12-26.
 
 | Sprint | Scope | Acceptance |
 | --- | --- | --- |

@@ -497,7 +497,9 @@ if $INSTALLED; then
   case "${CONTENT:-without-photos}" in
     blank) ;;
     photos)
-      bold "Photos: $(sed -n 's/^  "photos_installed": \([0-9]*\),*$/\1/p' "$INSTALL_REPORT") installed. The missing ones are empty slots, listed in ${INSTALL_REPORT}"
+      bold "Photos: $(sed -n 's/^  "photos_installed": \([0-9]*\),*$/\1/p' "$INSTALL_REPORT") installed"
+      grep -q '"missing_photos": \[\]' "$INSTALL_REPORT" ||
+        warn "Some photos are missing: they are empty slots, listed in ${INSTALL_REPORT}"
       ;;
     *)
       warn "This demo shop has no photos: every product shows an empty slot. The photo pack is not published yet."

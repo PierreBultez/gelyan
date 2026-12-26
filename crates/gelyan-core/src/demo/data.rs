@@ -635,7 +635,7 @@ mod tests {
         let products = load_products().expect("products");
         let photos = load_photos().expect("photos");
         assert_eq!(photos.len(), 276);
-        assert_eq!(photos.iter().filter(|p| p.accepted).count(), 232);
+        assert!(photos.iter().all(|p| p.accepted));
         for photo in photos.iter().filter(|p| p.sku.is_some()) {
             let product = products
                 .iter()

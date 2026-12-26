@@ -12,7 +12,7 @@ The photo pack is not published before P1.5d. Steps 4 and 5 make a provisional o
    npm run -s sdk:build && cargo build -q -p gelyan-cli && python3 scripts/build-demo-brief.py --check
    ```
 
-   ✅ Ends with `100 products, 276 photos, to generate by batch: {'4': 1, '6': 43}`.
+   ✅ Ends with `100 products, 276 photos, 0 to generate`.
 
 2. **Check your photos (terminal 1).**
 
@@ -20,7 +20,7 @@ The photo pack is not published before P1.5d. Steps 4 and 5 make a provisional o
    target/debug/gelyan-cli demo check-photos --dir var/demo-assets/originals
    ```
 
-   ✅ `"valid": 232`, and empty lists for `missing`, `unexpected`, `unreadable`, `too_small` and `wrong_ratio`. `to_generate` names 43 photos. `not_accepted` names `kpg-bjork__rouille__packshot.jpg`, the file that shows another garment. The numbers change if you added photos since 25 December 2026: a new file stays in `not_accepted` until its line in `photos.csv` says `supplied`.
+   ✅ `"valid": 276`, and every list is empty.
 
 3. **The full demo is refused until the pack exists (terminal 1).**
 
@@ -30,13 +30,13 @@ The photo pack is not published before P1.5d. Steps 4 and 5 make a provisional o
 
    ✅ An error says that the photo pack is not published yet and names `--without-photos` and `--photos`. Nothing is written.
 
-4. **Make a provisional pack (terminal 1).** About seven minutes: every photo is resized and encoded.
+4. **Make a provisional pack (terminal 1).** About eight minutes: every photo is resized and encoded.
 
    ```bash
-   mkdir -p var/cache/demo-assets && target/debug/gelyan-cli demo pack-photos --dir var/demo-assets/originals --out var/cache/demo-assets/provisional.tar.zst --allow-missing | grep -E '"photos"|size_bytes|sha256'
+   mkdir -p var/cache/demo-assets && target/debug/gelyan-cli demo pack-photos --dir var/demo-assets/originals --out var/cache/demo-assets/provisional.tar.zst | grep -E '"photos"|size_bytes|sha256'
    ```
 
-   ✅ `"photos": 232`, a size of about 160 MB and a SHA-256.
+   ✅ `"photos": 276`, a size of about 208 MB and a SHA-256.
 
 5. **Start the shop with this pack (terminal 1).** This erases `gelyan_dev`. Keep the terminal open until step 14.
 
@@ -44,7 +44,7 @@ The photo pack is not published before P1.5d. Steps 4 and 5 make a provisional o
    npm run dev -- --fresh --photos var/cache/demo-assets/provisional.tar.zst
    ```
 
-   ✅ Ends with `Gelyan is running — Ctrl+C to stop everything`, then `Photos: 231 installed`. The 232nd is the sharing image, used from P1.5d.
+   ✅ Ends with `Gelyan is running — Ctrl+C to stop everything`, then `Photos: 275 installed`. The 276th is the sharing image, used from P1.5d.
 
 6. **Read the report (terminal 2).**
 
@@ -52,7 +52,7 @@ The photo pack is not published before P1.5d. Steps 4 and 5 make a provisional o
    grep -E '"(products|variants|pages|coupon_code|coupon_starts_at|photos_installed|media_bytes|duration_seconds)"' .gelyan-dev/demo-install.json
    ```
 
-   ✅ 100 products, 598 variants, 3 pages, `KOPANG10` with a start date in about a month, 231 photos, about 203 million bytes, less than a minute.
+   ✅ 100 products, 598 variants, 3 pages, `KOPANG10` with a start date in about a month, 275 photos, about 251 million bytes, less than a minute.
 
 7. **Walk the shop (browser, 1280 px, then 375 px).** Open `http://localhost:4200/`, then `http://localhost:4200/c/homme`.
 
@@ -74,7 +74,7 @@ The photo pack is not published before P1.5d. Steps 4 and 5 make a provisional o
 10. **Other special cases (browser).** Open `http://localhost:4200/p/chemise-bjork-en-flanelle-de-laine`, `http://localhost:4200/p/pull-take-en-mohair`, `http://localhost:4200/p/ceinture-ask-gravee-a-vos-initiales` and `http://localhost:4200/p/lookbook-nord`.
 
     ✅
-    - Bjørk: 89,90 €, 84,90 € from 3, 79,90 € from 6. *Rouille* has no photo of its own yet.
+    - Bjørk: 89,90 €, 84,90 € from 3, 79,90 € from 6. *Rouille* shows the rust shirt, *Gris granit* the grey one and a close-up of its fabric.
     - Tåke: every size is out of stock.
     - Belt: once a size is chosen, no right of withdrawal, with the reason. The text asks for the initials through the contact form.
     - Lookbook: 18,00 €, VAT at 5,5 %.
@@ -127,7 +127,7 @@ six defects, fixed with the width of a button of the contact page, and a second 
 
    ✅ `these photos cannot be used (see the message above): nothing was erased`.
 
-2. **Ctrl+C leaves no half-made shop (terminal 1, erases).** Press Ctrl+C as soon as `photos: 20/232` shows.
+2. **Ctrl+C leaves no half-made shop (terminal 1, erases).** Press Ctrl+C as soon as `photos: 20/276` shows.
 
    ```bash
    npm run dev -- --fresh --photos var/demo-assets/originals
@@ -178,3 +178,40 @@ six defects, fixed with the width of a button of the contact page, and a second 
    ```
 
    ✅ No failed test.
+
+## Retest after fix (276 photos)
+
+The owner supplied the last 44 photos on 26 December 2026: 43 close-ups and the rust Bjørk shirt. The
+code that installs photos did not change. Step 3 erases `gelyan_dev`.
+
+1. **All photos are accepted (terminal 1).**
+
+   ```bash
+   cargo build -q -p gelyan-cli && target/debug/gelyan-cli demo check-photos --dir var/demo-assets/originals
+   ```
+
+   ✅ `"valid": 276`, and every list is empty.
+
+2. **Make the pack again (terminal 1).** About eight minutes. `--allow-missing` is no longer needed.
+
+   ```bash
+   target/debug/gelyan-cli demo pack-photos --dir var/demo-assets/originals --out var/cache/demo-assets/provisional.tar.zst | grep -E '"photos"|size_bytes|sha256'
+   ```
+
+   ✅ `"photos": 276`, 208,471,926 bytes and a SHA-256.
+
+3. **Start the shop with this pack (terminal 1, erases).**
+
+   ```bash
+   npm run dev -- --fresh --photos var/cache/demo-assets/provisional.tar.zst
+   ```
+
+   ✅ `Photos: 275 installed`, less than a minute after the database is created.
+
+4. **The rust Bjørk (browser, 1280 px, then 375 px).** Open `http://localhost:4200/p/chemise-bjork-en-flanelle-de-laine` and choose *Rouille*, then *Gris granit*.
+
+   ✅ *Rouille* shows a rust shirt with two chest pockets. *Gris granit* shows the grey shirt, and its close-up in the gallery.
+
+5. **The new close-ups (browser, same widths).** Open `http://localhost:4200/p/hoodie-kveld`, `http://localhost:4200/p/bottes-fjord-en-cuir-gras`, `http://localhost:4200/p/jupe-skog-en-tweed` and `http://localhost:4200/p/mug-leire-en-gres`.
+
+   ✅ Each gallery ends with a close-up of the material. No empty slot, no broken image, no sideways scroll.

@@ -296,7 +296,7 @@ fn read_pack_blocking(path: &Path) -> Result<PhotoPack, GelyanError> {
     })?
     .1;
     let manifest: PackManifest = serde_json::from_slice(&manifest_json).map_err(invalid)?;
-    let expected = expected_files(&manifest)?;
+    let expected = expected_files(&manifest, load_photos()?)?;
 
     let mut contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for entry in entries {
@@ -358,11 +358,14 @@ fn read_entry<R: Read>(
 
 /// Check the manifest against the embedded photo list, and index its files by path. The paths are
 /// computed here, so an absolute one or a `..` can never be accepted.
-fn expected_files(manifest: &PackManifest) -> Result<BTreeMap<String, PackedFile>, GelyanError> {
+fn expected_files(
+    manifest: &PackManifest,
+    photos: Vec<DemoPhoto>,
+) -> Result<BTreeMap<String, PackedFile>, GelyanError> {
     if manifest.format_version != FORMAT_VERSION {
         return Err(invalid("unknown format version"));
     }
-    let known: BTreeMap<String, DemoPhoto> = load_photos()?
+    let known: BTreeMap<String, DemoPhoto> = photos
         .into_iter()
         .filter(|photo| photo.accepted)
         .map(|photo| (photo.file.clone(), photo))
@@ -497,4 +500,45 @@ fn avif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let size = child(properties, b"ispe")?;
     let side = |at: usize| Some(u32::from_be_bytes(size.get(at..at + 4)?.try_into().ok()?));
     Some((side(4)?, side(8)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pack_with_a_photo_still_to_generate_is_refused() {
+        let mut photos = load_photos().expect("photos");
+        photos.truncate(1);
+        let photo = &photos[0];
+        let (width, height) = (photo.ratio.0 * 10, photo.ratio.1 * 10);
+        let file = |path: String, width: u32| PackedFile {
+            path,
+            width,
+            height: width * photo.ratio.1 / photo.ratio.0,
+            size: 1,
+            sha256: String::new(),
+        };
+        let mut files = vec![file(file_path(photo, None), width)];
+        for width in responsive_widths(encoding_options(photo).widths, width) {
+            files.push(file(file_path(photo, Some((width, "avif"))), width));
+        }
+        assert_eq!(files[0].height, height);
+        let manifest = PackManifest {
+            format_version: FORMAT_VERSION,
+            photos: vec![PackedPhoto {
+                file: photo.file.clone(),
+                origin: ORIGIN.to_owned(),
+                tool: TOOL.to_owned(),
+                date: "2026-12".to_owned(),
+                date_source: "documentation".to_owned(),
+                licence: LICENCE.to_owned(),
+                files,
+            }],
+        };
+        expected_files(&manifest, photos.clone()).expect("accepted photo");
+        photos[0].accepted = false;
+        let err = expected_files(&manifest, photos).expect_err("refused");
+        assert!(err.to_string().contains("unknown photo"), "{err}");
+    }
 }

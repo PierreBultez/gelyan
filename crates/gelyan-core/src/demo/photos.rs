@@ -88,7 +88,7 @@ pub async fn check_demo_photos(dir: &Path) -> Result<PhotoCheckReport, GelyanErr
 
 pub(super) async fn read_folder(dir: &Path) -> Result<PhotoFolder, GelyanError> {
     let dir = dir.to_owned();
-    blocking(move || read_folder_blocking(&dir)).await
+    blocking(move || read_folder_blocking(&dir, load_photos()?)).await
 }
 
 pub(super) async fn blocking<T: Send + 'static>(
@@ -108,7 +108,7 @@ enum Verdict {
     WrongRatio,
 }
 
-fn read_folder_blocking(dir: &Path) -> Result<PhotoFolder, GelyanError> {
+fn read_folder_blocking(dir: &Path, expected: Vec<DemoPhoto>) -> Result<PhotoFolder, GelyanError> {
     let mut present = BTreeSet::new();
     for entry in std::fs::read_dir(dir).map_err(|e| io_err("cannot read folder", dir, &e))? {
         let entry = entry.map_err(|e| io_err("cannot read folder", dir, &e))?;
@@ -116,7 +116,7 @@ fn read_folder_blocking(dir: &Path) -> Result<PhotoFolder, GelyanError> {
     }
     let mut report = PhotoCheckReport::default();
     let mut candidates = Vec::new();
-    for photo in load_photos()? {
+    for photo in expected {
         match (present.remove(&photo.file), photo.accepted) {
             (true, true) => candidates.push(photo),
             (true, false) => report.not_accepted.push(photo.file),
@@ -341,6 +341,34 @@ mod tests {
         assert!(has_ratio((1616, 2000), (4, 5)));
         assert!(!has_ratio((1617, 2000), (4, 5)));
         assert!(!has_ratio((1583, 2000), (4, 5)));
+    }
+
+    #[test]
+    fn a_photo_still_to_generate_is_never_used() {
+        let dir = tempfile::tempdir().expect("folder");
+        let mut expected = load_photos().expect("photos");
+        expected.truncate(2);
+        for photo in &mut expected {
+            photo.accepted = false;
+            photo.min_size = (4, 4);
+        }
+        let (present, absent) = (expected[0].clone(), expected[1].file.clone());
+        let (width, height) = present.ratio;
+        image::RgbImage::new(width * 4, height * 4)
+            .save(dir.path().join(&present.file))
+            .expect("photo");
+
+        let folder = read_folder_blocking(dir.path(), expected.clone()).expect("folder");
+        assert!(folder.photos.is_empty());
+        assert_eq!(folder.report.not_accepted, [present.file.as_str()]);
+        assert_eq!(folder.report.to_generate, [absent]);
+        assert_eq!(folder.report.empty_slots().len(), 2);
+
+        // The same file is used as soon as its photo is accepted.
+        expected[0].accepted = true;
+        let folder = read_folder_blocking(dir.path(), expected).expect("folder");
+        assert_eq!(folder.report.valid, 1);
+        assert_eq!(folder.photos[0].0.file, present.file);
     }
 
     #[test]

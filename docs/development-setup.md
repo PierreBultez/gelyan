@@ -56,9 +56,9 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
 - What a new database holds is your choice: the demo shop without photos (default until the photo pack
   is published in P1.5d), `-- --photos <folder or pack>` for the demo with the photos you have, or
   `-- --blank` for a shop without products. On an existing database, add `--fresh`: it erases it.
-  Encoding a folder of 232 originals takes about seven minutes; make a pack once
-  (`target/debug/gelyan-cli demo pack-photos --dir <folder> --out <file>.tar.zst --allow-missing`) and
-  each later installation takes seconds. The report is `.gelyan-dev/demo-install.json`.
+  Encoding the 276 originals takes about eight minutes; make a pack once
+  (`target/debug/gelyan-cli demo pack-photos --dir <folder> --out <file>.tar.zst`, with
+  `--allow-missing` when photos are missing) and each later installation takes seconds. The report is `.gelyan-dev/demo-install.json`.
 - After pulling changes to the generated SDKs, run `npm run sdk:build` before `npm run dev`.
 - If `meilisearch` is installed (see §2b), `npm run dev` starts Meilisearch CE automatically on
   `127.0.0.1:7700` with a dev master key, runs `gelyan-cli search reindex` against `gelyan_dev`,

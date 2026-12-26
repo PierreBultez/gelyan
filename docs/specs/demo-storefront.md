@@ -135,11 +135,11 @@ The server applies this rule once, in the catalogue service. The product page, t
 
 ### 4.3 Photo pack
 
-- The [photo list](../../crates/gelyan-core/data/demo/photos.csv) names every file: 276 photos, 232 supplied, 44 to generate. Accepted on 23 December 2026: batches 1 and 2 and six earlier ones. On 24 December: the 91 of batch 3. On 25 December: batches 4 and 5, and ten detail photos of batch 6. One exception: `kpg-bjork__rouille__packshot.jpg` shows another garment and must be generated again. A file whose line still says `to_generate` is never installed or packed, even when it is in the folder.
+- The [photo list](../../crates/gelyan-core/data/demo/photos.csv) names every file: 276 photos, all supplied. Accepted on 23 December 2026: batches 1 and 2 and six earlier ones. On 24 December: the 91 of batch 3. On 25 December: batches 4 and 5, and ten detail photos of batch 6. On 26 December: the 43 other detail photos, and `kpg-bjork__rouille__packshot.jpg`, generated again because it showed another garment. A photo to redo goes back to `to_generate`: its file is then never installed or packed, even when it is in the folder.
 - Originals live in `var/demo-assets/originals/`, which Git ignores.
 - `gelyan-cli demo check-photos --dir <dir>` lists missing, unexpected, unreadable, too small and wrongly proportioned files (1 % tolerance). It changes nothing.
 - `gelyan-cli demo pack-photos --dir <dir> --out <file>` resizes to the maximum of section 4.1, encodes every size, removes embedded metadata, and writes a `.tar.zst` with a manifest: file, dimensions, SHA-256, origin, tool, date and licence. It refuses an incomplete origin, and a missing photo unless `--allow-missing` is given (provisional pack).
-- 226 of the 232 supplied files carry C2PA provenance data, which resizing invalidates. The manifest takes its date from their signature. The six others are dated by month, in the `documented_date` column of the photo list, from this repository's documents. The manifest and *Notre histoire* therefore state the AI origin. Counsel confirms that this is enough.
+- 270 of the 276 files carry C2PA provenance data, which resizing invalidates. The manifest takes its date from their signature. The six others are dated by month, in the `documented_date` column of the photo list, from this repository's documents. The manifest and *Notre histoire* therefore state the AI origin. Counsel confirms that this is enough.
 - The pack is a GitHub Release asset with its own tag (`demo-assets-v1`), never committed. The CLI embeds its URL, size and SHA-256. They have one place in the code: `RELEASED_PHOTO_PACK`, in `crates/gelyan-core/src/demo/download.rs`. Only `demo install` downloads it (section 6). A new pack gets a new tag, so an older Gelyan keeps its own photos.
 - Extraction accepts only the file names of the manifest. Absolute paths, `..`, links and oversized entries are refused.
 
@@ -220,21 +220,21 @@ The choice is made at installation:
 4. Print a JSON report: counts, missing photos and duration.
 
 - The cache is `var/cache/demo-assets/`, ignored by Git. A cached file with a wrong digest is downloaded again.
-- **Pack size**: 160,623,002 bytes for the 232 supplied photos, about 191 MB expected for 276 (measured on 25 December 2026, extrapolated for the last 44).
+- **Pack size**: 208,471,926 bytes for the 276 photos (measured on 26 December 2026).
 - If anything fails after step 2 (coupon, photos, home page), the shop is incomplete. The error says to recreate the database. There is no resume.
 - `--photos <directory>` accepts missing photos: they become empty slots, listed in the report. A photo that is present but invalid refuses the installation.
 - `--check-only` runs the photo checks alone: no database, nothing written. `npm run dev` uses it before `--fresh` erases the current database. It also removes the new database when its filling fails or is interrupted.
 - The command connects with the `gelyan_migrator` role, the only one allowed to write past prices and publication dates.
-- **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. A first measurement (48 photos, four at a time: 141 s) gave 13 min 30 s for 276 originals: too long. As planned for that case, the pack ships the encoded files, and the installation only checks and copies them. Measured on 25 December 2026, debug build:
+- **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. A first measurement (48 photos, four at a time: 141 s) gave 13 min 30 s for 276 originals: too long. As planned for that case, the pack ships the encoded files, and the installation only checks and copies them. Measured on 26 December 2026 with the 276 photos, debug build:
 
   | Installation | Time | Media on disk |
   | --- | --- | --- |
-  | Pack of 232 photos, every image checked (26 December 2026) | 18 s | 203 MB (about 240 MB expected for 276) |
-  | Folder of 232 originals, encoded on the spot | 6 min 55 s | 203 MB, same files |
+  | Pack of 276 photos, every image checked | 22 s | 251 MB |
+  | Folder of 276 originals, encoded on the spot | 7 min 44 s | 251 MB, same files |
   | `--without-photos` | 9 s | 0 |
 
   A folder of originals stays outside the time budget. It is a tool to prepare the pack, not the way to install.
-- **Making a pack** takes 6 min 57 s for 232 photos.
+- **Making a pack** takes 7 min 42 s for 276 photos.
 
 **Two data sets.** 47 Rust test files rely on today's small catalogue. It stays, renamed `install_test_catalog`, reachable only from tests. The command line installs the full catalogue. The Playwright suite uses it, with its SKUs gathered in `e2e/support/catalog.ts`. It installs with `--photos e2e/fixtures/demo-photos`, six small fixture photos, never the network. The full pack is checked before release.
 
@@ -263,7 +263,7 @@ Pages to check: home, category, search, product (simple, configurable, virtual, 
 | **P1.5c · Catalogue and installation** · `sprint/p1.5c-demo-catalogue` | Embedded data, descriptions, pages, coupon, photo commands, pack, download and cache, `demo install`, test catalogue split | D8–D11 |
 | **P1.5d · Finish and full verification** · `sprint/p1.5d-theme-finish` | Page-by-page finish, Playwright on the full catalogue, axe, performance, final photo pack | D12–D14 |
 
-Each sprint starts after the previous one merges. The owner produces photos in parallel: batch 1 before P1.5b, the rest before the end of P1.5d. A missing photo blocks only D14.
+Each sprint starts after the previous one merges. The owner produced the photos in parallel; the last ones were accepted on 26 December 2026.
 
 | Case | Expected result |
 | --- | --- |
