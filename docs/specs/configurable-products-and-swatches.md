@@ -228,7 +228,7 @@ Given a `(store, channel, currency)` and a configurable product `P`:
 5. **Summary values**:
    - `price` = minimum effective price in pool (`round_currency` + locale `price_display`).
    - `has_price_range` = `(min_effective_price < max_effective_price)` across the pool.
-   - `omnibus` (card-level): selected from the lowest-priced variant in the pool that has `show_discount_badge == true` (if any); otherwise `None`. A promotion on an out-of-stock variant MUST NOT trigger a sale badge on the parent card while other variants are in stock.
+   - `omnibus` (card-level): selected from the lowest-priced variant in the pool that has `show_discount_badge == true` (if any); otherwise `None`. A promotion on an out-of-stock variant MUST NOT trigger a sale badge on the parent card while other variants are in stock. When several variants share the lowest price, or only some variants are on sale, [demo storefront §7.1](demo-storefront.md#71-promotions-on-configurable-products-p15e) gives the exact rule and prevails (Sprint P1.5e). Until then, the code shows no reduction when two variants share the lowest price.
 
 ### 4.2. Per-Variant Omnibus 30-Day Reference
 
