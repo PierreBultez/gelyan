@@ -43,7 +43,8 @@ test('API down: HTML navigations get the static 503 page with Retry-After; the A
   expect(html.headers()['cache-control']).toBe('no-store');
   const body = await html.text();
   expect(body).toContain('La boutique revient vite');
-  expect(body, 'a real shop is never called fictional').not.toContain(BANNER);
+  expect(body, 'a real shop never carries the name of the demo').not.toMatch(/kopang/i);
+  expect(html.headers()['x-robots-tag']).toBeUndefined();
   expect(body).not.toMatch(/<script|<link[^>]+stylesheet|https?:\/\/(?!schema)/i);
 
   const api = await request.get(`http://127.0.0.1:${DOWN_PORT}/api/store/v1/bootstrap`);
@@ -67,7 +68,9 @@ for (const viewport of VIEWPORTS) {
 for (const viewport of VIEWPORTS) {
   test(`503 page of a demo shop: banner, noindex and axe at ${viewport.name}`, async ({ page }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
-    expect((await page.goto(`http://127.0.0.1:${DEMO_DOWN_PORT}/`))?.status()).toBe(503);
+    const response = await page.goto(`http://127.0.0.1:${DEMO_DOWN_PORT}/`);
+    expect(response?.status()).toBe(503);
+    expect(response?.headers()['x-robots-tag']).toBe('noindex');
     await expect(page.getByRole('note', { name: 'Boutique de démonstration' })).toContainText(BANNER);
     await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', 'noindex');
     const gap = await page.evaluate(() => {

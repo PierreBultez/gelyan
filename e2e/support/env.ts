@@ -17,6 +17,10 @@ export function e2eDatabaseName(raw: string | undefined): string {
 /** Dedicated ports / database: never collide with `npm run dev` (8090 / 4200 / 7700 / 12111). */
 export const E2E = {
   db: e2eDatabaseName(process.env['E2E_DB']),
+  /** Second disposable stack, outside demo mode (spec 18): two runs with their own E2E_DB never share it. */
+  get kulamailDb() {
+    return this.db.replace(/_e2e$/, '_kulamail_e2e');
+  },
   apiPort: 8190,
   storePort: 4300,
   searchPort: 7790,
@@ -99,7 +103,7 @@ export async function storeContext(): Promise<{ storeId: string; rootCategoryId:
 /** Hide the CNIL information notice (tested on its own) so it never covers the controls. */
 export async function dismissCookieNotice(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    window.localStorage.setItem('kopang_cookie_notice_dismissed_at', String(Date.now()));
+    window.localStorage.setItem('gelyan_cookie_notice_dismissed_at', String(Date.now()));
   });
 }
 

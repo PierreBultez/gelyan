@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 
+import AxeBuilder from '@axe-core/playwright';
 import { type APIRequestContext, type Page, expect, request, test } from '@playwright/test';
 
 import { DEPARTMENT, ENGRAVED_BELT, HOODIE, LAUNDRY, PLAID, WORKSHOP } from '../support/catalog';
@@ -8,14 +9,14 @@ import {
   E2E, VIEWPORTS, addToCart, adminApi, choose, dismissCookieNotice, expectNoAxeViolations, fillCheckoutForm,
 } from '../support/env';
 import {
-  attachNoExternalRequestsGuard, fillBillingAndRecipient, mailedMessage, searchPickupPoints, tickPickupPoint,
+  attachNoExternalRequestsGuard, fillBillingAndRecipient, mailedMessage, searchPickupPoints, servicesLogWithWitness, tickPickupPoint,
 } from '../support/pickup';
 
 /**
  * Sprint P1.5d — finish of the demo storefront (docs/specs/demo-storefront.md §7, D12 and D13).
  *
  * Every page of §7 that opens at an address is walked at 375 and 1280 px; the pages reached by a
- * journey (cart, checkout with a relay, confirmation, tracking) follow. `axe: true` marks the pages
+ * journey (full cart, checkout with a relay, confirmation, tracking) follow. `axe: true` marks the pages
  * that no other spec scans: home (30), category and 404 (06), search (24), legal notice and contact
  * (25), withdrawal (15), account (19) and maintenance (05) are scanned there.
  */
@@ -32,12 +33,15 @@ const PAGES: { path: string; axe?: boolean; status?: number; browser?: boolean }
   { path: `/p/${ENGRAVED_BELT.slug}${ENGRAVED_BELT.variant}`, axe: true },
   { path: `/p/${WORKSHOP.slug}`, axe: true },
   { path: '/cart', browser: true },
+  // Empty cart: this address then shows the way back to the shop.
+  { path: '/checkout', axe: true, browser: true },
   { path: '/suivi-commande', axe: true, browser: true },
   { path: '/compte/connexion', browser: true },
   { path: '/compte/inscription', browser: true },
   { path: '/legal/mentions-legales' },
   { path: '/legal/cgv' },
   { path: '/confidentialite', axe: true },
+  { path: '/legal/donnees-personnelles', axe: true },
   { path: '/legal/cookies', axe: true },
   { path: '/aide/livraison-retours', axe: true },
   { path: '/aide/garanties-legales', axe: true },
@@ -84,6 +88,7 @@ test('server HTML of every page: demo banner, noindex, title and status', async 
     const html = await response.text();
     expect(html, path).toContain(BANNER);
     expect(html, path).toMatch(/<meta name="robots" content="[^"]*noindex/);
+    expect(response.headers()['x-robots-tag'], path).toBe('noindex');
     expect(/<title>([^<]*)<\/title>/.exec(html)?.[1], path).toContain('Kopang');
   }
 });
@@ -93,9 +98,19 @@ test('sharing: a product page shows its own photo, a cart is not shared', async 
   const image = /<meta property="og:image" content="([^"]+)"/.exec(product)?.[1];
   expect(image).toMatch(/^http.*\/media\//);
   expect((await shop.get(new URL(image!).pathname)).status()).toBe(200);
+  // The photos are 4:5: their size and a description let a network draw the card at once, uncropped.
+  expect(product).toMatch(/<meta property="og:image:width" content="\d+"/);
+  expect(product).toMatch(/<meta property="og:image:height" content="\d+"/);
+  expect(product).toMatch(/<meta property="og:image:alt" content="[^"]+"/);
+  expect(product).toMatch(/<meta name="twitter:card" content="summary"/);
   expect(product).toMatch(/<meta property="og:title" content="Hoodie Kveld"/);
   expect(product).toMatch(/<meta name="description" content="[^"]{20,}"/);
   expect(await (await shop.get('/cart')).text()).not.toContain('og:image');
+});
+
+test('the first start keeps the reference prices of the installation', () => {
+  // Another set of startup values makes them all wait for a new computation, about a minute.
+  expect(servicesLogWithWitness(['gelyan-server started'])).not.toContain('reference prices are computed again');
 });
 
 test('the real server refuses to start in demo mode with a live Stripe key', () => {
@@ -227,7 +242,9 @@ for (const viewport of VIEWPORTS) {
 
       // Without the personal link, the button of the confirmation leads to the request form.
       await page.getByTestId('track-order').click();
-      await expect(page.locator('#track-number')).toBeVisible();
+      await expect(page.locator('#track-number')).toHaveValue(/\S+/);
+      await expect(page.locator('#track-email')).toHaveValue(`relais-${viewport.width}@example.test`);
+      expect(page.url()).toMatch(/\/suivi-commande$/);
       await expect(page.getByTestId('tracking-invalid')).toHaveCount(0);
       const link = /\/suivi-commande#t=[A-Za-z0-9_-]+/;
       await page.goto(link.exec(await mailedMessage(`relais-${viewport.width}@example.test`, link))![0]);
@@ -241,6 +258,61 @@ for (const viewport of VIEWPORTS) {
     });
   });
 }
+
+test('320 px: product pages hold, the size guide never covers the name of the option', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await dismissCookieNotice(page);
+  for (const slug of [ENGRAVED_BELT.slug, HOODIE.slug, PLAID.slug]) {
+    await page.goto(`/p/${slug}`);
+    // Open from the start.
+    await expect(page.getByTestId('gpsr')).toBeVisible();
+    await expectFinished(page, `${slug} 320 px`);
+    // What the browser draws inside a box may still leave it: the page then clips it.
+    expect(await page.getByTestId('gpsr').evaluate((el) => el.scrollWidth - el.clientWidth), slug).toBe(0);
+  }
+  await page.goto(`/p/${ENGRAVED_BELT.slug}`);
+  const guide = page.getByRole('link', { name: 'Guide des tailles' });
+  await expect(guide).toBeVisible();
+  const covered = await guide.evaluate((link) => {
+    const box = (node: Node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect();
+    };
+    const [a, b] = [box(link), box(link.parentElement!.querySelector('.kp-label, .kp-vs__legend')!)];
+    return Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0;
+  });
+  expect(covered).toBe(false);
+});
+
+test('lists: no heading level is skipped', async ({ page }) => {
+  await dismissCookieNotice(page);
+  for (const path of [`/c/${DEPARTMENT.slug}`, '/recherche?q=laine']) {
+    await page.goto(path);
+    await expect(page.getByRole('heading', { level: 3 }).first()).toBeVisible();
+    const { violations } = await new AxeBuilder({ page }).withRules(['heading-order']).analyze();
+    expect(violations, path).toEqual([]);
+  }
+});
+
+test('an address the shop never answers: a message, then another choice goes through', async ({ page }) => {
+  await dismissCookieNotice(page);
+  await addToCart(page, PLAID.slug);
+  await page.goto('/checkout');
+  await expect(page.getByRole('radio', { name: /Colis suivi France/ })).toBeAttached();
+  await fillCheckoutForm(page, 'sans-reponse@example.test');
+  await expect(page.getByRole('radio', { name: /Colis suivi France/ })).toBeEnabled();
+  // The connection drops: the answer never comes.
+  await page.route('**/api/store/v1/cart/destination', () => undefined);
+  await page.getByLabel('Code postal').fill('69001');
+  await expect(page.getByTestId('destination-error')).toContainText('ne répond pas', { timeout: 20_000 });
+  const saved = page.waitForResponse((r) => r.url().endsWith('/cart/shipping'));
+  await choose(page, 'radio', /Colis suivi France/);
+  expect((await saved).status()).toBe(200);
+  await page.unroute('**/api/store/v1/cart/destination');
+  await page.getByTestId('destination-error').getByRole('button', { name: 'Réessayer' }).click();
+  await expect(page.getByTestId('destination-error')).toHaveCount(0);
+});
 
 test('1280 px: the departments, the search and the cart badge hold on one line', async ({ page }) => {
   await dismissCookieNotice(page);
