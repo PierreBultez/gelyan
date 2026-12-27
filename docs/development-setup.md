@@ -276,9 +276,11 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
 
 ```bash
 (cd crates/gelyan-core && \
-  GELYAN_CORE_DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan" \
+  GELYAN_CORE_DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan?options[enable_hashjoin]=off&options[enable_mergejoin]=off" \
   cargo sqlx prepare -- --all-targets)
 ```
+
+Keep the two options. `sqlx` guesses which columns may be null from the query plan, and PostgreSQL chooses its plan from the data. With nested loops only, an empty database and a filled one give the same metadata. `scripts/check-all.sh` does the same.
 
 ## 6. Run Full Local Verification
 

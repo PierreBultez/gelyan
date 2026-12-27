@@ -303,9 +303,10 @@ pub struct HomeSectionsDto {
     pub departments: HomeDepartmentsDto,
     pub new_products: HomeNewProductsDto,
     pub editorial: HomeEditorialDto,
-    /// Not shown on the home page.
+    /// Not shown on the home page. Left out of a save, the saved image stays; `media_id: null`
+    /// removes it.
     #[serde(default)]
-    pub sharing: HomeSharingDto,
+    pub sharing: Option<HomeSharingDto>,
 }
 
 impl From<HomeSections> for HomeSectionsDto {
@@ -337,9 +338,9 @@ impl From<HomeSections> for HomeSectionsDto {
                 text: v.editorial.text,
                 link: v.editorial.link.map(Into::into),
             },
-            sharing: HomeSharingDto {
+            sharing: Some(HomeSharingDto {
                 media_id: v.sharing.media_id,
-            },
+            }),
         }
     }
 }
@@ -374,7 +375,7 @@ impl From<HomeSectionsDto> for HomeSections {
                 link: v.editorial.link.map(Into::into),
             },
             sharing: HomeSharing {
-                media_id: v.sharing.media_id,
+                media_id: v.sharing.and_then(|sharing| sharing.media_id),
             },
         }
     }
@@ -510,6 +511,7 @@ pub async fn put_admin_store_home(
         SaveHomeContentInput {
             expected_revision: body.expected_revision,
             layout_key: body.layout_key,
+            keep_sharing: body.sections.sharing.is_none(),
             sections: body.sections.into(),
         },
     )

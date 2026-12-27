@@ -40,7 +40,11 @@ if [[ -z "${DATABASE_URL:-}" ]]; then
   exit 1
 fi
 if command -v cargo-sqlx >/dev/null 2>&1; then
-  (cd crates/gelyan-core && GELYAN_CORE_DATABASE_URL="${DATABASE_URL}" sqlx migrate run && GELYAN_CORE_DATABASE_URL="${DATABASE_URL}" cargo sqlx prepare --check -- --all-targets)
+  # sqlx reads « may be null » from the query plan, and the plan follows the data. With nested loops
+  # only, an empty database and a filled one give the same metadata.
+  [[ "${DATABASE_URL}" == *\?* ]] && separator='&' || separator='?'
+  prepare_url="${DATABASE_URL}${separator}options[enable_hashjoin]=off&options[enable_mergejoin]=off"
+  (cd crates/gelyan-core && GELYAN_CORE_DATABASE_URL="${DATABASE_URL}" sqlx migrate run && GELYAN_CORE_DATABASE_URL="${prepare_url}" cargo sqlx prepare --check -- --all-targets)
 fi
 cargo test --workspace
 

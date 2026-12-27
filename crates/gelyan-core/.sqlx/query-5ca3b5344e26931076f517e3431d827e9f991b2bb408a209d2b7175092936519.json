@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT '/' || target.path AS \"path!\"\n        FROM route_aliases asked\n        JOIN route_aliases target\n          ON target.store_id = asked.store_id\n         AND target.path = CASE WHEN asked.http_status = 200 THEN asked.path\n                                ELSE asked.redirect_to END\n        JOIN cms_pages page ON page.id = target.target_id AND page.store_id = target.store_id\n        WHERE asked.store_id = $1 AND asked.path = $2\n          AND target.http_status = 200 AND target.target_type = 'cms_page'\n          AND page.status = 'published' AND page.current_version_id IS NOT NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5ca3b5344e26931076f517e3431d827e9f991b2bb408a209d2b7175092936519"
+}

@@ -656,21 +656,54 @@ pub struct StoreShowcase {
     pub size_guide_path: Option<String>,
 }
 
-/// Sharing image and size guide of a store (`GET /api/store/v1/bootstrap`).
-pub async fn load_store_showcase(
-    pool: &PgPool,
-    store_id: Uuid,
-) -> Result<StoreShowcase, GelyanError> {
-    let store = resolve_store_by_id(pool, store_id).await?;
-    let sharing = load_saved_home(pool, store_id).await?.sections.sharing;
-    let ids: BTreeSet<Uuid> = sharing.media_id.into_iter().collect();
-    Ok(StoreShowcase {
-        sharing_image: load_home_media(pool, store_id, &ids)
-            .await?
-            .pop()
-            .map(|media| media.image),
-        size_guide_path: resolve_internal_link(pool, &store, SIZE_GUIDE_PATH).await?,
-    })
+/// Sharing image and size guide of a store (`GET /api/store/v1/bootstrap`). Every page waits for
+/// this answer: it reads two rows, and content it cannot read is logged and left out.
+pub async fn load_store_showcase(pool: &PgPool, store_id: Uuid) -> StoreShowcase {
+    fn optional<T>(store_id: Uuid, what: &str, read: Result<Option<T>, sqlx::Error>) -> Option<T> {
+        read.unwrap_or_else(|err| {
+            tracing::error!(%store_id, error = %err, "{what} unavailable: left out of the store settings");
+            None
+        })
+    }
+    // Only the identifier is read, never the other sections: one of them may have been written by a
+    // newer version.
+    let image = sqlx::query!(
+        r#"
+        SELECT m.storage_key, m.width, m.height, m.variants
+        FROM store_home_content home
+        JOIN store_media m ON m.store_id = home.store_id
+             AND m.id::text = home.sections #>> '{sharing,media_id}'
+        WHERE home.store_id = $1
+        "#,
+        store_id,
+    )
+    .fetch_optional(pool)
+    .await;
+    // Same rule as a link of the home page: the alias, followed once, then a published page.
+    let guide = sqlx::query_scalar!(
+        r#"
+        SELECT '/' || target.path AS "path!"
+        FROM route_aliases asked
+        JOIN route_aliases target
+          ON target.store_id = asked.store_id
+         AND target.path = CASE WHEN asked.http_status = 200 THEN asked.path
+                                ELSE asked.redirect_to END
+        JOIN cms_pages page ON page.id = target.target_id AND page.store_id = target.store_id
+        WHERE asked.store_id = $1 AND asked.path = $2
+          AND target.http_status = 200 AND target.target_type = 'cms_page'
+          AND page.status = 'published' AND page.current_version_id IS NOT NULL
+        "#,
+        store_id,
+        SIZE_GUIDE_PATH.trim_start_matches('/'),
+    )
+    .fetch_optional(pool)
+    .await;
+    StoreShowcase {
+        sharing_image: optional(store_id, "sharing image", image).map(|row| {
+            StoredImageView::new(&row.storage_key, row.width, row.height, &row.variants)
+        }),
+        size_guide_path: optional(store_id, "size guide", guide),
+    }
 }
 
 fn non_empty(text: String) -> Option<String> {
@@ -747,6 +780,9 @@ pub struct SaveHomeContentInput {
     pub expected_revision: i64,
     pub layout_key: String,
     pub sections: HomeSections,
+    /// The caller said nothing about the sharing image: the saved one stays, and the one in
+    /// `sections` is ignored. A client older than this section must not erase it.
+    pub keep_sharing: bool,
 }
 
 /// Active store edited by an Admin screen, with the row the storefront readers use.
@@ -818,6 +854,9 @@ pub async fn save_home_content(
     let previous = load_saved_home(pool, store_id).await?;
     if previous.revision != input.expected_revision {
         return Err(home_conflict(previous.revision));
+    }
+    if input.keep_sharing {
+        sections.sharing = previous.sections.sharing.clone();
     }
     let known_paths: BTreeSet<&str> = previous
         .sections

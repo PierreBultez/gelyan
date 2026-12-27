@@ -16,6 +16,5 @@ export interface HomeSectionsDto {
   departments: HomeDepartmentsDto;
   editorial: HomeEditorialDto;
   new_products: HomeNewProductsDto;
-  /** Not shown on the home page. */
-  sharing?: HomeSharingDto;
+  sharing?: HomeSharingDto | null;
 }

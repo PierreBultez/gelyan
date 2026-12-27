@@ -40558,8 +40558,15 @@
             "$ref": "#/components/schemas/HomeNewProductsDto"
           },
           "sharing": {
-            "$ref": "#/components/schemas/HomeSharingDto",
-            "description": "Not shown on the home page."
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HomeSharingDto",
+                "description": "Not shown on the home page. Left out of a save, the saved image stays; `media_id: null`\nremoves it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false

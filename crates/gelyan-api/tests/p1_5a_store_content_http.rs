@@ -1464,8 +1464,16 @@ async fn the_bootstrap_gives_the_sharing_image_and_the_size_guide_of_the_merchan
         bootstrap().await["sharing_image"]["url"],
         image.body["image"]["url"]
     );
-    // Removed by the merchant: no image again.
+    // A client that does not know the section keeps the image (P15D-011).
     let saved = env.save_home(1, &empty_sections()).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(
+        bootstrap().await["sharing_image"]["url"],
+        image.body["image"]["url"]
+    );
+    // Removed by the merchant: no image again.
+    sections["sharing"] = json!({ "media_id": null });
+    let saved = env.save_home(2, &sections).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     assert!(bootstrap().await.get("sharing_image").is_none());
 
@@ -1493,4 +1501,31 @@ async fn the_bootstrap_gives_the_sharing_image_and_the_size_guide_of_the_merchan
         .await;
     assert_eq!(published.status, StatusCode::OK, "{}", published.body);
     assert_eq!(bootstrap().await["size_guide_path"], "/guide-des-tailles");
+}
+
+/// The settings of the shop feed every page: content of the home page that this version cannot read
+/// must not take the shop down (P15D-004).
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn an_unreadable_home_page_leaves_the_shop_open(owner: PgPool) {
+    let env = build_env(&owner).await;
+    for (revision, sharing) in [
+        (1_i64, json!({ "media_id": null, "future": 1 })),
+        (2, json!({ "media_id": 12 })),
+        (3, json!("later")),
+    ] {
+        sqlx::query(
+            "INSERT INTO store_home_content (store_id, revision, layout_key, sections)
+             VALUES ($1, $2, 'campaign', $3)
+             ON CONFLICT (store_id) DO UPDATE SET revision = $2, sections = $3",
+        )
+        .bind(env.store_id)
+        .bind(revision)
+        .bind(json!({ "sharing": sharing }))
+        .execute(&owner)
+        .await
+        .expect("content of another version");
+        let reply = get(&env.app, "/api/store/v1/bootstrap").await;
+        assert_eq!(reply.status, StatusCode::OK, "{sharing}: {}", reply.body);
+        assert!(reply.body.get("sharing_image").is_none());
+    }
 }

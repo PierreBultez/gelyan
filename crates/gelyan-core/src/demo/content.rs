@@ -198,6 +198,7 @@ pub(super) async fn write_home(
         pool,
         baseline.store_id,
         SaveHomeContentInput {
+            keep_sharing: false,
             expected_revision: 0,
             layout_key: "campaign".to_owned(),
             sections: HomeSections {

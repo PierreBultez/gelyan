@@ -333,7 +333,7 @@ Every sprint or Clean Room spec session MUST conclude with the following checkli
 1. **Verify Full Definition of Done**:
    - Run `./scripts/check-all.sh` (zero-Axum boundaries, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check licenses advisories bans`, `cargo test` on native PostgreSQL 18+, OpenAPI/Orval 8 sync, npm license audit, strict TypeScript `~6.0` build).
    - When frontend/storefront code changed, also verify Vitest, strict Angular build, SSR hydration smoke test, and Playwright E2E + axe WCAG 2.1 AA checks.
-   - If SQL queries changed, refresh and commit `.sqlx/` offline metadata (`GELYAN_CORE_DATABASE_URL=... cargo sqlx prepare -- --all-targets`).
+   - If SQL queries changed, refresh and commit `.sqlx/` offline metadata ([command](development-setup.md#5-refresh-sqlx-offline-metadata-after-modifying-sql-queries)).
 2. **Write & Synchronize All Required Documentation**:
    - Update relevant architecture/data/roadmap docs in `docs/` (`01`–`05`, `development-setup.md`, `specs/*`, runbooks).
    - Keep `README.md`, `README.fr.md`, `.env.example`, and `AGENTS.md` strictly synchronized with any new commands, env vars, crates, or invariants.
