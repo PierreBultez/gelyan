@@ -68,7 +68,7 @@ The photo pack is not published yet. Step 2 makes it from your photos, without c
 
     ✅ *Étape 1 sur 2*, *Étape 2 sur 2*, then *Rétractation enregistrée*.
 
-12. **Legal pages and 404 (browser).** Open `http://localhost:4200/mentions-legales`, `http://localhost:4200/guide-des-tailles` and `http://localhost:4200/page-absente`.
+12. **Legal pages and 404 (browser).** Open `http://localhost:4200/legal/mentions-legales`, `http://localhost:4200/guide-des-tailles` and `http://localhost:4200/page-absente`.
 
     ✅ At 1280 px the legal pages have a side menu. The 404 page offers the search, the home page and the departments. The *Démo* banner is everywhere.
 
