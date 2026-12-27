@@ -10,6 +10,7 @@ import {
   signal,
   viewChildren,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import type { ErrorStateMatcher } from '@angular/material/core';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelect, MatSelectModule } from '@angular/material/select';
@@ -24,6 +25,7 @@ import {
   type OptionAvailability,
   type VariantSelection,
   computeAxisOptionStates,
+  isSizeAxis,
 } from './variant-selection';
 
 /**
@@ -41,13 +43,13 @@ import {
  */
 @Component({
   selector: 'kp-variant-selector',
-  imports: [MatFormFieldModule, MatSelectModule, IconComponent],
+  imports: [MatFormFieldModule, MatSelectModule, RouterLink, IconComponent],
   host: { class: 'kp-stack gap-5' },
   template: `
     @for (axis of axes(); track axis.attribute_id) {
       @if (axis.display_mode === 'dropdown') {
         <div
-          class="kp-field"
+          class="kp-field relative"
           [class.kp-vs]="hasError(axis.code)"
           [class.is-error]="hasError(axis.code)"
           [attr.data-testid]="'axis-' + axis.code"
@@ -55,6 +57,7 @@ import {
           <span class="kp-label" [id]="'axis-label-' + axis.code">
             {{ axis.label }}@if (selectedLabel(axis); as lbl) { : <span class="font-normal">{{ lbl }}</span> }
           </span>
+          @if (guideFor(axis); as path) { <a class="kp-vs__guide kp-link" [routerLink]="path">Guide des tailles</a> }
           @if (hasError(axis.code)) {
             <p class="kp-error" [id]="'err-' + axis.code" role="alert">
               <kp-icon name="error" /><span>Sélectionnez une option pour « {{ axis.label }} ».</span>
@@ -94,6 +97,7 @@ import {
               {{ axis.label }}@if (selectedLabel(axis); as lbl) { : <span class="v">{{ lbl }}</span> }
             </span>
           </legend>
+          @if (guideFor(axis); as path) { <a class="kp-vs__guide kp-link" [routerLink]="path">Guide des tailles</a> }
           @if (hasError(axis.code)) {
             <p class="kp-error" [id]="'err-' + axis.code" role="alert">
               <kp-icon name="error" /><span>Sélectionnez une option pour « {{ axis.label }} ».</span>
@@ -169,6 +173,8 @@ export class VariantSelectorComponent {
   readonly selection = input.required<VariantSelection>();
   readonly showTooltip = input(true);
   readonly errorAxisCode = input<string | null>(null);
+  /** Address of the size guide, linked next to the first axis of sizes. */
+  readonly sizeGuidePath = input<string | null>(null);
 
   readonly optionSelect = output<{ axisCode: string; optionCode: string | null; allowDeselect: boolean }>();
 
@@ -217,6 +223,10 @@ export class VariantSelectorComponent {
     if (target) {
       this.document.getElementById(this.optionDomId(axis.code, target.code))?.focus();
     }
+  }
+
+  protected guideFor(axis: StorefrontVariantAxisDto): string | null {
+    return axis === this.axes().find(({ code }) => isSizeAxis(code)) ? this.sizeGuidePath() : null;
   }
 
   protected hasError(axisCode: string): boolean {

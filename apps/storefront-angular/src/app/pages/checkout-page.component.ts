@@ -475,7 +475,7 @@ const NOTHING_LEFT =
                       <label class="kp-choice kp-check is-radio" data-testid="shipping-option">
                         <input class="kp-sr" type="radio" name="shipping"
                           [value]="rateKeyOf(rate)"
-                          [checked]="selectedShippingKey() === rateKeyOf(rate)"
+                          [checked]="(choosingShippingKey() ?? selectedShippingKey()) === rateKeyOf(rate)"
                           [disabled]="selectingShipping() || pickupSelecting()"
                           (change)="chooseShipping(rate)" />
                         <span class="kp-check__box"></span>
@@ -598,7 +598,7 @@ const NOTHING_LEFT =
                   @for (item of cart.items; track item.id) {
                     <li class="kp-sum kp-sm">
                       <span>
-                        {{ item.parent_name || item.product_name }} × {{ item.qty }}
+                        {{ item.parent_name || item.product_name }}&nbsp;×&nbsp;{{ item.qty }}
                         @if ((item.selected_options?.length ?? 0) > 0) {
                           <span class="block kp-xs kp-muted" data-testid="checkout-line-options">
                             @for (opt of item.selected_options; track opt.attribute_code; let last = $last) {
@@ -725,6 +725,8 @@ export class CheckoutPageComponent implements OnInit {
 
   protected readonly submitting = signal(false);
   protected readonly selectingShipping = signal(false);
+  /** Method just ticked, until the server answers: a refused choice unticks its box again. */
+  protected readonly choosingShippingKey = signal<string | null>(null);
   /** A pick-up point selection (`PUT /cart/shipping`) is in flight in the picker. */
   protected readonly pickupSelecting = signal(false);
   protected readonly updatingDestination = signal(false);
@@ -1321,6 +1323,7 @@ export class CheckoutPageComponent implements OnInit {
 
   private async applyShipping(rate: ShippingRateOptionDto, wasPickup: boolean): Promise<void> {
     this.selectingShipping.set(true);
+    this.choosingShippingKey.set(this.rateKeyOf(rate));
     this.shippingError.set(null);
     this.pageError.set(null);
     try {
@@ -1336,6 +1339,7 @@ export class CheckoutPageComponent implements OnInit {
       this.shippingError.set(problemMessage(err, 'Ce mode de livraison n’a pas pu être appliqué. Réessayez.'));
       await this.refreshRates();
     } finally {
+      this.choosingShippingKey.set(null);
       this.selectingShipping.set(false);
     }
   }
@@ -1379,7 +1383,7 @@ export class CheckoutPageComponent implements OnInit {
 
   private async syncDestination(countryCode: string, postcode: string): Promise<void> {
     const seq = ++this.destinationSyncSeq;
-    const previousKey = this.selectedShippingKey();
+    const previousKey = this.choosingShippingKey() ?? this.selectedShippingKey();
     this.updatingDestination.set(true);
     try {
       const updated = await this.cartState.updateDestination(countryCode, postcode || undefined);

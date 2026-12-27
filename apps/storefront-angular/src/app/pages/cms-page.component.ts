@@ -6,6 +6,7 @@ import { filter, map, startWith } from 'rxjs';
 
 import { bindStorefrontRouteStatus } from '../core/storefront-route';
 import { SeoService } from '../core/seo.service';
+import { LegalNavComponent } from '../layout/legal-nav.component';
 import { GuaranteePageComponent } from './guarantee-page.component';
 import { LegalPageComponent } from './legal-page.component';
 import { NotFoundPageComponent } from './not-found-page.component';
@@ -23,7 +24,7 @@ function cmsPathFromUrl(url: string): string {
  */
 @Component({
   selector: 'kp-cms-page',
-  imports: [GuaranteePageComponent, LegalPageComponent, NotFoundPageComponent],
+  imports: [GuaranteePageComponent, LegalNavComponent, LegalPageComponent, NotFoundPageComponent],
   template: `
     @if (notFound()) {
       <gelyan-not-found-page />
@@ -33,15 +34,20 @@ function cmsPathFromUrl(url: string): string {
         <p>Nous n’avons pas pu charger cette page. Réessayez dans quelques minutes.</p>
       </section>
     } @else if (page(); as current) {
-      @if (current.page_key === 'legal_guarantees') {
-        <kp-guarantee-page />
-      } @else if (current.page_key) {
-        <kp-legal-page [pageKey]="current.page_key" [page]="current" />
+      @if (current.page_key) {
+        <div class="kp-cols kp-cols--side kp-cols--g64">
+          <kp-legal-nav class="kp-section" />
+          @if (current.page_key === 'legal_guarantees') {
+            <kp-guarantee-page />
+          } @else {
+            <kp-legal-page [pageKey]="current.page_key" [page]="current" />
+          }
+        </div>
       } @else {
         <article class="kp-section kp-stack mx-auto max-w-[42rem] gap-5 [overflow-wrap:anywhere]">
           <h1 class="kp-h1">{{ current.title }}</h1>
           @if (current.body_html; as html) {
-            <section class="kp-stack gap-4" data-testid="cms-merchant-text" [innerHTML]="html"></section>
+            <section class="kp-rich-text kp-rich-text--page" data-testid="cms-merchant-text" [innerHTML]="html"></section>
           }
         </article>
       }

@@ -86,8 +86,8 @@ export class StoreContextService {
 
   readonly demoMode = computed(() => this.value()?.demo_mode ?? false);
   readonly storeCode = computed(() => this.value()?.store_code ?? '');
-  readonly storeName = computed(() => this.value()?.store_name ?? 'Kopang');
-  readonly legalEntityName = computed(() => this.value()?.legal_entity_name ?? 'Kopang');
+  readonly storeName = computed(() => this.value()?.store_name ?? 'La boutique');
+  readonly legalEntityName = computed(() => this.value()?.legal_entity_name ?? 'La boutique');
   /** Art. 293 B CGI: prices carry no VAT and the statutory mention replaces every « TVA » line. */
   readonly vatExemptionMention = computed(() => {
     const value = this.value();
@@ -117,6 +117,12 @@ export class StoreContextService {
       children: children.map((child) => ({ label: child.label, url: `/c/${child.path}` })),
     })),
   );
+  /** Published size guide of the merchant, if any (P1.5d). */
+  readonly sizeGuidePath = computed(() => this.value()?.size_guide_path ?? null);
+  /** « FR » → « France », for the addresses the API gives with a country code. */
+  countryName(code: string): string {
+    return this.value()?.countries.find((country) => country.code === code)?.name_fr ?? code;
+  }
   readonly currencySymbol = computed(() => this.value()?.currency_symbol ?? '€');
   /** Store-wide swatch display behavior (`core_catalog_swatches`). */
   readonly swatchConfig = computed<StorefrontSwatchConfigDto>(

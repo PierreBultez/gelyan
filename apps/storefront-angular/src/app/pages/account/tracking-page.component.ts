@@ -51,7 +51,7 @@ import { OrderDetailViewComponent } from './order-detail-view.component';
             </p>
           } @else {
             <p>Indiquez le numéro de votre commande et l’adresse e-mail utilisée pour la passer. Nous vous enverrons un lien de suivi.</p>
-            <form class="kp-stack gap-4" [formRoot]="request" novalidate>
+            <form class="kp-panel kp-pad kp-stack gap-4" [formRoot]="request" novalidate>
               @if (error()) { <p id="account-error" class="kp-error" role="alert" tabindex="-1">{{ error() }}</p> }
               <kp-field label="Numéro de commande" for="track-number" hint="Il figure dans l’e-mail de confirmation."
                         [error]="announced() && request.order_number().invalid() ? 'Indiquez le numéro de commande.' : null">

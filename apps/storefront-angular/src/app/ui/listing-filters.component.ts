@@ -45,7 +45,8 @@ export function priceWholeBounds(price: ListingPriceFacetDto): { min: number; ma
     <div class="kp-stack gap-5" tabindex="-1" data-testid="listing-filters">
       @for (facet of facets(); track facet.code) {
         <fieldset class="kp-stack gap-1 border-t border-border pt-4" [attr.data-facet]="facet.code">
-          <legend class="kp-h4 pb-2">{{ facet.label }}</legend>
+          <!-- Floated: a legend in its usual place sits on the border line, which then crosses it. -->
+          <legend class="kp-h4 float-left w-full pb-2">{{ facet.label }}</legend>
           @switch (facet.kind) {
             @case ('price') {
               @if (facet.price; as price) {

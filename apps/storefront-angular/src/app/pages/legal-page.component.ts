@@ -41,7 +41,7 @@ class TermsComponent {
   selector: 'kp-legal-page',
   imports: [RouterLink, MediatorComponent, TermsComponent, ContactFormComponent],
   template: `
-    <article class="kp-section kp-stack mx-auto max-w-[42rem] gap-5 [overflow-wrap:anywhere]">
+    <article class="kp-section kp-stack mx-auto max-w-[42rem] gap-5 lg:mx-0 [overflow-wrap:anywhere]">
       <h1 class="kp-h1">{{ heading() }}</h1>
       @switch (pageKey()) {
         @case ('terms_of_sale') {
@@ -58,7 +58,7 @@ class TermsComponent {
           <a class="kp-link self-start" routerLink="/aide/garanties-legales">Notice de garantie légale</a>
         }
         @case ('legal_notice') {
-          <h2 class="kp-h2">Éditeur de la boutique {{ store.storeName() }}</h2>
+          <h2 class="kp-h2">Éditeur de la boutique</h2>
           <p>{{ store.legalEntityName() }}</p>
           @if (store.value()?.registered_office; as address) {
             <p>Siège social · {{ address }}</p>
@@ -197,7 +197,7 @@ class TermsComponent {
         }
       }
       @if (merchantHtml(); as html) {
-        <section class="kp-stack gap-4" data-testid="cms-merchant-text" [innerHTML]="html"></section>
+        <section class="kp-rich-text kp-rich-text--page" data-testid="cms-merchant-text" [innerHTML]="html"></section>
       }
       @if (pageKey() === 'contact') {
         <kp-contact-form />

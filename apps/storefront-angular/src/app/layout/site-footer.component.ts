@@ -52,6 +52,7 @@ import { withFinalStop } from '../ui/badges.component';
           <div>
             <p class="kp-footer__h">Aide</p>
             <ul class="kp-footer__list">
+              <li><a routerLink="/suivi-commande">Suivre une commande</a></li>
               <li><a routerLink="/aide/livraison-retours">Livraison et retours</a></li>
               <li><a routerLink="/aide/garanties-legales">Garanties légales</a></li>
               <li><a routerLink="/aide/contact">Nous contacter</a></li>
@@ -84,10 +85,8 @@ import { withFinalStop } from '../ui/badges.component';
       </div>
       <div class="kp-footer__legal" [class.border-t-0]="compact()">
         <span>
-          © {{ year }} {{ store.value()?.legal_entity_name }}
-          @if (store.demoMode()) {
-            — Kopang, marque fictive de démonstration
-          }
+          © {{ year }}
+          @if (store.demoMode()) { Kopang — marque fictive de démonstration } @else { {{ store.value()?.legal_entity_name }} }
           · Propulsé par Gelyan
         </span>
         @if (compact()) {

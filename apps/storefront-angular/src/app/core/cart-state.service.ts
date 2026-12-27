@@ -78,6 +78,8 @@ export interface OrderSnapshot {
   requiresShipping?: boolean;
   lines: {
     name: string;
+    /** Photo of the variant, absent from the snapshots of an earlier version. */
+    imageUrl?: string | null;
     selectedOptionsLabel?: string | null;
     qty: number;
     totalDisplay: string;
@@ -305,6 +307,8 @@ export class CartStateService {
   /** Every cart-returning request gets a number; only the latest one may replace the cart. */
   private cartSeq = 0;
   private ratesSeq = 0;
+  /** Last destination or delivery method request, until it settles. */
+  private checkoutTurn: Promise<unknown> | null = null;
 
   readonly cart = this.cartSignal.asReadonly();
   readonly loading = computed(() => this.pendingSignal() > 0);
@@ -364,12 +368,29 @@ export class CartStateService {
    */
   async updateDestination(countryCode: string, postcode?: string): Promise<CartDto | null> {
     const trimmedPostcode = postcode?.trim();
-    return this.request(() =>
-      this.api.updateCartDestination({
-        country_code: countryCode.trim().toUpperCase(),
-        postcode: trimmedPostcode ? trimmedPostcode : undefined,
-      }),
+    return this.inTurn(() =>
+      this.request(() =>
+        this.api.updateCartDestination({
+          country_code: countryCode.trim().toUpperCase(),
+          postcode: trimmedPostcode ? trimmedPostcode : undefined,
+        }),
+      ),
     );
+  }
+
+  /**
+   * The destination and the delivery method change the same fields of the cart: sent together, the
+   * server may handle them in any order and drop the method that was just chosen. Each one waits for
+   * the previous answer, whatever it is.
+   */
+  private inTurn<T>(call: () => Promise<T>): Promise<T> {
+    const turn = this.checkoutTurn ? this.checkoutTurn.then(call, call) : call();
+    this.checkoutTurn = turn;
+    const settled = () => {
+      if (this.checkoutTurn === turn) this.checkoutTurn = null;
+    };
+    turn.then(settled, settled);
+    return turn;
   }
 
   /** `GET /cart/shipping-rates` for the current destination and contents. */
@@ -401,13 +422,15 @@ export class CartStateService {
     pickupPointId?: string,
     pickupCountryCode?: string,
   ): Promise<CartDto> {
-    return this.mutate(() =>
-      this.api.selectCartShipping({
-        carrier_code: carrierCode,
-        method_code: methodCode,
-        ...(pickupPointId ? { pickup_point_id: pickupPointId } : {}),
-        ...(pickupCountryCode ? { pickup_country_code: pickupCountryCode } : {}),
-      }),
+    return this.inTurn(() =>
+      this.mutate(() =>
+        this.api.selectCartShipping({
+          carrier_code: carrierCode,
+          method_code: methodCode,
+          ...(pickupPointId ? { pickup_point_id: pickupPointId } : {}),
+          ...(pickupCountryCode ? { pickup_country_code: pickupCountryCode } : {}),
+        }),
+      ),
     );
   }
 
@@ -583,6 +606,7 @@ export class CartStateService {
               : null;
           return {
             name: item.parent_name || item.product_name,
+            imageUrl: item.image_url ?? null,
             selectedOptionsLabel,
             qty: parseQty(item.qty),
             totalDisplay: item.row_total_incl_tax_display,

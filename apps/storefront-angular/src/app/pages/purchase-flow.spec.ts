@@ -847,13 +847,42 @@ describe('CartStateService', () => {
     const { httpMock } = setup();
     const state = TestBed.inject(CartStateService);
     const first = state.updateDestination('FR', '75001');
-    const second = state.updateDestination('GP', '97110');
-    const [r1, r2] = httpMock.match('/api/store/v1/cart/destination');
-    r2!.flush(cartResponse(cartFixture({ destination_country: 'GP', destination_postcode: '97110' })));
-    r1!.flush(cartResponse(cartFixture({ destination_country: 'FR', destination_postcode: '75001' })));
-    expect(await second).not.toBeNull();
+    const second = state.updateItemQty('item-1', 2);
+    const r1 = httpMock.expectOne('/api/store/v1/cart/destination');
+    const r2 = httpMock.expectOne('/api/store/v1/cart/items/item-1');
+    r2.flush(cartResponse(cartFixture({ destination_country: 'GP', destination_postcode: '97110' })));
+    r1.flush(cartResponse(cartFixture({ destination_country: 'FR', destination_postcode: '75001' })));
+    await second;
     expect(await first).toBeNull();
     expect(state.cart()?.destination_country).toBe('GP');
     expect(state.loading()).toBe(false);
+  });
+
+  it('a delivery method waits for the destination in progress, and the reverse (P1.5d)', async () => {
+    const { httpMock } = setup();
+    const state = TestBed.inject(CartStateService);
+    const DESTINATION = '/api/store/v1/cart/destination';
+    const SHIPPING = '/api/store/v1/cart/shipping';
+    const destination = state.updateDestination('FR', '69001');
+    const method = state.selectShipping('standard', 'home');
+    // Sent together, the server could apply the destination last and drop the method.
+    httpMock.expectNone(SHIPPING);
+    httpMock.expectOne(DESTINATION).flush(null, { status: 503, statusText: 'x' });
+    await expect(destination).rejects.toBeDefined();
+    await vi.waitFor(() => {
+      httpMock.expectOne(SHIPPING).flush(cartResponse(cartFixture({ shipping_carrier_code: 'standard', shipping_method_code: 'home' })));
+    });
+    await method;
+    expect(state.cart()?.shipping_method_code).toBe('home');
+
+    const again = state.selectShipping('standard', 'home');
+    const next = state.updateDestination('FR', '13001');
+    httpMock.expectNone(DESTINATION);
+    httpMock.expectOne(SHIPPING).flush(cartResponse(cartFixture()));
+    await again;
+    await vi.waitFor(() => {
+      httpMock.expectOne(DESTINATION).flush(cartResponse(cartFixture({ destination_postcode: '13001' })));
+    });
+    expect((await next)?.destination_postcode).toBe('13001');
   });
 });

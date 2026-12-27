@@ -85,9 +85,19 @@ const angularApp = new AngularNodeAppEngine({
 
 /** Static maintenance page (`public/503.html`): inline CSS + SVG, no JS, no network request. */
 const maintenancePath = join(browserDistFolder, '503.html');
-const MAINTENANCE_HTML = existsSync(maintenancePath)
-  ? readFileSync(maintenancePath)
-  : Buffer.from('<!doctype html><html lang="fr"><title>Maintenance</title><h1>La boutique revient vite</h1></html>');
+/** Same text as `DemoBannerComponent`: the API that knows the demo mode is down when this page is sent. */
+const DEMO_NOTE =
+  '<div class="demo inverse" role="note" aria-label="Boutique de démonstration"><b>Démo</b>'
+  + '<span>Kopang est une marque fictive. Aucune commande n’est expédiée ni débitée.</span></div>';
+const maintenanceSource = existsSync(maintenancePath)
+  ? readFileSync(maintenancePath, 'utf8')
+  : '<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="robots" content="noindex">'
+    + '<title>Maintenance</title><body><h1>La boutique revient vite</h1></html>';
+const MAINTENANCE_HTML = Buffer.from(
+  process.env['GELYAN_DEMO_MODE']?.trim().toLowerCase() === 'true'
+    ? maintenanceSource.replace('<body>', `<body>${DEMO_NOTE}`)
+    : maintenanceSource,
+);
 
 function sendMaintenancePage(req: IncomingMessage, res: ServerResponse): void {
   res.writeHead(503, {

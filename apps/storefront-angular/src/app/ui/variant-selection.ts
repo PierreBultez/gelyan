@@ -318,3 +318,8 @@ export function formatFrenchList(items: readonly string[]): string {
   }
   return `${items.slice(0, -1).join(', ')} et ${items.at(-1)}`;
 }
+
+/** `size`, `shoe_size`, `size_eu`, `taille`, `pointure`…: the axes a size guide explains. */
+export function isSizeAxis(code: string): boolean {
+  return /(^|_)(size|taille|pointure)(_|$)/i.test(code);
+}

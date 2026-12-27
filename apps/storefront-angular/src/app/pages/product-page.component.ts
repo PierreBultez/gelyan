@@ -15,7 +15,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   type ProductMediaDto,
   type StorefrontConfigurableDataDto,
@@ -47,6 +47,7 @@ import {
   buildSelectionQueryString,
   computeOosAlternatives,
   formatFrenchList,
+  isSizeAxis,
   parseSelectionFromQueryParams,
   resolvePreviewGallery,
   resolveSelectedVariant,
@@ -220,6 +221,7 @@ function variantDisplaySuffix(
     PriceBlockComponent,
     ProductCardComponent,
     QuantityComponent,
+    RouterLink,
     StockBadgeComponent,
     VariantSelectorComponent,
     WithdrawalNoticeComponent,
@@ -279,7 +281,9 @@ function variantDisplaySuffix(
 
         <div class="kp-stack kp-pad kp-pad-d-32 gap-5">
           <div class="kp-stack gap-2">
-            <p class="kp-overline kp-muted" data-testid="product-sku">Réf. {{ displaySku() }}</p>
+            <p class="kp-overline kp-muted" data-testid="product-sku">
+              @if (categoryName(); as category) { {{ category }} · } Réf. {{ displaySku() }}
+            </p>
             <h1 #productTitle tabindex="-1" class="kp-h1 text-[32px] leading-[34px]">{{ product.name }}</h1>
             @if (product.short_description) {
               <p class="kp-muted">{{ product.short_description }}</p>
@@ -302,6 +306,7 @@ function variantDisplaySuffix(
               [selection]="selection()"
               [showTooltip]="store.swatchConfig().show_swatch_tooltip"
               [errorAxisCode]="errorAxisCode()"
+              [sizeGuidePath]="store.sizeGuidePath()"
               (optionSelect)="onOptionSelect($event)"
             />
           }
@@ -461,6 +466,7 @@ function variantDisplaySuffix(
                 size="lg"
                 [block]="true"
                 type="button"
+                class="kp-btn--wrap"
                 [attr.aria-describedby]="errorAxisCode() ? 'err-' + errorAxisCode() : null"
                 data-testid="add-to-cart-incomplete"
                 (click)="onIncompleteSubmit()"
@@ -525,6 +531,12 @@ function variantDisplaySuffix(
             @if (!effectiveWithdrawalExcluded()) {
               <li class="kp-row gap-2.5"><kp-icon name="return" /><span>14 jours pour changer d’avis</span></li>
             }
+            @if (displayProductType() !== 'virtual') {
+              <li class="kp-row gap-2.5">
+                <kp-icon name="truck" />
+                <a class="kp-link inline-flex min-h-11 items-center" routerLink="/aide/livraison-retours">Livraison et retours</a>
+              </li>
+            }
             <li class="kp-row gap-2.5">
               <kp-icon name="shield" />
               @if (displayProductType() === 'virtual') {
@@ -565,6 +577,35 @@ function variantDisplaySuffix(
                     [class.whitespace-pre-line]="!hasMarkup(product.description)"
                     [innerHTML]="product.description"
                   ></div>
+                </div>
+              </cdk-accordion-item>
+            }
+            @if (composition() || care()) {
+              <cdk-accordion-item #comp="cdkAccordionItem" class="kp-acc__item block">
+                <h2>
+                  <button
+                    class="kp-acc__trigger"
+                    type="button"
+                    [attr.aria-expanded]="comp.expanded"
+                    aria-controls="acc-comp"
+                    id="acc-comp-trigger"
+                    (click)="comp.toggle()"
+                  >
+                    {{ care() ? 'Composition et entretien' : 'Composition' }} <kp-icon [name]="comp.expanded ? 'minus' : 'plus'" />
+                  </button>
+                </h2>
+                <div
+                  id="acc-comp"
+                  class="kp-acc__panel"
+                  role="region"
+                  aria-labelledby="acc-comp-trigger"
+                  [hidden]="!comp.expanded"
+                  data-testid="composition"
+                >
+                  <dl class="kp-dl">
+                    @if (composition(); as text) { <dt>Composition</dt><dd>{{ text }}</dd> }
+                    @if (care(); as text) { <dt>Entretien</dt><dd>{{ text }}</dd> }
+                  </dl>
                 </div>
               </cdk-accordion-item>
             }
@@ -629,7 +670,7 @@ function variantDisplaySuffix(
       </div>
       @if (product.related_products?.length) {
         <section class="kp-section pb-0" aria-labelledby="related-title" data-testid="related-products">
-          <h2 id="related-title" class="kp-h2 mb-4">À porter avec</h2>
+          <h2 id="related-title" class="kp-h2 mb-4">{{ relatedTitle() }}</h2>
           <div class="kp-grid kp-grid--4">
             @for (related of product.related_products; track related.id) {
               <kp-product-card [product]="related" />
@@ -795,6 +836,16 @@ export class ProductPageComponent {
     localized(this.activeSource()?.gpsr_safety_warnings_i18n),
   );
 
+  /** Texts of the catalogue attributes `composition` and `care`, shown when the merchant fills them. */
+  protected readonly composition = computed(() => this.attributeText('composition'));
+  protected readonly care = computed(() => this.attributeText('care'));
+  /** Deepest category of the breadcrumb, above the title. */
+  protected readonly categoryName = computed(() => this.product()?.breadcrumbs.at(-1)?.name ?? '');
+  /** Only what is sold by size is worn: a throw or a candle « va bien avec » something. */
+  protected readonly relatedTitle = computed(() =>
+    this.configurable()?.axes.some(({ code }) => isSizeAxis(code)) ? 'À porter avec' : 'Va bien avec',
+  );
+
   protected readonly oosAlternatives = computed(() => {
     const cfg = this.configurable();
     if (!cfg) {
@@ -890,6 +941,7 @@ export class ProductPageComponent {
         title: product.meta_title || product.name,
         description: product.meta_description ?? product.short_description,
         canonicalPath: canonical,
+        image: (product.media?.find(({ role }) => role === 'main') ?? product.media?.[0])?.url,
       });
       this.seo.setJsonLd(
         'product',
@@ -904,6 +956,12 @@ export class ProductPageComponent {
       this.seo.setJsonLd('product', null);
       this.seo.setJsonLd('breadcrumb', null);
     });
+  }
+
+  private attributeText(code: string): string | null {
+    const product = this.product();
+    const value = product?.attributes_i18n?.[code] ?? product?.attributes?.[code];
+    return typeof value === 'string' && value.trim() ? value.trim() : null;
   }
 
   protected altFor(media: ProductMediaDto, fallback: string): string {

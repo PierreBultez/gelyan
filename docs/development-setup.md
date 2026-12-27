@@ -257,6 +257,7 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    GELYAN_API_INTERNAL_URL=http://127.0.0.1:8080 \
      GELYAN_PUBLIC_ORIGIN=http://127.0.0.1:4200 \
      NG_ALLOWED_HOSTS=localhost,127.0.0.1,[::1] \
+     GELYAN_DEMO_MODE=true \
      node dist/storefront-angular/server/server.mjs
    ```
 5. **Access Admin Back-Office**:

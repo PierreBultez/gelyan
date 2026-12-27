@@ -1,5 +1,5 @@
 import { DOCUMENT } from '@angular/common';
-import { Service, inject } from '@angular/core';
+import { Service, effect, inject, signal, untracked } from '@angular/core';
 import { Meta, Title } from '@angular/platform-browser';
 
 import { StoreContextService } from './store-context.service';
@@ -16,9 +16,15 @@ export interface PageMeta {
   noindex?: boolean;
   /** Explicit robots directive (listings: `noindex, follow`); wins over `noindex`. */
   robots?: string | null;
+  /**
+   * Picture shown when the page is shared (root-relative or absolute). Without one, the page uses
+   * the sharing image chosen by the merchant, if any; never a picture of the theme.
+   */
+  image?: string | null;
 }
 
-const SITE_SUFFIX = 'Kopang';
+/** Name of the fictional brand: only a demo shop carries it. */
+const DEMO_BRAND = 'Kopang';
 
 /**
  * Serialize JSON-LD safely for an inline `<script type="application/ld+json">`: `<`, `>`, `&` and
@@ -46,9 +52,25 @@ export class SeoService {
     return `${this.store.baseUrl()}${path}`;
   }
 
+  private readonly page = signal<PageMeta | null>(null);
+
+  constructor() {
+    // The shop settings may arrive after the page: its name, origin and sharing image follow.
+    effect(() => {
+      const page = this.page();
+      if (page) this.apply(page);
+    });
+  }
+
   setPage(page: PageMeta): void {
+    this.page.set(page);
+    untracked(() => this.apply(page));
+  }
+
+  private apply(page: PageMeta): void {
+    const site = this.store.demoMode() ? DEMO_BRAND : (this.store.value()?.store_name ?? '');
     // Merchant meta titles often already carry the brand: never suffix it twice.
-    this.title.setTitle(page.title.includes(SITE_SUFFIX) ? page.title : `${page.title} — ${SITE_SUFFIX}`);
+    this.title.setTitle(!site || page.title.includes(site) ? page.title : `${page.title} — ${site}`);
     if (page.description) {
       this.meta.updateTag({ name: 'description', content: page.description });
     } else {
@@ -69,6 +91,27 @@ export class SeoService {
       this.meta.removeTag('name="robots"');
     }
     this.setCanonical(page.canonicalPath ?? null);
+    this.setSharing(page, site);
+  }
+
+  /** Open Graph tags of the public pages: a cart or an order is not meant to be shared. */
+  private setSharing(page: PageMeta, site: string): void {
+    const shared = !!page.canonicalPath;
+    const picture = page.image || this.store.value()?.sharing_image?.url;
+    const tags: Record<string, string | null | undefined> = {
+      'og:type': 'website',
+      'og:site_name': site,
+      'og:title': page.title,
+      'og:description': page.description,
+      'og:url': page.canonicalPath && this.absoluteUrl(page.canonicalPath),
+      'og:image': picture && (picture.startsWith('http') ? picture : this.absoluteUrl(picture)),
+    };
+    for (const [property, content] of Object.entries(tags)) {
+      if (shared && content) this.meta.updateTag({ property, content });
+      else this.meta.removeTag(`property="${property}"`);
+    }
+    if (shared && picture) this.meta.updateTag({ name: 'twitter:card', content: 'summary_large_image' });
+    else this.meta.removeTag('name="twitter:card"');
   }
 
   /** Replace (or remove with `null`) the JSON-LD block identified by `id`. */

@@ -40,35 +40,37 @@ const AREA_LINKS = [
   selector: 'gelyan-account-area',
   imports: [RouterOutlet, RouterLink, RouterLinkActive],
   template: `
-    <div class="kp-section mx-auto grid max-w-[72rem] gap-8 lg:grid-cols-[14rem_1fr]">
+    <div class="kp-section kp-stack gap-6">
       @if (logoutFailed()) {
-        <div id="logout-error" class="kp-alert kp-alert--warning kp-stack gap-3 lg:col-span-2" role="alert" tabindex="-1" data-testid="logout-error">
+        <div id="logout-error" class="kp-alert kp-alert--warning kp-stack gap-3" role="alert" tabindex="-1" data-testid="logout-error">
           <p>La déconnexion n’a pas pu être confirmée : votre session est peut-être encore ouverte sur cet appareil.
             Vérifiez votre connexion, puis réessayez.</p>
           <button class="kp-btn kp-btn--primary self-start" type="button" (click)="logout()" [disabled]="loggingOut()">Réessayer la déconnexion</button>
         </div>
       } @else if (account.customer(); as me) {
-        <nav aria-label="Mon compte" class="kp-stack gap-1">
-          <p class="kp-strong">Bonjour {{ me.first_name }}</p>
+        <div class="flex flex-wrap items-center justify-between gap-x-6">
+          <p class="kp-lead">Bonjour {{ me.first_name }}</p>
+          <button class="kp-btn kp-btn--tertiary" type="button" (click)="logout()" [disabled]="loggingOut()" data-testid="logout">
+            Se déconnecter
+          </button>
+        </div>
+        <nav aria-label="Mon compte" class="kp-tabs max-md:flex-wrap">
           @for (link of links; track link.path) {
-            <a class="kp-link py-1" [routerLink]="link.path" routerLinkActive #rla="routerLinkActive"
+            <a class="kp-tab" [routerLink]="link.path" routerLinkActive #rla="routerLinkActive"
                [routerLinkActiveOptions]="{ exact: link.exact }"
                [attr.aria-current]="rla.isActive ? 'page' : null">{{ link.label }}</a>
           }
-          <button class="kp-btn kp-btn--ghost mt-3 self-start" type="button" (click)="logout()" [disabled]="loggingOut()" data-testid="logout">
-            Se déconnecter
-          </button>
         </nav>
         <div>
           <router-outlet />
         </div>
       } @else if (unavailable()) {
-        <div class="kp-alert kp-alert--warning kp-stack gap-3 lg:col-span-2" role="alert" data-testid="account-unavailable">
+        <div class="kp-alert kp-alert--warning kp-stack gap-3" role="alert" data-testid="account-unavailable">
           <p>Votre compte est momentanément indisponible. Réessayez dans un instant.</p>
           <button class="kp-btn kp-btn--secondary self-start" type="button" (click)="check()">Réessayer</button>
         </div>
       } @else {
-        <p role="status" class="lg:col-span-2">Chargement de votre compte…</p>
+        <p role="status">Chargement de votre compte…</p>
       }
     </div>
   `,
@@ -131,13 +133,52 @@ export class AccountAreaComponent {
   }
 }
 
+/** Orders of the customer: number, date, status badge, total. The date joins the number on a phone. */
+@Component({
+  selector: 'gelyan-orders-table',
+  imports: [RouterLink],
+  template: `
+    <table class="kp-table">
+      <caption class="sr-only">{{ caption() }}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Commande</th><th scope="col" class="max-sm:hidden">Date</th>
+          <th scope="col">Statut</th><th scope="col" class="r">Total</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (o of orders(); track o.id) {
+          <tr>
+            <th scope="row">
+              <a class="kp-link" [routerLink]="['/compte/commandes', o.id]">{{ o.order_number }}</a>
+              <span class="kp-xs kp-muted block sm:hidden">{{ date(o.created_at) }}</span>
+            </th>
+            <td class="max-sm:hidden">{{ date(o.created_at) }}</td>
+            <td><span class="kp-badge kp-badge--wrap">{{ status(o.order_status) }}</span></td>
+            <td class="r whitespace-nowrap">{{ o.grand_total_display }}</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  `,
+})
+class OrdersTableComponent {
+  readonly orders = input.required<readonly CustomerOrderSummaryDto[]>();
+  readonly caption = input.required<string>();
+  protected readonly status = orderStatusLabel;
+
+  protected date(iso: string): string {
+    return formatDateFr(iso) ?? '';
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
 
 @Component({
   selector: 'gelyan-account-dashboard',
-  imports: [RouterLink],
+  imports: [OrdersTableComponent, RouterLink],
   template: `
     <section class="kp-stack gap-6" aria-labelledby="dashboard-title">
       <h1 id="dashboard-title" class="kp-h1">Mon compte</h1>
@@ -153,12 +194,7 @@ export class AccountAreaComponent {
         } @else if (orders().length === 0) {
           <p>Vous n’avez pas encore commandé avec ce compte.</p>
         } @else {
-          <ul class="kp-stack gap-2">
-            @for (o of orders(); track o.id) {
-              <li><a class="kp-link" [routerLink]="['/compte/commandes', o.id]">{{ o.order_number }}</a>
-                — {{ date(o.created_at) }} — {{ status(o.order_status) }} — {{ o.grand_total_display }}</li>
-            }
-          </ul>
+          <gelyan-orders-table [orders]="orders()" caption="Mes dernières commandes" />
           <a class="kp-link" routerLink="/compte/commandes">Toutes mes commandes</a>
         }
       </section>
@@ -198,7 +234,6 @@ export class AccountDashboardComponent {
   protected readonly addressesState = signal<LoadState>('loading');
   protected readonly defaultShipping = computed(() => this.addresses().find((a) => a.is_default_shipping));
   protected readonly defaultBilling = computed(() => this.addresses().find((a) => a.is_default_billing));
-  protected readonly status = orderStatusLabel;
   protected readonly line = addressLine;
 
   constructor() {
@@ -226,10 +261,6 @@ export class AccountDashboardComponent {
       ),
     ]);
   }
-
-  protected date(iso: string): string {
-    return formatDateFr(iso) ?? '';
-  }
 }
 
 
@@ -239,7 +270,7 @@ export class AccountDashboardComponent {
 
 @Component({
   selector: 'gelyan-account-orders',
-  imports: [RouterLink],
+  imports: [OrdersTableComponent, RouterLink],
   template: `
     <section class="kp-stack gap-5" aria-labelledby="orders-title">
       <h1 id="orders-title" class="kp-h1">Mes commandes</h1>
@@ -255,20 +286,7 @@ export class AccountDashboardComponent {
         <p class="kp-sm">Une commande passée sans compte se suit avec le lien reçu par e-mail.
           <a class="kp-link" routerLink="/suivi-commande">Suivre une commande</a></p>
       } @else {
-        <table class="kp-table w-full">
-          <caption class="sr-only">Mes commandes, de la plus récente à la plus ancienne</caption>
-          <thead><tr><th scope="col">Commande</th><th scope="col">Date</th><th scope="col">Statut</th><th scope="col">Total</th></tr></thead>
-          <tbody>
-            @for (o of orders(); track o.id) {
-              <tr>
-                <th scope="row"><a class="kp-link" [routerLink]="['/compte/commandes', o.id]">{{ o.order_number }}</a></th>
-                <td>{{ date(o.created_at) }}</td>
-                <td>{{ status(o.order_status) }}</td>
-                <td>{{ o.grand_total_display }}</td>
-              </tr>
-            }
-          </tbody>
-        </table>
+        <gelyan-orders-table [orders]="orders()" caption="Mes commandes, de la plus récente à la plus ancienne" />
         @if (pages() > 1) {
           <nav aria-label="Pages de commandes" class="flex items-center gap-3">
             <button class="kp-btn kp-btn--secondary" type="button" [disabled]="page() <= 1" (click)="go(page() - 1)">Page précédente</button>
@@ -286,7 +304,6 @@ export class AccountOrdersComponent {
   protected readonly state = signal<LoadState>('loading');
   protected readonly page = signal(1);
   protected readonly pages = signal(1);
-  protected readonly status = orderStatusLabel;
 
   constructor() {
     afterNextRender(() => this.go(1));
@@ -306,10 +323,6 @@ export class AccountOrdersComponent {
       this.orders.set([]);
       this.state.set('error');
     }
-  }
-
-  protected date(iso: string): string {
-    return formatDateFr(iso) ?? '';
   }
 }
 

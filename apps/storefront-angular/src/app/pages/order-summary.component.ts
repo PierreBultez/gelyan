@@ -1,19 +1,24 @@
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, inject, input } from '@angular/core';
 
 import type { OrderSnapshot } from '../core/cart-state.service';
+import { StoreContextService } from '../core/store-context.service';
 import { CartReductionsComponent } from '../ui/cart-reductions.component';
+import { MediaImageComponent } from '../ui/media-image.component';
 
 /** « Votre commande » summary from an order snapshot (confirmation and Stripe retry screens). */
 @Component({
   selector: 'kp-order-summary',
-  imports: [CartReductionsComponent],
+  imports: [CartReductionsComponent, MediaImageComponent],
   template: `
     <h2 [id]="headingId()" class="kp-h4">Votre commande</h2>
-    <ul class="kp-stack gap-2">
+    <ul class="kp-stack gap-3">
       @for (line of order().lines; track $index) {
         <li class="kp-sum kp-sm">
-          <span>
-            {{ line.name }} × {{ line.qty }}
+          @if (line.imageUrl; as photo) {
+            <span class="kp-img kp-r-45 kp-thumb"><kp-media-image [src]="photo" sizes="64px" /></span>
+          }
+          <span class="flex-1">
+            {{ line.name }}&nbsp;×&nbsp;{{ line.qty }}
             @if (line.selectedOptionsLabel) {
               <span class="block kp-xs kp-muted" data-testid="summary-line-options">{{ line.selectedOptionsLabel }}</span>
             }
@@ -65,7 +70,7 @@ import { CartReductionsComponent } from '../ui/cart-reductions.component';
         <dd data-testid="confirmation-pickup-point">
           <span class="kp-strong block">{{ relay.name }}</span>
           @for (line of relay.addressLines; track $index) {
-            <span class="block">{{ line }}</span>
+            <span class="block">{{ store.countryName(line) }}</span>
           }
         </dd>
       } @else if (order().requiresShipping !== false) {
@@ -88,6 +93,7 @@ import { CartReductionsComponent } from '../ui/cart-reductions.component';
   host: { class: 'kp-panel kp-pad kp-stack gap-3' },
 })
 export class OrderSummaryComponent {
+  protected readonly store = inject(StoreContextService);
   readonly order = input.required<OrderSnapshot>();
   readonly headingId = input('order-summary-title');
 

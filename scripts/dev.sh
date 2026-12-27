@@ -343,7 +343,8 @@ if $STRIPE_MOCK; then
   )
 fi
 
-# Demo e-mails are dropped as text files so the links they carry can be opened locally.
+# Demo e-mails are dropped as text files so the links they carry can be opened locally. The mode comes
+# first: the storefront server needs it too, for the demo banner of its maintenance page.
 MODE_ENV=("GELYAN_DEMO_MODE=true" "GELYAN_DEMO_MAIL_DIR=${MAIL_DROP_DIR}")
 if $KULAMAIL_MOCK; then
   run_prefixed kula 34 env \
@@ -447,6 +448,7 @@ curl -sf -o /dev/null "http://127.0.0.1:${API_PORT}/health" || fail "gelyan-serv
 run_prefixed store 35 env \
   GELYAN_API_INTERNAL_URL="http://127.0.0.1:${API_PORT}" \
   GELYAN_PUBLIC_ORIGIN="http://127.0.0.1:${STORE_PORT}" \
+  "${MODE_ENV[0]}" \
   PORT="$STORE_PORT" \
   node dist/storefront-angular/server/server.mjs
 

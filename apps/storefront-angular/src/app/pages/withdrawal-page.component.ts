@@ -9,6 +9,7 @@ import { firstValueFrom } from 'rxjs';
 import { SeoService } from '../core/seo.service';
 import { StoreContextService } from '../core/store-context.service';
 import { AlertComponent } from '../ui/alert.component';
+import { IconComponent } from '../ui/icon.component';
 
 interface Draft {
   given_name: string;
@@ -21,7 +22,7 @@ interface Draft {
 
 @Component({
   selector: 'gelyan-withdrawal-page',
-  imports: [AlertComponent, FormRoot, FormField, NgTemplateOutlet, RouterLink],
+  imports: [AlertComponent, FormRoot, FormField, IconComponent, NgTemplateOutlet, RouterLink],
   templateUrl: './withdrawal-page.component.html',
   styles: [`
     .statement { white-space: pre-wrap; overflow-wrap: anywhere; }
