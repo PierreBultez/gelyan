@@ -97,3 +97,13 @@ The first start downloads the photo pack (about 208 MB) and keeps it in `var/cac
     ```
 
     ✅ No failed test.
+
+## Retest after fix
+
+**An unchanged page keeps its `ETag`.** Two head tags could change place between two renders, so the cache received the whole page again. With the shop of step 1 running (terminal 2):
+
+```bash
+for i in $(seq 20); do curl -s -o /dev/null -D - http://127.0.0.1:4200/p/hoodie-kveld | grep -i '^etag'; done | sort | uniq -c
+```
+
+✅ One line only, starting with `20`.
