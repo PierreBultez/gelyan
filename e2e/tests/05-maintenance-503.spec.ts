@@ -11,21 +11,29 @@ import { VIEWPORTS, expectNoAxeViolations } from '../support/env';
  * navigation must get the static maintenance page (HTTP 503 + Retry-After, no JS, no request).
  */
 const DOWN_PORT = 4390;
-let server: ChildProcess;
+/** The same page served by a demo shop. */
+const DEMO_DOWN_PORT = 4391;
+const BANNER = 'Kopang est une marque fictive.';
+let servers: ChildProcess[] = [];
 
 test.beforeAll(async () => {
-  server = spawn('node', [resolve(__dirname, '../../dist/storefront-angular/server/server.mjs')], {
-    env: { ...process.env, PORT: String(DOWN_PORT), GELYAN_API_INTERNAL_URL: 'http://127.0.0.1:9' },
-    stdio: 'ignore',
-  });
+  servers = [[DOWN_PORT, 'false'], [DEMO_DOWN_PORT, 'true']].map(([port, demo]) =>
+    spawn('node', [resolve(__dirname, '../../dist/storefront-angular/server/server.mjs')], {
+      env: {
+        ...process.env, PORT: String(port), GELYAN_DEMO_MODE: String(demo), GELYAN_API_INTERNAL_URL: 'http://127.0.0.1:9',
+      },
+      stdio: 'ignore',
+    }),
+  );
   await expect(async () => {
-    const res = await fetch(`http://127.0.0.1:${DOWN_PORT}/favicon.svg`);
-    expect(res.ok).toBe(true);
+    for (const port of [DOWN_PORT, DEMO_DOWN_PORT]) {
+      expect((await fetch(`http://127.0.0.1:${port}/favicon.svg`)).ok).toBe(true);
+    }
   }).toPass({ timeout: 20_000 });
 });
 
 test.afterAll(() => {
-  server?.kill('SIGTERM');
+  for (const server of servers) server.kill('SIGTERM');
 });
 
 test('API down: HTML navigations get the static 503 page with Retry-After; the API proxy answers RFC 9457', async ({ request }) => {
@@ -35,6 +43,7 @@ test('API down: HTML navigations get the static 503 page with Retry-After; the A
   expect(html.headers()['cache-control']).toBe('no-store');
   const body = await html.text();
   expect(body).toContain('La boutique revient vite');
+  expect(body, 'a real shop is never called fictional').not.toContain(BANNER);
   expect(body).not.toMatch(/<script|<link[^>]+stylesheet|https?:\/\/(?!schema)/i);
 
   const api = await request.get(`http://127.0.0.1:${DOWN_PORT}/api/store/v1/bootstrap`);
@@ -52,5 +61,21 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByRole('heading', { level: 1, name: 'La boutique revient vite' })).toBeVisible();
     expect(requests).toEqual([`http://127.0.0.1:${DOWN_PORT}/`]);
     await expectNoAxeViolations(page, `503 ${viewport.name}`);
+  });
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`503 page of a demo shop: banner, noindex and axe at ${viewport.name}`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    expect((await page.goto(`http://127.0.0.1:${DEMO_DOWN_PORT}/`))?.status()).toBe(503);
+    await expect(page.getByRole('note', { name: 'Boutique de démonstration' })).toContainText(BANNER);
+    await expect(page.locator('meta[name=robots]')).toHaveAttribute('content', 'noindex');
+    const gap = await page.evaluate(() => {
+      const bottom = document.querySelector('header')!.getBoundingClientRect().bottom;
+      return document.querySelector('main .cols')!.getBoundingClientRect().top - bottom;
+    });
+    expect(gap, 'space between the header and the content').toBeGreaterThanOrEqual(32);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await expectNoAxeViolations(page, `503 demo ${viewport.name}`);
   });
 }
