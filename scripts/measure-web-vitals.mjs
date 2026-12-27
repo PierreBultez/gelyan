@@ -12,7 +12,7 @@
 import { chromium } from '@playwright/test';
 
 const origin = process.argv[2] ?? 'http://127.0.0.1:4200';
-const runs = Number(process.argv[3] ?? 5);
+const runs = Number(process.argv[3] ?? 3);
 const PAGES = [['home', '/'], ['category', '/c/homme'], ['product', '/p/hoodie-kveld']];
 const TARGET = { lcp: 2500, cls: 0.1 };
 

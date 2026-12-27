@@ -262,6 +262,19 @@ Pages to check: home, category, search, product (simple, configurable, virtual, 
 
 **Measured targets** on a production build, mobile profile, home, category and product pages: LCP at most 2.5 s, CLS at most 0.1. P1.6 owns further tuning.
 
+Measured on 27 December 2026, shop filled with the 276 photos, medians of first visits:
+
+| Page | LCP | CLS | Loaded before scrolling |
+| --- | --- | --- | --- |
+| Home `/` | 1.94 s | 0.000 | 960 KiB |
+| Category `/c/homme` | 1.70 s (1.83 s with the debug API) | 0.000 | 1,439 KiB |
+| Product `/p/hoodie-kveld` | 1.78 s | 0.000 | 1,174 KiB |
+
+- **Machine**: Intel Core i9-12900H, 30 GB of memory, Linux 7.3, Node.js 26.12, Chrome 159. The shop and the browser run on the same machine.
+- **Builds**: production storefront bundle and `cargo build --release -p gelyan-server`, three visits per page. The debug server of `npm run dev` gives the same figures within 0.15 s, five visits per page.
+- **Profile**: screen of 412 × 823 at 1.75, processor slowed 4 times, 150 ms of latency, 1.6 Mbit/s down, 0.75 Mbit/s up, empty cache at each visit. CLS includes a scroll to the end of the page.
+- **Command**, with the shop started by `npm run dev`: `node scripts/measure-web-vitals.mjs http://127.0.0.1:4200`. It takes about a minute and a half and fails when a median misses its target.
+
 **Demo safety.** Tests prove that a live Stripe key stops the server, that no mail connection opens and that every page, including 404 and 503, carries the banner and is not indexed.
 
 ### 7.1 Promotions on configurable products (P1.5e)
