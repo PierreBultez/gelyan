@@ -152,7 +152,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('link', { name: 'Guide des tailles' }).click();
       await expect(page.getByRole('heading', { level: 1, name: 'Guide des tailles' })).toBeVisible();
 
-      await page.goto(`/p/${PLAID.slug}`);
+      await page.goto(`/p/${WORKSHOP.slug}`);
       await expect(page.getByRole('heading', { name: 'Va bien avec' })).toBeVisible();
       await expect(page.getByRole('heading', { name: 'À porter avec' })).toHaveCount(0);
       await expect(page.getByRole('link', { name: 'Guide des tailles' })).toHaveCount(0);
@@ -245,7 +245,17 @@ for (const viewport of VIEWPORTS) {
 test('1280 px: the departments, the search and the cart badge hold on one line', async ({ page }) => {
   await dismissCookieNotice(page);
   await addToCart(page, PLAID.slug);
-  const lines = await page.locator('.kp-nav--bar .kp-nav__item').evaluateAll((items) => items.map((i) => i.getBoundingClientRect().top));
-  expect(lines.length).toBeGreaterThanOrEqual(4);
-  expect(new Set(lines).size).toBe(1);
+  const nav = page.getByRole('navigation', { name: 'Navigation principale' });
+  const tops = new Set<number>();
+  // The four departments of the demo: other specs may add theirs.
+  for (const name of ['Homme', 'Femme', 'Accessoires', 'Maison et entretien']) {
+    tops.add((await nav.getByRole('link', { name, exact: true }).boundingBox())!.y);
+  }
+  expect(tops.size).toBe(1);
+
+  // The field is narrow there: its suggestions are not.
+  await page.getByRole('combobox', { name: 'Rechercher un produit' }).fill('hoodie');
+  const name = page.getByRole('option').first().locator('span').first();
+  await expect(name).toBeVisible();
+  expect(await name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 });

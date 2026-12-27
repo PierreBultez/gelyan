@@ -193,7 +193,8 @@ test('a category image reaches the departments of the home page', async ({ page 
     .setInputFiles({ name: 'rayon.png', mimeType: 'image/png', buffer: portrait });
   await expect(page.getByRole('button', { name: 'Remplacer : Image de la catégorie' })).toBeVisible();
   const department = async () => (await home()).departments?.find((d: any) => `/c/${d.path}` === categoryPath);
-  expect((await department()).image).toMatchObject({ width: 800, height: 1000 });
+  // The demo gives this department an image: « Remplacer » shows before the upload ends.
+  await expect.poll(async () => (await department()).image).toMatchObject({ width: 800, height: 1000 });
   for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
     await expectAdminReflow(page);
