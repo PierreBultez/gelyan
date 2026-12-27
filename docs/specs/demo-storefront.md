@@ -210,7 +210,7 @@ The choice is made at installation:
 
 `npm run dev` offers the same choice when it creates its database: full demo by default, `-- --blank` for an empty shop, `-- --without-photos` for a light one, `-- --photos <directory or archive>` for photos you already have. `--fresh` reuses the cached pack.
 
-**Until the pack is published (P1.5d).** `demo install` without an option stops before any write, says that the pack is not published yet and names the two options without network. `npm run dev` installs the demo without photos and says so. P1.5d fills `RELEASED_PHOTO_PACK` and restores the defaults above.
+**Published on 27 December 2026**: [`demo-assets-v1`](https://github.com/PierreBultez/gelyan/releases/tag/demo-assets-v1), 208,476,075 bytes, SHA-256 `a8256adef3fad2df61c9e73ced65c27e5d634f088b419b3c0160d475bf403365`, licence CC0-1.0. `npm run dev -- --fresh` fetches and checks the pack before it erases the current database: without network nor cache, nothing is lost.
 
 `demo install` then runs these steps:
 
@@ -220,7 +220,7 @@ The choice is made at installation:
 4. Print a JSON report: counts, missing photos and duration.
 
 - The cache is `var/cache/demo-assets/`, ignored by Git. A cached file with a wrong digest is downloaded again.
-- **Pack size**: 208,471,926 bytes for the 276 photos (measured on 26 December 2026).
+- **Pack size**: 208,476,075 bytes for the 276 photos.
 - If anything fails after step 2 (coupon, photos, home page), the shop is incomplete. The error says to recreate the database. There is no resume.
 - `--photos <directory>` accepts missing photos: they become empty slots, listed in the report. A photo that is present but invalid refuses the installation.
 - `--check-only` runs the photo checks alone: no database, nothing written. `npm run dev` uses it before `--fresh` erases the current database. It also removes the new database when its filling fails or is interrupted.
@@ -232,6 +232,8 @@ The choice is made at installation:
   | Pack of 276 photos, every image checked | 22 s | 251 MB |
   | Folder of 276 originals, encoded on the spot | 7 min 44 s | 251 MB, same files |
   | `--without-photos` | 9 s | 0 |
+  | No option, empty cache: real download of `demo-assets-v1`, 27 December 2026 | 29 s | 251 MB |
+  | No option, pack in the cache, network cut | 25 s | 251 MB |
 
   A folder of originals stays outside the time budget. It is a tool to prepare the pack, not the way to install.
 - **Making a pack** takes 7 min 42 s for 276 photos.

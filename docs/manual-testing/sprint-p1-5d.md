@@ -4,31 +4,31 @@ This list runs locally with the disposable database `gelyan_dev`, native Postgre
 
 You need PostgreSQL 18 with the development roles, Meilisearch CE, Rust/Cargo, the npm packages and Google Chrome. Every command runs from the repository root. Look at each page twice: at 1280 px, then at 375 px (device toolbar of the browser).
 
-The photo pack is not published yet. Step 2 makes it from your photos, without changing them.
+The first start downloads the photo pack (about 208 MB) and keeps it in `var/cache/demo-assets/`.
 
-1. **Build the CLI and check your photos (terminal 1).**
-
-   ```bash
-   npm run -s sdk:build && cargo build -q -p gelyan-cli && target/debug/gelyan-cli demo check-photos --dir var/demo-assets/originals
-   ```
-
-   ✅ `"valid": 276`, and every list is empty.
-
-2. **Make the pack (terminal 1).** About eight minutes.
+1. **Install the full shop without any option (terminal 1).** This erases `gelyan_dev`. The two mocks only simulate the card payment and the pick-up points. Keep the terminal open until the end.
 
    ```bash
-   mkdir -p var/cache/demo-assets && target/debug/gelyan-cli demo pack-photos --dir var/demo-assets/originals --out var/cache/demo-assets/demo-assets-v1.tar.zst | grep -E '"photos"|size_bytes|sha256'
+   npm run dev -- --fresh --stripe-mock --mondial-relay-mock
    ```
 
-   ✅ `"photos": 276`, a size and a SHA-256.
+   ✅ `Checking the photo pack of the demo`, then `Gelyan is running — Ctrl+C to stop everything` and `Photos: 276 installed`.
 
-3. **Start the shop (terminal 1).** This erases `gelyan_dev`. Keep the terminal open until the end.
+2. **The downloaded pack is the published one (terminal 2).**
 
    ```bash
-   npm run dev -- --fresh --photos var/cache/demo-assets/demo-assets-v1.tar.zst --stripe-mock --mondial-relay-mock
+   sha256sum var/cache/demo-assets/a8256adef3fad2df61c9e73ced65c27e5d634f088b419b3c0160d475bf403365.tar.zst
    ```
 
-   ✅ Ends with `Gelyan is running — Ctrl+C to stop everything`, then `Photos: 276 installed`.
+   ✅ The fingerprint printed is the name of the file.
+
+3. **The cache works without network (terminal 2).** The command points at a proxy that does not exist. It only checks the photos: nothing is installed.
+
+   ```bash
+   HTTPS_PROXY=http://127.0.0.1:9 target/debug/gelyan-cli demo install --check-only
+   ```
+
+   ✅ `"missing_photos": []`, after about fifteen seconds.
 
 4. **Header and home (browser).** Open `http://localhost:4200/`.
 

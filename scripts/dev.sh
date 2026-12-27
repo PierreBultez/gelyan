@@ -3,10 +3,11 @@
 #
 #   npm run dev                 # build + start Meilisearch CE, API/worker (+ /admin) and SSR storefront
 #   npm run dev -- --fresh      # same, but drop & recreate dev DB, Meilisearch data, and local media
-#                               # (same demo shop as the first run, without photos by default)
+#                               # (same demo shop as the first run; its photo pack is kept in
+#                               # var/cache/demo-assets/ and downloaded only once, about 208 MB)
 #   npm run dev -- --photos <folder or pack>  # demo shop with the photos you already have; any
 #                                 # missing one is an empty slot. Needs a new database (--fresh)
-#   npm run dev -- --without-photos  # demo shop without photos: already the default until P1.5d
+#   npm run dev -- --without-photos  # demo shop without photos and without download: empty slots
 #   npm run dev -- --blank      # new database without products: the base data of `gelyan-cli seed`
 #   npm run dev -- --no-build   # skip the Rust/Angular builds (reuse target/ and dist/)
 #   npm run dev -- --stripe-mock  # also start the local Stripe API mock (e2e/support/stripe-mock.mjs)
@@ -54,7 +55,7 @@ STRIPE_MOCK=false
 KULAMAIL_MOCK=false
 MONDIAL_RELAY_MOCK=false
 CHRONOPOST_MOCK=false
-# What a new database holds: the demo shop without photos, the demo shop with PHOTOS, or nothing.
+# What a new database holds: the demo shop (default), with PHOTOS or without photos, or nothing.
 CONTENT=""
 PHOTOS=""
 choose_content() {
@@ -190,11 +191,20 @@ CLI=(target/debug/gelyan-cli --database-url "$MIG_URL")
 
 # --- 3. Database & local dev state --------------------------------------------------------
 db_exists=$(psql "${MIG_ROOT}/postgres" -Atqc "SELECT 1 FROM pg_database WHERE datname = '${DB}'")
-if [[ "$CONTENT" == photos ]] && { $FRESH || [[ "$db_exists" != "1" ]]; }; then
-  # Before anything is erased: unusable photos must not cost the current database.
-  step "Checking the photos of ${PHOTOS}"
-  "${CLI[@]}" demo install --photos "$PHOTOS" --check-only >/dev/null ||
-    fail "these photos cannot be used (see the message above): nothing was erased"
+if $FRESH || [[ "$db_exists" != "1" ]]; then
+  # Before anything is erased: unusable photos or a failed download must not cost the current database.
+  case "${CONTENT:-full}" in
+    full)
+      step "Checking the photo pack of the demo (downloaded once, about 208 MB)"
+      "${CLI[@]}" demo install --check-only >/dev/null ||
+        fail "the photo pack cannot be used (see the message above): nothing was erased"
+      ;;
+    photos)
+      step "Checking the photos of ${PHOTOS}"
+      "${CLI[@]}" demo install --photos "$PHOTOS" --check-only >/dev/null ||
+        fail "these photos cannot be used (see the message above): nothing was erased"
+      ;;
+  esac
 fi
 if $FRESH; then
   if [[ "$db_exists" == "1" ]]; then
@@ -224,10 +234,11 @@ drop_unfinished() {
 }
 
 if [[ "$db_exists" != "1" ]]; then
-  case "${CONTENT:-without-photos}" in
+  case "${CONTENT:-full}" in
     blank) step "Creating database ${DB} without products (--blank) and Admin accounts" ;;
     photos) step "Creating database ${DB} with the demo shop, the photos of ${PHOTOS} and Admin accounts" ;;
-    *) step "Creating database ${DB} with the demo shop, without photos, and Admin accounts" ;;
+    without-photos) step "Creating database ${DB} with the demo shop, without photos, and Admin accounts" ;;
+    *) step "Creating database ${DB} with the demo shop and Admin accounts" ;;
   esac
   # Before the cleanup is armed: a database that another run has just created is not ours to drop.
   psql "${MIG_ROOT}/postgres" -qc "CREATE DATABASE ${DB}"
@@ -237,10 +248,11 @@ if [[ "$db_exists" != "1" ]]; then
   trap drop_unfinished EXIT
   "${CLI[@]}" migrate >/dev/null
   INSTALLED=true
-  case "${CONTENT:-without-photos}" in
+  case "${CONTENT:-full}" in
     blank) INSTALL=(seed) ;;
     photos) INSTALL=(demo install --photos "$PHOTOS") ;;
-    *) INSTALL=(demo install --without-photos) ;;
+    without-photos) INSTALL=(demo install --without-photos) ;;
+    *) INSTALL=(demo install) ;;
   esac
   # In the background: `wait` lets a signal act at once instead of after the installation.
   GELYAN_MEDIA_DIR="$MEDIA_DIR" "${CLI[@]}" "${INSTALL[@]}" >"$INSTALL_REPORT" &
@@ -496,16 +508,16 @@ cat <<EOF
 
 EOF
 if $INSTALLED; then
-  case "${CONTENT:-without-photos}" in
+  case "${CONTENT:-full}" in
     blank) ;;
-    photos)
+    without-photos)
+      warn "This demo shop has no photos: every product shows an empty slot."
+      warn "With the photos: npm run dev -- --fresh"
+      ;;
+    *)
       bold "Photos: $(sed -n 's/^  "photos_installed": \([0-9]*\),*$/\1/p' "$INSTALL_REPORT") installed"
       grep -q '"missing_photos": \[\]' "$INSTALL_REPORT" ||
         warn "Some photos are missing: they are empty slots, listed in ${INSTALL_REPORT}"
-      ;;
-    *)
-      warn "This demo shop has no photos: every product shows an empty slot. The photo pack is not published yet."
-      warn "With photos you already have: npm run dev -- --fresh --photos <folder or pack>"
       ;;
   esac
   echo
