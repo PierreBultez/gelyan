@@ -67,6 +67,7 @@ const RESOLVE_PAYLOAD = {
     name: 'Hoodie Essentiel Kopang — Noir',
     slug: DEMO_SLUG,
     path: DEMO_SLUG,
+    breadcrumbs: [{ name: 'Vêtements', path: 'vetements' }],
     short_description: 'Coton biologique épais 420 g/m².',
     description: 'Molleton 100 % coton biologique non brossé.',
     price: { amount: '89.90', currency: 'EUR' },
