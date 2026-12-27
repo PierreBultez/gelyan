@@ -23,6 +23,24 @@ export interface PageMeta {
   image?: string | null;
 }
 
+/**
+ * Everything this service writes in the head, in the order it is rendered. The shop settings may
+ * arrive before or after the page: without a fixed order, the same page would get another `ETag`.
+ */
+const HEAD_ORDER = [
+  'meta[name="description"]',
+  'meta[name="robots"]',
+  'link[rel="canonical"]',
+  'meta[property="og:type"]',
+  'meta[property="og:site_name"]',
+  'meta[property="og:title"]',
+  'meta[property="og:description"]',
+  'meta[property="og:url"]',
+  'meta[property="og:image"]',
+  'meta[name="twitter:card"]',
+  'script[type="application/ld+json"]',
+] as const;
+
 /** Name of the fictional brand: only a demo shop carries it. */
 const DEMO_BRAND = 'Kopang';
 
@@ -92,6 +110,20 @@ export class SeoService {
     }
     this.setCanonical(page.canonicalPath ?? null);
     this.setSharing(page, site);
+    this.arrangeHead();
+  }
+
+  /** Puts the tags right after the title, which the page shell always contains. */
+  private arrangeHead(): void {
+    const head = this.document.head;
+    let previous: Element | null = head.querySelector('title');
+    if (!previous) return;
+    for (const selector of HEAD_ORDER) {
+      for (const element of Array.from(head.querySelectorAll(selector))) {
+        if (previous.nextSibling !== element) head.insertBefore(element, previous.nextSibling);
+        previous = element;
+      }
+    }
   }
 
   /** Open Graph tags of the public pages: a cart or an order is not meant to be shared. */
@@ -130,6 +162,7 @@ export class SeoService {
       head.appendChild(script);
     }
     script.textContent = serializeJsonLd(data);
+    this.arrangeHead();
   }
 
   private setCanonical(path: string | null): void {

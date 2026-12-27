@@ -57,4 +57,39 @@ describe('SeoService: names and sharing image (P1.5d)', () => {
   it('the demo shop carries the name of its fictional brand', async () => {
     expect((await show(PAGE, { demo_mode: true })).title).toBe('Femme — Kopang');
   });
+
+  it('writes the same head whether the shop settings arrive before or after the page', async () => {
+    const shop = { demo_mode: true, sharing_image: imageFixture('partage', 2400, 1260) };
+    const render = async (settingsFirst: boolean) => {
+      TestBed.resetTestingModule();
+      TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+      const doc = TestBed.inject(DOCUMENT);
+      doc.head.innerHTML = '<title>Boutique</title><link rel="icon" href="/favicon.ico">';
+      const seo = TestBed.inject(SeoService);
+      const setPage = () => {
+        seo.setPage(PAGE);
+        seo.setJsonLd('product', { name: 'Hoodie' });
+        seo.setJsonLd('breadcrumb', { name: 'Femme' });
+        TestBed.tick();
+      };
+      if (!settingsFirst) setPage();
+      TestBed.tick();
+      TestBed.inject(HttpTestingController)
+        .expectOne((r) => r.url.includes('/bootstrap'))
+        .flush(bootstrapFixture(shop));
+      await new Promise((resolve) => setTimeout(resolve));
+      TestBed.tick();
+      if (settingsFirst) setPage();
+      return doc.head.innerHTML;
+    };
+    const before = document.head.innerHTML;
+    try {
+      const early = await render(true);
+      expect(early).toContain('og:site_name');
+      expect(early).toContain('name="robots"');
+      expect(await render(false)).toBe(early);
+    } finally {
+      document.head.innerHTML = before;
+    }
+  });
 });
