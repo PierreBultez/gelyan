@@ -1,6 +1,6 @@
 # Kopang demo storefront and theme finish
 
-**P1.5 · Specification of 23 December 2026 · P1.5a built on 24 December 2026, P1.5b and P1.5c on 25 December 2026, P1.5d not started.** Implementation handoff for Sprints P1.5a to P1.5d. The [comparison with Magento](../research/p1-5-magento.md) explains where each choice comes from. Coding agents do not need it.
+**P1.5 · Specification of 23 December 2026 · P1.5a built on 24 December 2026, P1.5b and P1.5c on 25 December 2026, P1.5d not started, P1.5e added on 27 December 2026.** Implementation handoff for Sprints P1.5a to P1.5e. The [comparison with Magento](../research/p1-5-magento.md) explains where each choice comes from. Coding agents do not need it.
 
 Section 9 records the owner's decisions.
 
@@ -254,6 +254,36 @@ Pages to check: home, category, search, product (simple, configurable, virtual, 
 
 **Demo safety.** Tests prove that a live Stripe key stops the server, that no mail connection opens and that every page, including 404 and 503, carries the banner and is not indexed.
 
+### 7.1 Promotions on configurable products (P1.5e)
+
+**Problem.** When every size of Veste Fjell is on sale at the same price, its card shows 159.00 without the prior price. [§4.1 of the configurable products spec](configurable-products-and-swatches.md#41-configurable-parent-effective-price--range) asks for a reduction there. The code of P1.3d hides it as soon as two variants share the lowest price, because it cannot tell which reference to show. Six demo products are affected: Fjell, Torv, Brygge, Signe, Nordlys and Vinter.
+
+**What the shopper sees**, before choosing a variant:
+
+| Variants on sale | Display |
+| --- | --- |
+| All, at one price | Sale price, badge, struck prior price. No « À partir de ». |
+| All, at several prices | « À partir de », lowest sale price, badge, struck prior price of that price |
+| Some, and the lowest price is a sale price | The same, with « À partir de » |
+| Some, but the lowest price is not a sale price | « À partir de » and the lowest price. No badge, no struck price. |
+| None | As today |
+
+The label « Prix antérieur (30 j.) » stays next to the struck price. When only some variants are on sale, the screen-reader text says « Promotion −20 % sur certaines déclinaisons ». When all are, it says « Promotion −20 % ».
+
+**Rules**
+
+1. The variants considered are those of §4.1: in stock when at least one is, otherwise all. On a filtered card, only the variants that match the filter count.
+2. A variant is on sale when its own `show_discount_badge` is true. A promotion without a valid 30-day reference does not count.
+3. Take every considered variant sold at the lowest price, after rounding. If one of them is not on sale, show no reduction: that price is also an ordinary price.
+4. If all of them are on sale, show the **lowest** of their references, and the percentage computed from it. The card never announces more than what every variant at that price gives.
+5. A displayed reference always belongs to a variant sold at the displayed price. Never pair the price of one variant with the reference of another.
+6. « À partir de » appears only when the considered variants have several prices.
+7. The server decides, in one function shared by the cards and the product page. The API adds whether the reduction covers all the considered variants or some of them. The frontend compares and computes nothing.
+8. The rule applies to the home page, listings, search results, « À porter avec » and the product page before a choice. Once a variant is chosen, its own price and reference apply, as today. Cart, orders, invoices, sorting and filters do not change.
+9. The per-variant references do not change ([VAT and rounding §6](vat-and-rounding.md)). A card reads its references in one query at most, however many variants it has.
+
+Counsel should confirm rule 4 and the « À partir de » wording with the other price announcements.
+
 ## 8. Sprints and acceptance
 
 | Sprint | Delivers | Closes |
@@ -262,6 +292,7 @@ Pages to check: home, category, search, product (simple, configurable, virtual, 
 | **P1.5b · Home, menu and product page** · `sprint/p1.5b-storefront-content` | Storefront for all of the above, `navigation.ts` and `featured_products` removed | D6–D7 |
 | **P1.5c · Catalogue and installation** · `sprint/p1.5c-demo-catalogue` | Embedded data, descriptions, pages, coupon, photo commands, pack, download and cache, `demo install`, test catalogue split | D8–D11 |
 | **P1.5d · Finish and full verification** · `sprint/p1.5d-theme-finish` | Page-by-page finish, Playwright on the full catalogue, axe, performance, final photo pack | D12–D14 |
+| **P1.5e · Promotions on configurable products** · `sprint/p1.5e-variant-promotions` | Section 7.1: prior price on cards and on the product page before a choice, OpenAPI and SDKs | D15–D17 |
 
 Each sprint starts after the previous one merges. The owner produced the photos in parallel; the last ones were accepted on 26 December 2026.
 
@@ -281,6 +312,9 @@ Each sprint starts after the previous one merges. The owner produced the photos 
 | D12 | The Playwright suite passes on the full catalogue. axe reports no WCAG 2.1 AA violation on the pages of section 7. |
 | D13 | The demo safety tests of section 7 pass. The LCP and CLS targets are met and recorded. |
 | D14 | With the final pack, every product colour has its photo. The owner has reviewed the shop at 375 and 1280 px. |
+| D15 | Each row of the table of section 7.1 has a server test and gives the same result on a card and on the product page. Tests also cover two variants at the same sale price with different references, a sale price equal to the ordinary price of another variant, a variant out of stock, a filtered card and a promotion without a valid reference. |
+| D16 | In the full demo, Fjell, Torv, Brygge, Signe and Nordlys show their prior price without « À partir de ». Vinter shows « À partir de », 79,00 € and 99,00 € struck. A Vinter card filtered on *Rouille* shows no « À partir de ». Hoodie Kveld shows no reduction. |
+| D17 | Home, listing, search, « À porter avec » and product page show the reduction at 375 and 1280 px, without overflow on two-column cards, and pass axe. A card reads its references in one SQL query at most. |
 
 ## 9. Owner decisions
 
@@ -294,4 +328,9 @@ Answers of 23 December 2026.
 | 4 | Photo pack outside Git, downloaded only when the demo is installed (§4.3, §6) | **Accepted** |
 | 5 | State that the pictures are AI-generated, naming Nano Banana 3 | **Accepted.** Counsel still confirms the duties of Regulation (EU) 2024/1689, art. 50. |
 
-« Kopang » still needs its INPI and EUIPO check before any public release.
+Answers of 27 December 2026.
+
+| # | Subject | Status |
+| --- | --- | --- |
+| 6 | Show the prior price on cards when all variants are on sale, with « À partir de » when only some are (§7.1, P1.5e) | **Accepted** |
+| 7 | Use of the name « Kopang » (INPI and EUIPO check) | **Confirmed by the owner.** It no longer blocks a public release. |
