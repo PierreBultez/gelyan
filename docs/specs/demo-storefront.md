@@ -1,6 +1,6 @@
 # Kopang demo storefront and theme finish
 
-**P1.5 · Specification of 23 December 2026 · P1.5a built on 24 December 2026, P1.5b on 25 December 2026, P1.5c and P1.5d not started.** Implementation handoff for Sprints P1.5a to P1.5d. The [comparison with Magento](../research/p1-5-magento.md) explains where each choice comes from. Coding agents do not need it.
+**P1.5 · Specification of 23 December 2026 · P1.5a built on 24 December 2026, P1.5b and P1.5c on 25 December 2026, P1.5d not started.** Implementation handoff for Sprints P1.5a to P1.5d. The [comparison with Magento](../research/p1-5-magento.md) explains where each choice comes from. Coding agents do not need it.
 
 Section 9 records the owner's decisions.
 
@@ -14,9 +14,11 @@ Section 9 records the owner's decisions.
 
 ## 2. Starting point
 
+Written before P1.5a.
+
 | Already delivered | Gap owned by P1.5 |
 | --- | --- |
-| `gelyan-cli demo install` with the empty-database guard, dated price evidence, a 5.5 % book, an out-of-stock variant and a virtual product (`crates/gelyan-core/src/demo.rs`). | 11 products, most without a photo. The others use drawn colour cards. |
+| `gelyan-cli demo install` with the empty-database guard, dated price evidence, a 5.5 % book, an out-of-stock variant and a virtual product (now `crates/gelyan-core/src/test_catalog.rs`). | 11 products, most without a photo. The others use drawn colour cards. |
 | Demo mode: banner, `noindex`, `Disallow: /`, Stripe live-key refusal, captured email. | None. Section 7 only adds checks. |
 | Home page with a title and the 24 **oldest** products, carried by `/bootstrap` on every page. | Campaign, departments, new products and editorial band from the approved mockup. |
 | Menu written in the frontend (`apps/storefront-angular/src/app/core/navigation.ts`). The `include_in_menu` column exists but the storefront ignores it. | Menu read from the categories. |
@@ -133,17 +135,17 @@ The server applies this rule once, in the catalogue service. The product page, t
 
 ### 4.3 Photo pack
 
-- The [photo list](../design/kopang/demo/photos.csv) names every file: 276 photos, 114 supplied: batches 1 and 2 and six earlier ones, accepted on 23 December 2026, then the 91 of batch 3, accepted on 24 December 2026. 162 remain.
+- The [photo list](../../crates/gelyan-core/data/demo/photos.csv) names every file: 276 photos, all supplied. Accepted on 23 December 2026: batches 1 and 2 and six earlier ones. On 24 December: the 91 of batch 3. On 25 December: batches 4 and 5, and ten detail photos of batch 6. On 26 December: the 43 other detail photos, and `kpg-bjork__rouille__packshot.jpg`, generated again because it showed another garment. A photo to redo goes back to `to_generate`: its file is then never installed or packed, even when it is in the folder.
 - Originals live in `var/demo-assets/originals/`, which Git ignores.
 - `gelyan-cli demo check-photos --dir <dir>` lists missing, unexpected, unreadable, too small and wrongly proportioned files (1 % tolerance). It changes nothing.
-- `gelyan-cli demo pack-photos --dir <dir> --out <file>` resizes to the maximum of section 4.1, removes embedded metadata, and writes a `.tar.zst` with a manifest: file, dimensions, SHA-256, origin, tool, date and licence. It refuses an incomplete origin.
-- The 108 files of batches 1 to 3 delivered since 23 December 2026 carry C2PA provenance data, which resizing invalidates. The manifest and *Notre histoire* therefore state the AI origin. Counsel confirms that this is enough.
-- The pack is a GitHub Release asset with its own tag (`demo-assets-v1`), never committed. The CLI embeds its URL, size and SHA-256. Only `demo install` downloads it (section 6). A new pack gets a new tag, so an older Gelyan keeps its own photos.
+- `gelyan-cli demo pack-photos --dir <dir> --out <file>` resizes to the maximum of section 4.1, encodes every size, removes embedded metadata, and writes a `.tar.zst` with a manifest: file, dimensions, SHA-256, origin, tool, date and licence. It refuses an incomplete origin, and a missing photo unless `--allow-missing` is given (provisional pack).
+- 270 of the 276 files carry C2PA provenance data, which resizing invalidates. The manifest takes its date from their signature. The six others are dated by month, in the `documented_date` column of the photo list, from this repository's documents. The manifest and *Notre histoire* therefore state the AI origin. Counsel confirms that this is enough.
+- The pack is a GitHub Release asset with its own tag (`demo-assets-v1`), never committed. The CLI embeds its URL, size and SHA-256. They have one place in the code: `RELEASED_PHOTO_PACK`, in `crates/gelyan-core/src/demo/download.rs`. Only `demo install` downloads it (section 6). A new pack gets a new tag, so an older Gelyan keeps its own photos.
 - Extraction accepts only the file names of the manifest. Absolute paths, `..`, links and oversized entries are refused.
 
 ## 5. Demo catalogue
 
-[`products.csv`](../design/kopang/demo/products.csv) is the source of truth for names, prices, axes, composition, links and the special role of each product. `python3 scripts/build-demo-brief.py --check` validates it. P1.5c moves both CSV files to `crates/gelyan-core/data/demo/` and embeds them.
+[`products.csv`](../../crates/gelyan-core/data/demo/products.csv) is the source of truth for names, prices, axes, composition, links and the special role of each product. The other files of the same folder hold the photos, the descriptions, the exceptions per variant and the three pages. All are embedded in the CLI. `python3 scripts/build-demo-brief.py --check` validates the CSV files.
 
 | Department | Products | Sub-categories |
 | --- | ---: | --- |
@@ -159,12 +161,12 @@ The server applies this rule once, in the catalogue service. The product page, t
 - **Variant SKU**: parent SKU, colour, size, in capitals without punctuation: `KPG-SKARV-VERTFORET-M`, `KPG-LYNGS-GRISGRANIT-3638`.
 - **Product names**: every product has a short Nordic name of its own, such as « Manteau Skarv ». « Kopang » is the shop, never a product name. The name must not be vulgar in French. A SKU may differ from the name.
 - **Attributes**: `color`, `size`, `size_eu`, `shoe_size`, `sock_size`, `belt_size`, `material` and `season`. All are filterable. A filter with no value in a listing is not shown (existing rule).
-- **Stock**: 12 per variant by default. P1.5c adds `variant-overrides.csv` for every exception in stock, price or promotion, with its reason.
+- **Stock**: 12 per variant by default. [`variant-overrides.csv`](../../crates/gelyan-core/data/demo/variant-overrides.csv) holds every exception in stock, price or promotion, with its reason.
 - **Prices** include VAT. A variant costs the parent's price unless the data says otherwise.
 - **Dates** are relative to the installation. Ordinary products were published 60 days earlier, the eight new ones 7 days earlier. No new product has a promotion.
 - **Textile labels** use the fibre names of [Regulation (EU) 1007/2011](https://eur-lex.europa.eu/eli/reg/2011/1007/oj). Horn and leather parts carry « Contient des parties non textiles d'origine animale ».
 - **GPSR**: the fictional manufacturer of today's demo, with warnings per product family.
-- **Copy** follows [§7 of the design system](../design/kopang/README.md#7-voice-and-copy-french-ui-strings). Each product also gets a 40 to 80 word description, written in P1.5c.
+- **Copy** follows [§7 of the design system](../design/kopang/README.md#7-voice-and-copy-french-ui-strings). Each product also gets a 40 to 80 word description ([`descriptions.csv`](../../crates/gelyan-core/data/demo/descriptions.csv)).
 
 ### 5.2 Special cases
 
@@ -189,9 +191,9 @@ The server applies this rule once, in the catalogue service. The product page, t
 
 ### 5.3 Other demo data
 
-- **Coupon** `KOPANG10`: 10 % on accessories. It is public, so it goes through the [announced reductions](cart-announced-reductions.md) service and shows its prior price. It is never inserted by raw SQL.
+- **Coupon** `KOPANG10`: 10 % on accessories. It is public, so it goes through the [announced reductions](cart-announced-reductions.md) service and shows its prior price. It is never inserted by raw SQL. This service needs 30 recorded days of prices, so the coupon starts about a month after the installation. The installation report gives the date.
 - **Pages**: *Notre histoire*, *Guide des tailles* (tables in centimetres) and a delivery and returns text. *Notre histoire* says that Kopang is fictional and that its pictures were generated by AI with Nano Banana 3. The owner confirmed this tool for the first 23 photos, and the brief names it for the others. A photo made with another tool must be reported in the manifest and the page.
-- **Home content** using the eight site photos.
+- **Home content** using seven of the eight site photos. The eighth, the sharing image, has no place in the shop before P1.5d: the report lists it as unused.
 - **Shipping**: standard delivery, free from a threshold. Relay methods appear only with the local carrier mocks (existing rule).
 - **No** customer, order, invoice or cart. The walkthrough creates them.
 
@@ -206,21 +208,35 @@ The choice is made at installation:
 | Demo without photos | `gelyan-cli demo install --without-photos` | None. Placeholders. |
 | Demo offline | `gelyan-cli demo install --photos <directory or archive>` | None |
 
-`npm run dev` offers the same choice when it creates its database: full demo by default, `-- --blank` for an empty shop, `-- --without-photos` for a light one. `--fresh` reuses the cached pack.
+`npm run dev` offers the same choice when it creates its database: full demo by default, `-- --blank` for an empty shop, `-- --without-photos` for a light one, `-- --photos <directory or archive>` for photos you already have. `--fresh` reuses the cached pack.
+
+**Until the pack is published (P1.5d).** `demo install` without an option stops before any write, says that the pack is not published yet and names the two options without network. `npm run dev` installs the demo without photos and says so. P1.5d fills `RELEASED_PHOTO_PACK` and restores the defaults above.
 
 `demo install` then runs these steps:
 
-1. Check the empty database. Fetch the pack if needed, over HTTPS, to a temporary file with a size limit. Verify its SHA-256, then validate the data and every photo. A refusal writes nothing to the database. A failed download names the two options that need no network.
+1. Check the empty database: only what `seed` and the start of the server write is accepted. A product, category, attribute, page version, published terms, home page, promotion, customer, cart, order or document number refuses the installation. Fetch the pack if needed, over HTTPS, to a temporary file with a size limit. Verify its SHA-256, then validate the data and every photo: each WebP of a pack is decoded, and each AVIF must be complete and have the announced dimensions (its pixels are not decoded). With photos, a test file proves that the media folder accepts writes. A refusal writes nothing to the database. A failed download names the two options that need no network.
 2. Write the catalogue in one transaction, through the catalogue services wherever they exist, so SQL rules and price evidence are the real ones.
 3. Encode each photo **once** and store it. Report progress.
 4. Print a JSON report: counts, missing photos and duration.
 
 - The cache is `var/cache/demo-assets/`, ignored by Git. A cached file with a wrong digest is downloaded again.
-- **Expected download**: about 100 MB, extrapolated from the six photos already at 1600 × 2000 (0.2 to 0.4 MB each). P1.5c measures it.
-- If step 3 fails, the catalogue is usable and incomplete. The report says to recreate the database. There is no resume.
-- **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. Neither has been measured. P1.5c measures them first, with the supplied photos repeated. If the budget is exceeded, the pack ships the encoded files too.
+- **Pack size**: 208,471,926 bytes for the 276 photos (measured on 26 December 2026).
+- If anything fails after step 2 (coupon, photos, home page), the shop is incomplete. The error says to recreate the database. There is no resume.
+- `--photos <directory>` accepts missing photos: they become empty slots, listed in the report. A photo that is present but invalid refuses the installation.
+- `--check-only` runs the photo checks alone: no database, nothing written. `npm run dev` uses it before `--fresh` erases the current database. It also removes the new database when its filling fails or is interrupted.
+- The command connects with the `gelyan_migrator` role, the only one allowed to write past prices and publication dates.
+- **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. A first measurement (48 photos, four at a time: 141 s) gave 13 min 30 s for 276 originals: too long. As planned for that case, the pack ships the encoded files, and the installation only checks and copies them. Measured on 26 December 2026 with the 276 photos, debug build:
 
-**Two data sets.** 47 Rust test files rely on today's small catalogue. It stays, renamed `install_test_catalog`, reachable only from tests. The command line installs the full catalogue. The Playwright suite moves to it, with its SKUs gathered in one support file. CI runs with `--without-photos` and six small fixture photos, never the network. The full pack is checked before release.
+  | Installation | Time | Media on disk |
+  | --- | --- | --- |
+  | Pack of 276 photos, every image checked | 22 s | 251 MB |
+  | Folder of 276 originals, encoded on the spot | 7 min 44 s | 251 MB, same files |
+  | `--without-photos` | 9 s | 0 |
+
+  A folder of originals stays outside the time budget. It is a tool to prepare the pack, not the way to install.
+- **Making a pack** takes 7 min 42 s for 276 photos.
+
+**Two data sets.** 47 Rust test files rely on today's small catalogue. It stays, renamed `install_test_catalog`, reachable only from tests. The command line installs the full catalogue. The Playwright suite uses it, with its SKUs gathered in `e2e/support/catalog.ts`. It installs with `--photos e2e/fixtures/demo-photos`, six small fixture photos, never the network. The full pack is checked before release.
 
 ## 7. Theme finish
 
@@ -247,7 +263,7 @@ Pages to check: home, category, search, product (simple, configurable, virtual, 
 | **P1.5c · Catalogue and installation** · `sprint/p1.5c-demo-catalogue` | Embedded data, descriptions, pages, coupon, photo commands, pack, download and cache, `demo install`, test catalogue split | D8–D11 |
 | **P1.5d · Finish and full verification** · `sprint/p1.5d-theme-finish` | Page-by-page finish, Playwright on the full catalogue, axe, performance, final photo pack | D12–D14 |
 
-Each sprint starts after the previous one merges. The owner produces photos in parallel: batch 1 before P1.5b, the rest before the end of P1.5d. A missing photo blocks only D14.
+Each sprint starts after the previous one merges. The owner produced the photos in parallel; the last ones were accepted on 26 December 2026.
 
 | Case | Expected result |
 | --- | --- |

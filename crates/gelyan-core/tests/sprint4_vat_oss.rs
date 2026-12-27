@@ -14,9 +14,9 @@ use gelyan_core::{
     ConfigValueUpdate, ConfirmBankTransferInput, CreateTaxRuleInput, DEMO_LOOKBOOK_SKU,
     DEMO_PRODUCT_SKU, MasterKey, OssAlertLevel, PlaceOrderInput, TaxRuleListFilter,
     UpdateTaxRuleInput, add_cart_item, confirm_bank_transfer, core_config_sections,
-    create_tax_rule, delete_tax_rule, get_admin_order_detail, install_demo_data, list_oss_status,
-    list_tax_classes, list_tax_rules, place_order, seed_baseline, update_cart_destination,
-    update_legal_entity_tax_regime, update_tax_rule,
+    create_tax_rule, delete_tax_rule, get_admin_order_detail, install_test_catalog,
+    list_oss_status, list_tax_classes, list_tax_rules, place_order, seed_baseline,
+    update_cart_destination, update_legal_entity_tax_regime, update_tax_rule,
 };
 use gelyan_payment_bank_transfer::BankTransferProvider;
 use gelyan_types::{Address, CurrencyCode, GelyanError, Money, Scope, VatCategoryCode};
@@ -688,7 +688,7 @@ async fn art_293_b_exemption_prospective_toggle_and_multi_rate_breakdown_snapsho
     migrator_pool: PgPool,
 ) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let provider = BankTransferProvider::demo();
 
     let hoodie_id: Uuid = sqlx::query_scalar("SELECT id FROM products WHERE sku = $1")

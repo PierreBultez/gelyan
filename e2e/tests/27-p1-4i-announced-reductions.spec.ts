@@ -1,7 +1,6 @@
-import { execFileSync } from 'node:child_process';
-
 import { expect as baseExpect, type Page, test } from '@playwright/test';
 
+import { CAP, LOOKBOOK, PLAID } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -13,6 +12,7 @@ import {
   expectNoAxeViolations,
   fillCheckoutForm,
 } from '../support/env';
+import { historyCaughtUp, ownerSql } from '../support/history';
 
 /**
  * Sprint P1.4i — announced cart reductions (`docs/specs/cart-announced-reductions.md`, A4, A28):
@@ -29,41 +29,16 @@ import {
  * cannot replace this function, so no production setting can do the same. A later file must not
  * depend on recorded prices.
  */
-test.describe.configure({ mode: 'serial', timeout: 240_000 });
+test.describe.configure({ mode: 'serial', timeout: 480_000 });
 test.use({ actionTimeout: 25_000 });
 const expect = baseExpect.configure({ timeout: 30_000 });
 
 const CODE = 'E2E-NOEL20';
-const HOODIE = 'hoodie-essentiel-kopang-noir';
+/** A few products: the reference list of a rule on the whole demo shop takes too long to answer. */
+const RULE_SKUS = [PLAID.sku, CAP.sku, LOOKBOOK.sku];
 let ruleId = '';
 let orderNumber = '';
 let batchRuleId = '';
-
-function sql(query: string): string {
-  const password = process.env['GELYAN_DEV_MIGRATOR_PASSWORD'] ?? 'gelyan_migrator_dev';
-  const host = process.env['GELYAN_DEV_PG'] ?? '127.0.0.1:5432';
-  const db = `postgres://gelyan_migrator:${encodeURIComponent(password)}@${host}/${E2E.db}`;
-  return execFileSync('psql', [db, '-v', 'ON_ERROR_STOP=1', '-qAtc', query], {
-    encoding: 'utf8',
-  }).trim();
-}
-
-/**
- * Wait until the projector recorded every change. Before that, the number of verified products can
- * grow between a preview and its confirmation, and the Admin rightly asks again (P14I-050).
- */
-async function historyCaughtUp(): Promise<void> {
-  await expect
-    .poll(
-      () =>
-        sql(`SELECT count(*) FROM cart_offer_channels ch
-             WHERE swept_revision < head_revision OR partition_revision < partition_dirty_revision
-                OR EXISTS (SELECT 1 FROM cart_offer_progress p WHERE p.channel_id = ch.channel_id
-                             AND p.next_boundary <= cart_offer_clock() AND NOT p.blocked)`),
-      { timeout: 60_000 },
-    )
-    .toBe('0');
-}
 
 async function adminSignInContext(page: Page): Promise<void> {
   const api = await adminApi();
@@ -86,7 +61,7 @@ async function expectAdminReflow(page: Page): Promise<void> {
  */
 async function checkoutWithCode(page: Page, code: string): Promise<void> {
   await dismissCookieNotice(page);
-  await addToCart(page, HOODIE);
+  await addToCart(page, PLAID.slug);
   await page.getByTestId('coupon-input').fill(code);
   await page.getByTestId('coupon-apply-btn').click();
   await expect(page.getByTestId('coupon-not-applicable')).toContainText('en attente');
@@ -98,16 +73,16 @@ async function checkoutWithCode(page: Page, code: string): Promise<void> {
 }
 
 test.beforeAll(async () => {
-  // Earlier files reprice the hoodie and leave its units reserved by unpaid orders. Set the price
+  // Earlier files reprice the plaid and leave its units reserved by unpaid orders. Set the price
   // and the stock this file relies on through the Admin, before the history clock moves, so the
   // whole 30-day window sees 89,90 € and a sellable product.
-  const hoodieId = sql(`SELECT id FROM products WHERE sku = 'KPG-HOODIE-001'`);
-  const channelId = sql(
-    `SELECT channel_id FROM product_channels WHERE product_id = '${hoodieId}' ORDER BY channel_id LIMIT 1`,
+  const plaidId = ownerSql(`SELECT id FROM products WHERE sku = '${PLAID.sku}'`);
+  const channelId = ownerSql(
+    `SELECT channel_id FROM product_channels WHERE product_id = '${plaidId}' ORDER BY channel_id LIMIT 1`,
   );
   const api = await adminApi();
   try {
-    const price = await api.post(`/api/admin/v1/products/${hoodieId}/prices`, {
+    const price = await api.post(`/api/admin/v1/products/${plaidId}/prices`, {
       data: {
         channel_id: channelId,
         currency_code: 'EUR',
@@ -117,16 +92,19 @@ test.beforeAll(async () => {
       },
     });
     expect(price.status(), await price.text()).toBe(201);
-    const stock = await api.patch(`/api/admin/v1/products/${hoodieId}`, {
+    const stock = await api.patch(`/api/admin/v1/products/${plaidId}`, {
       data: { inventory: { quantity: '500' } },
     });
     expect(stock.status(), await stock.text()).toBe(200);
   } finally {
     await api.dispose();
   }
-  sql(`CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ
+  ownerSql(`CREATE OR REPLACE FUNCTION cart_offer_clock() RETURNS TIMESTAMPTZ
        LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp
        AS $$ SELECT clock_timestamp() + interval '32 days' $$`);
+  // 32 days of history for the whole catalogue.
+  test.setTimeout(360_000);
+  await historyCaughtUp();
 });
 
 test.afterAll(async () => {
@@ -148,6 +126,7 @@ adminTest('Admin publishes an announced reduction and lists its 30-day reference
   await page.getByTestId('rule-label-input').fill('Code NOEL20 (−20 %)');
   await page.getByTestId('rule-priority-input').fill('510');
   await page.getByTestId('action-value-input').fill('20');
+  await page.getByLabel('SKU inclus').fill(RULE_SKUS.join(', '));
   await page.getByTestId('single-coupon-code-input').fill(CODE);
   await expect(page.getByTestId('announced-qualification-callout')).toContainText(
     'Réduction annoncée : prix de référence sur 30 jours',
@@ -167,8 +146,10 @@ adminTest('Admin publishes an announced reduction and lists its 30-day reference
   await expect(page.getByTestId('rule-publication')).toBeVisible();
 
   // The projector publishes in the background: the references appear without any manual step.
+  // It goes through the 600 variants of the catalogue again: about a minute in a debug build.
+  await historyCaughtUp();
   await page.getByRole('tab', { name: 'Prix de référence' }).click();
-  await page.getByTestId('rule-references-search').fill('KPG-HOODIE-001');
+  await page.getByTestId('rule-references-search').fill(PLAID.sku);
   await expect
     .poll(
       async () => {
@@ -188,8 +169,8 @@ test('Storefront shows the 30-day reference in the cart, the checkout and the or
   await dismissCookieNotice(page);
 
   // P2: the product page never shows a coupon price.
-  await page.goto(`${E2E.storeUrl}/p/${HOODIE}`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Hoodie Essentiel Kopang');
+  await page.goto(`${E2E.storeUrl}/p/${PLAID.slug}`);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(PLAID.name);
   await expect(page.locator('del')).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText(CODE);
 
@@ -269,7 +250,7 @@ test.describe('with the campaign live again', () => {
         action_value: '20',
         applies_to_shipping: false,
         free_shipping_methods: [],
-        conditions: {},
+        conditions: { include_skus: RULE_SKUS },
         customer_group_ids: detail.customer_group_ids,
         single_coupon_code: `${CODE}-BIS`,
       },
@@ -285,7 +266,7 @@ test.describe('with the campaign live again', () => {
     }) => {
       await page.setViewportSize(viewport);
       await dismissCookieNotice(page);
-      await addToCart(page, HOODIE);
+      await addToCart(page, PLAID.slug);
       await page.getByTestId('coupon-input').fill(`${CODE}-BIS`);
       await page.getByTestId('coupon-apply-btn').click();
       await expect(page.getByTestId('coupon-not-applicable')).toContainText('en attente');
@@ -305,6 +286,7 @@ adminTest('Admin confirms the campaign its first codes start, not the codes that
   await page.getByTestId('rule-label-input').fill('Lot public (−10 %)');
   await page.getByTestId('rule-priority-input').fill('530');
   await page.getByTestId('action-value-input').fill('10');
+  await page.getByLabel('SKU inclus').fill(RULE_SKUS.join(', '));
   await page.getByTestId('coupon-mode-select').click();
   await page.getByRole('option', { name: 'Codes générés' }).click();
   await historyCaughtUp();

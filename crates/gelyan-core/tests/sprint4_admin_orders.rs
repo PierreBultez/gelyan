@@ -12,7 +12,7 @@ use gelyan_core::{
     LocalMediaStorage, MasterKey, PlaceOrderInput, RecordLateWireRefundInput,
     TransitionOrderAxesInput, WorkerConfig, WorkerStepOutcome, add_cart_item, add_order_comment,
     cancel_order, complete_admin_payment_refund, confirm_bank_transfer, create_admin_user,
-    get_admin_order_detail, hold_order, install_demo_data, list_admin_orders, place_order,
+    get_admin_order_detail, hold_order, install_test_catalog, list_admin_orders, place_order,
     record_late_bank_transfer_refund, transition_order_axes, unhold_order,
 };
 use gelyan_ext::{CaptureEmailTransport, EmailTransport, GelyanBuilder, MediaStorage};
@@ -107,7 +107,7 @@ fn fr_addr() -> Address {
 }
 
 async fn place_bank_order(pool: &PgPool, qty: i64) -> (Uuid, gelyan_core::PlaceOrderOutput) {
-    let demo = install_demo_data(pool).await.expect("install demo");
+    let demo = install_test_catalog(pool).await.expect("install demo");
     let cart = add_cart_item(
         pool,
         None,

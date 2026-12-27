@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 
+import { CAP, SMALL_DEPARTMENT } from '../support/catalog';
 import { E2E, dismissCookieNotice } from '../support/env';
 
 test.describe.configure({ mode: 'serial' });
@@ -24,7 +25,7 @@ test('Admin: create an active product in the Angular back-office', async ({ page
   // An active physical product must carry a shipping weight (> 0 g).
   await page.locator('#prod-weight').fill('180');
   await page.getByRole('button', { name: 'Ajouter une catégorie' }).click();
-  await page.getByRole('menuitem', { name: 'Vêtements', exact: true }).click();
+  await page.getByRole('menuitem', { name: SMALL_DEPARTMENT.name, exact: true }).click();
 
   await page.locator('#init-price').fill('31.90');
   await page.locator('#inv-qty').fill('25');
@@ -62,8 +63,8 @@ test('Storefront: the new product is server-rendered (SSR) with cache headers an
 test('Storefront: SSR category navigation and Meilisearch CE instant search', async ({ page }) => {
   await dismissCookieNotice(page);
   await page.goto('/');
-  await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('link', { name: 'Vêtements' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Vêtements' })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Navigation principale' }).getByRole('link', { name: SMALL_DEPARTMENT.name }).click();
+  await expect(page.getByRole('heading', { level: 1, name: SMALL_DEPARTMENT.name })).toBeVisible();
   // P1.4f freshness contract (spec §9): category membership comes from the asynchronous
   // search index, so the new product appears after its job. This wait is explicit and
   // accepted; if the job never catches up, the product stays absent and the test fails.
@@ -74,13 +75,13 @@ test('Storefront: SSR category navigation and Meilisearch CE instant search', as
 
   // Typo-tolerant French search through GET /api/store/v1/search (never Meilisearch from the browser).
   const search = page.getByRole('combobox', { name: 'Rechercher un produit' });
-  await search.fill('chausure');
-  const option = page.getByRole('option', { name: /Chaussure Toile/ });
+  await search.fill(CAP.typo);
+  const option = page.getByRole('option', { name: new RegExp(CAP.name) });
   await expect(option).toBeVisible();
   await search.press('ArrowDown');
   await search.press('Enter');
-  await expect(page).toHaveURL(/\/p\/chaussure-toile-ete-ecru$/);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Chaussure Toile');
+  await expect(page).toHaveURL(new RegExp(`/p/${CAP.slug}$`));
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(CAP.name);
 
   // The product created in the Admin is indexed by the async worker.
   await expect(async () => {

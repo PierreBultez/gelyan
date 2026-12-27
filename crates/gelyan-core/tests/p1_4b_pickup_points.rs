@@ -24,7 +24,7 @@ use gelyan_core::{
     AsyncWorker, ConfirmBankTransferInput, CreateShipmentInput, DEMO_PRODUCT_SKU,
     IssueInvoiceInput, JOB_TYPE_ACCOUNTING_RENDER_FACTURX_PDF, PlaceOrderInput, ShipmentItemInput,
     ShipmentTrackInput, WorkerConfig, add_cart_item_with_services, confirm_bank_transfer,
-    create_shipment, get_admin_order_detail, install_demo_data, issue_invoice,
+    create_shipment, get_admin_order_detail, install_test_catalog, issue_invoice,
     place_order_for_storefront_with_pickup, quote_cart_shipping_rates, select_cart_shipping_method,
     select_cart_shipping_method_with_pickup,
 };
@@ -354,7 +354,7 @@ impl ShippingCarrier for FakePickupCarrier {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
 
     let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
         Arc::new(StandardShippingCarrier::with_defaults()),
@@ -710,7 +710,7 @@ async fn migration_31_constraints_and_immutability_triggers(migrator_pool: PgPoo
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn recheck_rules_deleted_closed_overweight_timeout_24h_and_errors(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
 
     let mr = Arc::new(FakePickupCarrier::new());
     let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
@@ -1079,7 +1079,7 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
     migrator_pool: PgPool,
 ) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
 
     let mr = Arc::new(FakePickupCarrier::new());
     let carriers: Vec<Arc<dyn ShippingCarrier>> = vec![
@@ -1565,7 +1565,7 @@ async fn belgian_pickup_point_drives_vat_emails_facturx_tracking_and_cart_merge(
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn mr01_toctou_switch_to_pickup_and_mr03_shipment_carrier_override(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
 
     let product_id: Uuid = sqlx::query_scalar("SELECT id FROM products WHERE sku = $1")
         .bind(DEMO_PRODUCT_SKU)
@@ -1912,7 +1912,7 @@ async fn orders_count(pool: &PgPool) -> i64 {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn p14b_review_regressions_refusals_weight_races_and_country(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
     let product_id: Uuid = sqlx::query_scalar("SELECT id FROM products WHERE sku = $1")
         .bind(DEMO_PRODUCT_SKU)
         .fetch_one(&pool)

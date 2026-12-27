@@ -10,6 +10,7 @@ import {
   request,
 } from '@playwright/test';
 
+import { PLAID } from './catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -33,9 +34,9 @@ import {
  */
 const expect = baseExpect.configure({ timeout: 30_000 });
 
-export const PICKUP_PRODUCT = 'hoodie-essentiel-kopang-noir';
-/** `products.weight_grams` of the demo hoodie: the label weight prefilled from a 1-unit shipment. */
-export const UNIT_WEIGHT_GRAMS = 580;
+export const PICKUP_PRODUCT = PLAID.slug;
+/** `products.weight_grams` of the demo plaid: the label weight prefilled from a 1-unit shipment. */
+export const UNIT_WEIGHT_GRAMS = PLAID.weightGrams;
 export const MR_LABEL_FORMAT = 'a5';
 export const CHRONOPOST_LABEL_FORMAT = '10x15';
 export const OWNER_ACTOR_NAME = 'Admin Gelyan';

@@ -1,13 +1,14 @@
 import { type APIRequestContext, type Page, expect as baseExpect, test } from '@playwright/test';
 
+import { HOODIE, LAUNDRY, PLAID } from '../support/catalog';
 import { E2E, VIEWPORTS, adminApi, dismissCookieNotice, expectNoAxeViolations } from '../support/env';
 
 /** Price per litre, kilogram or metre: product cards (category, search, home, « À porter avec ») and search suggestions. */
 test.describe.configure({ timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
 
-const SOAP = 'lessive-delicate-bio-500ml';
-const HOODIE = '/p/hoodie-essentiel-kopang-noir';
+const SOAP = LAUNDRY.slug;
+const PLAID_PATH = `/p/${PLAID.slug}`;
 
 let api: APIRequestContext;
 
@@ -40,14 +41,14 @@ for (const viewport of VIEWPORTS) {
     await dismissCookieNotice(page);
     await page.setViewportSize(viewport);
 
-    await page.goto('/c/entretien', { waitUntil: 'networkidle' });
+    await page.goto(`/c/${LAUNDRY.category}`, { waitUntil: 'networkidle' });
     await expectUnitPrice(page, SOAP, PER_LITRE);
     await expectNoAxeViolations(page, `category with a unit price ${viewport.name}`);
 
-    await page.goto('/recherche?q=lessive', { waitUntil: 'networkidle' });
+    await page.goto(`/recherche?q=${LAUNDRY.search}`, { waitUntil: 'networkidle' });
     await expectUnitPrice(page, SOAP, PER_LITRE);
 
-    await page.goto('/c/vetements/hauts-hoodies', { waitUntil: 'networkidle' });
+    await page.goto(`/c/${HOODIE.category}`, { waitUntil: 'networkidle' });
     await expect(page.locator('kp-product-card').first()).toBeVisible();
     await expect(page.getByTestId('unit-price')).toHaveCount(0);
   });
@@ -60,7 +61,7 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/', { waitUntil: 'networkidle' });
     const search = page.getByRole('combobox', { name: 'Rechercher un produit' }).filter({ visible: true }).first();
 
-    await search.fill('lessive');
+    await search.fill(LAUNDRY.search);
     const soap = page.locator(`[role=option][href="/p/${SOAP}"]`);
     await expect(soap).toContainText(/11,00\s€/);
     const line = soap.getByTestId('suggestion-unit-price');
@@ -78,8 +79,8 @@ for (const viewport of VIEWPORTS) {
     await expect(page.locator('[role=option].is-active')).toHaveCount(1);
     await expectNoAxeViolations(page, `highlighted suggestion ${viewport.name}`);
 
-    await search.fill('hoodie');
-    await expect(page.locator(`[role=option][href="${HOODIE}"]`)).toBeVisible();
+    await search.fill(PLAID.search);
+    await expect(page.locator(`[role=option][href="${PLAID_PATH}"]`)).toBeVisible();
     await expect(page.getByTestId('suggestion-unit-price')).toHaveCount(0);
   });
 }
@@ -90,9 +91,9 @@ test('the home page and « À porter avec » show it too', async ({ page }) => {
   const shown = home.new_products.products.find((product: any) => product.product_type === 'simple');
   const productUrl = `/api/admin/v1/products/${shown.id}`;
   const before = await (await api.get(productUrl)).json();
-  const hoodie = await (await api.get(`${E2E.apiUrl}/api/store/v1/resolve?path=hoodie-essentiel-kopang-noir`)).json();
-  const linksUrl = `/api/admin/v1/products/${hoodie.product.id}/links`;
-  const soap = (await (await api.get('/api/admin/v1/products?q=KPG-CARE-004')).json()).items[0];
+  const plaid = await (await api.get(`${E2E.apiUrl}/api/store/v1/resolve?path=${PLAID.slug}`)).json();
+  const linksUrl = `/api/admin/v1/products/${plaid.product.id}/links`;
+  const soap = (await (await api.get(`/api/admin/v1/products?q=${LAUNDRY.sku}`)).json()).items[0];
   try {
     const patch = await api.patch(productUrl, { data: { unit_measure: 'kg', unit_quantity: '0.5' } });
     expect(patch.ok(), await patch.text()).toBe(true);
@@ -102,7 +103,7 @@ test('the home page and « À porter avec » show it too', async ({ page }) => {
       await page.setViewportSize(viewport);
       await page.goto('/', { waitUntil: 'networkidle' });
       await expectUnitPrice(page, shown.path, /^soit [\d\s]+,\d{2}\s€ \/ kg$/);
-      await page.goto(HOODIE, { waitUntil: 'networkidle' });
+      await page.goto(PLAID_PATH, { waitUntil: 'networkidle' });
       await expectUnitPrice(page, SOAP, PER_LITRE);
     }
   } finally {

@@ -532,7 +532,7 @@ struct NewCmsVersion<'a> {
     body_text: Option<String>,
     meta_title: Option<String>,
     meta_description: Option<String>,
-    actor: Uuid,
+    actor: Option<Uuid>,
     published_at: Option<OffsetDateTime>,
     contract_document_id: Option<Uuid>,
 }
@@ -595,6 +595,21 @@ pub async fn create_cms_page(
     input: &CmsDraftInput,
     actor: Uuid,
 ) -> Result<CmsPageDetail, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let (page_id, _) = create_cms_page_tx(&mut tx, store_id, slug, input, Some(actor)).await?;
+    tx.commit().await.map_err(db_err)?;
+    get_cms_page(pool, page_id).await
+}
+
+/// [`create_cms_page`] inside the caller's transaction: the page and its draft version.
+/// Without an actor, the page was written by an installation command.
+pub(crate) async fn create_cms_page_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    store_id: Uuid,
+    slug: &str,
+    input: &CmsDraftInput,
+    actor: Option<Uuid>,
+) -> Result<(Uuid, Uuid), GelyanError> {
     if !is_valid_cms_slug(slug) {
         return Err(invalid(
             "slug",
@@ -603,11 +618,10 @@ pub async fn create_cms_page(
     }
     let (title, body_html, meta_title, meta_description) = sanitize_draft(input, true)?;
     let slug = slug.trim().to_owned();
-    let mut tx = pool.begin().await.map_err(db_err)?;
     let store_exists: bool =
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stores WHERE id = $1)")
             .bind(store_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(db_err)?;
     if !store_exists {
@@ -619,14 +633,14 @@ pub async fn create_cms_page(
         "INSERT INTO cms_pages (store_id, page_key) VALUES ($1, NULL) RETURNING id",
     )
     .bind(store_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
     // The new free page is a draft: its path is not public yet, so no redirect is produced.
-    move_canonical_route_alias_without_redirect_tx(&mut tx, store_id, "cms_page", page_id, &slug)
+    move_canonical_route_alias_without_redirect_tx(tx, store_id, "cms_page", page_id, &slug)
         .await?;
-    insert_version_tx(
-        &mut tx,
+    let version_id = insert_version_tx(
+        tx,
         page_id,
         NewCmsVersion {
             title: &title,
@@ -640,8 +654,7 @@ pub async fn create_cms_page(
         },
     )
     .await?;
-    tx.commit().await.map_err(db_err)?;
-    get_cms_page(pool, page_id).await
+    Ok((page_id, version_id))
 }
 
 /// Creating a new draft version never rewrites an earlier one.
@@ -652,10 +665,22 @@ pub async fn save_cms_draft(
     actor: Uuid,
 ) -> Result<CmsPageVersionView, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    let version_id = save_cms_draft_tx(&mut tx, page_id, input, Some(actor)).await?;
+    tx.commit().await.map_err(db_err)?;
+    version_by_id(pool, version_id).await
+}
+
+/// [`save_cms_draft`] inside the caller's transaction.
+pub(crate) async fn save_cms_draft_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    page_id: Uuid,
+    input: &CmsDraftInput,
+    actor: Option<Uuid>,
+) -> Result<Uuid, GelyanError> {
     let page_key: Option<String> =
         sqlx::query_scalar("SELECT page_key FROM cms_pages WHERE id = $1 FOR UPDATE")
             .bind(page_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(db_err)?
             .ok_or_else(|| GelyanError::NotFound {
@@ -677,7 +702,7 @@ pub async fn save_cms_draft(
     let (title, body_html, meta_title, meta_description) =
         sanitize_draft(input, page_key.is_none())?;
     let version_id = insert_version_tx(
-        &mut tx,
+        tx,
         page_id,
         NewCmsVersion {
             title: &title,
@@ -693,11 +718,10 @@ pub async fn save_cms_draft(
     .await?;
     sqlx::query("UPDATE cms_pages SET updated_at = now() WHERE id = $1")
         .bind(page_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_err)?;
-    tx.commit().await.map_err(db_err)?;
-    version_by_id(pool, version_id).await
+    Ok(version_id)
 }
 
 /// Publish a draft as the page's current version. A concurrent or stale publication (the
@@ -709,10 +733,22 @@ pub async fn publish_cms_version(
     expected_current_version_id: Option<Uuid>,
 ) -> Result<CmsPageDetail, GelyanError> {
     let mut tx = pool.begin().await.map_err(db_err)?;
+    publish_cms_version_tx(&mut tx, page_id, version_id, expected_current_version_id).await?;
+    tx.commit().await.map_err(db_err)?;
+    get_cms_page(pool, page_id).await
+}
+
+/// [`publish_cms_version`] inside the caller's transaction.
+pub(crate) async fn publish_cms_version_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    page_id: Uuid,
+    version_id: Uuid,
+    expected_current_version_id: Option<Uuid>,
+) -> Result<(), GelyanError> {
     let page =
         sqlx::query("SELECT page_key, current_version_id FROM cms_pages WHERE id = $1 FOR UPDATE")
             .bind(page_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(db_err)?
             .ok_or_else(|| GelyanError::NotFound {
@@ -742,7 +778,7 @@ pub async fn publish_cms_version(
     let version =
         sqlx::query("SELECT page_id, published_at FROM cms_page_versions WHERE id = $1 FOR UPDATE")
             .bind(version_id)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await
             .map_err(db_err)?
             .ok_or_else(|| GelyanError::NotFound {
@@ -766,7 +802,7 @@ pub async fn publish_cms_version(
          WHERE id = $1 AND published_at IS NULL",
     )
     .bind(version_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?
     .rows_affected();
@@ -784,7 +820,7 @@ pub async fn publish_cms_version(
     .bind(page_id)
     .bind(version_id)
     .bind(expected_current_version_id)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(db_err)?
     .rows_affected();
@@ -794,8 +830,7 @@ pub async fn publish_cms_version(
             message: "la page a changé pendant la publication".to_owned(),
         });
     }
-    tx.commit().await.map_err(db_err)?;
-    get_cms_page(pool, page_id).await
+    Ok(())
 }
 
 /// Copy any version (draft or published) into a new draft.
@@ -847,7 +882,7 @@ pub async fn copy_cms_version_to_draft(
             body_text,
             meta_title,
             meta_description,
-            actor,
+            actor: Some(actor),
             published_at: None,
             contract_document_id: None,
         },

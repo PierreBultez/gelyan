@@ -3,7 +3,7 @@
 
 use gelyan_core::{
     CreateCategoryInput, LocalMediaStorage, MediaEncodingOptions, compute_unit_price_for_locale,
-    create_category, delete_category, install_demo_data, process_uploaded_image_set,
+    create_category, delete_category, install_test_catalog, process_uploaded_image_set,
     upload_product_media,
 };
 use gelyan_types::{CurrencyCode, Money};
@@ -96,7 +96,7 @@ async fn save_home(
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn category_media_holds_one_image_per_category_and_goes_with_it(owner: PgPool) {
-    let demo = install_demo_data(&owner).await.expect("demo");
+    let demo = install_test_catalog(&owner).await.expect("demo");
     let pool = connect_as_gelyan_app(&owner).await;
     let category = create_category(
         &pool,
@@ -151,7 +151,7 @@ async fn category_media_holds_one_image_per_category_and_goes_with_it(owner: PgP
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn home_revision_only_increases_and_layout_key_is_well_formed(owner: PgPool) {
-    install_demo_data(&owner).await.expect("demo");
+    install_test_catalog(&owner).await.expect("demo");
     let pool = connect_as_gelyan_app(&owner).await;
     let store = default_store(&pool).await;
 
@@ -194,7 +194,7 @@ async fn home_revision_only_increases_and_layout_key_is_well_formed(owner: PgPoo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn store_media_stays_while_the_home_page_uses_it_and_never_changes_store(owner: PgPool) {
-    install_demo_data(&owner).await.expect("demo");
+    install_test_catalog(&owner).await.expect("demo");
     let pool = connect_as_gelyan_app(&owner).await;
     let store = default_store(&pool).await;
     let used = store_media(&pool, store, "stores/used.webp").await;
@@ -277,7 +277,7 @@ async fn store_media_stays_while_the_home_page_uses_it_and_never_changes_store(o
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn product_links_are_ordered_unique_bounded_and_go_with_either_product(owner: PgPool) {
-    install_demo_data(&owner).await.expect("demo");
+    install_test_catalog(&owner).await.expect("demo");
     let pool = connect_as_gelyan_app(&owner).await;
     let a = product(&pool, "LINK-A").await;
     let b = product(&pool, "LINK-B").await;
@@ -331,7 +331,7 @@ async fn product_links_are_ordered_unique_bounded_and_go_with_either_product(own
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn d5_a_1600_by_2000_photo_is_stored_at_that_size(owner: PgPool) {
-    let demo = install_demo_data(&owner).await.expect("demo");
+    let demo = install_test_catalog(&owner).await.expect("demo");
     let pool = connect_as_gelyan_app(&owner).await;
     let dir = std::env::temp_dir().join(format!("gelyan-p15a-{}", Uuid::now_v7()));
     let media = upload_product_media(

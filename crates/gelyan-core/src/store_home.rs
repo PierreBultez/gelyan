@@ -17,8 +17,9 @@ use crate::catalog::{
     category_listing_ids_sql, load_storefront_cards, parse_currency, resolve_active_store,
 };
 use crate::media::{
-    MediaCleanup, MediaEncodingOptions, REPLACED_IMAGE_CLEANUP_DELAY_MINUTES, StoredImageView,
-    delete_blobs, media_storage_keys, process_uploaded_image_set_off_runtime, store_media_set,
+    EncodedMediaSet, MediaCleanup, MediaEncodingOptions, REPLACED_IMAGE_CLEANUP_DELAY_MINUTES,
+    StoredImageView, delete_blobs, media_storage_keys, process_uploaded_image_set_off_runtime,
+    store_media_set,
 };
 
 /// Layout used until the merchant picks one.
@@ -908,6 +909,16 @@ pub async fn upload_home_media(
     resolve_store_by_id(pool, store_id).await?;
     let encoded =
         process_uploaded_image_set_off_runtime(raw_bytes, MediaEncodingOptions::home()).await?;
+    store_home_media(pool, storage, store_id, encoded).await
+}
+
+/// Second half of [`upload_home_media`], for an image that is already encoded.
+pub(crate) async fn store_home_media(
+    pool: &PgPool,
+    storage: &dyn MediaStorage,
+    store_id: Uuid,
+    encoded: EncodedMediaSet,
+) -> Result<StoreMediaView, GelyanError> {
     let id = Uuid::now_v7();
     let storage_key = format!("stores/{store_id}/{id}.{}", encoded.main.extension);
     let stored = store_media_set(storage, &storage_key, encoded).await?;

@@ -23,8 +23,8 @@ use gelyan_core::{
     JOB_TYPE_STRIPE_EXECUTE_REFUND, JOB_TYPE_STRIPE_EXPIRE_SESSION, MasterKey,
     PaymentAnomalyAlertHandler, PlaceOrderInput, WebhookProcessOutcome, WorkerConfig,
     WorkerStepOutcome, add_cart_item, cancel_order, create_order_payment_attempt,
-    create_order_payment_attempt_with_clock, expire_unpaid_order, install_demo_data, place_order,
-    place_order_with_phase2_clock, process_stripe_webhook_event_in_tx,
+    create_order_payment_attempt_with_clock, expire_unpaid_order, install_test_catalog,
+    place_order, place_order_with_phase2_clock, process_stripe_webhook_event_in_tx,
 };
 use gelyan_ext::{CaptureEmailTransport, EmailTransport, GelyanBuilder, GelyanModule};
 use gelyan_payment_stripe::{
@@ -476,7 +476,7 @@ fn fr_address() -> Address {
 }
 
 async fn setup_cart_and_input(pool: &PgPool, qty: i64) -> (Uuid, PlaceOrderInput) {
-    let demo = install_demo_data(pool).await.expect("install demo data");
+    let demo = install_test_catalog(pool).await.expect("install demo data");
     let product_id = demo.demo_product_id;
 
     let cart = add_cart_item(pool, None, None, product_id, Decimal::from(qty), json!({}))

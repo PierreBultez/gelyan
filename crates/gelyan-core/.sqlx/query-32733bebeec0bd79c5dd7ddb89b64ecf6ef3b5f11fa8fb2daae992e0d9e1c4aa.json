@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT (\n            (SELECT COUNT(*) FROM products)\n            + (SELECT COUNT(*) FROM orders)\n            + (SELECT COUNT(*) FROM customers)\n            + (SELECT COUNT(*) FROM carts)\n            + (SELECT COUNT(*) FROM sequences)\n            + (SELECT COUNT(*) FROM attribute_definitions)\n            + (SELECT COUNT(*) FROM categories c\n               WHERE NOT EXISTS (SELECT 1 FROM stores s WHERE s.root_category_id = c.id))\n            + (SELECT COUNT(*) FROM category_media)\n            + (SELECT COUNT(*) FROM cms_page_versions)\n            + (SELECT COUNT(*) FROM terms_publications)\n            + (SELECT COUNT(*) FROM store_home_content)\n            + (SELECT COUNT(*) FROM store_media)\n            + (SELECT COUNT(*) FROM sales_rules)\n        ) AS \"total!\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "32733bebeec0bd79c5dd7ddb89b64ecf6ef3b5f11fa8fb2daae992e0d9e1c4aa"
+}

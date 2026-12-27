@@ -822,7 +822,7 @@ async fn t1b_purge_uses_fixed_windows_and_keeps_dedup_proof(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t2_order_confirmation_delivers_frozen_contract_documents(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
@@ -1024,7 +1024,7 @@ async fn t2_order_confirmation_delivers_frozen_contract_documents(pool: PgPool) 
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t3_shipment_dispatch_one_notice_per_shipment(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
@@ -1190,7 +1190,7 @@ async fn kill_render_jobs(pool: &PgPool, invoice_id: Uuid) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t4_invoice_mail_exact_pdf_recovery_and_tampering(pool: PgPool) {
     use sha2::Digest;
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
@@ -1335,7 +1335,7 @@ async fn t4_invoice_mail_exact_pdf_recovery_and_tampering(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t5_worker_reclaim_after_acceptance_marks_uncertain_once(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
@@ -1427,7 +1427,7 @@ async fn t5_worker_reclaim_after_acceptance_marks_uncertain_once(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t5b_stale_worker_never_starts_a_handoff(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
@@ -1773,7 +1773,7 @@ fn quoted_printable_decode(input: &str) -> Vec<u8> {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t7_demo_mode_never_resolves_or_opens_smtp(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
@@ -1841,7 +1841,7 @@ async fn t7_demo_mode_never_resolves_or_opens_smtp(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t8_settings_are_validated_never_silently_replaced(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let seeded = gelyan_core::seed_baseline(&pool).await.expect("seed");
@@ -1917,7 +1917,7 @@ async fn t8_settings_are_validated_never_silently_replaced(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t9_manual_retry_is_atomic_and_bounded(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
@@ -2011,7 +2011,7 @@ async fn t9_manual_retry_is_atomic_and_bounded(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t10_relay_change_after_uncertain_outcome_requires_a_decision(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;
@@ -2090,7 +2090,7 @@ async fn t10_relay_change_after_uncertain_outcome_requires_a_decision(pool: PgPo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t11_failure_branches_keep_intent_and_job_consistent(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let seeded = gelyan_core::seed_baseline(&pool).await.expect("seed");
@@ -2241,7 +2241,7 @@ async fn state_scope(app: &PgPool, order_id: Uuid) -> (Uuid, Uuid, Uuid) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn t12_admin_queue_masks_and_searches_privately(pool: PgPool) {
-    gelyan_core::install_demo_data(&pool)
+    gelyan_core::install_test_catalog(&pool)
         .await
         .expect("demo install");
     let app = connect_as_gelyan_app(&pool).await;

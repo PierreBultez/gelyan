@@ -1,5 +1,6 @@
 import { expect, type Page, test } from '@playwright/test';
 
+import { PLAID } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -16,7 +17,7 @@ let orderNumber = '';
 
 test('Checkout: shipping is mandatory, then a bank transfer order is placed', async ({ page }) => {
   await dismissCookieNotice(page);
-  await addToCart(page, 'hoodie-essentiel-kopang-noir');
+  await addToCart(page, PLAID.slug);
   await expect(page.getByTestId('shipping-line')).toContainText('Choix à l’étape suivante');
   await expect(page.getByTestId('vat-line')).toContainText('dont TVA 20 %');
 

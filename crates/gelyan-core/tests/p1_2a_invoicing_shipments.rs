@@ -12,7 +12,7 @@ use gelyan_core::{
     TaxBreakdownInputEntry, TransitionShipmentInput, WorkerConfig, WorkerStepOutcome,
     add_cart_item, add_shipment_track, build_tax_breakdown, confirm_bank_transfer,
     confirm_payment_refund, create_admin_user, create_credit_memo, create_shipment,
-    delete_shipment_track, get_admin_order_detail, install_demo_data, issue_invoice,
+    delete_shipment_track, get_admin_order_detail, install_test_catalog, issue_invoice,
     list_order_credit_memos, list_order_invoices, list_order_shipments, place_order,
     prorate_line_amounts, transition_shipment,
 };
@@ -171,7 +171,7 @@ async fn place_and_pay_bank_order_on_store(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn t1_accounting_immutability_under_gelyan_app(migrator: PgPool) {
-    let _demo = install_demo_data(&migrator).await.expect("install demo");
+    let _demo = install_test_catalog(&migrator).await.expect("install demo");
     let app = connect_as_gelyan_app(&migrator).await;
     let admin_id = create_test_admin(&migrator).await;
     let product_id = find_first_physical_product_with_stock(&app).await;
@@ -475,7 +475,7 @@ async fn t1_accounting_immutability_under_gelyan_app(migrator: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
-    let _demo = install_demo_data(&migrator).await.expect("install demo");
+    let _demo = install_test_catalog(&migrator).await.expect("install demo");
     let app = connect_as_gelyan_app(&migrator).await;
     let admin_id = create_test_admin(&migrator).await;
     let product_id = find_first_physical_product_with_stock(&app).await;
@@ -742,7 +742,7 @@ async fn t2_retention_and_gdpr_anonymization(migrator: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn t3_concurrency_gapless_sequences_and_rollover(migrator: PgPool) {
-    let _demo = install_demo_data(&migrator).await.expect("install demo");
+    let _demo = install_test_catalog(&migrator).await.expect("install demo");
     let app = connect_as_gelyan_app(&migrator).await;
     let admin_id = create_test_admin(&migrator).await;
 
@@ -1052,7 +1052,7 @@ async fn t3_concurrency_gapless_sequences_and_rollover(migrator: PgPool) {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn t4_shipments_lifecycle_and_virtual_orders(migrator: PgPool) {
-    let _demo = install_demo_data(&migrator).await.expect("install demo");
+    let _demo = install_test_catalog(&migrator).await.expect("install demo");
     let app = connect_as_gelyan_app(&migrator).await;
     let admin_id = create_test_admin(&migrator).await;
     let product_id = find_first_physical_product_with_stock(&app).await;
@@ -1438,7 +1438,7 @@ async fn stripe_refund_event(
 
 #[sqlx::test(migrations = "./migrations")]
 async fn t5_credit_memos_restock_and_online_offline_refunds(migrator: PgPool) {
-    let _demo = install_demo_data(&migrator).await.expect("install demo");
+    let _demo = install_test_catalog(&migrator).await.expect("install demo");
     let app = connect_as_gelyan_app(&migrator).await;
     let admin_id = create_test_admin(&migrator).await;
     let product_id = find_first_physical_product_with_stock(&app).await;
@@ -2112,7 +2112,7 @@ fn t6_five_cent_rounded_slices_preserve_small_vat() {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn t6_final_invoice_shipping_and_cumulative_shipping_credits(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("install demo");
+    install_test_catalog(&migrator).await.expect("install demo");
     let app = connect_as_gelyan_app(&migrator).await;
     let admin_id = create_test_admin(&migrator).await;
     sqlx::query(
@@ -2313,7 +2313,7 @@ fn t6_canonical_zero_rate_groups_keep_their_exemptions() {
 
 #[sqlx::test(migrations = "./migrations")]
 async fn t4_shipment_and_credit_use_the_orders_reserved_source(migrator: PgPool) {
-    install_demo_data(&migrator).await.expect("install demo");
+    install_test_catalog(&migrator).await.expect("install demo");
     let app = connect_as_gelyan_app(&migrator).await;
     let admin = create_test_admin(&migrator).await;
     let product = find_first_physical_product_with_stock(&app).await;
@@ -2426,7 +2426,7 @@ async fn t4_shipment_and_credit_use_the_orders_reserved_source(migrator: PgPool)
 
 #[sqlx::test(migrations = "./migrations")]
 async fn p12b_orphaned_facturx_blob_sweep_removes_unreferenced_blob(migrator: PgPool) {
-    let _demo = install_demo_data(&migrator).await.expect("install demo");
+    let _demo = install_test_catalog(&migrator).await.expect("install demo");
     let app = connect_as_gelyan_app(&migrator).await;
     let admin_id = create_test_admin(&app).await;
     let product_id = find_first_physical_product_with_stock(&app).await;

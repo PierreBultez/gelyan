@@ -1,5 +1,6 @@
 import { type BrowserContext, expect as baseExpect, type Locator, type Page } from '@playwright/test';
 
+import { CAP, PLAID } from '../support/catalog';
 import {
   E2E,
   addToCart,
@@ -15,7 +16,7 @@ import {
  * « À traiter », immutable price change, and an atomic VAT rate schedule.
  *
  * Isolation: the spec places its own bank transfer order (unique e-mail), changes the price of the
- * seeded hoodie only after every storefront spec ran (files run in name order on one worker), and
+ * demo plaid only after every storefront spec ran (files run in name order on one worker), and
  * schedules the reduced-rate change on a date computed from today, never earlier than next month.
  */
 test.describe.configure({ mode: 'serial', timeout: 120_000 });
@@ -23,7 +24,7 @@ const expect = baseExpect.configure({ timeout: 65_000 });
 
 const CUSTOMER_EMAIL = 'parcours-s5g@example.test';
 const BANK_REFERENCE = 'VIR-E2E-S5G';
-const PRODUCT_SKU = 'KPG-HOODIE-001';
+const PRODUCT_SKU = PLAID.sku;
 
 let orderNumber = '';
 let orderTotal = '';
@@ -76,7 +77,7 @@ async function pickFirstOfMonth(page: Page, field: Locator, monthsAhead: number)
 
 test('Storefront: a shopper places the bank transfer order the journeys work on', async ({ page }) => {
   await dismissCookieNotice(page);
-  await addToCart(page, 'chaussure-toile-ete-ecru');
+  await addToCart(page, CAP.slug);
   await page.goto('/checkout');
   await fillCheckoutForm(page, CUSTOMER_EMAIL);
   await choose(page, 'radio', /Colis suivi France/);

@@ -11,7 +11,7 @@ mod common;
 use common::demo_card;
 use gelyan_core::{
     CreateAdminProductInput, LocalMediaStorage, ProductChannelInput, ProductTranslationInput,
-    create_admin_product, delete_draft_product, delete_product_media, install_demo_data,
+    create_admin_product, delete_draft_product, delete_product_media, install_test_catalog,
     list_product_media_rows, upload_product_media,
 };
 use gelyan_ext::MediaStorage;
@@ -83,7 +83,7 @@ fn files_under(dir: &std::path::Path) -> Vec<String> {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m21_upload_stores_webp_and_avif_variants_without_upscaling(migrator_pool: PgPool) {
-    let report = install_demo_data(&migrator_pool).await.expect("demo");
+    let report = install_test_catalog(&migrator_pool).await.expect("demo");
     let pool = connect_as_gelyan_app(&migrator_pool).await;
     let (dir, storage) = temp_storage("upload");
     let product_id = report.demo_product_id;
@@ -198,7 +198,7 @@ async fn m21_upload_stores_webp_and_avif_variants_without_upscaling(migrator_poo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m21_legacy_media_without_variants_stays_compatible(migrator_pool: PgPool) {
-    let report = install_demo_data(&migrator_pool).await.expect("demo");
+    let report = install_test_catalog(&migrator_pool).await.expect("demo");
     let pool = connect_as_gelyan_app(&migrator_pool).await;
     let (dir, storage) = temp_storage("legacy");
     let product_id = report.demo_product_id;
@@ -253,7 +253,7 @@ async fn m21_legacy_media_without_variants_stays_compatible(migrator_pool: PgPoo
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m21_deleting_a_draft_product_removes_every_variant(migrator_pool: PgPool) {
-    let report = install_demo_data(&migrator_pool).await.expect("demo");
+    let report = install_test_catalog(&migrator_pool).await.expect("demo");
     let seed = report.baseline;
     let pool = connect_as_gelyan_app(&migrator_pool).await;
     let (dir, storage) = temp_storage("draft");

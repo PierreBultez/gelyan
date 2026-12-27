@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use gelyan_core::{
     DEMO_LOOKBOOK_SKU, DEMO_PRODUCT_SKU, PlaceOrderInput, add_cart_item_with_services,
-    get_admin_order_detail, install_demo_data, place_order_with_services,
+    get_admin_order_detail, install_test_catalog, place_order_with_services,
     quote_cart_shipping_rates, remove_cart_item_with_services, select_cart_shipping_method,
     update_cart_destination_with_services, update_legal_entity_tax_regime,
 };
@@ -66,7 +66,7 @@ fn address(country_code: &str, postcode: &str) -> Address {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn shipping_rates_selection_vat_threshold_drop_and_order_snapshot(migrator_pool: PgPool) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let carriers: Vec<Arc<dyn ShippingCarrier>> =
         vec![Arc::new(StandardShippingCarrier::with_defaults())];
     let payment = BankTransferProvider::demo();
@@ -342,7 +342,7 @@ async fn place_order_requires_shipping_for_physical_goods_and_flat_rate_is_domes
     migrator_pool: PgPool,
 ) {
     let pool = connect_as_gelyan_app(&migrator_pool).await;
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
     let carriers: Vec<Arc<dyn ShippingCarrier>> =
         vec![Arc::new(StandardShippingCarrier::with_defaults())];
     let payment = BankTransferProvider::demo();

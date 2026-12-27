@@ -16,7 +16,8 @@ use gelyan_core::{
     VariantAxisInput, VariantImageRule, VariantPriceRule, VariantStockRule, VariantWeightRule,
     attach_product_variants, build_search_document_for_store, create_admin_product,
     create_admin_user, create_attribute_definition, create_attribute_option, create_attribute_set,
-    generate_product_variants, install_demo_data, set_product_variant_axes, update_admin_product,
+    generate_product_variants, install_test_catalog, set_product_variant_axes,
+    update_admin_product,
 };
 use gelyan_ext::{GelyanBuilder, MediaStorage};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -221,7 +222,7 @@ struct Env {
 }
 
 async fn build_env(owner: &PgPool) -> Env {
-    let demo = install_demo_data(owner).await.expect("demo");
+    let demo = install_test_catalog(owner).await.expect("demo");
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(12)
         .after_connect(|conn, _| {

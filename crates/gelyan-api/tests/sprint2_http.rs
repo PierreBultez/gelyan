@@ -19,7 +19,7 @@ use gelyan_api::dto::{
 use gelyan_api::{AppState, AppStateConfig, CSRF_CLIENT_HEADER, TrustedProxies, build_app_router};
 use gelyan_core::{
     ConfigService, CreateAdminInput, MasterKey, PlaceOrderInput, add_cart_item, create_admin_user,
-    install_demo_data, place_order,
+    install_test_catalog, place_order,
 };
 use gelyan_ext::{ConfigResolver, GelyanBuilder, GelyanModule};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -54,7 +54,7 @@ fn with_peer(mut req: Request<Body>, ip: IpAddr) -> Request<Body> {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn admin_auth_csrf_config_scopes_audit_and_static_admin_end_to_end(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
 
     let admin = create_admin_user(
@@ -609,7 +609,7 @@ async fn trusted_proxy_rate_limiter_ignores_forged_xff_from_untrusted_peer(pool:
 /// and the Admin static bundle is served with anti-clickjacking headers.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn operator_role_is_read_only_on_configuration(pool: PgPool) {
-    install_demo_data(&pool).await.expect("demo install");
+    install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
 
     create_admin_user(

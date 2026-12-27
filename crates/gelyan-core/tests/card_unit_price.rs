@@ -5,7 +5,7 @@ use gelyan_core::store_home::get_storefront_home;
 use gelyan_core::{
     DEMO_CONFIGURABLE_SKU, DEMO_PRODUCT_SKU, DEMO_PRODUCT_SLUG, DEMO_SOAP_SKU,
     ResolvedStorefrontRoute, StorefrontProductSummary, build_search_document_for_store,
-    install_demo_data, resolve_storefront_path,
+    install_test_catalog, resolve_storefront_path,
 };
 use rust_decimal::Decimal;
 use sqlx::PgPool;
@@ -70,7 +70,7 @@ async fn sell_by(pool: &PgPool, id: Uuid, measure: &str, quantity: Decimal) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn a_card_shows_the_unit_price_of_its_promotional_price(pool: PgPool) {
-    install_demo_data(&pool).await.expect("demo");
+    install_test_catalog(&pool).await.expect("demo");
     let soap = product_id(&pool, DEMO_SOAP_SKU).await;
 
     // 500 ml, on sale at 11.00 €.
@@ -97,7 +97,7 @@ async fn a_card_shows_the_unit_price_of_its_promotional_price(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn a_configurable_card_shows_the_unit_price_of_the_variant_it_prices(pool: PgPool) {
-    install_demo_data(&pool).await.expect("demo");
+    install_test_catalog(&pool).await.expect("demo");
     let parent = product_id(&pool, DEMO_CONFIGURABLE_SKU).await;
     let variants: Vec<Uuid> =
         sqlx::query_scalar("SELECT id FROM products WHERE parent_id = $1 ORDER BY id")
@@ -154,7 +154,7 @@ async fn a_configurable_card_shows_the_unit_price_of_the_variant_it_prices(pool:
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn home_and_linked_products_show_the_unit_price(pool: PgPool) {
-    install_demo_data(&pool).await.expect("demo");
+    install_test_catalog(&pool).await.expect("demo");
     let soap = product_id(&pool, DEMO_SOAP_SKU).await;
     let hoodie = product_id(&pool, DEMO_PRODUCT_SKU).await;
     set_product_links(&pool, hoodie, &[soap])

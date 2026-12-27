@@ -643,6 +643,17 @@ pub async fn create_attribute_definition(
     pool: &PgPool,
     input: &CreateAttributeDefinitionInput,
 ) -> Result<AttributeDefinitionView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    let view = create_attribute_definition_tx(&mut tx, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    Ok(view)
+}
+
+/// [`create_attribute_definition`] inside the caller's transaction.
+pub(crate) async fn create_attribute_definition_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    input: &CreateAttributeDefinitionInput,
+) -> Result<AttributeDefinitionView, GelyanError> {
     let code = input.code.trim();
     let data_type = input.data_type.trim();
     let display_mode = input
@@ -711,7 +722,6 @@ pub async fn create_attribute_definition(
         });
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
     let row = sqlx::query!(
         r#"
         INSERT INTO attribute_definitions (
@@ -743,7 +753,7 @@ pub async fn create_attribute_definition(
         is_filterable_in_search,
         facet_position,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|err| {
         map_unique_err(
@@ -754,10 +764,8 @@ pub async fn create_attribute_definition(
     })?;
 
     if row.is_filterable || row.is_filterable_in_search || row.is_searchable {
-        crate::search::enqueue_all_stores_reindex_tx(&mut tx).await?;
+        crate::search::enqueue_all_stores_reindex_tx(tx).await?;
     }
-
-    tx.commit().await.map_err(db_err)?;
 
     Ok(AttributeDefinitionView {
         id: row.id,
@@ -1926,6 +1934,18 @@ pub async fn update_attribute_set(
     id: Uuid,
     input: &UpdateAttributeSetInput,
 ) -> Result<AttributeSetView, GelyanError> {
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    update_attribute_set_tx(&mut tx, id, input).await?;
+    tx.commit().await.map_err(db_err)?;
+    get_attribute_set(pool, id).await
+}
+
+/// [`update_attribute_set`] inside the caller's transaction.
+pub(crate) async fn update_attribute_set_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    input: &UpdateAttributeSetInput,
+) -> Result<(), GelyanError> {
     let mut fields = BTreeMap::new();
     if let Some(ref name) = input.name
         && name.trim().is_empty()
@@ -1943,12 +1963,11 @@ pub async fn update_attribute_set(
         });
     }
 
-    let mut tx = pool.begin().await.map_err(db_err)?;
     let exists: bool = sqlx::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM attribute_sets WHERE id = $1) AS "exists!""#,
         id,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(db_err)?;
     if !exists {
@@ -1963,7 +1982,7 @@ pub async fn update_attribute_set(
             id,
             name.trim(),
         )
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_err)?;
     }
@@ -1993,7 +2012,7 @@ pub async fn update_attribute_set(
             id,
             &kept,
         )
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await
         .map_err(db_err)?;
         if !still_used.is_empty() {
@@ -2002,11 +2021,10 @@ pub async fn update_attribute_set(
                 still_used.join(", ")
             )));
         }
-        replace_attribute_set_items_tx(&mut tx, id, items).await?;
+        replace_attribute_set_items_tx(tx, id, items).await?;
     }
 
-    tx.commit().await.map_err(db_err)?;
-    get_attribute_set(pool, id).await
+    Ok(())
 }
 
 /// Delete an attribute set (rejected with `409` if referenced by any product).

@@ -456,6 +456,8 @@ for (const viewport of VIEWPORTS) {
     await page.goto('/aide/contact');
     await expect(page.getByRole('heading', { name: 'Formulaire de contact' })).toBeVisible();
     await expectNoAxeViolations(page, `Contact ${viewport.width}`);
+    await expect(page.getByRole('button', { name: 'Télécharger les coordonnées du médiateur' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
     await page.getByRole('button', { name: 'Envoyer le message' }).click();
     await expect(page.getByRole('alert')).toContainText('Vérifiez les champs signalés');
     await expectNoAxeViolations(page, `Contact validation ${viewport.width}`);

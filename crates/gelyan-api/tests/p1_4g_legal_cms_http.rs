@@ -17,7 +17,7 @@ use gelyan_core::terms::{
     validate_admin_terms_for_selling_stores,
 };
 use gelyan_core::{
-    ConfigService, CreateAdminInput, MasterKey, create_admin_user, install_demo_data,
+    ConfigService, CreateAdminInput, MasterKey, create_admin_user, install_test_catalog,
 };
 use gelyan_ext::{GelyanBuilder, MediaStorage};
 use gelyan_payment_bank_transfer::BankTransferProvider;
@@ -99,7 +99,7 @@ async fn build_env(
     demo_mode: bool,
     terms_checkout_closed: bool,
 ) -> Env {
-    let report = install_demo_data(owner).await.expect("demo");
+    let report = install_test_catalog(owner).await.expect("demo");
     let store_code = format!("p14g_http_{}", Uuid::now_v7().simple());
     sqlx::query("UPDATE stores SET code = $2 WHERE id = $1")
         .bind(report.baseline.store_id)

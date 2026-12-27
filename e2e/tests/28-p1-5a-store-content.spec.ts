@@ -1,5 +1,6 @@
 import { type APIRequestContext, type Browser, expect as baseExpect, type Page, request, test } from '@playwright/test';
 
+import { CAP, LOOKBOOK, PLAID } from '../support/catalog';
 import { E2E, VIEWPORTS, adminApi, expectNoAxeViolations, storeContext } from '../support/env';
 
 /**
@@ -12,7 +13,6 @@ import { E2E, VIEWPORTS, adminApi, expectNoAxeViolations, storeContext } from '.
 test.describe.configure({ timeout: 120_000 });
 const expect = baseExpect.configure({ timeout: 20_000 });
 
-const HOODIE = 'hoodie-essentiel-kopang-noir';
 let api: APIRequestContext;
 let shop: APIRequestContext;
 let storeId = '';
@@ -71,8 +71,25 @@ test.beforeAll(async ({ browser }) => {
   const category = root.children.find((c: any) => c.is_active && c.include_in_menu) ?? root;
   categoryPath = `/c/${category.canonical_path}`;
   categoryName = category.name;
-  const products = await (await api.get('/api/admin/v1/products?q=KPG-HOODIE-001&include_variants=true')).json();
-  sourceId = products.items.find((p: any) => p.sku === 'KPG-HOODIE-001').id;
+  const products = await (await api.get(`/api/admin/v1/products?q=${PLAID.sku}`)).json();
+  sourceId = products.items.find((p: any) => p.sku === PLAID.sku).id;
+  // The demo shop comes with a home page and linked products: this file starts from none.
+  await api.put(`/api/admin/v1/products/${sourceId}/links`, { data: { linked_product_ids: [] } });
+  const homeUrl = `/api/admin/v1/stores/${storeId}/home`;
+  const { revision, sections } = await (await api.get(homeUrl)).json();
+  const none = { enabled: false, alt: '', title: '', text: '' };
+  const emptied = await api.put(homeUrl, {
+    data: {
+      expected_revision: revision,
+      layout_key: 'campaign',
+      sections: {
+        ...sections,
+        campaign: { ...none, wide_media_id: null, mobile_media_id: null, overline: '', links: [] },
+        editorial: { ...none, media_id: null, link: null },
+      },
+    },
+  });
+  expect(emptied.ok(), await emptied.text()).toBe(true);
 });
 
 test.afterAll(async () => {
@@ -190,7 +207,7 @@ test('a category image reaches the departments of the home page', async ({ page 
 
 test('« À porter avec » is edited with the keyboard and reaches the product page', async ({ page }) => {
   const related = async () => {
-    const reply = await (await shop.get(`/api/store/v1/resolve?path=${HOODIE}`)).json();
+    const reply = await (await shop.get(`/api/store/v1/resolve?path=${PLAID.slug}`)).json();
     return reply.product.related_products.map((p: any) => p.name) as string[];
   };
   await signIn(page);
@@ -199,9 +216,9 @@ test('« À porter avec » is edited with the keyboard and reaches the product p
   await expect(card.getByText('Aucun produit associé')).toBeVisible();
   const search = card.getByRole('searchbox', { name: 'Ajouter un produit' });
   // On sale whatever the earlier files did: some leave drafts whose SKU also starts with KPG.
-  const names = ["Chaussure Toile d'Été — Écru", 'Lookbook Printemps-Été — Édition Imprimée'];
+  const names = [CAP.name, LOOKBOOK.name] as const;
   for (const [index, name] of names.entries()) {
-    await search.fill(index ? 'KPG-BOOK-003' : 'KPG-SHOE-002');
+    await search.fill(index ? LOOKBOOK.sku : CAP.sku);
     await card.getByRole('button', { name: `Ajouter ${name}` }).focus();
     await page.keyboard.press('Enter');
     await expect(card.getByTestId('product-link')).toHaveCount(index + 1);
@@ -233,7 +250,7 @@ test('a price per pair is set in the Admin and shown on the storefront', async (
   await page.getByRole('textbox', { name: 'Contenance' }).fill('3');
   await page.getByRole('button', { name: 'Enregistrer', exact: true }).click();
   await expect.poll(async () => (await (await api.get(`/api/admin/v1/products/${sourceId}`)).json()).unit_measure).toBe('pair');
-  await page.goto(`${E2E.storeUrl}/p/${HOODIE}`);
+  await page.goto(`${E2E.storeUrl}/p/${PLAID.slug}`);
   await expect(page.getByText(/\/ paire/).first()).toBeVisible();
   await expectNoAxeViolations(page, 'storefront price per pair');
   const restored = await api.patch(`/api/admin/v1/products/${sourceId}`, {

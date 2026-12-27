@@ -18,7 +18,7 @@ use gelyan_core::{
     AsyncWorker, CreateAttributeDefinitionInput, DashboardContext, ListingError, ListingFacet,
     ListingKind, ListingPage, ListingRequest, SearchServiceStatus, UpdateAttributeDefinitionInput,
     WorkerConfig, WorkerStepOutcome, claim_next_job, create_attribute_definition, extend_job_lease,
-    get_admin_dashboard, install_demo_data, reindex_store, run_listing,
+    get_admin_dashboard, install_test_catalog, reindex_store, run_listing,
     update_attribute_definition,
 };
 use gelyan_ext::{GelyanBuilder, PriceRange, SearchEngine, SearchSort};
@@ -102,7 +102,7 @@ struct DemoShop {
 }
 
 async fn demo_shop(migrator: &PgPool) -> DemoShop {
-    let report = install_demo_data(migrator).await.expect("demo install");
+    let report = install_test_catalog(migrator).await.expect("demo install");
     let store_code = format!("p14f_{}", Uuid::now_v7().simple());
     sqlx::query("UPDATE stores SET code = $2 WHERE id = $1")
         .bind(report.baseline.store_id)

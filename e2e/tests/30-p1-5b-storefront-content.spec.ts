@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 
 import { type APIRequestContext, type Browser, expect as baseExpect, type Page, request, test } from '@playwright/test';
 
+import { CAP, PLAID } from '../support/catalog';
 import { E2E, VIEWPORTS, adminApi, dismissCookieNotice, expectNoAxeViolations, storeContext } from '../support/env';
 
 /**
@@ -22,7 +23,7 @@ const expect = baseExpect.configure({ timeout: 20_000 });
 
 type Section = 'campaign' | 'departments' | 'new_products' | 'editorial';
 const DEFAULT_ORDER: Section[] = ['campaign', 'departments', 'new_products', 'editorial'];
-const PRODUCT = '/p/hoodie-essentiel-kopang-noir';
+const PRODUCT = `/p/${PLAID.slug}`;
 
 let api: APIRequestContext;
 let shop: APIRequestContext;
@@ -215,10 +216,14 @@ test.beforeAll(async ({ browser }) => {
     url: `/c/${parent.canonical_path}`,
     child: { name: child.name, url: `/c/${child.canonical_path}` },
   };
-  const products = (await (await api.get('/api/admin/v1/products?q=KPG&include_variants=true&page_size=50')).json()).items;
-  sourceId = products.find((p: any) => p.sku === 'KPG-HOODIE-001').id;
-  const target = products.find((p: any) => p.sku === 'KPG-SHOE-002');
+  const bySku = async (sku: string) =>
+    (await (await api.get(`/api/admin/v1/products?q=${sku}`)).json()).items.find((p: any) => p.sku === sku);
+  sourceId = (await bySku(PLAID.sku)).id;
+  // The demo shop links products of its own.
+  await api.put(`/api/admin/v1/products/${sourceId}/links`, { data: { linked_product_ids: [] } });
+  const target = await bySku(CAP.sku);
   [targetId, targetName] = [target.id, target.name];
+  await api.put(`/api/admin/v1/products/${targetId}/links`, { data: { linked_product_ids: [] } });
 
   content = {
     campaign: {
@@ -582,7 +587,7 @@ test('what the merchant changes in the Admin is what the visitor sees', async ({
   // Linked product.
   await page.goto(`${E2E.apiUrl}/admin/products/${sourceId}`);
   const card = page.getByRole('region', { name: 'À porter avec' });
-  await card.getByRole('searchbox', { name: 'Ajouter un produit' }).fill('KPG-SHOE-002');
+  await card.getByRole('searchbox', { name: 'Ajouter un produit' }).fill(CAP.sku);
   await card.getByRole('button', { name: `Ajouter ${targetName}` }).click();
   await expect(card.getByTestId('product-link')).toHaveCount(1);
   const shopper = await visit(browser, VIEWPORTS[1], E2E.storeUrl + PRODUCT);

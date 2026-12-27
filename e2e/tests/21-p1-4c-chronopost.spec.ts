@@ -1,5 +1,6 @@
 import { type Page, expect as baseExpect, request, test } from '@playwright/test';
 
+import { PLAID } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -30,7 +31,7 @@ const expect = baseExpect.configure({ timeout: 30_000 });
 
 const ACCOUNT = '10203040';
 const PASSWORD = '505152';
-const PRODUCT = 'hoodie-essentiel-kopang-noir';
+const PRODUCT = PLAID.slug;
 const CHRONOPOST = /Chronopost Pickup/;
 const MONDIAL_RELAY = /Point Relais Mondial Relay/;
 const HOME = /Colis suivi France/;

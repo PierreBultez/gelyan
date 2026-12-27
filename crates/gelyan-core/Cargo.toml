@@ -9,6 +9,10 @@ description = "Core domain services, PostgreSQL 18+ migrations, and compile-time
 [lints]
 workspace = true
 
+[features]
+# The small catalogue the Rust tests rely on. Never enabled by a binary: only dev-dependencies ask for it.
+test-catalog = []
+
 [dependencies]
 aes-gcm.workspace = true
 html5ever.workspace = true
@@ -40,6 +44,7 @@ serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
 subtle.workspace = true
+tar.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
@@ -49,10 +54,13 @@ uuid.workspace = true
 webp.workspace = true
 ravif.workspace = true
 zip.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
+gelyan-core = { workspace = true, features = ["test-catalog"] }
 gelyan-search-meilisearch.workspace = true
 gelyan-payment-bank-transfer.workspace = true
 gelyan-shipping-standard.workspace = true
 proptest.workspace = true
+tempfile.workspace = true
 tracing-subscriber.workspace = true

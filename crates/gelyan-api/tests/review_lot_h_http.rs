@@ -12,7 +12,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use gelyan_api::build_storefront_router;
 use gelyan_api::dto::{CartResponseDto, PlaceOrderResponseDto};
-use gelyan_core::install_demo_data;
+use gelyan_core::install_test_catalog;
 use gelyan_types::ProblemDetails;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -68,7 +68,7 @@ fn problem(bytes: &[u8]) -> ProblemDetails {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m6_and_m10_http_contract(pool: PgPool) {
-    let report = install_demo_data(&pool).await.expect("demo install");
+    let report = install_test_catalog(&pool).await.expect("demo install");
     let app_pool = connect_as_gelyan_app(&pool).await;
     let app = build_storefront_router(shipping_fixture::checkout_state(app_pool));
 

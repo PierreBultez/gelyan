@@ -21,7 +21,7 @@ use gelyan_core::{
     PaymentAlertStatusFilter, PaymentAnomalyAlertHandler, PlaceOrderInput,
     RecordLateWireRefundInput, WorkerConfig, WorkerStepOutcome, acknowledge_payment_alert,
     add_cart_item, cancel_order, complete_admin_payment_refund, confirm_bank_transfer,
-    create_admin_user, get_admin_dashboard, get_admin_order_detail, install_demo_data,
+    create_admin_user, get_admin_dashboard, get_admin_order_detail, install_test_catalog,
     list_payment_alerts, mark_payment_refund_failed, place_order, record_late_bank_transfer_refund,
     record_payment_alert, refund_can_be_settled_manually,
 };
@@ -217,7 +217,7 @@ async fn insert_stripe_refund(pool: &PgPool, order_id: Uuid, status: &str) -> Uu
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m9_financial_snapshot_is_frozen_and_gelyan_app_cannot_rewrite_or_delete(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.unwrap();
+    let demo = install_test_catalog(&app).await.unwrap();
     let placed = place_bank_order(&app, demo.demo_product_id).await;
     let order_id = placed.order_id;
 
@@ -298,7 +298,7 @@ async fn m9_financial_snapshot_is_frozen_and_gelyan_app_cannot_rewrite_or_delete
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m2_payment_refund_status_transitions_are_one_way(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.unwrap();
+    let demo = install_test_catalog(&app).await.unwrap();
     let placed = place_bank_order(&app, demo.demo_product_id).await;
 
     let failed = insert_stripe_refund(&pool, placed.order_id, "pending").await;
@@ -340,7 +340,7 @@ async fn m2_payment_refund_status_transitions_are_one_way(pool: PgPool) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m3_pending_psp_refund_cannot_be_settled_by_hand(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.unwrap();
+    let demo = install_test_catalog(&app).await.unwrap();
     let admin_id = create_test_admin(&app).await;
     let placed = place_bank_order(&app, demo.demo_product_id).await;
 
@@ -392,7 +392,7 @@ async fn m3_pending_psp_refund_cannot_be_settled_by_hand(pool: PgPool) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m4_late_wire_rejects_extra_precision_and_scopes_bank_reference_per_order(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.unwrap();
+    let demo = install_test_catalog(&app).await.unwrap();
     let admin_id = create_test_admin(&app).await;
     let first = place_bank_order(&app, demo.demo_product_id).await;
     let second = place_bank_order(&app, demo.demo_product_id).await;
@@ -446,7 +446,7 @@ async fn m4_late_wire_rejects_extra_precision_and_scopes_bank_reference_per_orde
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m5_bank_transfer_value_date_cannot_be_in_the_future(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.unwrap();
+    let demo = install_test_catalog(&app).await.unwrap();
     let placed = place_bank_order(&app, demo.demo_product_id).await;
 
     let input = |received_at: OffsetDateTime| ConfirmBankTransferInput {
@@ -486,7 +486,7 @@ async fn m5_bank_transfer_value_date_cannot_be_in_the_future(pool: PgPool) {
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn m11_payment_anomaly_alerts_are_persisted_idempotent_and_acknowledgeable(pool: PgPool) {
     let app = connect_as_gelyan_app(&pool).await;
-    let demo = install_demo_data(&app).await.unwrap();
+    let demo = install_test_catalog(&app).await.unwrap();
     let admin_id = create_test_admin(&app).await;
     let placed = place_bank_order(&app, demo.demo_product_id).await;
 

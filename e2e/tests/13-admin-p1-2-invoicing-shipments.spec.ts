@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { type BrowserContext, expect as baseExpect, type Locator, type Page } from '@playwright/test';
 
+import { CAP } from '../support/catalog';
 import {
   E2E,
   VIEWPORTS,
@@ -24,7 +25,7 @@ test.describe.configure({ mode: 'serial', timeout: 180_000 });
 const expect = baseExpect.configure({ timeout: 65_000 });
 
 const CUSTOMER_EMAIL = 'parcours-p12c@example.test';
-const PRODUCT_PATH = 'chaussure-toile-ete-ecru';
+const PRODUCT_PATH = CAP.slug;
 
 let orderId = '';
 let orderNumber = '';

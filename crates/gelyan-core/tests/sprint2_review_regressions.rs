@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gelyan_core::{
     ConfigService, ConfigValueUpdate, MasterKey, PlaceOrderInput, WorkerStepOutcome, add_cart_item,
-    claim_next_job, complete_job, enqueue_async_job, fail_job, install_demo_data, place_order,
+    claim_next_job, complete_job, enqueue_async_job, fail_job, install_test_catalog, place_order,
     purge_housekeeping, sweep_expired_unpaid_orders,
 };
 use gelyan_ext::{ConfigResolver, GelyanModule};
@@ -129,7 +129,7 @@ async fn stale_processing_job_is_reclaimed_after_visibility_timeout(pool: PgPool
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn failing_order_does_not_block_expiration_sweep(pool: PgPool) {
-    let report = install_demo_data(&pool).await.unwrap();
+    let report = install_test_catalog(&pool).await.unwrap();
     let app_pool = connect_as_gelyan_app(&pool).await;
     let provider = BankTransferProvider::demo();
 
@@ -198,7 +198,7 @@ async fn failing_order_does_not_block_expiration_sweep(pool: PgPool) {
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn module_values_return_explicit_rows_only_with_scope_precedence(pool: PgPool) {
-    let report = install_demo_data(&pool).await.unwrap();
+    let report = install_test_catalog(&pool).await.unwrap();
     let app_pool = connect_as_gelyan_app(&pool).await;
     let channel_id: Uuid = sqlx::query_scalar("SELECT channel_id FROM stores WHERE id = $1")
         .bind(report.baseline.store_id)

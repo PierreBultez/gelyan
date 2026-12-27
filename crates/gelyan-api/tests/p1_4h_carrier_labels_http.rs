@@ -27,7 +27,7 @@ use gelyan_core::{
     AsyncJobHandler, ClaimedAsyncJob, ConfigService, ConfirmBankTransferInput, CreateAdminInput,
     CreateShipmentInput, LabelCarriers, MasterKey, ShipmentLabelJobHandler,
     add_cart_item_with_services, complete_job, confirm_bank_transfer, create_admin_user,
-    create_shipment, get_admin_order_detail, get_shipment_label, install_demo_data,
+    create_shipment, get_admin_order_detail, get_shipment_label, install_test_catalog,
     list_shipment_labels, place_order_for_storefront_with_pickup, purge_due_label_files,
     select_cart_shipping_method_with_pickup,
 };
@@ -716,7 +716,7 @@ impl Shop {
     }
 
     async fn open_with(owner: &PgPool, options: ShopOptions) -> Self {
-        install_demo_data(owner).await.expect("demo");
+        install_test_catalog(owner).await.expect("demo");
         let pool = sqlx::postgres::PgPoolOptions::new()
             .after_connect(|conn, _| {
                 Box::pin(async move {

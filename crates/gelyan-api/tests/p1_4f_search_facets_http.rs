@@ -21,7 +21,8 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use gelyan_api::{AppState, AppStateConfig, CSRF_CLIENT_HEADER, build_app_router};
 use gelyan_core::{
-    ConfigService, CreateAdminInput, MasterKey, create_admin_user, install_demo_data, reindex_store,
+    ConfigService, CreateAdminInput, MasterKey, create_admin_user, install_test_catalog,
+    reindex_store,
 };
 use gelyan_ext::{GelyanBuilder, SearchEngine};
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
@@ -157,7 +158,7 @@ struct Env {
 }
 
 async fn env(owner: &PgPool, engine: Arc<dyn SearchEngine>) -> Env {
-    let report = install_demo_data(owner).await.expect("demo");
+    let report = install_test_catalog(owner).await.expect("demo");
     let store_code = format!("p14f_http_{}", Uuid::now_v7().simple());
     sqlx::query("UPDATE stores SET code = $2 WHERE id = $1")
         .bind(report.baseline.store_id)
