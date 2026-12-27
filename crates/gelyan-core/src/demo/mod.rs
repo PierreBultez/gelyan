@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 pub use content::DEMO_COUPON_CODE;
 pub use data::DemoPhoto;
-pub use download::{PhotoPackSource, RELEASED_PHOTO_PACK, released_photo_pack};
+pub use download::{PhotoPackSource, RELEASED_PHOTO_PACK};
 pub use pack::{PhotoPackReport, pack_demo_photos};
 pub use photos::{PhotoCheckReport, check_demo_photos};
 

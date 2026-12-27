@@ -372,7 +372,7 @@ async fn run_demo(database_url: Option<String>, command: DemoCommands) -> Result
                 Some(path) => gelyan_core::DemoPhotos::Local(path),
                 None if without_photos => gelyan_core::DemoPhotos::None,
                 None => gelyan_core::DemoPhotos::Download {
-                    source: gelyan_core::released_photo_pack()?,
+                    source: gelyan_core::RELEASED_PHOTO_PACK,
                     cache_dir,
                 },
             };

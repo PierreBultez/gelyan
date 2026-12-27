@@ -1,5 +1,5 @@
-//! `demo install` and `seed` from the command line (P1.5c, case D11): the refusal while the photo
-//! pack is not published, and the proof that the offline choices open no other connection.
+//! `demo install` and `seed` from the command line (P1.5c, case D11): the refusal when
+//! the photo pack cannot be downloaded, and the proof that the offline choices open no other connection.
 
 use std::io::ErrorKind;
 use std::net::TcpListener;
@@ -50,19 +50,23 @@ async fn count(pool: &PgPool, sql: &'static str) -> i64 {
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
-async fn d11_without_an_option_nothing_is_written_until_the_pack_is_published(pool: PgPool) {
+async fn d11_without_the_photo_pack_nothing_is_written(pool: PgPool) {
     let media = tempfile::tempdir().expect("media");
+    // Nobody listens at this address any more: the download fails at once.
     let (listener, proxy) = witness();
+    drop(listener);
     let output = cli(&pool, media.path(), &proxy, &["demo", "install"]);
     assert!(!output.status.success());
     let message = String::from_utf8_lossy(&output.stderr);
-    for expected in ["not published yet", "--without-photos", "--photos"] {
+    for expected in ["could not be downloaded", "--without-photos", "--photos"] {
         assert!(message.contains(expected), "{expected}: {message}");
     }
     assert_eq!(count(&pool, "SELECT count(*) FROM channels").await, 0);
     assert_eq!(count(&pool, "SELECT count(*) FROM products").await, 0);
-    assert_eq!(std::fs::read_dir(media.path()).expect("folder").count(), 0);
-    assert_no_connection(&listener);
+    // Only the empty cache folder: no media, no partial pack.
+    let cache = media.path().join("var/cache/demo-assets");
+    assert_eq!(std::fs::read_dir(cache).expect("cache").count(), 0);
+    assert_eq!(std::fs::read_dir(media.path()).expect("folder").count(), 1);
 }
 
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
