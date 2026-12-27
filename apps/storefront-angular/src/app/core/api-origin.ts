@@ -118,6 +118,8 @@ export const ssrTimeoutInterceptor: HttpInterceptorFn = (req, next) =>
 export interface SsrRequestContext {
   /** Sanitized `X-Forwarded-For` chain ending with the real shopper IP (computed by `server.ts`). */
   clientForwardedFor?: string;
+  /** `GELYAN_DEMO_MODE` of the storefront server. */
+  demoMode?: boolean;
 }
 
 /**

@@ -4,7 +4,7 @@ import { RouterLink } from '@angular/router';
 import { TrackerChoices, CHOICE_LIFETIME } from '../core/tracker-choices';
 import { StoreContextService } from '../core/store-context.service';
 
-export const COOKIE_NOTICE_STORAGE_KEY = 'kopang_cookie_notice_dismissed_at';
+export const COOKIE_NOTICE_STORAGE_KEY = 'gelyan_cookie_notice_dismissed_at';
 /** CNIL: an information notice may be remembered; 6 months then shown again. */
 export const COOKIE_NOTICE_TTL_MS = CHOICE_LIFETIME;
 

@@ -1,4 +1,5 @@
-import { Injector, Service, computed, inject, linkedSignal } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import { Injector, REQUEST_CONTEXT, Service, computed, inject, linkedSignal } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
 import {
   type ListingCategoryLinkDto,
@@ -10,6 +11,7 @@ import {
 } from '@gelyan/sdk-angular';
 import { filter, firstValueFrom, map, of, timeout } from 'rxjs';
 
+import type { SsrRequestContext } from './api-origin';
 import { lastValue } from './last-value';
 import { transferredResource } from './transferred-resource';
 
@@ -84,7 +86,11 @@ export class StoreContextService {
     this.failure.set(true);
   }
 
-  readonly demoMode = computed(() => this.value()?.demo_mode ?? false);
+  /** What the storefront server knows by itself: the settings can be late or missing. */
+  private readonly servedAsDemo =
+    (inject(REQUEST_CONTEXT, { optional: true }) as SsrRequestContext | null)?.demoMode === true ||
+    inject(DOCUMENT).querySelector('meta[name="gelyan-demo"]') !== null;
+  readonly demoMode = computed(() => this.value()?.demo_mode ?? this.servedAsDemo);
   readonly storeCode = computed(() => this.value()?.store_code ?? '');
   readonly storeName = computed(() => this.value()?.store_name ?? 'La boutique');
   readonly legalEntityName = computed(() => this.value()?.legal_entity_name ?? 'La boutique');
@@ -122,6 +128,10 @@ export class StoreContextService {
   /** « FR » → « France », for the addresses the API gives with a country code. */
   countryName(code: string): string {
     return this.value()?.countries.find((country) => country.code === code)?.name_fr ?? code;
+  }
+  /** An address with its country in full. Only the last line holds a code: « FR » above it is what the buyer typed. */
+  addressLines(lines: readonly string[]): string[] {
+    return lines.map((line, index) => (index === lines.length - 1 ? this.countryName(line) : line));
   }
   readonly currencySymbol = computed(() => this.value()?.currency_symbol ?? '€');
   /** Store-wide swatch display behavior (`core_catalog_swatches`). */

@@ -4,8 +4,8 @@
  *
  *   node scripts/measure-web-vitals.mjs [store origin] [runs]
  *
- * Profile of a mid-range phone, as Lighthouse sets it: 412 × 823 at 1.75, CPU slowed 4 times,
- * 150 ms of latency, 1.6 Mbit/s down, 0.75 Mbit/s up. Each run is a first visit (new profile, empty
+ * Profile of a mid-range phone, as Lighthouse applies « Slow 4G » through DevTools: 412 × 823 at
+ * 1.75, CPU slowed 4 times, 562.5 ms of latency per request, 1,474.56 Kbit/s down, 675 Kbit/s up. Each run is a first visit (new profile, empty
  * cache) and scrolls to the end of the page, so late layout shifts count. The result is the median
  * and the worst of the runs. Exit code 1 when a median misses its target.
  */
@@ -26,7 +26,7 @@ async function visit(path) {
   const cdp = await context.newCDPSession(page);
   await cdp.send('Network.enable');
   await cdp.send('Network.emulateNetworkConditions', {
-    offline: false, latency: 150, downloadThroughput: (1.6e6 / 8), uploadThroughput: (750e3 / 8),
+    offline: false, latency: 562.5, downloadThroughput: (1474.56 * 1024) / 8, uploadThroughput: (675 * 1024) / 8,
   });
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
   let bytes = 0;

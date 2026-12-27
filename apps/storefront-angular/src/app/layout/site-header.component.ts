@@ -24,12 +24,20 @@ import { IconComponent } from '../ui/icon.component';
     '(document:click)': 'onDocumentClick($event)',
   },
   template: `
+    <!-- The wordmark belongs to the fictional brand of the demo: a real shop shows its own name. -->
+    <ng-template #brand>
+      @if (store.demoMode()) {
+        <img src="/kopang-wordmark.svg" alt="Kopang — accueil" width="128" height="28" />
+      } @else {
+        <span class="kp-logo__name">{{ store.storeName() }}</span><span class="kp-sr"> — accueil</span>
+      }
+    </ng-template>
     <header class="kp-header">
     <div class="kp-container">
       @if (mode() === 'checkout') {
         <div class="kp-header__bar">
           <a class="kp-logo" routerLink="/">
-            <img src="/kopang-wordmark.svg" alt="Kopang — accueil" width="128" height="28" />
+            <ng-container [ngTemplateOutlet]="brand" />
           </a>
           <p class="kp-row kp-sm kp-strong ml-auto gap-2">
             <kp-icon name="lock" size="sm" /><span>Paiement sécurisé</span>
@@ -51,7 +59,7 @@ import { IconComponent } from '../ui/icon.component';
           </button>
           }
           <a class="kp-logo" routerLink="/">
-            <img src="/kopang-wordmark.svg" alt="Kopang — accueil" width="128" height="28" />
+            <ng-container [ngTemplateOutlet]="brand" />
           </a>
           @if (store.mainMenu().length) {
             <nav class="kp-nav kp-nav--bar kp-d" aria-label="Navigation principale">

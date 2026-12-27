@@ -937,11 +937,12 @@ export class ProductPageComponent {
       }
       // Canonical ALWAYS points to the parent product path with NO query parameters (spec §6.5).
       const canonical = `/p/${product.path}`;
+      const photo = product.media?.find(({ role }) => role === 'main') ?? product.media?.[0];
       this.seo.setPage({
         title: product.meta_title || product.name,
         description: product.meta_description ?? product.short_description,
         canonicalPath: canonical,
-        image: (product.media?.find(({ role }) => role === 'main') ?? product.media?.[0])?.url,
+        image: photo && { url: photo.url, width: photo.width, height: photo.height, alt: this.altFor(photo, product.name) },
       });
       this.seo.setJsonLd(
         'product',

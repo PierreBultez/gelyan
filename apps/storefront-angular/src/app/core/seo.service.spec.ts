@@ -23,7 +23,7 @@ async function show(page: PageMeta, shop: Partial<StorefrontBootstrapDto>) {
   return {
     title: doc.title,
     og: (name: string) => doc.head.querySelector(`meta[property="og:${name}"]`)?.getAttribute('content') ?? null,
-    card: doc.head.querySelector('meta[name="twitter:card"]'),
+    card: doc.head.querySelector('meta[name="twitter:card"]')?.getAttribute('content') ?? null,
   };
 }
 
@@ -40,12 +40,36 @@ describe('SeoService: names and sharing image (P1.5d)', () => {
 
   it('uses the picture of the page first, then the sharing image of the merchant', async () => {
     const sharing_image = imageFixture('partage', 2400, 1260);
-    const own = await show({ ...PAGE, image: '/media/femme.webp' }, { sharing_image });
+    const own = await show({ ...PAGE, image: { url: '/media/femme.webp' } }, { sharing_image });
     expect(own.og('image')).toBe('https://dupont.example/media/femme.webp');
     TestBed.resetTestingModule();
-    const shared = await show(PAGE, { sharing_image });
+    const shared = await show(PAGE, { demo_mode: false, sharing_image });
     expect(shared.og('image')).toBe(`https://dupont.example${sharing_image.url}`);
-    expect(shared.card).not.toBeNull();
+    expect(shared.card).toBe('summary_large_image');
+    expect([shared.og('image:width'), shared.og('image:height')]).toEqual(['2400', '1260']);
+    expect(shared.og('image:alt')).toBe('Boutique Dupont');
+  });
+
+  it('gives the size and the text of a photo, and no wide frame to a portrait one (P15D-024)', async () => {
+    const image = { url: '/media/hoodie.webp', width: 1600, height: 2000, alt: 'Hoodie vert, de face' };
+    const portrait = await show({ ...PAGE, image }, {});
+    expect(portrait.card).toBe('summary');
+    expect([portrait.og('image:width'), portrait.og('image:height')]).toEqual(['1600', '2000']);
+    expect(portrait.og('image:alt')).toBe('Hoodie vert, de face');
+    TestBed.resetTestingModule();
+    const unknown = await show({ ...PAGE, image: { url: '/media/ancien.webp' } }, {});
+    expect([unknown.og('image:width'), unknown.og('image:alt')]).toEqual([null, 'Femme']);
+  });
+
+  it('adds the name of the shop unless the title already says it as a whole word (P15D-012)', async () => {
+    const title = async (page: string, store_name: string) => {
+      TestBed.resetTestingModule();
+      return (await show({ ...PAGE, title: page }, { demo_mode: false, store_name })).title;
+    };
+    expect(await title('Articles de sport', 'Art')).toBe('Articles de sport — Art');
+    expect(await title('Pulls | ART', 'Art')).toBe('Pulls | ART');
+    expect(await title('Écharpes', 'Éch')).toBe('Écharpes — Éch');
+    expect(await title('Cafés (Paris) : la sélection', 'Cafés (Paris)')).toBe('Cafés (Paris) : la sélection');
   });
 
   it('a cart is not meant to be shared', async () => {

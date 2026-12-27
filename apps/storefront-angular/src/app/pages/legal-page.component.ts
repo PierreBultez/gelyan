@@ -155,7 +155,7 @@ class TermsComponent {
               <p>Destinataires · {{ purpose.recipients }}. Conservation des mesures · {{ purpose.retention }}.
                 Transferts · {{ purpose.transfers }}.</p>
               <p>Le cookie et le marqueur local kp_{{ purpose.id }} expirent avec le choix (183 jours maximum).
-                Le choix est enregistré sous kopang_choice_{{ purpose.id }}.</p>
+                Le choix est enregistré sous gelyan_choice_{{ purpose.id }}.</p>
               <a class="kp-link self-start" [href]="purpose.policy" rel="noreferrer">Politique de {{ purpose.operator }}</a>
             }
             <button type="button" class="kp-btn self-start" (click)="choices.open()">Modifier mes choix</button>

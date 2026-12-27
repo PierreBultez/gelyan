@@ -1,4 +1,5 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
 
@@ -11,6 +12,8 @@ import {
 
 import type { SsrRequestContext } from './app/core/api-origin';
 import { buildForwardedFor } from './app/core/forwarded-for';
+import { compress, preferredCoding } from './compression';
+import { DEMO_META, envFlag, maintenanceHtml } from './demo-mode';
 import { clientResponseHeaders, forwardableRequestHeaders } from './proxy-headers';
 import { LISTING_CACHE_HEADER, canonicalListingSearch } from './app/core/listing-url';
 import { pipeUpstreamBody } from './proxy-stream';
@@ -46,6 +49,10 @@ const trackerMeta = ['audience', 'catalog'].map((purpose) => {
     + encodeURIComponent(JSON.stringify(notice)) + '">';
 }).join('');
 
+/** The API knows it too, but its answer can be late or missing: a demo must never look like a real shop. */
+const demoMode = envFlag(process.env['GELYAN_DEMO_MODE']);
+const headMeta = (demoMode ? DEMO_META : '') + trackerMeta;
+
 const browserDistFolder = resolve(import.meta.dirname, '../browser');
 const internalApiOrigin = (
   process.env['GELYAN_API_INTERNAL_URL'] ?? 'http://127.0.0.1:8080'
@@ -60,9 +67,7 @@ const MAX_PROXY_BODY_BYTES = 1_048_576; // 1 MiB cap for proxied storefront API 
  * The same switch trusts `X-Forwarded-Proto`: with TLS ended by the proxy, the answers written in
  * the HTML must carry `https://` origins, or the browser asks for them again and redraws the page.
  */
-const trustIncomingForwardedFor = ['1', 'true', 'yes'].includes(
-  (process.env['GELYAN_SSR_TRUST_FORWARDED_FOR'] ?? '').trim().toLowerCase(),
-);
+const trustIncomingForwardedFor = envFlag(process.env['GELYAN_SSR_TRUST_FORWARDED_FOR']);
 
 function forwardedForOf(req: IncomingMessage): string | undefined {
   return buildForwardedFor(
@@ -85,19 +90,14 @@ const angularApp = new AngularNodeAppEngine({
 
 /** Static maintenance page (`public/503.html`): inline CSS + SVG, no JS, no network request. */
 const maintenancePath = join(browserDistFolder, '503.html');
-/** Same text as `DemoBannerComponent`: the API that knows the demo mode is down when this page is sent. */
-const DEMO_NOTE =
-  '<div class="demo inverse" role="note" aria-label="Boutique de démonstration"><b>Démo</b>'
-  + '<span>Kopang est une marque fictive. Aucune commande n’est expédiée ni débitée.</span></div>';
 const maintenanceSource = existsSync(maintenancePath)
   ? readFileSync(maintenancePath, 'utf8')
   : '<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="robots" content="noindex">'
     + '<title>Maintenance</title><body><h1>La boutique revient vite</h1></html>';
-const MAINTENANCE_HTML = Buffer.from(
-  process.env['GELYAN_DEMO_MODE']?.trim().toLowerCase() === 'true'
-    ? maintenanceSource.replace('<body>', `<body>${DEMO_NOTE}`)
-    : maintenanceSource,
-);
+const wordmarkPath = join(browserDistFolder, 'kopang-wordmark.svg');
+const MAINTENANCE_HTML = Buffer.from(maintenanceHtml(
+  maintenanceSource, existsSync(wordmarkPath) ? readFileSync(wordmarkPath, 'utf8') : '', demoMode,
+));
 
 function sendMaintenancePage(req: IncomingMessage, res: ServerResponse): void {
   res.writeHead(503, {
@@ -145,6 +145,11 @@ const MIME_TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+/** Text files of the build: 2 to 6 times smaller once compressed. Photos and fonts already are. */
+const COMPRESSIBLE = new Set(['.js', '.mjs', '.css', '.json', '.svg', '.webmanifest', '.txt']);
+/** Each file is compressed once, at its first request. The key follows a file replaced on disk. */
+const compressedFiles = new Map<string, Promise<Buffer>>();
+
 function containsPathTraversal(rawPath: string): boolean {
   const pathOnly = rawPath.split('?')[0] ?? '/';
   // Reject raw or percent-encoded dot-segments and backslashes before URL normalization.
@@ -160,11 +165,11 @@ function containsPathTraversal(rawPath: string): boolean {
   return false;
 }
 
-function tryServeStaticAsset(
+async function tryServeStaticAsset(
   req: IncomingMessage,
   res: ServerResponse,
   normalizedPathname: string,
-): boolean {
+): Promise<boolean> {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return false;
   }
@@ -187,9 +192,24 @@ function tryServeStaticAsset(
   if (ext === '.html') {
     return false;
   }
+  const compressible = COMPRESSIBLE.has(ext);
+  const coding = compressible ? preferredCoding(req.headers['accept-encoding']) : null;
+  let body: Buffer | null = null;
+  if (coding) {
+    const key = `${coding}:${stat.mtimeMs}:${candidate}`;
+    let pending = compressedFiles.get(key);
+    if (!pending) {
+      pending = readFile(candidate).then((source) => compress(source, coding, { br: 9, gzip: 9 }));
+      pending.catch(() => compressedFiles.delete(key));
+      compressedFiles.set(key, pending);
+    }
+    body = await pending;
+  }
   res.writeHead(200, {
     'content-type': MIME_TYPES[ext] ?? 'application/octet-stream',
-    'content-length': stat.size,
+    'content-length': body?.length ?? stat.size,
+    ...(compressible ? { vary: 'Accept-Encoding' } : {}),
+    ...(coding ? { 'content-encoding': coding } : {}),
     // Only content-hashed bundles are immutable; fonts, favicons and images are not fingerprinted.
     'cache-control': HASHED_ASSET.test(normalizedPathname)
       ? 'public, max-age=31536000, immutable'
@@ -197,6 +217,8 @@ function tryServeStaticAsset(
   });
   if (req.method === 'HEAD') {
     res.end();
+  } else if (body) {
+    res.end(body);
   } else {
     createReadStream(candidate).pipe(res);
   }
@@ -357,6 +379,8 @@ async function proxyStorefrontSeoFile(
 
 async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const rawUrl = req.url ?? '/';
+  // Search engines may read a demo (`robots.txt`), or they would never see that it must not be indexed.
+  if (demoMode) res.setHeader('x-robots-tag', 'noindex');
 
   if (containsPathTraversal(rawUrl)) {
     res.writeHead(400, { 'content-type': 'application/problem+json' });
@@ -427,7 +451,7 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
     return;
   }
 
-  if (tryServeStaticAsset(req, res, normalizedPathname)) {
+  if (await tryServeStaticAsset(req, res, normalizedPathname)) {
     return;
   }
 
@@ -451,6 +475,7 @@ async function handleNodeRequest(req: IncomingMessage, res: ServerResponse): Pro
   try {
     response = await angularApp.handle(req, {
       clientForwardedFor: forwardedForOf(req),
+      demoMode,
     } satisfies SsrRequestContext);
   } catch (err) {
     console.error('SSR render failed:', err);
@@ -496,8 +521,8 @@ async function writeHtmlResponse(
   }
   const capability = pathname === '/confidentialite/verification' || pathname === '/confidentialite/telechargement';
   const cacheControl = capability ? 'no-store' : htmlCacheControl(pathname, response.status);
-  const body = isHtml && trackerMeta
-    ? Buffer.from((await response.text()).replace('</head>', trackerMeta + '</head>'))
+  const body = isHtml && headMeta
+    ? Buffer.from((await response.text()).replace('</head>', () => headMeta + '</head>'))
     : Buffer.from(await response.arrayBuffer());
   const headers: Record<string, string> = {};
   response.headers.forEach((value, key) => {
@@ -517,6 +542,7 @@ async function writeHtmlResponse(
   if (isHtml && response.status === 200) {
     headers['cache-control'] = cacheControlForHtml(headers['cache-control'], body.toString('utf8'));
   }
+  if (isHtml) headers['vary'] = headers['vary'] ? `${headers['vary']}, Accept-Encoding` : 'Accept-Encoding';
   if (trackerMeta) headers['referrer-policy'] = 'strict-origin';
   if (capability) {
     headers['referrer-policy'] = 'no-referrer';
@@ -531,9 +557,13 @@ async function writeHtmlResponse(
       return;
     }
   }
-  headers['content-length'] = String(body.length);
+  // These pages are the same for everyone and hold no secret, so their compressed size reveals nothing.
+  const coding = isHtml && body.length > 0 && !capability ? preferredCoding(req.headers['accept-encoding']) : null;
+  const sent = coding ? await compress(body, coding, { br: 5, gzip: 6 }) : body;
+  if (coding) headers['content-encoding'] = coding;
+  headers['content-length'] = String(sent.length);
   res.writeHead(response.status, headers);
-  res.end(req.method === 'HEAD' ? undefined : body);
+  res.end(req.method === 'HEAD' ? undefined : sent);
 }
 
 export const reqHandler = createNodeRequestHandler(async (req, res, next) => {

@@ -6,6 +6,7 @@ import { Router, provideRouter } from '@angular/router';
 
 import { NotFoundPageComponent } from '../pages/not-found-page.component';
 import { failBootstrap, flushBootstrap, settle } from '../testing/fixtures';
+import { DemoBannerComponent } from './demo-banner.component';
 import { SiteFooterComponent } from './site-footer.component';
 import { SiteHeaderComponent } from './site-header.component';
 
@@ -133,5 +134,46 @@ describe('main menu of the shop', () => {
     TestBed.resetTestingModule();
     const missing = await render(NotFoundPageComponent);
     expect(hrefs(missing.el, 'a[href^="/c/"]')).toEqual(['/c/homme', '/c/maison-entretien']);
+  });
+});
+
+describe('name of the shop (P15D-001, P15D-009)', () => {
+  const shell = async (answer: (http: HttpTestingController) => void, type: typeof SiteHeaderComponent | typeof SiteFooterComponent) => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({ providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()] });
+    const fixture = TestBed.createComponent<unknown>(type as never);
+    fixture.detectChanges();
+    answer(TestBed.inject(HttpTestingController));
+    await settle(fixture);
+    return fixture.nativeElement as HTMLElement;
+  };
+  const real = (http: HttpTestingController) =>
+    flushBootstrap(http, { demo_mode: false, store_name: 'Boutique Dupont', legal_entity_name: 'Dupont SARL' });
+
+  it('a real shop shows its own name, never the fictional brand', async () => {
+    const header = await shell(real, SiteHeaderComponent);
+    expect(header.querySelector('.kp-logo')!.textContent!.trim()).toBe('Boutique Dupont — accueil');
+    const footer = await shell(real, SiteFooterComponent);
+    expect(footer.textContent).toContain('Boutique Dupont');
+    for (const el of [header, footer]) expect(el.innerHTML).not.toMatch(/kopang/i);
+  });
+
+  it('the demo keeps its wordmark', async () => {
+    const header = await shell((http) => flushBootstrap(http, { demo_mode: true }), SiteHeaderComponent);
+    expect(header.querySelector('.kp-logo img')!.getAttribute('alt')).toBe('Kopang — accueil');
+  });
+
+  it('a demo whose settings never arrive is still a demo', async () => {
+    const meta = document.head.appendChild(document.createElement('meta'));
+    meta.name = 'gelyan-demo';
+    try {
+      const header = await shell(failBootstrap, SiteHeaderComponent);
+      expect(header.querySelector('.kp-logo img')).not.toBeNull();
+      const banner = TestBed.createComponent(DemoBannerComponent);
+      banner.detectChanges();
+      expect((banner.nativeElement as HTMLElement).textContent).toContain('marque fictive');
+    } finally {
+      meta.remove();
+    }
   });
 });

@@ -20,7 +20,15 @@ export interface PageMeta {
    * Picture shown when the page is shared (root-relative or absolute). Without one, the page uses
    * the sharing image chosen by the merchant, if any; never a picture of the theme.
    */
-  image?: string | null;
+  image?: SharedImage | null;
+}
+
+export interface SharedImage {
+  url: string;
+  width?: number | null;
+  height?: number | null;
+  /** What the picture shows; the title of the page when absent. */
+  alt?: string | null;
 }
 
 /**
@@ -37,6 +45,9 @@ const HEAD_ORDER = [
   'meta[property="og:description"]',
   'meta[property="og:url"]',
   'meta[property="og:image"]',
+  'meta[property="og:image:width"]',
+  'meta[property="og:image:height"]',
+  'meta[property="og:image:alt"]',
   'meta[name="twitter:card"]',
   'script[type="application/ld+json"]',
 ] as const;
@@ -55,6 +66,12 @@ export function serializeJsonLd(data: unknown): string {
     .replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
+}
+
+/** Whether the title already names the shop: « Articles de sport » does not name the shop « Art ». */
+function namesShop(title: string, shop: string): boolean {
+  const name = shop.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}])${name}(?![\\p{L}\\p{N}])`, 'iu').test(title);
 }
 
 /** Title, description, canonical link and JSON-LD blocks, rendered server-side (SSR). */
@@ -88,7 +105,7 @@ export class SeoService {
   private apply(page: PageMeta): void {
     const site = this.store.demoMode() ? DEMO_BRAND : (this.store.value()?.store_name ?? '');
     // Merchant meta titles often already carry the brand: never suffix it twice.
-    this.title.setTitle(!site || page.title.includes(site) ? page.title : `${page.title} — ${site}`);
+    this.title.setTitle(!site || namesShop(page.title, site) ? page.title : `${page.title} — ${site}`);
     if (page.description) {
       this.meta.updateTag({ name: 'description', content: page.description });
     } else {
@@ -129,21 +146,28 @@ export class SeoService {
   /** Open Graph tags of the public pages: a cart or an order is not meant to be shared. */
   private setSharing(page: PageMeta, site: string): void {
     const shared = !!page.canonicalPath;
-    const picture = page.image || this.store.value()?.sharing_image?.url;
+    const picture: SharedImage | null | undefined = page.image ?? this.store.value()?.sharing_image;
+    const sized = picture?.width && picture.height ? picture : null;
     const tags: Record<string, string | null | undefined> = {
       'og:type': 'website',
       'og:site_name': site,
       'og:title': page.title,
       'og:description': page.description,
       'og:url': page.canonicalPath && this.absoluteUrl(page.canonicalPath),
-      'og:image': picture && (picture.startsWith('http') ? picture : this.absoluteUrl(picture)),
+      'og:image': picture && (picture.url.startsWith('http') ? picture.url : this.absoluteUrl(picture.url)),
+      'og:image:width': sized && String(sized.width),
+      'og:image:height': sized && String(sized.height),
+      'og:image:alt': picture && (page.image ? page.image.alt || page.title : site),
     };
     for (const [property, content] of Object.entries(tags)) {
       if (shared && content) this.meta.updateTag({ property, content });
       else this.meta.removeTag(`property="${property}"`);
     }
-    if (shared && picture) this.meta.updateTag({ name: 'twitter:card', content: 'summary_large_image' });
-    else this.meta.removeTag('name="twitter:card"');
+    if (shared && picture) {
+      // The large card is a wide frame: it would cut the top and the bottom of a portrait photo.
+      const portrait = !!sized && sized.height! > sized.width!;
+      this.meta.updateTag({ name: 'twitter:card', content: portrait ? 'summary' : 'summary_large_image' });
+    } else this.meta.removeTag('name="twitter:card"');
   }
 
   /** Replace (or remove with `null`) the JSON-LD block identified by `id`. */

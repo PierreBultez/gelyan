@@ -15,7 +15,7 @@ type Setting = Purpose & {
   version: string; operator: string; recipients: string; transfers: string; retention: string; policy: string;
 };
 type Decision = { version: string; allowed: boolean; at: number };
-const preference = (id: Id) => 'kopang_choice_' + id;
+const preference = (id: Id) => 'gelyan_choice_' + id;
 
 export function readDecision(raw: string | null, version: string, now: number): Decision | null {
   try {
