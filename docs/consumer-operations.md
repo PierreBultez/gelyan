@@ -61,7 +61,7 @@ Check the public host and effective port of each store. In the same settings pan
 | `/robots.txt` | Fixed exclusions, accepted merchant rules and a sitemap URL for this host. |
 | `/sitemap.xml` | A sitemap index. Follow one child URL at the root, such as `/sitemap-<run>-1.xml`. `/sitemaps/…` is private. HEAD returns metadata only. GET streams XML. |
 | Child contents | Home, active categories, eligible products and public indexable pages. Check public prices and promotion boundaries for product dates, and the store’s active publication for the terms date. Drafts, noindex pages, search and filtered URLs stay out. |
-| Demo | `User-agent: *` and `Disallow: /`, no sitemap, and `noindex` on product, category and CMS pages. |
+| Demo | `User-agent: *` and an empty `Disallow:`, no sitemap, `noindex` on every page and `X-Robots-Tag: noindex` on every answer. |
 
 The `cms.sitemap_build` job runs daily and after imports or publication. Changes within 15 minutes can schedule a delayed run. Check `sitemap_runs` for the store before investigating a missing update. Each child holds up to 45,000 URLs and 50 MiB. The worker replaces the index last, keeps old children for one hour and preserves the previous index if a build fails.
 
@@ -287,7 +287,7 @@ Default deployments use essential storage only. Closing the information banner g
 
 Route only those POSTs to the collector. Keep `/trackers/<purpose>/worker.js` on Gelyan SSR. The fixed worker receives only `view`, sends no credentials or referrer and rejects redirects. Forbid custom scripts, persistence, `Set-Cookie`, third-party imports and autonomous requests. Keep checkout, withdrawal and privacy pages free of measurement. The test collector stays on loopback. No analytics vendor ships with the storefront.
 
-A browser remembers each acceptance or refusal in `kopang_choice_<purpose>` for 183 days. On withdrawal, the storefront terminates that worker and clears its `kp_<purpose>` cookie, local marker, named cache and IndexedDB database. The refusal remains. A changed or expired decision requires a fresh choice. Use **Gérer mes cookies** and inspect network traffic before selection, after refusal, after an individual opt-in and after withdrawal, including reload and other tabs. Check provider-side requests separately for data already sent. See the [CNIL FAQ](https://www.cnil.fr/fr/cookies-et-autres-traceurs/regles/cookies/FAQ).
+A browser remembers each acceptance or refusal in `gelyan_choice_<purpose>` for 183 days. On withdrawal, the storefront terminates that worker and clears its `kp_<purpose>` cookie, local marker, named cache and IndexedDB database. The refusal remains. A changed or expired decision requires a fresh choice. Use **Gérer mes cookies** and inspect network traffic before selection, after refusal, after an individual opt-in and after withdrawal, including reload and other tabs. Check provider-side requests separately for data already sent. See the [CNIL FAQ](https://www.cnil.fr/fr/cookies-et-autres-traceurs/regles/cookies/FAQ).
 
 ## Verify price announcements
 

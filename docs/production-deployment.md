@@ -98,6 +98,10 @@ server {
 ```
 <!-- nginx-example:end -->
 
+The storefront server compresses its pages, scripts and styles itself, and nginx passes them on: do not add `gzip` for them.
+
+**Public demo shop.** The `503.html` read by `error_page` belongs to a real shop: it has no demo banner. Remove the `error_page` line and its `location` on a demo. While the storefront server runs, it answers with its own maintenance page, banner included. If it is stopped, nginx shows its plain error page, which cannot be mistaken for a shop.
+
 `X-Forwarded-For $remote_addr` is right when nginx faces the Internet. Behind a CDN or another load balancer, `$remote_addr` is the address of that service: configure nginx's `real_ip` module with its published addresses first.
 
 The storefront log then repeats `Received "x-forwarded-for" header but "trustProxyHeaders" was not set up to allow it`. This is expected: Angular ignores that header, and Gelyan reads it itself.

@@ -14,7 +14,7 @@ The first start downloads the photo pack (about 208 MB) and keeps it in `var/cac
    npm run dev -- --fresh --stripe-mock --mondial-relay-mock
    ```
 
-   ✅ `Checking the photo pack of the demo`, then `Gelyan is running — Ctrl+C to stop everything` and `Photos: 276 installed`.
+   ✅ `Checking the photo pack of the demo`, then `Gelyan is running — Ctrl+C to stop everything` and `Photos: 276 installed`. The installation takes about a minute and a half once the pack is downloaded: it now computes the 30-day reference prices too.
 
 2. **The downloaded pack is the published one (terminal 2).**
 
@@ -34,7 +34,7 @@ The first start downloads the photo pack (about 208 MB) and keeps it in `var/cac
 
 4. **Header and home (browser).** Open `http://127.0.0.1:4200/`.
 
-   ✅ At 1280 px the four departments hold on one line. The footer has *Suivre une commande* and says that Kopang is a fictional brand. No empty slot.
+   ✅ At 1280 px the four departments hold on one line. The page is complete at the first visit. The footer has *Suivre une commande* and says that Kopang is a fictional brand. No empty slot.
 
 5. **Search and category (browser).** Type `hoodie` in the search field, then open `http://127.0.0.1:4200/c/homme`.
 
@@ -93,7 +93,7 @@ The first start downloads the photo pack (about 208 MB) and keeps it in `var/cac
 15. **Automatic tests (terminal 2, Ctrl+C in terminal 1 first; disposable `gelyan_e2e` database).**
 
     ```bash
-    npm run test:e2e -- tests/05- tests/32-
+    npm run test:e2e -- tests/05- tests/32- tests/33-
     ```
 
     ✅ No failed test.
@@ -107,3 +107,81 @@ for i in $(seq 20); do curl -s -o /dev/null -D - http://127.0.0.1:4200/p/hoodie-
 ```
 
 ✅ One line only, starting with `20`.
+
+**The 26 findings of the review.** This list stands alone. It uses a shop of its own, `gelyan_retest`, and leaves `gelyan_dev` untouched. Stop any running shop first (Ctrl+C).
+
+1. **Start a new shop (terminal 1).** Keep the terminal open until step 11.
+
+   ```bash
+   GELYAN_DEV_DB=gelyan_retest GELYAN_DEV_STATE_DIR=.gelyan-dev/retest npm run dev -- --stripe-mock --mondial-relay-mock
+   ```
+
+   ✅ `Photos: 276 installed`, then `Gelyan is running`.
+
+2. **Prior price at the first visit (browser).** Open `http://127.0.0.1:4200/p/lessive-vask-pour-laine-500-ml` at once.
+
+   ✅ *Prix antérieur (30 j.)* is shown. It used to be missing for about a minute and a half.
+
+3. **Search engines (terminal 2).**
+
+   ```bash
+   curl -s http://127.0.0.1:4200/robots.txt; curl -sI http://127.0.0.1:4200/cart | grep -i x-robots-tag
+   ```
+
+   ✅ `User-agent: *`, an empty `Disallow:`, then `x-robots-tag: noindex`.
+
+4. **Smaller pages (terminal 2).**
+
+   ```bash
+   curl -s -o /dev/null -w 'plain %{size_download}\n' http://127.0.0.1:4200/c/homme; curl -s -H 'Accept-Encoding: br' -o /dev/null -w 'compressed %{size_download}\n' http://127.0.0.1:4200/c/homme
+   ```
+
+   ✅ About 362,000 bytes, then about 25,000.
+
+5. **Sharing (terminal 2).**
+
+   ```bash
+   curl -s http://127.0.0.1:4200/p/hoodie-kveld | grep -oE '<meta (property="og:image[^"]*"|name="twitter:card")[^>]*>'
+   ```
+
+   ✅ The image, its width, height and description, and the card `summary`.
+
+6. **Small screen (browser).** At 320 px wide, open `http://127.0.0.1:4200/p/ceinture-ask-gravee-a-vos-initiales`, then `http://127.0.0.1:4200/p/hoodie-kveld`.
+
+   ✅ *Guide des tailles* is under the name of the option, not over it. In *Sécurité produit*, already open, the long addresses stay inside the page.
+
+7. **Delivery to Paris (browser).** Add `http://127.0.0.1:4200/p/plaid-ro` to the cart and open `http://127.0.0.1:4200/checkout`. Fill in an address in Paris.
+
+   ✅ *Livraison Union européenne* is not offered. With the country Belgium, it replaces the French methods.
+
+8. **A connection that drops (browser).** Same page, postcode `75011`. In the developer tools, **Network** tab, choose *Offline*, type the postcode `69001`, wait for the message, then choose *No throttling* and click **Réessayer**.
+
+   ✅ A message with **Réessayer** appears, then the delivery costs come back. A server that accepts the request but never answers gives the same message after 12 seconds: `32-` tests it.
+
+9. **Tracking (browser).** Choose *Colis suivi France* and *Virement bancaire*, accept the terms, order, then click **Suivre ma commande**.
+
+   ✅ The order number and the e-mail address are already filled in. The address bar shows only `/suivi-commande`.
+
+10. **Speed (terminal 2).** The network is now slowed exactly like Lighthouse.
+
+    ```bash
+    node scripts/measure-web-vitals.mjs http://127.0.0.1:4200
+    ```
+
+    ✅ LCP under 2500 ms and CLS under 0.1 on the three pages.
+
+11. **A real shop without the name Kopang (terminal 2, Ctrl+C in terminal 1 first).** These tests run the theme as « Boutique Dupont », and as a demo whose API is down.
+
+    ```bash
+    npm run test:e2e -- tests/05- tests/32- tests/33-
+    ```
+
+    ✅ No failed test.
+
+12. **Clean up (terminal 2).** Removes only the shop of this list.
+
+    ```bash
+    psql "postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/postgres" -c "DROP DATABASE gelyan_retest" && rm -r .gelyan-dev/retest
+    ```
+
+    ✅ `DROP DATABASE`.

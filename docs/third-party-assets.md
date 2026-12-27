@@ -86,7 +86,8 @@ The owner's real Magento export and image folder are used only for the local I7 
 
 | Asset | Origin | Licence |
 | :--- | :--- | :--- |
-| Kopang wordmarks (`kopang-wordmark*.svg`), favicon (`favicon.svg`, `.ico`, PNG icons, `apple-touch-icon.png`) | Owner's design canvas *Kopang — Design System Granite* (outlined Space Grotesk 700), exported from `docs/design/kopang/` | Project licence (MIT OR Apache-2.0); « Kopang » is a fictional demo brand (INPI / EUIPO check confirmed by the owner on 27 December 2026) |
+| Icons of the shop (`favicon.svg`, `.ico`, PNG icons, `apple-touch-icon.png`) | Plain shopping bag drawn for Gelyan in P1.5d: they also serve real shops | Project licence |
+| Kopang wordmarks (`kopang-wordmark*.svg`), shown in demo mode only | Owner's design canvas *Kopang — Design System Granite* (outlined Space Grotesk 700), exported from `docs/design/kopang/` | Project licence (MIT OR Apache-2.0); « Kopang » is a fictional demo brand (INPI / EUIPO check confirmed by the owner on 27 December 2026) |
 | Stroke icon set (`apps/storefront-angular/src/app/ui/icon.component.ts`) | Drawn in the design canvas for Gelyan | Project licence |
 | Static maintenance page (`apps/storefront-angular/public/503.html`) | Generated from the canvas « Page 503 » mockup | Project licence |
 | Gelyan Admin icon set (`apps/admin/src/app/ui/admin-icon.component.ts`) | Stroke paths of the Admin mockups, which follow the [Lucide](https://lucide.dev) geometry | `ISC` (Lucide) — notice shipped in `apps/admin/src/app/ui/LUCIDE-LICENSE.txt` |

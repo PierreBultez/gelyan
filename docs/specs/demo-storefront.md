@@ -19,7 +19,7 @@ Written before P1.5a.
 | Already delivered | Gap owned by P1.5 |
 | --- | --- |
 | `gelyan-cli demo install` with the empty-database guard, dated price evidence, a 5.5 % book, an out-of-stock variant and a virtual product (now `crates/gelyan-core/src/test_catalog.rs`). | 11 products, most without a photo. The others use drawn colour cards. |
-| Demo mode: banner, `noindex`, `Disallow: /`, Stripe live-key refusal, captured email. | None. Section 7 only adds checks. |
+| Demo mode: banner, `noindex`, `Disallow: /`, Stripe live-key refusal, captured email. | Section 7 replaces `Disallow: /`: it hid the `noindex` from search engines. |
 | Home page with a title and the 24 **oldest** products, carried by `/bootstrap` on every page. | Campaign, departments, new products and editorial band from the approved mockup. |
 | Menu written in the frontend (`apps/storefront-angular/src/app/core/navigation.ts`). The `include_in_menu` column exists but the storefront ignores it. | Menu read from the categories. |
 | Product page with variants, promotions, GPSR and guarantee. | « À porter avec », composition and size guide from the approved mockup. |
@@ -217,7 +217,8 @@ The choice is made at installation:
 1. Check the empty database: only what `seed` and the start of the server write is accepted. A product, category, attribute, page version, published terms, home page, promotion, customer, cart, order or document number refuses the installation. Fetch the pack if needed, over HTTPS, to a temporary file with a size limit. Verify its SHA-256, then validate the data and every photo: each WebP of a pack is decoded, and each AVIF must be complete and have the announced dimensions (its pixels are not decoded). With photos, a test file proves that the media folder accepts writes. A refusal writes nothing to the database. A failed download names the two options that need no network.
 2. Write the catalogue in one transaction, through the catalogue services wherever they exist, so SQL rules and price evidence are the real ones.
 3. Encode each photo **once** and store it. Report progress.
-4. Print a JSON report: counts, missing photos and duration.
+4. Compute the 30-day reference prices with the delivery and payment methods of a demo server, so the first visitor sees them. A failure here only prints a warning: the server computes them later. `npm run dev` gives the installation the Stripe and Chronopost settings of the server it starts. A server started with others computes the prices again, for about a minute.
+5. Print a JSON report: counts, missing photos and duration.
 
 - The cache is `var/cache/demo-assets/`, ignored by Git. A cached file with a wrong digest is downloaded again.
 - **Pack size**: 208,476,075 bytes for the 276 photos.
@@ -225,15 +226,16 @@ The choice is made at installation:
 - `--photos <directory>` accepts missing photos: they become empty slots, listed in the report. A photo that is present but invalid refuses the installation.
 - `--check-only` runs the photo checks alone: no database, nothing written. `npm run dev` uses it before `--fresh` erases the current database. It also removes the new database when its filling fails or is interrupted.
 - The command connects with the `gelyan_migrator` role, the only one allowed to write past prices and publication dates.
-- **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. A first measurement (48 photos, four at a time: 141 s) gave 13 min 30 s for 276 originals: too long. As planned for that case, the pack ships the encoded files, and the installation only checks and copies them. Measured on 26 December 2026 with the 276 photos, debug build:
+- **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. A first measurement (48 photos, four at a time: 141 s) gave 13 min 30 s for 276 originals: too long. As planned for that case, the pack ships the encoded files, and the installation only checks and copies them. Measured on 26 December 2026 with the 276 photos, debug build. The rows without another date come before step 4 existed; it adds about a minute:
 
   | Installation | Time | Media on disk |
   | --- | --- | --- |
   | Pack of 276 photos, every image checked | 22 s | 251 MB |
   | Folder of 276 originals, encoded on the spot | 7 min 44 s | 251 MB, same files |
-  | `--without-photos` | 9 s | 0 |
+  | `--without-photos` | 78 s, of which 69 s for the reference prices (9 s before) | 0 |
   | No option, empty cache: real download of `demo-assets-v1`, 27 December 2026 | 29 s | 251 MB |
   | No option, pack in the cache, network cut | 25 s | 251 MB |
+  | Same with the reference prices, 27 December 2026 | 83 s | 251 MB |
 
   A folder of originals stays outside the time budget. It is a tool to prepare the pack, not the way to install.
 - **Making a pack** takes 7 min 42 s for 276 photos.
@@ -254,13 +256,13 @@ Pages to check: home, category, search, product (simple, configurable, virtual, 
 
 **Rules set by P1.5d**
 
-- **Sharing image.** The merchant chooses it in *Contenu › Page d'accueil › Partage*. A product page uses its main photo, any other public page the image of the merchant. Without one, no `og:image` is written: a real shop never shows a picture of the theme. Cart, checkout, account and tracking pages carry no sharing tag.
-- **Names.** The brand « Kopang » follows a page title only in demo mode. A real shop shows its own name.
+- **Sharing image.** The merchant chooses it in *Contenu › Page d'accueil › Partage*. A product page uses its main photo, any other public page the image of the merchant. Its size and its description are written with it, and a portrait photo asks for the small card, which does not crop it. Without one, no `og:image` is written: a real shop never shows a picture of the theme. Cart, checkout, account and tracking pages carry no sharing tag.
+- **Names.** « Kopang » appears only in demo mode: wordmark, page titles, maintenance page. A real shop shows its own name as text in the header and the footer. The icons, the manifest, the 503 file and the browser storage keys are neutral in both modes. A test walks a real shop and refuses the word anywhere.
 - **Size guide.** The product page links to the free page `/guide-des-tailles` next to the size choice, when that page is published.
 - **« À porter avec »** is the title for products sold by size. The others show « Va bien avec ».
 - **Composition and care** come from the text attributes `composition` and `care`. Without care advice, the title is « Composition ».
-- **Checkout.** The address and the delivery method are sent one after the other. A method refused by the server unticks its box.
-- **503.** The storefront server adds the demo banner to its maintenance page when `GELYAN_DEMO_MODE=true`. A reverse proxy that serves `503.html` itself does not: on a public demo, let the storefront server answer.
+- **Checkout.** The address and the delivery method are sent one after the other. A method refused by the server unticks its box. Each one waits 12 seconds at most: the page then says that the shop does not answer and offers « Réessayer », and another choice can be sent. No order leaves while the server does not know the address on screen.
+- **503.** The storefront server adds the demo banner and the wordmark to its maintenance page when `GELYAN_DEMO_MODE` is on (`1`, `true` or `yes`, like the API). A reverse proxy that serves `503.html` itself does not: on a public demo, let the storefront server answer.
 
 **Measured targets** on a production build, mobile profile, home, category and product pages: LCP at most 2.5 s, CLS at most 0.1. P1.6 owns further tuning.
 
@@ -268,16 +270,21 @@ Measured on 27 December 2026, shop filled with the 276 photos, medians of first 
 
 | Page | LCP | CLS | Loaded before scrolling |
 | --- | --- | --- | --- |
-| Home `/` | 1.94 s | 0.000 | 960 KiB |
-| Category `/c/homme` | 1.70 s (1.83 s with the debug API) | 0.000 | 1,439 KiB |
-| Product `/p/hoodie-kveld` | 1.78 s | 0.000 | 1,174 KiB |
+| Home `/` | 2.03 s | 0.000 | 437 KiB |
+| Category `/c/homme` | 1.60 s | 0.000 | 376 KiB |
+| Product `/p/hoodie-kveld` | 1.78 s | 0.000 | 376 KiB |
+
+The first figures of this sprint used a faster network than Lighthouse. With the profile below, the category then missed the target (2.60 s). The storefront server now compresses its pages, scripts and styles ([architecture](../03-technical-architecture.md), « Compression »).
 
 - **Machine**: Intel Core i9-12900H, 30 GB of memory, Linux 7.3, Node.js 26.12, Chrome 159. The shop and the browser run on the same machine.
-- **Builds**: production storefront bundle and `cargo build --release -p gelyan-server`, three visits per page. The debug server of `npm run dev` gives the same figures within 0.15 s, five visits per page.
-- **Profile**: screen of 412 × 823 at 1.75, processor slowed 4 times, 150 ms of latency, 1.6 Mbit/s down, 0.75 Mbit/s up, empty cache at each visit. CLS includes a scroll to the end of the page.
+- **Builds**: production storefront bundle and `cargo build --release -p gelyan-server`, five visits per page. The debug server of `npm run dev` gives the same figures within 0.05 s.
+- **Profile**: screen of 412 × 823 at 1.75, processor slowed 4 times, 562.5 ms of latency per request, 1,474.56 Kbit/s down, 675 Kbit/s up, empty cache at each visit. These are the values Lighthouse applies through the browser for « Slow 4G ». CLS includes a scroll to the end of the page.
 - **Command**, with the shop started by `npm run dev`: `node scripts/measure-web-vitals.mjs http://127.0.0.1:4200`. It takes about a minute and a half and fails when a median misses its target.
 
 **Demo safety.** Tests prove that a live Stripe key stops the server, that no mail connection opens and that every page, including 404 and 503, carries the banner and is not indexed.
+
+- Give `GELYAN_DEMO_MODE` to both servers, API and storefront. The storefront then keeps the banner when the API does not answer, and sends `X-Robots-Tag: noindex` with everything it serves.
+- `robots.txt` lets search engines in: they must read a page to learn that it must not be indexed. There is no sitemap.
 
 ### 7.1 Promotions on configurable products (P1.5e)
 
