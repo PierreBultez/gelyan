@@ -5,7 +5,7 @@ import { MatSnackBar } from '@angular/material/snack-bar';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 
 import { AccountService } from '../core/account.service';
-import { CartStateService } from '../core/cart-state.service';
+import { CartStateService, type OrderSnapshot } from '../core/cart-state.service';
 import { formatDateFr, formatDateTimeFr } from '../core/format';
 import { SeoService } from '../core/seo.service';
 import { AlertComponent } from '../ui/alert.component';
@@ -144,7 +144,8 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
           </section>
           <div class="flex flex-wrap gap-3">
             <!-- A guest gets the personal link by e-mail; the tracking page sends another on request. -->
-            <a class="kp-btn kp-btn--primary" [routerLink]="account.customer() ? '/compte/commandes' : '/suivi-commande'"
+            <a class="kp-btn kp-btn--primary" [routerLink]="trackingRoute(order)"
+               [state]="account.customer() ? undefined : { order_number: order.orderNumber, email: order.customerEmail }"
                data-testid="track-order">Suivre ma commande</a>
             <a class="kp-btn kp-btn--secondary" routerLink="/">Continuer mes achats</a>
           </div>
@@ -255,6 +256,11 @@ export class OrderConfirmationPageComponent {
         this.cartState.markPaymentReturned(order.orderNumber);
       }
     });
+  }
+
+  /** The order itself for a customer; the request form, filled by the link, for a guest. */
+  protected trackingRoute(order: OrderSnapshot): string[] {
+    return this.account.customer() ? ['/compte/commandes', order.orderId] : ['/suivi-commande'];
   }
 
   protected copy(value: string, message: string): void {

@@ -218,6 +218,7 @@
 }
 .kp-dl{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px 12px;font-size:14px;line-height:20px}
 .kp-dl dt{color:var(--color-text-muted)}
+.kp-dl dd{min-width:0;overflow-wrap:anywhere}
 @media (min-width: 64rem) {
   .kp-dl{grid-template-columns:150px minmax(0,1fr)}
 }
@@ -240,6 +241,8 @@
 }
 .kp-logo{display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
 .kp-logo img{display:block;height:20px;width:auto}
+.kp-logo__name{font-family:var(--font-display);font-size:20px;line-height:24px;font-weight:700;letter-spacing:var(--tracking-tighter);overflow-wrap:anywhere}
+.kp-header .kp-logo__name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 @media (min-width: 64rem) {
   .kp-logo img{height:28px}
 }
@@ -261,7 +264,7 @@
 /* The search field stays usable whatever the length of the menu: own row up to 1279 px, then the
    menu wraps next to it. */
 @media(min-width:64rem){
-  .kp-header .kp-logo{flex:none}
+  .kp-header .kp-logo{flex:none;max-width:14rem}
   .kp-header__bar .kp-search{min-width:12rem}
 }
 @media(min-width:80rem){
@@ -420,10 +423,14 @@ fieldset{min-width:0}
 .kp-sidenav a[aria-current]{color:var(--color-text);box-shadow:inset 6px 0 0 0 var(--color-border-strong)}
 /* --- P1.1 Configurable products, swatches & virtual products (kopang/README.md §9) --- */
 .kp-pdp-price__from{font-size:16px;line-height:24px;font-weight:400;color:var(--color-text);margin-right:2px}
-.kp-vs{position:relative;border:0;padding:0;margin:0;min-width:0;display:flex;flex-direction:column;gap:10px}
-.kp-vs__legend{display:flex;justify-content:space-between;align-items:baseline;gap:12px;width:100%;float:left;padding:0;margin-bottom:10px;font-size:14px;line-height:20px;font-weight:600}
+.kp-vs{position:relative;border:0;padding:0;margin:0;min-width:0;display:flex;flex-flow:row wrap;align-items:baseline;gap:10px 12px}
+.kp-vs>*{flex:0 0 100%;min-width:0}
+.kp-vs>.kp-vs__legend{flex:0 1 auto;float:left;padding:0;margin-bottom:10px;font-size:14px;line-height:20px;font-weight:600}
+.kp-vs__legend{overflow-wrap:anywhere}
 .kp-vs__legend .v{font-weight:400}
-.kp-vs__guide{position:absolute;right:0;top:-12px;display:inline-flex;align-items:center;min-height:44px;font-size:14px;line-height:20px}
+.kp-vs>.kp-vs__guide{flex:none}
+/* On the line of the label, under it when both do not fit. The touch area extends above and below. */
+.kp-vs__guide{display:inline-flex;align-items:center;min-height:44px;margin:-12px 0 -12px auto;font-size:14px;line-height:20px}
 .kp-vs__opts{clear:both;display:flex;flex-wrap:wrap;gap:var(--swatch-gap)}
 .kp-vs.is-error{box-shadow:inset 6px 0 0 0 var(--color-error);padding-left:18px}
 .kp-vs.is-error .kp-sw--text{border-color:var(--color-error)}

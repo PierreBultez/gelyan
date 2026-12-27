@@ -324,6 +324,22 @@ describe('Customer area read failures (P14A-007, P14A-008)', () => {
     await settle(fixture);
   });
 
+  it('the tracking form is filled by the confirmation page, never by the address (P15D-025)', async () => {
+    const http = setup();
+    history.replaceState({ order_number: 'ORD-2026-000042', email: 'erik@example.test' }, '');
+    try {
+      const fixture = TestBed.createComponent(TrackingPageComponent);
+      fixture.detectChanges();
+      flushBootstrap(http);
+      await settle(fixture);
+      const el = fixture.nativeElement as HTMLElement;
+      expect(el.querySelector<HTMLInputElement>('#track-number')!.value).toBe('ORD-2026-000042');
+      expect(el.querySelector<HTMLInputElement>('#track-email')!.value).toBe('erik@example.test');
+    } finally {
+      history.replaceState(null, '');
+    }
+  });
+
   it('a missing order is « introuvable », a failed read offers a retry', async () => {
     const http = setup();
     const fixture = TestBed.createComponent(AccountOrderComponent);

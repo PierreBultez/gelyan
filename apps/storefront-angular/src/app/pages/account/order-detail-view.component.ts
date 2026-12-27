@@ -118,12 +118,12 @@ import { MediaImageComponent } from '../../ui/media-image.component';
         } @else if (o.shipping_address_lines; as lines) {
           <section aria-labelledby="order-ship-title">
             <h2 id="order-ship-title" class="kp-h4">Adresse de livraison</h2>
-            <address class="not-italic">@for (l of lines; track $index) { {{ store.countryName(l) }}<br /> }</address>
+            <address class="not-italic">@for (l of store.addressLines(lines); track $index) { {{ l }}<br /> }</address>
           </section>
         }
         <section aria-labelledby="order-bill-title">
           <h2 id="order-bill-title" class="kp-h4">Adresse de facturation</h2>
-          <address class="not-italic">@for (l of o.billing_address_lines; track $index) { {{ store.countryName(l) }}<br /> }</address>
+          <address class="not-italic">@for (l of store.addressLines(o.billing_address_lines); track $index) { {{ l }}<br /> }</address>
         </section>
       </div>
 
@@ -187,14 +187,18 @@ export class OrderDetailViewComponent {
     const sent = o.shipments.filter(({ shipped_at }) => shipped_at);
     const delivered = o.fulfillment_status === 'delivered';
     const shipped = delivered || o.fulfillment_status === 'shipped';
-    const last = (days: (string | null | undefined)[]) => this.date(days.filter(Boolean).sort().at(-1));
+    const inPart = o.fulfillment_status === 'partially_shipped';
+    const days = (dates: (string | null | undefined)[]) => dates.filter(Boolean).sort();
+    const last = (dates: (string | null | undefined)[]) => this.date(days(dates).at(-1));
     return [
       { label: 'Commande enregistrée', done: true, date: this.date(o.created_at) },
       { label: 'Paiement reçu', done: ['paid', 'partially_refunded'].includes(o.payment_status), date: '' },
       // A virtual order has no delivery method, hence nothing to ship.
       ...(o.shipping_description
         ? [
-            { label: 'Expédiée', done: shipped, date: shipped ? last(sent.map((s) => s.shipped_at)) : '' },
+            inPart
+              ? { label: 'Expédiée en partie', done: true, date: this.date(days(sent.map((s) => s.shipped_at))[0]) }
+              : { label: 'Expédiée', done: shipped, date: shipped ? last(sent.map((s) => s.shipped_at)) : '' },
             { label: 'Livrée', done: delivered, date: delivered ? last(sent.map((s) => s.delivered_at)) : '' },
           ]
         : []),

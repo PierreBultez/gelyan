@@ -1,4 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
+import { TimeoutError } from 'rxjs';
 
 /** Parsed RFC 9457 `application/problem+json` body (`type = urn:gelyan:error:<code>`). */
 export interface Problem {
@@ -15,6 +16,9 @@ const URN_PREFIX = 'urn:gelyan:error:';
 
 /** Extract the RFC 9457 problem from an HTTP error, or `null` when the body is not one. */
 export function problemOf(err: unknown): Problem | null {
+  if (err instanceof TimeoutError) {
+    return { code: 'no_answer', status: 0, title: null, detail: null, extensions: {} };
+  }
   if (!(err instanceof HttpErrorResponse)) {
     return null;
   }
@@ -95,6 +99,7 @@ const PROBLEM_MESSAGES: Readonly<Record<string, string>> = {
     'Les conditions générales de vente ont changé. Rechargez la page, relisez-les, puis validez à nouveau.',
   service_unavailable: 'La boutique est momentanément indisponible. Réessayez dans quelques minutes.',
   rate_limited: 'Trop de tentatives. Patientez une minute, puis réessayez.',
+  no_answer: 'La boutique ne répond pas. Vérifiez votre connexion, puis réessayez.',
   network_error: 'Connexion au serveur impossible. Vérifiez votre connexion, puis réessayez.',
 };
 

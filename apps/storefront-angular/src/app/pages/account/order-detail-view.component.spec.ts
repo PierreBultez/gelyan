@@ -46,6 +46,26 @@ describe('OrderDetailViewComponent (P1.5d)', () => {
     expect(steps[3]!.textContent).toContain('à venir');
   });
 
+  it('says that a first parcel left when the order is partly shipped (P15D-010)', async () => {
+    const el = await render({
+      fulfillment_status: 'partially_shipped',
+      shipments: [
+        { shipment_number: 'S2', status: 'shipped', shipped_at: '2026-12-10T09:00:00Z', tracks: [] },
+        { shipment_number: 'S1', status: 'shipped', shipped_at: '2026-12-08T09:00:00Z', tracks: [] },
+      ],
+    } as unknown as Partial<CustomerOrderDetailDto>);
+    const steps = [...el.querySelectorAll('[data-testid=order-steps] li')];
+    expect(steps.map((s) => s.classList.contains('is-done'))).toEqual([true, true, true, false]);
+    expect(steps[2]!.textContent).toContain('Expédiée en partie');
+    expect(steps[2]!.textContent).toContain('8 décembre 2026');
+  });
+
+  it('names the country on the last line only: « FR » can be a company (P15D-013)', async () => {
+    const el = await render({ billing_address_lines: ['Zoé', 'FR', '1 rue A', 'FR'] });
+    const lines = [...el.querySelectorAll('address')].at(-1)!.innerHTML.split('<br>').map((l) => l.replace(/<!--.*?-->/g, '').trim());
+    expect(lines.filter(Boolean)).toEqual(['Zoé', 'FR', '1 rue A', 'France']);
+  });
+
   it('promises no delivery for a virtual order, and nothing for a canceled one', async () => {
     const virtual = await render({ shipping_description: null, fulfillment_status: 'unfulfilled', shipments: [] });
     expect(virtual.querySelectorAll('[data-testid=order-steps] li')).toHaveLength(2);

@@ -69,8 +69,8 @@ import { MediaImageComponent } from '../ui/media-image.component';
         <dt>Point relais ({{ relay.methodLabel }})</dt>
         <dd data-testid="confirmation-pickup-point">
           <span class="kp-strong block">{{ relay.name }}</span>
-          @for (line of relay.addressLines; track $index) {
-            <span class="block">{{ store.countryName(line) }}</span>
+          @for (line of store.addressLines(relay.addressLines); track $index) {
+            <span class="block">{{ line }}</span>
           }
         </dd>
       } @else if (order().requiresShipping !== false) {

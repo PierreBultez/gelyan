@@ -6,8 +6,9 @@ import { of } from 'rxjs';
 import { vi } from 'vitest';
 
 import { clearStoredCartToken, writeStoredCartToken } from '../core/api-origin';
-import { CartStateService, type OrderSnapshot } from '../core/cart-state.service';
+import { CHECKOUT_ANSWER_TIMEOUT_MS, CartStateService, type OrderSnapshot } from '../core/cart-state.service';
 import { EXTERNAL_REDIRECT } from '../core/external-redirect';
+import { problemMessage } from '../core/problem';
 import { StoreContextService } from '../core/store-context.service';
 import {
   bootstrapFixture,
@@ -407,6 +408,44 @@ describe('CheckoutPageComponent', () => {
     const place = httpMock.expectOne('/api/store/v1/checkout/place-order');
     expect(place.request.body.shipping_address.postcode).toBe('35200');
     place.flush(placed());
+    await settle(fixture);
+  });
+
+  it('explains an address the shop never answered, frees the methods, and orders after « Réessayer » (P15D-005)', async () => {
+    const { el, submit, type, httpMock, fixture } = await openCheckout(withShipping());
+    const DESTINATION = '/api/store/v1/cart/destination';
+    const alert = () => el.querySelector<HTMLElement>('[data-testid=destination-error]');
+    const radio = () => el.querySelector<HTMLInputElement>('#shipping input[type=radio]')!;
+    vi.useFakeTimers();
+    try {
+      type('postcode', '35200');
+      fixture.detectChanges();
+      await vi.advanceTimersByTimeAsync(400);
+      httpMock.expectOne(DESTINATION);
+      await vi.advanceTimersByTimeAsync(CHECKOUT_ANSWER_TIMEOUT_MS + 10);
+      fixture.detectChanges();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(alert()?.textContent).toContain('ne répond pas');
+    expect(radio().disabled).toBe(false);
+
+    // The order asks again: costs of another address are never confirmed.
+    await submit();
+    httpMock.expectNone('/api/store/v1/checkout/place-order');
+    httpMock.expectOne(DESTINATION).flush(null, { status: 503, statusText: 'x' });
+    await settle(fixture);
+    httpMock.expectNone('/api/store/v1/checkout/place-order');
+    expect(alert()).not.toBeNull();
+
+    alert()!.querySelector('button')!.click();
+    httpMock.expectOne(DESTINATION).flush(cartResponse(withShipping({ destination_postcode: '35200' })));
+    await settle(fixture);
+    httpMock.expectOne('/api/store/v1/cart/shipping-rates').flush({ rates });
+    await settle(fixture);
+    expect(alert()).toBeNull();
+    await submit();
+    httpMock.expectOne('/api/store/v1/checkout/place-order').flush(placed());
     await settle(fixture);
   });
 
@@ -884,5 +923,33 @@ describe('CartStateService', () => {
       httpMock.expectOne(DESTINATION).flush(cartResponse(cartFixture({ destination_postcode: '13001' })));
     });
     expect((await next)?.destination_postcode).toBe('13001');
+  });
+
+  it('a silent address does not hold the delivery method, and only the newest address waits (P15D-005)', async () => {
+    const { httpMock } = setup();
+    const state = TestBed.inject(CartStateService);
+    const DESTINATION = '/api/store/v1/cart/destination';
+    vi.useFakeTimers();
+    try {
+      const silent = state.updateDestination('FR', '69001');
+      const failure = silent.catch((err: unknown) => err);
+      const replaced = state.updateDestination('FR', '13001');
+      const newest = state.updateDestination('FR', '44000');
+      const method = state.selectShipping('standard', 'home');
+      const held = httpMock.expectOne(DESTINATION);
+      await vi.advanceTimersByTimeAsync(CHECKOUT_ANSWER_TIMEOUT_MS + 10);
+      expect(held.cancelled).toBe(true);
+      expect(problemMessage(await failure, 'x')).toContain('ne répond pas');
+      const sent = httpMock.expectOne(DESTINATION);
+      expect(sent.request.body).toEqual({ country_code: 'FR', postcode: '44000' });
+      sent.flush(cartResponse(cartFixture({ destination_postcode: '44000' })));
+      await vi.advanceTimersByTimeAsync(1);
+      httpMock.expectOne('/api/store/v1/cart/shipping').flush(cartResponse(cartFixture()));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await replaced).toBeNull();
+      await Promise.all([newest, method]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

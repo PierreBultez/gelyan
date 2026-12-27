@@ -10,6 +10,13 @@ import { SeoService } from '../../core/seo.service';
 import { FieldComponent, describedBy } from '../../ui/field.component';
 import { OrderDetailViewComponent } from './order-detail-view.component';
 
+/** Filled by the confirmation page through the history entry: neither value ever enters the address. */
+function fromConfirmation(): { order_number: string; email: string } {
+  const state = (typeof history === 'undefined' ? null : history.state) as Record<string, unknown> | null;
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return { order_number: text(state?.['order_number']), email: text(state?.['email']) };
+}
+
 /**
  * Guest order tracking (spec §6): `/suivi-commande#t=<token>`. The fragment is read once in the
  * browser, removed from the address bar, and posted in a body; the token is held in memory only.
@@ -92,7 +99,7 @@ export class TrackingPageComponent {
   /** Each look-up gets a generation; a slower answer to an older link is ignored. */
   private generation = 0;
 
-  protected readonly model = signal({ order_number: '', email: '' });
+  protected readonly model = signal(fromConfirmation());
   protected readonly request = form(this.model, (v) => {
     required(v.order_number);
     maxLength(v.order_number, 64);

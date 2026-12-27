@@ -17,8 +17,8 @@ import { IconComponent } from '../ui/icon.component';
         <p class="kp-overline kp-muted">Erreur 404</p>
         <h1 id="nf-title" class="kp-h1">Page introuvable</h1>
         <p class="kp-lead">Cette page n’existe pas ou a été déplacée.</p>
-        <!-- A plain GET form: it also works before (or without) hydration. -->
-        <form class="kp-field" action="/recherche" method="get" (submit)="search($event, q.value)">
+        <!-- Sent by the application only, like every form (form-action 'none' in index.html). -->
+        <form class="kp-field" (submit)="search($event, q.value)">
           <label class="kp-label" for="nf-q">Rechercher un produit</label>
           <div class="flex">
             <input #q id="nf-q" name="q" type="search" class="kp-input min-w-0 flex-1" placeholder="Ex. chemise en laine" autocomplete="off" />

@@ -159,6 +159,7 @@ export class ListingFilterDialogComponent {
       }
       <div class="min-w-0">
         @if (data && data.items.length > 0) {
+          <h2 class="kp-sr">Produits</h2>
           <div class="kp-grid kp-grid--3">
             @for (product of cards(); track product.path; let first = $first) {
               <kp-product-card [product]="product" [priority]="first" />

@@ -54,10 +54,12 @@ import {
           [class.is-error]="hasError(axis.code)"
           [attr.data-testid]="'axis-' + axis.code"
         >
-          <span class="kp-label" [id]="'axis-label-' + axis.code">
-            {{ axis.label }}@if (selectedLabel(axis); as lbl) { : <span class="font-normal">{{ lbl }}</span> }
-          </span>
-          @if (guideFor(axis); as path) { <a class="kp-vs__guide kp-link" [routerLink]="path">Guide des tailles</a> }
+          <div class="flex flex-wrap items-baseline gap-x-3">
+            <span class="kp-label" [id]="'axis-label-' + axis.code">
+              {{ axis.label }}@if (selectedLabel(axis); as lbl) { : <span class="font-normal">{{ lbl }}</span> }
+            </span>
+            @if (guideFor(axis); as path) { <a class="kp-vs__guide kp-link" [routerLink]="path">Guide des tailles</a> }
+          </div>
           @if (hasError(axis.code)) {
             <p class="kp-error" [id]="'err-' + axis.code" role="alert">
               <kp-icon name="error" /><span>Sélectionnez une option pour « {{ axis.label }} ».</span>
