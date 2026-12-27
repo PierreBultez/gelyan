@@ -33,9 +33,9 @@ use gelyan_core::{
     PaymentAnomalyAlertHandler, PaymentExecuteRefundHandler, WorkerConfig, WorkerHeartbeat,
 };
 use gelyan_ext::{CaptureEmailTransport, EmailTransport, GelyanBuilder};
-use gelyan_payment_bank_transfer::{BANK_TRANSFER_CODE, BankTransferConfig, BankTransferProvider};
+use gelyan_payment_bank_transfer::{BANK_TRANSFER_CODE, BankTransferProvider};
 use gelyan_payment_stripe::{
-    StripeConfig, StripeExecuteRefundHandler, StripeExpireSessionHandler, StripePaymentProvider,
+    StripeExecuteRefundHandler, StripeExpireSessionHandler, StripePaymentProvider,
     StripeWebhookExtension,
 };
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
@@ -615,58 +615,6 @@ where
     }
 }
 
-fn build_bank_transfer_provider<F>(
-    demo_mode: bool,
-    get_env: F,
-) -> Result<BankTransferProvider, GelyanError>
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let mut cfg = if demo_mode {
-        BankTransferConfig::demo_defaults()
-    } else {
-        BankTransferConfig::unconfigured()
-    };
-
-    if let Some(v) = get_env("GELYAN_BANK_TRANSFER_ENABLED")
-        && !v.trim().is_empty()
-    {
-        cfg.enabled = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
-    }
-    if let Some(v) = get_env("GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER")
-        && !v.trim().is_empty()
-    {
-        cfg.account_holder = v;
-    }
-    if let Some(v) = get_env("GELYAN_BANK_TRANSFER_BANK_NAME")
-        && !v.trim().is_empty()
-    {
-        cfg.bank_name = v;
-    }
-    if let Some(v) = get_env("GELYAN_BANK_TRANSFER_IBAN")
-        && !v.trim().is_empty()
-    {
-        cfg.iban = v;
-    }
-    if let Some(v) = get_env("GELYAN_BANK_TRANSFER_BIC")
-        && !v.trim().is_empty()
-    {
-        cfg.bic = v;
-    }
-    if let Some(v) = get_env("GELYAN_BANK_TRANSFER_EXPIRATION_DAYS")
-        && let Ok(days) = v.trim().parse::<i64>()
-    {
-        cfg.expiration_days = days;
-    }
-    if let Some(v) = get_env("GELYAN_BANK_TRANSFER_INSTRUCTIONS")
-        && !v.trim().is_empty()
-    {
-        cfg.instructions_i18n = v;
-    }
-
-    BankTransferProvider::new_with_demo_mode(cfg, demo_mode)
-}
-
 async fn validate_demo_bank_transfer_settings(pool: &sqlx::PgPool) -> Result<(), GelyanError> {
     let ibans: Vec<Option<String>> = sqlx::query_scalar(
         "SELECT value_json #>> '{}' FROM config_values WHERE module_id = $1 AND path = 'iban'",
@@ -681,67 +629,6 @@ async fn validate_demo_bank_transfer_settings(pool: &sqlx::PgPool) -> Result<(),
         BankTransferProvider::validate_demo_iban(true, iban.as_deref().unwrap_or_default())?;
     }
     Ok(())
-}
-
-fn build_stripe_provider<F>(
-    demo_mode: bool,
-    get_env: F,
-) -> Result<StripePaymentProvider, GelyanError>
-where
-    F: Fn(&str) -> Option<String>,
-{
-    let mut cfg = StripeConfig::disabled(demo_mode);
-
-    if let Some(v) = get_env("STRIPE_PUBLISHABLE_KEY")
-        && !v.trim().is_empty()
-    {
-        cfg.publishable_key = v.trim().to_owned();
-    }
-    if let Some(v) = get_env("STRIPE_SECRET_KEY")
-        && !v.trim().is_empty()
-    {
-        cfg.secret_key = v.trim().to_owned();
-    }
-    if let Some(v) = get_env("STRIPE_WEBHOOK_SECRET")
-        && !v.trim().is_empty()
-    {
-        cfg.webhook_secret = v.trim().to_owned();
-    }
-    if let Some(v) = get_env("STRIPE_API_BASE_URL")
-        && !v.trim().is_empty()
-    {
-        cfg.api_base_url = v.trim().to_owned();
-    }
-    if let Some(v) = get_env("STRIPE_SESSION_EXPIRY_MINUTES")
-        && let Ok(mins) = v.trim().parse::<i64>()
-    {
-        cfg.session_expiry_minutes = mins;
-    }
-    if let Some(v) = get_env("STRIPE_ORDER_EXPIRY_BUFFER_MINUTES")
-        && let Ok(mins) = v.trim().parse::<i64>()
-    {
-        cfg.order_expiry_buffer_minutes = mins;
-    }
-    if let Some(v) = get_env("STRIPE_MAX_RESERVATION_MINUTES")
-        && let Ok(mins) = v.trim().parse::<i64>()
-    {
-        cfg.max_reservation_minutes = mins;
-    }
-
-    match get_env("STRIPE_ENABLED")
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => {
-            cfg.enabled = matches!(raw.to_ascii_lowercase().as_str(), "1" | "true" | "yes");
-        }
-        None => {
-            cfg.enabled = !cfg.secret_key.is_empty() && !cfg.webhook_secret.is_empty();
-        }
-    }
-
-    StripePaymentProvider::new(cfg)
 }
 
 fn resolve_admin_static_dir<F>(get_env: F) -> Option<PathBuf>
@@ -845,8 +732,8 @@ async fn serve() -> Result<(), GelyanError> {
     let terms_admin_managed = version.is_none() && !demo_mode;
     let (terms_version, mediator, terms_document, terms_admin_managed) =
         (version, mediator, terms_document, terms_admin_managed);
-    let bank_transfer_base = build_bank_transfer_provider(demo_mode, |k| std::env::var(k).ok())?;
-    let stripe_base = build_stripe_provider(demo_mode, |k| std::env::var(k).ok())?;
+    let bank_transfer_base = BankTransferProvider::from_env(demo_mode, |k| std::env::var(k).ok())?;
+    let stripe_base = StripePaymentProvider::from_env(demo_mode, |k| std::env::var(k).ok())?;
     if demo_mode && std::env::var("GELYAN_BANK_TRANSFER_IBAN").is_err() {
         tracing::warn!(
             "GELYAN_DEMO_MODE=true without explicit bank transfer env vars: using synthetic demo IBAN/BIC"
@@ -1287,9 +1174,15 @@ async fn serve() -> Result<(), GelyanError> {
     // join the price history before the first request is served, or the server does not start:
     // orders would follow values the reference prices ignore (review P14I-055).
     let offer_engine = state.offer_engine().clone();
-    offer_engine
+    let changed = offer_engine
         .record_startup_defaults(&pool, STARTUP_DEFAULTS_ATTEMPTS)
         .await?;
+    if changed > 0 {
+        tracing::info!(
+            modules = changed,
+            "delivery or payment startup values changed: 30-day reference prices are computed again"
+        );
+    }
     let app = gelyan_api::build_app_router(state, &extensions, admin_static_dir.clone());
 
     let listener = TcpListener::bind(bind_addr)
@@ -1628,7 +1521,7 @@ mod tests {
 
     #[test]
     fn non_demo_server_refuses_unconfigured_enabled_bank_transfer() {
-        let err = build_bank_transfer_provider(false, |_| None).unwrap_err();
+        let err = BankTransferProvider::from_env(false, |_| None).unwrap_err();
         match err {
             GelyanError::Validation { code, .. } => {
                 assert_eq!(code, "invalid_bank_transfer_config");
@@ -1639,7 +1532,7 @@ mod tests {
 
     #[test]
     fn non_demo_server_allows_explicitly_disabled_bank_transfer() {
-        let provider = build_bank_transfer_provider(false, |key| match key {
+        let provider = BankTransferProvider::from_env(false, |key| match key {
             "GELYAN_BANK_TRANSFER_ENABLED" => Some("false".to_owned()),
             _ => None,
         })
@@ -1668,7 +1561,7 @@ mod tests {
 
     #[test]
     fn demo_mode_provides_synthetic_demo_bank_transfer_defaults() {
-        let provider = build_bank_transfer_provider(true, |_| None)
+        let provider = BankTransferProvider::from_env(true, |_| None)
             .expect("demo mode should supply synthetic bank transfer defaults");
         assert!(provider.config().enabled);
         assert_eq!(provider.config().bic, "KPNGFR00XXX");
@@ -1677,7 +1570,7 @@ mod tests {
     #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
     async fn demo_startup_checks_persisted_ibans_at_every_scope(pool: sqlx::PgPool) {
         validate_demo_bank_transfer_settings(&pool).await.unwrap();
-        let demo_iban = BankTransferConfig::demo_defaults().iban;
+        let demo_iban = gelyan_payment_bank_transfer::BankTransferConfig::demo_defaults().iban;
         sqlx::query(
             "INSERT INTO config_values (scope_type, module_id, path, value_json) \
              VALUES ('global', $1, 'iban', to_jsonb($2::text))",
@@ -1835,7 +1728,7 @@ mod tests {
 
     #[test]
     fn demo_mode_refuses_live_stripe_keys_at_startup() {
-        let err = build_stripe_provider(true, |key| match key {
+        let err = StripePaymentProvider::from_env(true, |key| match key {
             "STRIPE_ENABLED" => Some("true".to_owned()),
             "STRIPE_SECRET_KEY" => Some("sk_live_not_allowed".to_owned()),
             "STRIPE_WEBHOOK_SECRET" => Some("whsec_test_123".to_owned()),
@@ -1850,7 +1743,7 @@ mod tests {
 
     #[test]
     fn stripe_defaults_disabled_when_env_unset() {
-        let provider = build_stripe_provider(false, |_| None)
+        let provider = StripePaymentProvider::from_env(false, |_| None)
             .expect("unset Stripe env vars should cleanly stay disabled");
         assert!(!provider.config().enabled);
     }
@@ -1907,7 +1800,7 @@ mod tests {
     fn every_first_party_config_section_ships_fr_fr_labels_and_category() {
         let registry = first_party_builder(
             Arc::new(BankTransferProvider::demo()),
-            Arc::new(StripePaymentProvider::new(StripeConfig::disabled(true)).expect("stripe")),
+            Arc::new(StripePaymentProvider::from_env(true, |_| None).expect("stripe")),
             Arc::new(StandardShippingCarrier::with_defaults()),
             Arc::new(MondialRelayCarrier::with_defaults().expect("mondial relay")),
             Arc::new(ChronopostCarrier::with_defaults().expect("chronopost")),

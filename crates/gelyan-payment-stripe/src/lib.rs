@@ -251,6 +251,66 @@ impl std::fmt::Debug for StripePaymentProvider {
 }
 
 impl StripePaymentProvider {
+    /// Startup configuration from the `STRIPE_*` variables, shared by the server and by `demo install`:
+    /// both compute reference prices with the same payment methods.
+    pub fn from_env<F>(demo_mode: bool, get_env: F) -> Result<Self, GelyanError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut cfg = StripeConfig::disabled(demo_mode);
+
+        if let Some(v) = get_env("STRIPE_PUBLISHABLE_KEY")
+            && !v.trim().is_empty()
+        {
+            cfg.publishable_key = v.trim().to_owned();
+        }
+        if let Some(v) = get_env("STRIPE_SECRET_KEY")
+            && !v.trim().is_empty()
+        {
+            cfg.secret_key = v.trim().to_owned();
+        }
+        if let Some(v) = get_env("STRIPE_WEBHOOK_SECRET")
+            && !v.trim().is_empty()
+        {
+            cfg.webhook_secret = v.trim().to_owned();
+        }
+        if let Some(v) = get_env("STRIPE_API_BASE_URL")
+            && !v.trim().is_empty()
+        {
+            cfg.api_base_url = v.trim().to_owned();
+        }
+        if let Some(v) = get_env("STRIPE_SESSION_EXPIRY_MINUTES")
+            && let Ok(mins) = v.trim().parse::<i64>()
+        {
+            cfg.session_expiry_minutes = mins;
+        }
+        if let Some(v) = get_env("STRIPE_ORDER_EXPIRY_BUFFER_MINUTES")
+            && let Ok(mins) = v.trim().parse::<i64>()
+        {
+            cfg.order_expiry_buffer_minutes = mins;
+        }
+        if let Some(v) = get_env("STRIPE_MAX_RESERVATION_MINUTES")
+            && let Ok(mins) = v.trim().parse::<i64>()
+        {
+            cfg.max_reservation_minutes = mins;
+        }
+
+        match get_env("STRIPE_ENABLED")
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                cfg.enabled = matches!(raw.to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+            }
+            None => {
+                cfg.enabled = !cfg.secret_key.is_empty() && !cfg.webhook_secret.is_empty();
+            }
+        }
+
+        Self::new(cfg)
+    }
+
     pub fn new(config: StripeConfig) -> Result<Self, GelyanError> {
         config.validate()?;
         let http = Client::builder()

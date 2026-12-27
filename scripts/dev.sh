@@ -189,6 +189,19 @@ for f in target/debug/gelyan-server target/debug/gelyan-cli dist/admin/browser/i
 done
 CLI=(target/debug/gelyan-cli --database-url "$MIG_URL")
 
+# The installation computes the 30-day reference prices with the payment and delivery methods of the
+# server: a server that starts with others computes them all again, and shows none for a minute.
+STRIPE_ENV=()
+if $STRIPE_MOCK; then
+  STRIPE_ENV=(
+    "STRIPE_API_BASE_URL=http://127.0.0.1:${STRIPE_MOCK_PORT}"
+    "STRIPE_SECRET_KEY=${STRIPE_MOCK_SECRET_KEY}"
+    "STRIPE_PUBLISHABLE_KEY=${STRIPE_MOCK_PUBLISHABLE_KEY}"
+    "STRIPE_WEBHOOK_SECRET=${STRIPE_MOCK_WEBHOOK_SECRET}"
+    "STRIPE_ENABLED=true"
+  )
+fi
+
 # --- 3. Database & local dev state --------------------------------------------------------
 db_exists=$(psql "${MIG_ROOT}/postgres" -Atqc "SELECT 1 FROM pg_database WHERE datname = '${DB}'")
 if $FRESH || [[ "$db_exists" != "1" ]]; then
@@ -254,8 +267,10 @@ if [[ "$db_exists" != "1" ]]; then
     without-photos) INSTALL=(demo install --without-photos) ;;
     *) INSTALL=(demo install) ;;
   esac
+  INSTALL_ENV=(${STRIPE_ENV[@]+"${STRIPE_ENV[@]}"})
+  if $CHRONOPOST_MOCK; then INSTALL_ENV+=("GELYAN_CHRONOPOST_TEST_ORIGIN=http://127.0.0.1:${CHRONOPOST_MOCK_PORT}"); fi
   # In the background: `wait` lets a signal act at once instead of after the installation.
-  GELYAN_MEDIA_DIR="$MEDIA_DIR" "${CLI[@]}" "${INSTALL[@]}" >"$INSTALL_REPORT" &
+  env GELYAN_MEDIA_DIR="$MEDIA_DIR" ${INSTALL_ENV[@]+"${INSTALL_ENV[@]}"} "${CLI[@]}" "${INSTALL[@]}" >"$INSTALL_REPORT" &
   FILL_PID="$!"
   wait "$FILL_PID" || fail "the database could not be filled (see the message above)"
   FILL_PID=""
@@ -339,20 +354,12 @@ else
   warn "Install native Meilisearch CE (MIT, zero Docker): see docs/development-setup.md"
 fi
 
-STRIPE_ENV=()
 if $STRIPE_MOCK; then
   run_prefixed stripe 32 env \
     STRIPE_MOCK_PORT="$STRIPE_MOCK_PORT" \
     STRIPE_MOCK_WEBHOOK_URL="http://127.0.0.1:${API_PORT}/api/webhooks/v1/stripe" \
     STRIPE_MOCK_WEBHOOK_SECRET="$STRIPE_MOCK_WEBHOOK_SECRET" \
     node e2e/support/stripe-mock.mjs
-  STRIPE_ENV=(
-    "STRIPE_API_BASE_URL=http://127.0.0.1:${STRIPE_MOCK_PORT}"
-    "STRIPE_SECRET_KEY=${STRIPE_MOCK_SECRET_KEY}"
-    "STRIPE_PUBLISHABLE_KEY=${STRIPE_MOCK_PUBLISHABLE_KEY}"
-    "STRIPE_WEBHOOK_SECRET=${STRIPE_MOCK_WEBHOOK_SECRET}"
-    "STRIPE_ENABLED=true"
-  )
 fi
 
 # Demo e-mails are dropped as text files so the links they carry can be opened locally. The mode comes

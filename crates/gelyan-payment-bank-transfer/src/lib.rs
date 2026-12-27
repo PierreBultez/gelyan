@@ -285,6 +285,57 @@ impl std::fmt::Debug for BankTransferProvider {
 }
 
 impl BankTransferProvider {
+    /// Startup configuration from the `GELYAN_BANK_TRANSFER_*` variables, shared by the server and by
+    /// `demo install`: both compute reference prices with the same payment methods.
+    pub fn from_env<F>(demo_mode: bool, get_env: F) -> Result<Self, GelyanError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut cfg = if demo_mode {
+            BankTransferConfig::demo_defaults()
+        } else {
+            BankTransferConfig::unconfigured()
+        };
+
+        if let Some(v) = get_env("GELYAN_BANK_TRANSFER_ENABLED")
+            && !v.trim().is_empty()
+        {
+            cfg.enabled = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+        }
+        if let Some(v) = get_env("GELYAN_BANK_TRANSFER_ACCOUNT_HOLDER")
+            && !v.trim().is_empty()
+        {
+            cfg.account_holder = v;
+        }
+        if let Some(v) = get_env("GELYAN_BANK_TRANSFER_BANK_NAME")
+            && !v.trim().is_empty()
+        {
+            cfg.bank_name = v;
+        }
+        if let Some(v) = get_env("GELYAN_BANK_TRANSFER_IBAN")
+            && !v.trim().is_empty()
+        {
+            cfg.iban = v;
+        }
+        if let Some(v) = get_env("GELYAN_BANK_TRANSFER_BIC")
+            && !v.trim().is_empty()
+        {
+            cfg.bic = v;
+        }
+        if let Some(v) = get_env("GELYAN_BANK_TRANSFER_EXPIRATION_DAYS")
+            && let Ok(days) = v.trim().parse::<i64>()
+        {
+            cfg.expiration_days = days;
+        }
+        if let Some(v) = get_env("GELYAN_BANK_TRANSFER_INSTRUCTIONS")
+            && !v.trim().is_empty()
+        {
+            cfg.instructions_i18n = v;
+        }
+
+        Self::new_with_demo_mode(cfg, demo_mode)
+    }
+
     /// Construct a validated [`BankTransferProvider`] from explicit startup configuration.
     pub fn new(config: BankTransferConfig) -> Result<Self, GelyanError> {
         Self::new_with_demo_mode(config, false)

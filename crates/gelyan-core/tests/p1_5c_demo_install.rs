@@ -42,7 +42,7 @@ fn dec(raw: &str) -> Decimal {
 async fn install(pool: &PgPool, photos: DemoPhotos) -> (DemoInstallReport, TempDir) {
     let media = tempfile::tempdir().expect("media");
     let storage = LocalMediaStorage::new(media.path());
-    let report = install_demo(pool, &storage, &photos, |_, _| {})
+    let report = install_demo(pool, &storage, &photos, &engine(), |_, _| {})
         .await
         .expect("demo");
     (report, media)
@@ -55,6 +55,7 @@ async fn refused(pool: &PgPool, photos: DemoPhotos) -> GelyanError {
         pool,
         &LocalMediaStorage::new(media.path()),
         &photos,
+        &engine(),
         |_, _| {},
     )
     .await
@@ -78,9 +79,13 @@ fn carriers() -> Vec<Arc<dyn ShippingCarrier>> {
     vec![Arc::new(StandardShippingCarrier::with_defaults())]
 }
 
-/// What the worker does when the server starts: compute the 30-day reference prices.
+fn engine() -> OfferEngine {
+    OfferEngine::from_parts(carriers(), vec![Arc::new(BankTransferProvider::demo())])
+}
+
+/// What the worker of the server does after a change: compute the 30-day reference prices.
 async fn project(pool: &PgPool) {
-    let engine = OfferEngine::from_parts(carriers(), vec![Arc::new(BankTransferProvider::demo())]);
+    let engine = engine();
     engine
         .record_runtime_defaults(pool)
         .await
@@ -338,6 +343,7 @@ async fn d8_a_second_installation_is_refused_and_changes_nothing(pool: PgPool) {
             &pool,
             &LocalMediaStorage::new(media.path()),
             &photos,
+            &engine(),
             |_, _| {},
         )
         .await
@@ -383,6 +389,7 @@ async fn d8_the_work_of_a_merchant_is_never_overwritten(pool: PgPool) {
             &pool,
             &LocalMediaStorage::new(media.path()),
             &DemoPhotos::None,
+            &engine(),
             |_, _| {},
         )
         .await
@@ -414,6 +421,7 @@ async fn an_unusable_media_folder_refuses_the_installation(pool: PgPool) {
         &pool,
         &LocalMediaStorage::new(file.join("media")),
         &DemoPhotos::Local(fixture_photos()),
+        &engine(),
         |_, _| {},
     )
     .await
@@ -439,6 +447,7 @@ async fn a_late_failure_says_to_recreate_the_database(pool: PgPool) {
         &pool,
         &LocalMediaStorage::new(media.path()),
         &DemoPhotos::None,
+        &engine(),
         |_, _| {},
     )
     .await
@@ -450,8 +459,8 @@ async fn a_late_failure_says_to_recreate_the_database(pool: PgPool) {
 /// One assertion per row of §5.2: price, reference, stock and message.
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn d8_every_special_case_shows_its_price_reference_stock_and_message(pool: PgPool) {
+    // No server and no worker yet: the prior prices are already there (P15D-020).
     install(&pool, DemoPhotos::None).await;
-    project(&pool).await;
 
     // Four-digit price.
     let skarv = page(&pool, "KPG-SKARV").await;
@@ -630,7 +639,6 @@ async fn d8_every_special_case_shows_its_price_reference_stock_and_message(pool:
 #[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
 async fn the_coupon_waits_for_thirty_recorded_days_then_reduces_accessories(pool: PgPool) {
     let (report, _media) = install(&pool, DemoPhotos::None).await;
-    project(&pool).await;
     let days = (report.coupon_starts_at - time::OffsetDateTime::now_utc()).whole_days();
     assert!((29..=31).contains(&days), "{days}");
 
@@ -855,9 +863,7 @@ async fn the_sharing_image_and_the_size_guide_reach_every_page(pool: PgPool) {
         .expect("photo");
     let (report, _media) = install(&pool, DemoPhotos::Local(dir.path().to_owned())).await;
     assert_eq!(report.photos_installed, 1);
-    let showcase = load_store_showcase(&pool, report.baseline.store_id)
-        .await
-        .expect("showcase");
+    let showcase = load_store_showcase(&pool, report.baseline.store_id).await;
     let image = showcase.sharing_image.expect("sharing image");
     assert_eq!((image.width, image.height), (2400, 1260));
     assert_eq!(

@@ -7,10 +7,17 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use gelyan_core::offers::OfferEngine;
 use gelyan_core::{CreateAdminInput, create_admin_user, reindex_search};
+use gelyan_payment_bank_transfer::BankTransferProvider;
+use gelyan_payment_stripe::StripePaymentProvider;
 use gelyan_search_meilisearch::{MeilisearchConfig, MeilisearchEngine};
+use gelyan_shipping_chronopost::ChronopostCarrier;
+use gelyan_shipping_mondial_relay::MondialRelayCarrier;
+use gelyan_shipping_standard::StandardShippingCarrier;
 use gelyan_types::GelyanError;
 
 #[derive(Debug, Parser)]
@@ -338,6 +345,31 @@ async fn run(cli: Cli) -> Result<(), GelyanError> {
     }
 }
 
+/// Delivery and payment methods of the demo server started with the same environment: the reference
+/// prices computed with them stay valid when it starts.
+fn demo_offers() -> Result<OfferEngine, GelyanError> {
+    let env = |name: &str| std::env::var(name).ok();
+    // Without a local mock, a demo server never reaches Chronopost.
+    let chronopost = ChronopostCarrier::with_defaults()?;
+    let chronopost = match env(gelyan_shipping_chronopost::TEST_ORIGIN_ENV) {
+        Some(origin) if !origin.trim().is_empty() => {
+            chronopost.with_loopback_test_origin(origin.trim())?
+        }
+        _ => chronopost.with_network_disabled(),
+    };
+    Ok(OfferEngine::from_parts(
+        vec![
+            Arc::new(StandardShippingCarrier::with_defaults()),
+            Arc::new(MondialRelayCarrier::with_defaults()?),
+            Arc::new(chronopost),
+        ],
+        vec![
+            Arc::new(BankTransferProvider::from_env(true, env)?),
+            Arc::new(StripePaymentProvider::from_env(true, env)?),
+        ],
+    ))
+}
+
 async fn run_demo(database_url: Option<String>, command: DemoCommands) -> Result<(), GelyanError> {
     match command {
         DemoCommands::CheckPhotos { dir } => {
@@ -388,11 +420,17 @@ async fn run_demo(database_url: Option<String>, command: DemoCommands) -> Result
                 .filter(|s| !s.is_empty())
                 .map_or_else(|| PathBuf::from("var/media"), PathBuf::from);
             let storage = gelyan_core::LocalMediaStorage::new(media_dir);
-            let report = gelyan_core::install_demo(&pool, &storage, &photos, |done, total| {
-                if done % 20 == 0 || done == total {
-                    eprintln!("photos: {done}/{total}");
-                }
-            })
+            let report = gelyan_core::install_demo(
+                &pool,
+                &storage,
+                &photos,
+                &demo_offers()?,
+                |done, total| {
+                    if done % 20 == 0 || done == total {
+                        eprintln!("photos: {done}/{total}");
+                    }
+                },
+            )
             .await?;
             print_json(&report)
         }

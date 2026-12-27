@@ -30,6 +30,7 @@ use crate::media::{
     EncodedMediaSet, StagedProductMedia, delete_blobs, insert_imported_product_media_tx,
     store_media_set, stored_media_variants,
 };
+use crate::offers::OfferEngine;
 use crate::pricing::JOB_TYPE_SEARCH_UPSERT_PRODUCT;
 use crate::search::enqueue_store_reindex_tx;
 use crate::seed::{SeedSummary, seed_baseline};
@@ -125,11 +126,13 @@ async fn ensure_media_writable(storage: &dyn MediaStorage) -> Result<(), GelyanE
 }
 
 /// Fill an empty database with the demo shop. Everything that can be refused is refused before the
-/// first write. `progress` receives the photos done and their total.
+/// first write. `offers` holds the delivery and payment methods the reference prices are computed
+/// with. `progress` receives the photos done and their total.
 pub async fn install_demo(
     pool: &PgPool,
     storage: &dyn MediaStorage,
     photos: &DemoPhotos,
+    offers: &OfferEngine,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<DemoInstallReport, GelyanError> {
     let started = Instant::now();
@@ -164,6 +167,12 @@ pub async fn install_demo(
             "the catalogue is installed but the demo shop is incomplete: {err}. Recreate the database, then run `demo install` again"
         ),
     })?;
+
+    // The first visitor of a promotion already sees its prior price. The worker of the server would
+    // compute the same prices in its first minutes, so a failure here does not spoil the shop.
+    if let Err(err) = offers.project_pending(pool).await {
+        tracing::warn!(error = %err, "30-day reference prices left to the server");
+    }
 
     Ok(DemoInstallReport {
         attributes: written.attributes,
