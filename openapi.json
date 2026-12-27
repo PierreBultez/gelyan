@@ -40556,6 +40556,24 @@
           },
           "new_products": {
             "$ref": "#/components/schemas/HomeNewProductsDto"
+          },
+          "sharing": {
+            "$ref": "#/components/schemas/HomeSharingDto",
+            "description": "Not shown on the home page."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HomeSharingDto": {
+        "type": "object",
+        "properties": {
+          "media_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Image shown when a page is shared (40:21, 2400 × 1260 px), uploaded beforehand."
           }
         },
         "additionalProperties": false
@@ -44750,12 +44768,31 @@
               "null"
             ]
           },
+          "sharing_image": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StoredImageDto",
+                "description": "Sharing image chosen by the merchant (P1.5d), for pages without an image of their own.\nAbsent until one is uploaded."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "shipping_methods": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/StorefrontShippingMethodDto"
             },
             "description": "Enabled shipping methods and destination countries for the generated delivery block."
+          },
+          "size_guide_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path of the published size guide (P1.5d): the content page `guide-des-tailles`, or its new\naddress once renamed. Absent without such a page.",
+            "example": "/guide-des-tailles"
           },
           "store_code": {
             "type": "string"

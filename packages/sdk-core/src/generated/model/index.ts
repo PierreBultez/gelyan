@@ -333,6 +333,7 @@ export * from './homeEditorialDto';
 export * from './homeLinkDto';
 export * from './homeNewProductsDto';
 export * from './homeSectionsDto';
+export * from './homeSharingDto';
 export * from './invoiceItemInputDto';
 export * from './issueAdminInvoiceRequestDto';
 export * from './kulamailActivateRequest';

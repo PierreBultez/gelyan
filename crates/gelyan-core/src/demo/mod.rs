@@ -66,8 +66,6 @@ pub struct DemoInstallReport {
     #[serde(with = "time::serde::rfc3339")]
     pub coupon_starts_at: OffsetDateTime,
     pub photos_installed: usize,
-    /// Photos the shop has no place for yet: the sharing image arrives with P1.5d.
-    pub unused_photos: Vec<String>,
     /// Photos shown as an empty slot.
     pub missing_photos: Vec<String>,
     /// Files of the folder that match no expected photo.
@@ -177,7 +175,6 @@ pub async fn install_demo(
         coupon_code: DEMO_COUPON_CODE,
         coupon_starts_at,
         photos_installed: stored.installed,
-        unused_photos: stored.unused,
         missing_photos,
         ignored_files,
         media_bytes: stored.bytes,
@@ -287,7 +284,6 @@ async fn store_photos(
 #[derive(Default)]
 struct StoredPhotos {
     installed: usize,
-    unused: Vec<String>,
     bytes: u64,
 }
 
@@ -305,10 +301,6 @@ struct Placer<'a> {
 
 impl Placer<'_> {
     async fn place(&mut self, photo: &DemoPhoto, set: EncodedMediaSet) -> Result<(), GelyanError> {
-        if photo.kind == "partage" {
-            self.stored.unused.push(photo.file.clone());
-            return Ok(());
-        }
         let size = set.main.bytes.len() + set.variants.iter().map(|v| v.bytes.len()).sum::<usize>();
         self.stored.installed += 1;
         self.stored.bytes += size as u64;

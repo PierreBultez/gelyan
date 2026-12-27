@@ -11,7 +11,7 @@ use gelyan_core::media::StoredImageView;
 use gelyan_core::product_links::{AdminProductLinkView, list_product_links, set_product_links};
 use gelyan_core::store_home::{
     AdminHomeContent, HomeCampaign, HomeDepartments, HomeEditorial, HomeLink, HomeNewProducts,
-    HomeSections, MainMenuEntry, SaveHomeContentInput, StoreMediaView, StorefrontHome,
+    HomeSections, HomeSharing, MainMenuEntry, SaveHomeContentInput, StoreMediaView, StorefrontHome,
     StorefrontHomeDepartment, get_admin_home_content, get_storefront_home, save_home_content,
     upload_home_media,
 };
@@ -288,6 +288,14 @@ pub struct HomeEditorialDto {
     pub link: Option<HomeLinkDto>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HomeSharingDto {
+    /// Image shown when a page is shared (40:21, 2400 × 1260 px), uploaded beforehand.
+    #[serde(default)]
+    pub media_id: Option<Uuid>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HomeSectionsDto {
@@ -295,6 +303,9 @@ pub struct HomeSectionsDto {
     pub departments: HomeDepartmentsDto,
     pub new_products: HomeNewProductsDto,
     pub editorial: HomeEditorialDto,
+    /// Not shown on the home page.
+    #[serde(default)]
+    pub sharing: HomeSharingDto,
 }
 
 impl From<HomeSections> for HomeSectionsDto {
@@ -325,6 +336,9 @@ impl From<HomeSections> for HomeSectionsDto {
                 title: v.editorial.title,
                 text: v.editorial.text,
                 link: v.editorial.link.map(Into::into),
+            },
+            sharing: HomeSharingDto {
+                media_id: v.sharing.media_id,
             },
         }
     }
@@ -358,6 +372,9 @@ impl From<HomeSectionsDto> for HomeSections {
                 title: v.editorial.title,
                 text: v.editorial.text,
                 link: v.editorial.link.map(Into::into),
+            },
+            sharing: HomeSharing {
+                media_id: v.sharing.media_id,
             },
         }
     }

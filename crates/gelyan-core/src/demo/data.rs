@@ -171,6 +171,8 @@ struct ProductRow {
 struct DescriptionRow {
     sku: String,
     description_fr: String,
+    /// Empty when the product needs no care (books, cleaning products).
+    care_fr: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -233,6 +235,7 @@ pub(super) struct Product {
     pub axes: Vec<String>,
     pub reduced_vat: bool,
     pub composition: String,
+    pub care: String,
     pub material: Option<String>,
     pub season: String,
     pub weight_grams: Option<i32>,
@@ -324,10 +327,10 @@ fn known(options: &[(&str, &str)], code: &str) -> bool {
 pub(super) fn load_products() -> Result<Vec<Product>, GelyanError> {
     let rows: Vec<ProductRow> = parse("products.csv", PRODUCTS_CSV)?;
     let overrides: Vec<OverrideRow> = parse("variant-overrides.csv", OVERRIDES_CSV)?;
-    let mut descriptions: BTreeMap<String, String> =
+    let mut descriptions: BTreeMap<String, (String, String)> =
         parse::<DescriptionRow>("descriptions.csv", DESCRIPTIONS_CSV)?
             .into_iter()
-            .map(|row| (row.sku, row.description_fr))
+            .map(|row| (row.sku, (row.description_fr, row.care_fr)))
             .collect();
     let skus: BTreeSet<String> = rows.iter().map(|row| row.sku.clone()).collect();
     if let Some(row) = overrides
@@ -342,12 +345,12 @@ pub(super) fn load_products() -> Result<Vec<Product>, GelyanError> {
     let products = rows
         .into_iter()
         .map(|row| {
-            let description = descriptions
+            let texts = descriptions
                 .remove(&row.sku)
                 .ok_or_else(|| data_err(format!("{}: no description", row.sku)))?;
             let exceptions: Vec<&OverrideRow> =
                 overrides.iter().filter(|o| o.sku == row.sku).collect();
-            product(row, description, &exceptions, &skus)
+            product(row, texts, &exceptions, &skus)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let sellables: BTreeSet<&str> = products
@@ -363,7 +366,7 @@ pub(super) fn load_products() -> Result<Vec<Product>, GelyanError> {
 
 fn product(
     row: ProductRow,
-    description: String,
+    (description, care): (String, String),
     exceptions: &[&OverrideRow],
     skus: &BTreeSet<String>,
 ) -> Result<Product, GelyanError> {
@@ -522,6 +525,7 @@ fn product(
         axes,
         reduced_vat,
         composition: row.composition_fr,
+        care,
         material: some(row.material),
         season: row.season,
         weight_grams: row.weight_g,

@@ -10,6 +10,7 @@ import type { ListingCategoryLinkDto } from './listingCategoryLinkDto';
 import type { MainMenuEntryDto } from './mainMenuEntryDto';
 import type { MediatorDto } from './mediatorDto';
 import type { SellerNoticeDto } from './sellerNoticeDto';
+import type { StoredImageDto } from './storedImageDto';
 import type { StorefrontCountryDto } from './storefrontCountryDto';
 import type { StorefrontListingFiltersDto } from './storefrontListingFiltersDto';
 import type { StorefrontPaymentMethodDto } from './storefrontPaymentMethodDto';
@@ -65,8 +66,15 @@ export interface StorefrontBootstrapDto {
   seller_notice?: SellerNoticeDto | null;
   /** @nullable */
   seller_siren?: string | null;
+  sharing_image?: StoredImageDto | null;
   /** Enabled shipping methods and destination countries for the generated delivery block. */
   shipping_methods?: StorefrontShippingMethodDto[];
+  /**
+     * Path of the published size guide (P1.5d): the content page `guide-des-tailles`, or its new
+     * address once renamed. Absent without such a page.
+     * @nullable
+     */
+  size_guide_path?: string | null;
   store_code: string;
   store_id: string;
   store_name: string;

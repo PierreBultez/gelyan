@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gelyan_core::accounts::ThrottleKey;
 use gelyan_core::offers::OfferEngine;
-use gelyan_core::store_home::get_storefront_home;
+use gelyan_core::store_home::{get_storefront_home, load_store_showcase};
 use gelyan_core::{
     DemoInstallReport, DemoPhotos, LocalMediaStorage, PhotoPackSource, ResolvedStorefrontRoute,
     StorefrontProductDetail, StorefrontProductVariant, add_cart_item,
@@ -190,6 +190,14 @@ async fn d8_a_single_command_fills_the_shop(pool: PgPool) {
                 page.attributes_i18n
             );
         }
+        // Books, cleaning products and the workshop need no care.
+        let care = page.attributes_i18n["care"].is_string() || page.attributes["care"].is_string();
+        let category = &page.breadcrumbs.last().expect("category").path;
+        assert_eq!(
+            care,
+            !["maison/entretien", "maison/editions"].contains(&category.as_str()),
+            "{sku}: {category}"
+        );
         assert!(page.related_products.len() <= 4);
         // Books and the online workshop are the only ones without a safety warning.
         let harmless = ["KPG-ATELIER", "KPG-NORD", "KPG-FIKSE"].contains(&sku.as_str());
@@ -835,6 +843,30 @@ async fn a_present_but_invalid_photo_refuses_the_installation(pool: PgPool) {
     let err = refused(&pool, DemoPhotos::Local(dir.path().to_owned())).await;
     assert_eq!(code_of(&err), "demo_photos_invalid");
     assert!(err.to_string().contains(GREEN), "{err}");
+}
+
+/// The sharing image is content of the demo merchant: stored with the home page, shown on none of
+/// its sections.
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn the_sharing_image_and_the_size_guide_reach_every_page(pool: PgPool) {
+    let dir = tempfile::tempdir().expect("folder");
+    image::RgbImage::new(2400, 1260)
+        .save(dir.path().join("site__partage.jpg"))
+        .expect("photo");
+    let (report, _media) = install(&pool, DemoPhotos::Local(dir.path().to_owned())).await;
+    assert_eq!(report.photos_installed, 1);
+    let showcase = load_store_showcase(&pool, report.baseline.store_id)
+        .await
+        .expect("showcase");
+    let image = showcase.sharing_image.expect("sharing image");
+    assert_eq!((image.width, image.height), (2400, 1260));
+    assert_eq!(
+        showcase.size_guide_path.as_deref(),
+        Some("/guide-des-tailles")
+    );
+    let home = get_storefront_home(&pool, None).await.expect("home");
+    assert!(home.campaign.is_some_and(|c| c.wide_image.is_none()));
+    assert!(home.editorial.is_some_and(|e| e.image.is_none()));
 }
 
 /// Entries of an archive: name, content, kind.

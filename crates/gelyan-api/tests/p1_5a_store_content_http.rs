@@ -1428,3 +1428,69 @@ async fn d4_search_follows_every_change_of_the_photo_or_sale_of_a_variant(owner:
     let jobs = env.reindexed().await;
     assert!(jobs.contains(&parent) && jobs.contains(&listed), "{jobs:?}");
 }
+
+#[sqlx::test(migrator = "gelyan_core::MIGRATOR")]
+async fn the_bootstrap_gives_the_sharing_image_and_the_size_guide_of_the_merchant(owner: PgPool) {
+    let env = build_env(&owner).await;
+    let bootstrap = async || {
+        let reply = get(&env.app, "/api/store/v1/bootstrap").await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        reply.body
+    };
+    // A new shop has neither: a theme must never borrow the image of another brand.
+    let empty = bootstrap().await;
+    assert!(empty.get("sharing_image").is_none(), "{empty}");
+    assert!(empty.get("size_guide_path").is_none(), "{empty}");
+
+    let image = env
+        .upload(
+            Method::POST,
+            &format!("/stores/{}/home/media", env.store_id),
+            &env.admin,
+            png(2400, 1260),
+        )
+        .await;
+    assert_eq!(image.status, StatusCode::CREATED, "{}", image.body);
+    let mut sections = empty_sections();
+    sections["sharing"] = json!({ "media_id": image.body["id"] });
+    let saved = env.save_home(0, &sections).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert_eq!(
+        saved.body["sections"]["sharing"]["media_id"],
+        image.body["id"]
+    );
+    assert_eq!(saved.body["media"][0]["id"], image.body["id"]);
+    assert_eq!(
+        bootstrap().await["sharing_image"]["url"],
+        image.body["image"]["url"]
+    );
+    // Removed by the merchant: no image again.
+    let saved = env.save_home(1, &empty_sections()).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    assert!(bootstrap().await.get("sharing_image").is_none());
+
+    // The guide appears once published.
+    let page = env
+        .admin(
+            Method::POST,
+            "/cms/pages",
+            Some(json!({
+                "store_id": env.store_id, "slug": "guide-des-tailles",
+                "title": "Guide des tailles", "body_html": "<p>Mesures</p>"
+            })),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert!(bootstrap().await.get("size_guide_path").is_none(), "draft");
+    let page_id = &page.body["summary"]["id"].as_str().expect("page id");
+    let version = &page.body["versions"][0]["id"].as_str().expect("version id");
+    let published = env
+        .admin(
+            Method::POST,
+            &format!("/cms/pages/{page_id}/versions/{version}/publish"),
+            Some(json!({ "expected_current_version_id": null })),
+        )
+        .await;
+    assert_eq!(published.status, StatusCode::OK, "{}", published.body);
+    assert_eq!(bootstrap().await["size_guide_path"], "/guide-des-tailles");
+}

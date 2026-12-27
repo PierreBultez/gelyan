@@ -283,6 +283,11 @@ pub async fn get_bootstrap(
         .into_iter()
         .map(Into::into)
         .collect();
+    let showcase = gelyan_core::store_home::load_store_showcase(&state.db, dto.store_id)
+        .await
+        .map_err(|err| ApiError::from(err).with_instance("/api/store/v1/bootstrap"))?;
+    dto.sharing_image = showcase.sharing_image.map(Into::into);
+    dto.size_guide_path = showcase.size_guide_path;
     dto.native_withdrawal =
         state.native_withdrawal && state.withdrawal_url.is_none() && query.store.is_none();
     let cms_settings = gelyan_core::cms::load_cms_settings_for_store(&state.db, dto.store_id)

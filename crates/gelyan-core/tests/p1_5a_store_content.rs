@@ -237,7 +237,8 @@ async fn store_media_stays_while_the_home_page_uses_it_and_never_changes_store(o
     for (revision, sections) in [
         (2_i64, json!({ "campaign": { "mobile_media_id": used } })),
         (3, json!({ "editorial": { "media_id": used } })),
-        (4, json!({})),
+        (4, json!({ "sharing": { "media_id": used } })),
+        (5, json!({})),
     ] {
         assert_eq!(broken_constraint(delete(used).await), "store_media_in_use");
         sqlx::query(
