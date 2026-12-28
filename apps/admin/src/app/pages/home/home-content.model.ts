@@ -52,6 +52,7 @@ export interface HomeDraft {
   editorialText: string;
   editorialLabel: string;
   editorialPath: string;
+  sharingImage: string;
 }
 
 export const EMPTY_HOME_DRAFT: HomeDraft = {
@@ -62,10 +63,11 @@ export const EMPTY_HOME_DRAFT: HomeDraft = {
   newEnabled: false, newTitle: '', newCount: '4',
   editorialEnabled: false, editorialImage: '', editorialAlt: '', editorialTitle: '', editorialText: '',
   editorialLabel: '', editorialPath: '',
+  sharingImage: '',
 };
 
 export function homeDraft({ layout_key, sections }: Pick<AdminHomeContentDto, 'layout_key' | 'sections'>): HomeDraft {
-  const { campaign, departments, new_products, editorial } = sections;
+  const { campaign, departments, new_products, editorial, sharing } = sections;
   return {
     layout: layout_key,
     campaignEnabled: campaign.enabled,
@@ -90,6 +92,7 @@ export function homeDraft({ layout_key, sections }: Pick<AdminHomeContentDto, 'l
     editorialText: editorial.text,
     editorialLabel: editorial.link?.label ?? '',
     editorialPath: editorial.link?.path ?? '',
+    sharingImage: sharing?.media_id ?? '',
   };
 }
 
@@ -119,5 +122,6 @@ export function homeSections(draft: HomeDraft): HomeSectionsDto {
       text: draft.editorialText,
       link: link(draft.editorialLabel, draft.editorialPath)[0] ?? null,
     },
+    sharing: { media_id: draft.sharingImage || null },
   };
 }

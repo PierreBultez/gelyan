@@ -1572,7 +1572,7 @@ async fn demo_mode_serves_disallow_all_and_no_sitemap(owner: PgPool) {
     assert_eq!(robots.status, StatusCode::OK);
     assert_eq!(
         String::from_utf8(robots.raw).expect("text"),
-        "User-agent: *\nDisallow: /\n"
+        "User-agent: *\nDisallow:\n"
     );
     let index = get(
         app,

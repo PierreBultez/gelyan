@@ -12,7 +12,8 @@
 //! 3. **EU Table Rates** (`table_rates.rows`): declarative table matching destination country
 //!    (exact ISO alpha-2 code, `"EU"` wildcard for EU Member States, or `"*"` international
 //!    fallback), cart weight band in grams (`min_weight_grams..=max_weight_grams`), and order
-//!    amount band (`min_order_amount..=max_order_amount`).
+//!    amount band (`min_order_amount..=max_order_amount`). The most precise destination that has a
+//!    rate for the cart wins: a country with its own row is never offered the `"EU"` or `"*"` rate.
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -1047,7 +1048,8 @@ impl StandardShippingCarrier {
 
         // 3. EU Table Rates by country / weight / amount.
         // Specificity rank: exact country (3) > "DOM" (2) > "EU" VAT territory (1) > "*" fallback (0).
-        // Within a distinct `method_code`, highest specificity wins, then lowest price.
+        // Within a distinct `method_code`, highest specificity wins, then lowest price. Between
+        // methods, only those of the highest specificity are offered.
         if cfg.table_rates_enabled {
             let mut best_by_method: BTreeMap<String, (u8, Decimal, &TableRateRow)> =
                 BTreeMap::new();
@@ -1107,8 +1109,7 @@ impl StandardShippingCarrier {
                 }
             }
 
-            // If we have exact, DOM, or EU table rates matching this country, suppress the generic
-            // `*` fallback unless no more specific table rate matched.
+            // « Livraison Union européenne » is not for a Paris address that has its own French rate.
             let max_specificity = best_by_method
                 .values()
                 .map(|(spec, _, _)| *spec)
@@ -1116,7 +1117,7 @@ impl StandardShippingCarrier {
                 .unwrap_or(0);
 
             for (method_code, (spec, price, row)) in best_by_method {
-                if max_specificity > 0 && spec == 0 {
+                if spec < max_specificity {
                     continue;
                 }
                 quotes.push(ShippingRateQuote {
@@ -1616,6 +1617,28 @@ mod tests {
             _module_id: &str,
         ) -> Result<BTreeMap<String, serde_json::Value>, GelyanError> {
             Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn default_grid_offers_only_the_rate_of_the_destination() {
+        let carrier = StandardShippingCarrier::with_defaults();
+        for (country, weight, expected) in [
+            ("FR", 500, "fr_colis_suivi"),
+            ("FR", 3_500, "fr_colis_suivi"),
+            ("BE", 500, "eu_standard"),
+            ("BE", 3_500, "eu_standard"),
+        ] {
+            let quotes = carrier
+                .quote_rates(&sample_req(country, true, true, "fr-FR", "50.00", weight))
+                .await
+                .unwrap();
+            let table: Vec<&str> = quotes
+                .iter()
+                .map(|q| q.method_code.as_str())
+                .filter(|code| ![METHOD_FLAT_RATE, METHOD_FREE_SHIPPING].contains(code))
+                .collect();
+            assert_eq!(table, [expected], "{country} {weight} g");
         }
     }
 

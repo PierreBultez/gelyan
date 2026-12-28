@@ -129,8 +129,8 @@ pub use dashboard::{
 pub use db::{MIGRATOR, check_database_readiness, connect_pool, run_migrations};
 pub use demo::{
     DEMO_COUPON_CODE, DemoInstallReport, DemoPhotos, PhotoCheckReport, PhotoPackReport,
-    PhotoPackSource, check_demo_photos, install_demo, pack_demo_photos, preview_demo_photos,
-    released_photo_pack,
+    PhotoPackSource, RELEASED_PHOTO_PACK, check_demo_photos, install_demo, pack_demo_photos,
+    preview_demo_photos,
 };
 pub use invoicing::{
     AdminCreditMemoListFilter, AdminInvoiceListFilter, CONFIG_AUTO_INVOICE_ON_PAYMENT,

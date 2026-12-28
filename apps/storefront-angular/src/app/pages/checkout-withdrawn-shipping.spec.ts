@@ -93,6 +93,22 @@ describe('Checkout when the chosen delivery method is withdrawn (P1.4c)', () => 
     document.body.replaceChildren();
   });
 
+  it('a refused choice unticks its box and says so (P1.5d)', async () => {
+    const { http, fixture, el } = await openCheckout([home], { shipping_carrier_code: null, shipping_method_code: null });
+    const radio = el.querySelector<HTMLInputElement>('input[name="shipping"]')!;
+    radio.click();
+    await settle(fixture);
+    expect(radio.checked).toBe(true);
+    http.expectOne('/api/store/v1/cart/shipping').flush(problem('shipping_method_unavailable', 422), {
+      status: 422, statusText: 'Unprocessable Entity',
+    });
+    await settle(fixture);
+    for (const r of http.match(RATES)) r.flush({ rates: [home] });
+    await settle(fixture);
+    expect(el.querySelector('#shipping-error')).not.toBeNull();
+    expect(el.querySelector('input[name="shipping"]:checked')).toBeNull();
+  });
+
   it('REV-05: explains it and never sends a complete order', async () => {
     const { http, fixture, el } = await openCheckout([home]);
     expect(el.querySelector('#shipping-error')?.textContent).toContain(WITHDRAWN);

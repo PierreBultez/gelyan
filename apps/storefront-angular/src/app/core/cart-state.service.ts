@@ -13,7 +13,7 @@ import {
   type SearchPickupPointsParams,
   type ShippingRateOptionDto,
 } from '@gelyan/sdk-angular';
-import { type Observable, firstValueFrom } from 'rxjs';
+import { type Observable, firstValueFrom, timeout } from 'rxjs';
 
 import { clearStoredCartToken, writeStoredCartToken } from './api-origin';
 import { formatPercentLabel, parseQty } from './format';
@@ -54,6 +54,9 @@ export function couponNotApplicableMessage(
 /** Payment module code (`bank_transfer`, `stripe`, …) as listed by `/bootstrap` `payment_methods`. */
 export type PaymentMethodCode = string;
 
+/** Longest wait for the address, the delivery method and the delivery rates of a checkout. */
+export const CHECKOUT_ANSWER_TIMEOUT_MS = 12_000;
+
 /**
  * What the shopper needs to see after placing an order (confirmation page, Stripe return, Stripe
  * retry). Kept in `sessionStorage` only (tab-scoped, cleared when the tab closes): the API exposes
@@ -78,6 +81,8 @@ export interface OrderSnapshot {
   requiresShipping?: boolean;
   lines: {
     name: string;
+    /** Photo of the variant, absent from the snapshots of an earlier version. */
+    imageUrl?: string | null;
     selectedOptionsLabel?: string | null;
     qty: number;
     totalDisplay: string;
@@ -305,6 +310,9 @@ export class CartStateService {
   /** Every cart-returning request gets a number; only the latest one may replace the cart. */
   private cartSeq = 0;
   private ratesSeq = 0;
+  private destinationSeq = 0;
+  /** Last destination or delivery method request, until it settles. */
+  private checkoutTurn: Promise<unknown> | null = null;
 
   readonly cart = this.cartSignal.asReadonly();
   readonly loading = computed(() => this.pendingSignal() > 0);
@@ -364,12 +372,36 @@ export class CartStateService {
    */
   async updateDestination(countryCode: string, postcode?: string): Promise<CartDto | null> {
     const trimmedPostcode = postcode?.trim();
-    return this.request(() =>
-      this.api.updateCartDestination({
-        country_code: countryCode.trim().toUpperCase(),
-        postcode: trimmedPostcode ? trimmedPostcode : undefined,
-      }),
+    const seq = ++this.destinationSeq;
+    return this.inTurn(async () =>
+      // An address replaced while it waited is never sent: the newest one is next in the queue.
+      seq === this.destinationSeq
+        ? this.request(() =>
+            this.api
+              .updateCartDestination({
+                country_code: countryCode.trim().toUpperCase(),
+                postcode: trimmedPostcode ? trimmedPostcode : undefined,
+              })
+              .pipe(timeout(CHECKOUT_ANSWER_TIMEOUT_MS)),
+          )
+        : null,
     );
+  }
+
+  /**
+   * The destination and the delivery method change the same fields of the cart: sent together, the
+   * server may handle them in any order and drop the method that was just chosen. Each one waits for
+   * the previous answer, whatever it is, and no longer than `CHECKOUT_ANSWER_TIMEOUT_MS`: a silent
+   * connection must not hold the next choice.
+   */
+  private inTurn<T>(call: () => Promise<T>): Promise<T> {
+    const turn = this.checkoutTurn ? this.checkoutTurn.then(call, call) : call();
+    this.checkoutTurn = turn;
+    const settled = () => {
+      if (this.checkoutTurn === turn) this.checkoutTurn = null;
+    };
+    turn.then(settled, settled);
+    return turn;
   }
 
   /** `GET /cart/shipping-rates` for the current destination and contents. */
@@ -377,7 +409,9 @@ export class CartStateService {
     const seq = ++this.ratesSeq;
     this.ratesLoadingSignal.set(true);
     try {
-      const response = await firstValueFrom(this.api.getCartShippingRates());
+      const response = await firstValueFrom(
+        this.api.getCartShippingRates().pipe(timeout(CHECKOUT_ANSWER_TIMEOUT_MS)),
+      );
       if (seq === this.ratesSeq) {
         this.ratesSignal.set(response.rates);
       }
@@ -401,13 +435,17 @@ export class CartStateService {
     pickupPointId?: string,
     pickupCountryCode?: string,
   ): Promise<CartDto> {
-    return this.mutate(() =>
-      this.api.selectCartShipping({
-        carrier_code: carrierCode,
-        method_code: methodCode,
-        ...(pickupPointId ? { pickup_point_id: pickupPointId } : {}),
-        ...(pickupCountryCode ? { pickup_country_code: pickupCountryCode } : {}),
-      }),
+    return this.inTurn(() =>
+      this.mutate(() =>
+        this.api
+          .selectCartShipping({
+            carrier_code: carrierCode,
+            method_code: methodCode,
+            ...(pickupPointId ? { pickup_point_id: pickupPointId } : {}),
+            ...(pickupCountryCode ? { pickup_country_code: pickupCountryCode } : {}),
+          })
+          .pipe(timeout(CHECKOUT_ANSWER_TIMEOUT_MS)),
+      ),
     );
   }
 
@@ -583,6 +621,7 @@ export class CartStateService {
               : null;
           return {
             name: item.parent_name || item.product_name,
+            imageUrl: item.image_url ?? null,
             selectedOptionsLabel,
             qty: parseQty(item.qty),
             totalDisplay: item.row_total_incl_tax_display,

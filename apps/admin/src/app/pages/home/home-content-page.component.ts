@@ -35,7 +35,7 @@ import {
 } from './home-content.model';
 import { HomePreviewComponent } from './home-preview.component';
 
-type ImageField = 'campaignWide' | 'campaignMobile' | 'editorialImage';
+type ImageField = 'campaignWide' | 'campaignMobile' | 'editorialImage' | 'sharingImage';
 type PathField = 'campaignPath1' | 'campaignPath2' | 'editorialPath';
 interface LinkTarget { path: string; label: string }
 
@@ -62,7 +62,8 @@ function categoryTargets(nodes: readonly AdminCategoryTreeNodeDto[], trail = '')
   });
 }
 
-/** « Contenu › Page d'accueil » (P1.5a): layout and four sections of a store's home page. */
+/** « Contenu › Page d'accueil » (P1.5a): layout and four sections of a store's home
+ * page, plus the image shown when its pages are shared (P1.5d). */
 @Component({
   selector: 'gelyan-admin-home-content-page',
   imports: [

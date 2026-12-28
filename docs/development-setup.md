@@ -53,9 +53,10 @@ npm run dev -- --fresh --stripe-mock  # also start the local Stripe API mock (12
   Admin accounts printed at startup: `super_admin` and `operator`), local dev media under
   `.gelyan-dev/media`, and Meilisearch CE state under `.gelyan-dev/meilisearch`; your `gelyan`
   database and `.env` are never touched.
-- What a new database holds is your choice: the demo shop without photos (default until the photo pack
-  is published in P1.5d), `-- --photos <folder or pack>` for the demo with the photos you have, or
-  `-- --blank` for a shop without products. On an existing database, add `--fresh`: it erases it.
+- What a new database holds is your choice: the demo shop with its photos (default: the pack of about 208 MB is
+  downloaded once and kept in `var/cache/demo-assets/`), `-- --without-photos` for the demo without
+  download, `-- --photos <folder or pack>` for photos you already have, or `-- --blank` for a shop
+  without products. On an existing database, add `--fresh`: it erases it.
   Encoding the 276 originals takes about eight minutes; make a pack once
   (`target/debug/gelyan-cli demo pack-photos --dir <folder> --out <file>.tar.zst`, with
   `--allow-missing` when photos are missing) and each later installation takes seconds. The report is `.gelyan-dev/demo-install.json`.
@@ -203,6 +204,8 @@ cargo run -p gelyan-cli -- migrate
 cargo run -p gelyan-cli -- seed
 
 # Or install the Kopang demo shop, 100 products (strictly refuses non-empty databases):
+cargo run -p gelyan-cli -- demo install
+# ... or without photos and without network:
 cargo run -p gelyan-cli -- demo install --without-photos
 # ... or with photos you already have, a folder of originals or a pack:
 cargo run -p gelyan-cli -- demo install --photos var/demo-assets/originals
@@ -257,6 +260,7 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
    GELYAN_API_INTERNAL_URL=http://127.0.0.1:8080 \
      GELYAN_PUBLIC_ORIGIN=http://127.0.0.1:4200 \
      NG_ALLOWED_HOSTS=localhost,127.0.0.1,[::1] \
+     GELYAN_DEMO_MODE=true \
      node dist/storefront-angular/server/server.mjs
    ```
 5. **Access Admin Back-Office**:
@@ -272,9 +276,11 @@ GELYAN_ADMIN_PASSWORD="ChangeMeStrongPassword!2026" \
 
 ```bash
 (cd crates/gelyan-core && \
-  GELYAN_CORE_DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan" \
+  GELYAN_CORE_DATABASE_URL="postgres://gelyan_migrator:gelyan_migrator_dev@127.0.0.1:5432/gelyan?options[enable_hashjoin]=off&options[enable_mergejoin]=off" \
   cargo sqlx prepare -- --all-targets)
 ```
+
+Keep the two options. `sqlx` guesses which columns may be null from the query plan, and PostgreSQL chooses its plan from the data. With nested loops only, an empty database and a filled one give the same metadata. `scripts/check-all.sh` does the same.
 
 ## 6. Run Full Local Verification
 

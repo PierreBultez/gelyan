@@ -87,7 +87,7 @@ The default `npm run dev -- --fresh` stack runs in demo mode and registers the s
    curl -s -o /dev/null -w 'sitemap.xml %{http_code}\n' http://127.0.0.1:4200/sitemap.xml
    ```
 
-   ✅ Prints `User-agent: *` / `Disallow: /`, then `sitemap.xml 404`. A root child such as `/sitemap-<run>-1.xml`, the old `/sitemaps/<file>` path and `/media/sitemaps/...` also answer 404; demo mode neither schedules nor serves sitemap files.
+   ✅ Prints `User-agent: *` / `Disallow:` (empty since P1.5d: the pages carry `noindex`), then `sitemap.xml 404`. A root child such as `/sitemap-<run>-1.xml`, the old `/sitemaps/<file>` path and `/media/sitemaps/...` also answer 404; demo mode neither schedules nor serves sitemap files.
 
 8. **Complete the seller record before live mode (browser).** In **Configuration › Informations légales**, replace the demo placeholders so the live start-up guard accepts the seller:
 

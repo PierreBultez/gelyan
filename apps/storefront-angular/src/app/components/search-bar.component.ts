@@ -64,7 +64,7 @@ const DEBOUNCE_MS = 200;
 
       @if (isOpen()) {
         <div
-          class="kp-listbox absolute right-0 left-0 z-[var(--z-overlay)] mt-1 max-h-96 overflow-y-auto"
+          class="kp-listbox absolute right-0 left-0 lg:left-auto lg:w-[max(100%,24rem)] z-[var(--z-overlay)] mt-1 max-h-96 overflow-y-auto"
         >
           @if (loading()) {
             <p class="kp-option kp-muted">Recherche en cours…</p>

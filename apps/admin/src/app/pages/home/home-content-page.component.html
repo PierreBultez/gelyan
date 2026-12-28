@@ -131,6 +131,16 @@
         </mat-form-field>
         <ng-container [ngTemplateOutlet]="linkFields" [ngTemplateOutletContext]="{ legend: 'Lien du bandeau', label: fields.editorialLabel, path: fields.editorialPath }" />
       </section>
+
+      <section class="space-y-3 rounded-lg border border-line bg-surface p-4" aria-labelledby="home-sharing-title">
+        <h2 id="home-sharing-title" class="text-base font-semibold">Partage</h2>
+        <p class="text-sm text-text-muted">
+          L'image qui accompagne un lien vers la boutique dans une messagerie ou un réseau social. Un produit utilise sa propre photo. Elle n'apparaît pas sur la page d'accueil.
+        </p>
+        <gelyan-admin-image-field label="Image de partage" help="Idéalement 2 400 × 1 260 px." ratio="40 / 21"
+          [image]="imageOf(draft().sharingImage)" [busy]="uploading() === 'sharingImage'" [disabled]="!canEdit() || busy()"
+          [error]="uploadErrors()['sharingImage'] ?? ''" (chosen)="upload('sharingImage', $event)" (removed)="removeImage('sharingImage')" />
+      </section>
     </form>
 
     <div class="min-w-0 xl:sticky xl:top-20 xl:self-start">

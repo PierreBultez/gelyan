@@ -2665,7 +2665,8 @@ fn sitemap_file_builder_enforces_the_45k_split_and_escapes_xml() {
 #[test]
 fn robots_demo_and_real_block_follow_the_spec() {
     let demo = gelyan_core::robots::render_robots_txt("https://shop.example", &[], true);
-    assert_eq!(demo, "User-agent: *\nDisallow: /\n");
+    // Open to robots: they must read a page to learn that it must not be indexed.
+    assert_eq!(demo, "User-agent: *\nDisallow:\n");
     let real = gelyan_core::robots::render_robots_txt(
         "https://shop.example/",
         &["Disallow: /promotions".to_owned()],

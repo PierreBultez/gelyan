@@ -107,7 +107,7 @@ async fn tax_class_tx(tx: &mut Transaction<'_, Postgres>, code: &str) -> Result<
 /// After the category (0), price (10) and availability (20) filters of the shop.
 const FIRST_FACET_POSITION: i32 = 30;
 
-/// The eight filterable attributes of §5.1, then the composition shown as text.
+/// The eight filterable attributes of §5.1, then the composition and the care advice shown as text.
 async fn write_attributes_tx(
     tx: &mut Transaction<'_, Postgres>,
     baseline: &SeedSummary,
@@ -162,13 +162,15 @@ async fn write_attributes_tx(
         display_mode: "dropdown",
         options: plain(SEASONS),
     });
-    definitions.push(Definition {
-        code: "composition",
-        label: "Composition",
-        axis: false,
-        display_mode: "dropdown",
-        options: Vec::new(),
-    });
+    for (code, label) in [("composition", "Composition"), ("care", "Entretien")] {
+        definitions.push(Definition {
+            code,
+            label,
+            axis: false,
+            display_mode: "dropdown",
+            options: Vec::new(),
+        });
+    }
 
     let mut ids = BTreeMap::new();
     let mut items = Vec::new();
@@ -185,7 +187,8 @@ async fn write_attributes_tx(
                 is_filterable: has_options,
                 is_filterable_in_search: None,
                 facet_position: has_options.then_some(FIRST_FACET_POSITION + position * 10),
-                is_searchable: true,
+                // Nobody looks for « cire » to find what must be waxed.
+                is_searchable: definition.code != "care",
                 is_variant_axis: definition.axis,
                 is_required: false,
                 display_mode: Some(definition.display_mode.to_owned()),
@@ -388,8 +391,13 @@ impl Writer<'_> {
         };
         let listed_text = |text: &str| (!is_variant).then(|| text.to_owned());
         let mut attributes_i18n = serde_json::Map::new();
-        if !product.composition.is_empty() {
-            attributes_i18n.insert("composition".to_owned(), json!(product.composition));
+        for (code, text) in [
+            ("composition", &product.composition),
+            ("care", &product.care),
+        ] {
+            if !text.is_empty() {
+                attributes_i18n.insert(code.to_owned(), json!(text));
+            }
         }
         let is_virtual = product.product_type == "virtual";
         let engraved = product.sku == "KPG-ASKG";

@@ -376,6 +376,12 @@ const NOTHING_LEFT =
                     </kp-field>
                   }
                 </div>
+                @if (destinationError(); as message) {
+                  <div id="destination-error" tabindex="-1" role="alert" class="kp-stack gap-3" data-testid="destination-error">
+                    <p class="kp-error"><kp-icon name="error" /><span>{{ message }}</span></p>
+                    <button kpButton="secondary" type="button" class="self-start" (click)="retryDestination()">Réessayer</button>
+                  </div>
+                }
                 @if (updatingDestination()) {
                   <p role="status" class="kp-sm kp-muted">
                     {{ cart.requires_shipping ? 'Mise à jour des frais de livraison et des taxes…' : 'Mise à jour des taxes…' }}
@@ -475,7 +481,7 @@ const NOTHING_LEFT =
                       <label class="kp-choice kp-check is-radio" data-testid="shipping-option">
                         <input class="kp-sr" type="radio" name="shipping"
                           [value]="rateKeyOf(rate)"
-                          [checked]="selectedShippingKey() === rateKeyOf(rate)"
+                          [checked]="(choosingShippingKey() ?? selectedShippingKey()) === rateKeyOf(rate)"
                           [disabled]="selectingShipping() || pickupSelecting()"
                           (change)="chooseShipping(rate)" />
                         <span class="kp-check__box"></span>
@@ -598,7 +604,7 @@ const NOTHING_LEFT =
                   @for (item of cart.items; track item.id) {
                     <li class="kp-sum kp-sm">
                       <span>
-                        {{ item.parent_name || item.product_name }} × {{ item.qty }}
+                        {{ item.parent_name || item.product_name }}&nbsp;×&nbsp;{{ item.qty }}
                         @if ((item.selected_options?.length ?? 0) > 0) {
                           <span class="block kp-xs kp-muted" data-testid="checkout-line-options">
                             @for (opt of item.selected_options; track opt.attribute_code; let last = $last) {
@@ -725,9 +731,17 @@ export class CheckoutPageComponent implements OnInit {
 
   protected readonly submitting = signal(false);
   protected readonly selectingShipping = signal(false);
+  /** Method just ticked, until the server answers: a refused choice unticks its box again. */
+  protected readonly choosingShippingKey = signal<string | null>(null);
   /** A pick-up point selection (`PUT /cart/shipping`) is in flight in the picker. */
   protected readonly pickupSelecting = signal(false);
   protected readonly updatingDestination = signal(false);
+  /** The cart does not know the address on screen: its delivery costs and taxes are not known either. */
+  private readonly destinationFailure = signal<string | null>(null);
+  /** A confirmed pick-up point carries its own destination: the address on screen no longer matters. */
+  protected readonly destinationError = computed(() =>
+    this.isPickupDelivery() && this.confirmedPickupPoint() ? null : this.destinationFailure(),
+  );
   protected readonly ratesFailed = signal(false);
   /** Rates were read at least once: an empty list then means that nothing is offered. */
   private readonly ratesLoaded = signal(false);
@@ -1321,6 +1335,7 @@ export class CheckoutPageComponent implements OnInit {
 
   private async applyShipping(rate: ShippingRateOptionDto, wasPickup: boolean): Promise<void> {
     this.selectingShipping.set(true);
+    this.choosingShippingKey.set(this.rateKeyOf(rate));
     this.shippingError.set(null);
     this.pageError.set(null);
     try {
@@ -1334,8 +1349,10 @@ export class CheckoutPageComponent implements OnInit {
       }
     } catch (err) {
       this.shippingError.set(problemMessage(err, 'Ce mode de livraison n’a pas pu être appliqué. Réessayez.'));
-      await this.refreshRates();
+      // Not awaited: another choice is possible at once. An order waits for the latest reload anyway.
+      void this.refreshRates();
     } finally {
+      this.choosingShippingKey.set(null);
       this.selectingShipping.set(false);
     }
   }
@@ -1379,8 +1396,9 @@ export class CheckoutPageComponent implements OnInit {
 
   private async syncDestination(countryCode: string, postcode: string): Promise<void> {
     const seq = ++this.destinationSyncSeq;
-    const previousKey = this.selectedShippingKey();
+    const previousKey = this.choosingShippingKey() ?? this.selectedShippingKey();
     this.updatingDestination.set(true);
+    this.destinationFailure.set(null);
     try {
       const updated = await this.cartState.updateDestination(countryCode, postcode || undefined);
       if (seq !== this.destinationSyncSeq || !updated) {
@@ -1396,13 +1414,18 @@ export class CheckoutPageComponent implements OnInit {
       }
     } catch (err) {
       if (seq === this.destinationSyncSeq) {
-        this.pageError.set(problemMessage(err, 'Impossible de recalculer la commande pour cette adresse.'));
+        this.destinationFailure.set(problemMessage(err, 'Impossible de recalculer la commande pour cette adresse.'));
       }
     } finally {
       if (seq === this.destinationSyncSeq) {
         this.updatingDestination.set(false);
       }
     }
+  }
+
+  protected retryDestination(): Promise<void> {
+    this.destinationSync = this.syncDestination(this.lastSyncedCountry, this.lastSyncedPostcode);
+    return this.destinationSync;
   }
 
   /** Re-sync the cart destination when it differs from the address (after a `409 price_changed`). */
@@ -1447,6 +1470,11 @@ export class CheckoutPageComponent implements OnInit {
       // the in-flight destination / shipping requests (else the API answers 409 price_changed).
       this.pendingDestinationRun?.();
       await this.destinationSync;
+      if (this.destinationError()) await this.retryDestination();
+      if (this.destinationError()) {
+        setTimeout(() => this.document.getElementById('destination-error')?.focus());
+        return;
+      }
       await this.shippingSelection;
       // The order is checked against the methods of the latest reload, never an older list.
       await this.settledRates();

@@ -5,7 +5,7 @@ import { MatSnackBar } from '@angular/material/snack-bar';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 
 import { AccountService } from '../core/account.service';
-import { CartStateService } from '../core/cart-state.service';
+import { CartStateService, type OrderSnapshot } from '../core/cart-state.service';
 import { formatDateFr, formatDateTimeFr } from '../core/format';
 import { SeoService } from '../core/seo.service';
 import { AlertComponent } from '../ui/alert.component';
@@ -40,17 +40,6 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
           </span>
         </p>
       </div>
-
-      @if (account.customer() === null) {
-        <section class="kp-panel kp-pad kp-stack mt-6 gap-3" aria-labelledby="account-offer-title" data-testid="account-offer">
-          <h2 id="account-offer-title" class="kp-h4">Créer un compte</h2>
-          <p>Retrouvez cette commande, ses factures et vos adresses dans un espace client. Nous enverrons un lien
-             de confirmation à {{ order.customerEmail }} ; la commande sera rattachée au compte une fois l’adresse confirmée.</p>
-          <a class="kp-btn kp-btn--secondary self-start" routerLink="/compte/inscription"
-             [state]="{ email: order.customerEmail, orderId: order.orderId,
-                        orderToken: order.accountOfferToken || order.trackingToken || null }">Créer mon compte</a>
-        </section>
-      }
 
       <div class="kp-cols kp-cols--84 kp-cols--g64 items-start pt-6">
         <div class="kp-stack gap-6">
@@ -154,8 +143,22 @@ const ORDER_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,39}$/;
             </ol>
           </section>
           <div class="flex flex-wrap gap-3">
-            <a class="kp-btn kp-btn--primary" routerLink="/">Continuer mes achats</a>
+            <!-- A guest gets the personal link by e-mail; the tracking page sends another on request. -->
+            <a class="kp-btn kp-btn--primary" [routerLink]="trackingRoute(order)"
+               [state]="account.customer() ? undefined : { order_number: order.orderNumber, email: order.customerEmail }"
+               data-testid="track-order">Suivre ma commande</a>
+            <a class="kp-btn kp-btn--secondary" routerLink="/">Continuer mes achats</a>
           </div>
+          @if (account.customer() === null) {
+            <section class="kp-panel kp-pad kp-stack gap-3" aria-labelledby="account-offer-title" data-testid="account-offer">
+              <h2 id="account-offer-title" class="kp-h4">Créer un compte</h2>
+              <p>Retrouvez cette commande, ses factures et vos adresses dans un espace client. Nous enverrons un lien
+                 de confirmation à {{ order.customerEmail }} ; la commande sera rattachée au compte une fois l’adresse confirmée.</p>
+              <a class="kp-btn kp-btn--secondary self-start" routerLink="/compte/inscription"
+                 [state]="{ email: order.customerEmail, orderId: order.orderId,
+                            orderToken: order.accountOfferToken || order.trackingToken || null }">Créer mon compte</a>
+            </section>
+          }
         </div>
         <aside aria-labelledby="order-summary-title">
           <kp-order-summary [order]="order" />
@@ -253,6 +256,11 @@ export class OrderConfirmationPageComponent {
         this.cartState.markPaymentReturned(order.orderNumber);
       }
     });
+  }
+
+  /** The order itself for a customer; the request form, filled by the link, for a guest. */
+  protected trackingRoute(order: OrderSnapshot): string[] {
+    return this.account.customer() ? ['/compte/commandes', order.orderId] : ['/suivi-commande'];
   }
 
   protected copy(value: string, message: string): void {

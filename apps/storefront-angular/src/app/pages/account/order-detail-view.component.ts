@@ -1,4 +1,4 @@
-import { Component, input, output } from '@angular/core';
+import { Component, computed, inject, input, output } from '@angular/core';
 import { type CustomerDocumentDto, type CustomerOrderDetailDto } from '@gelyan/sdk-angular';
 
 import {
@@ -10,7 +10,10 @@ import {
   shipmentStatusLabel,
 } from '../../core/account-text';
 import { formatDateFr } from '../../core/format';
+import { StoreContextService } from '../../core/store-context.service';
 import { CartReductionsComponent } from '../../ui/cart-reductions.component';
+import { IconComponent } from '../../ui/icon.component';
+import { MediaImageComponent } from '../../ui/media-image.component';
 
 /**
  * One order, as the customer area and guest tracking show it (spec §5–§6). Statuses go through
@@ -18,7 +21,7 @@ import { CartReductionsComponent } from '../../ui/cart-reductions.component';
  */
 @Component({
   selector: 'gelyan-order-detail-view',
-  imports: [CartReductionsComponent],
+  imports: [CartReductionsComponent, IconComponent, MediaImageComponent],
   template: `
     @let o = order();
     <div class="kp-stack gap-6">
@@ -33,12 +36,34 @@ import { CartReductionsComponent } from '../../ui/cart-reductions.component';
         }
       </dl>
 
-      <section class="kp-stack gap-3" aria-labelledby="order-lines-title">
-        <h2 id="order-lines-title" class="kp-h3">Articles</h2>
+      @if (steps(); as list) {
+        <section class="kp-stack gap-4" aria-labelledby="order-steps-title">
+          <h2 id="order-steps-title" class="kp-h4">Suivi</h2>
+          <ol class="kp-steps" data-testid="order-steps">
+            @for (step of list; track step.label; let i = $index) {
+              <li class="kp-step" [class.is-done]="step.done" [class.is-todo]="!step.done">
+                <span class="kp-step__dot" aria-hidden="true">
+                  @if (step.done) { <kp-icon name="check" size="sm" /> } @else { {{ i + 1 }} }
+                </span>
+                <div>
+                  <p class="kp-strong">{{ step.label }}@if (!step.done) { <span class="kp-sr"> (à venir)</span> }</p>
+                  @if (step.date; as day) { <p class="kp-sm kp-muted">{{ day }}</p> }
+                </div>
+              </li>
+            }
+          </ol>
+        </section>
+      }
+
+      <section class="kp-panel kp-pad kp-stack gap-3" aria-labelledby="order-lines-title">
+        <h2 id="order-lines-title" class="kp-h4">Articles</h2>
         <ul class="kp-stack gap-3">
           @for (line of o.items; track $index) {
             <li class="flex justify-between gap-4 border-b border-border pb-3">
-              <span class="grid gap-1">
+              @if (line.image_url; as photo) {
+                <span class="kp-img kp-r-45 kp-thumb"><kp-media-image [src]="photo" sizes="64px" /></span>
+              }
+              <span class="grid flex-1 content-start gap-1">
                 <span class="kp-strong">{{ line.product_name }}</span>
                 @if (line.options.length > 0) {
                   <span class="kp-sm">
@@ -50,7 +75,7 @@ import { CartReductionsComponent } from '../../ui/cart-reductions.component';
                 <span class="kp-sm">Quantité : {{ qty(line.qty) }}</span>
                 <kp-cart-reductions [reductions]="line.cart_reductions" [lineQuantity]="qty(line.qty)" />
               </span>
-              <span>{{ line.row_total_incl_tax_display }}</span>
+              <span class="num whitespace-nowrap">{{ line.row_total_incl_tax_display }}</span>
             </li>
           }
         </ul>
@@ -77,7 +102,7 @@ import { CartReductionsComponent } from '../../ui/cart-reductions.component';
       <div class="grid gap-6 sm:grid-cols-2">
         @if (o.pickup_point; as relay) {
           <section aria-labelledby="order-pickup-title" data-testid="order-pickup-point">
-            <h2 id="order-pickup-title" class="kp-h3">Point relais</h2>
+            <h2 id="order-pickup-title" class="kp-h4">Point relais</h2>
             @if (o.shipping_description) {
               <p class="kp-sm kp-muted">{{ o.shipping_description }}</p>
             }
@@ -87,24 +112,24 @@ import { CartReductionsComponent } from '../../ui/cart-reductions.component';
                 {{ line }}<br />
               }
               {{ relay.postcode }} {{ relay.city }}<br />
-              {{ relay.country_code }}
+              {{ store.countryName(relay.country_code) }}
             </address>
           </section>
         } @else if (o.shipping_address_lines; as lines) {
           <section aria-labelledby="order-ship-title">
-            <h2 id="order-ship-title" class="kp-h3">Adresse de livraison</h2>
-            <address class="not-italic">@for (l of lines; track $index) { {{ l }}<br /> }</address>
+            <h2 id="order-ship-title" class="kp-h4">Adresse de livraison</h2>
+            <address class="not-italic">@for (l of store.addressLines(lines); track $index) { {{ l }}<br /> }</address>
           </section>
         }
         <section aria-labelledby="order-bill-title">
-          <h2 id="order-bill-title" class="kp-h3">Adresse de facturation</h2>
-          <address class="not-italic">@for (l of o.billing_address_lines; track $index) { {{ l }}<br /> }</address>
+          <h2 id="order-bill-title" class="kp-h4">Adresse de facturation</h2>
+          <address class="not-italic">@for (l of store.addressLines(o.billing_address_lines); track $index) { {{ l }}<br /> }</address>
         </section>
       </div>
 
       @if (o.shipments.length > 0) {
         <section class="kp-stack gap-3" aria-labelledby="order-shipments-title">
-          <h2 id="order-shipments-title" class="kp-h3">Expéditions</h2>
+          <h2 id="order-shipments-title" class="kp-h4">Expéditions</h2>
           <ul class="kp-stack gap-3">
             @for (s of o.shipments; track s.shipment_number) {
               <li class="grid gap-1">
@@ -128,7 +153,7 @@ import { CartReductionsComponent } from '../../ui/cart-reductions.component';
 
       @if (o.documents.length > 0) {
         <section class="kp-stack gap-3" aria-labelledby="order-docs-title">
-          <h2 id="order-docs-title" class="kp-h3">Factures et avoirs</h2>
+          <h2 id="order-docs-title" class="kp-h4">Factures et avoirs</h2>
           <ul class="kp-stack gap-2">
             @for (d of o.documents; track d.id) {
               <li class="flex flex-wrap items-center justify-between gap-3">
@@ -151,6 +176,34 @@ import { CartReductionsComponent } from '../../ui/cart-reductions.component';
 export class OrderDetailViewComponent {
   readonly order = input.required<CustomerOrderDetailDto>();
   readonly download = output<CustomerDocumentDto>();
+  protected readonly store = inject(StoreContextService);
+
+  /** What is done and what comes next; nothing for an order that stopped or came back. */
+  protected readonly steps = computed(() => {
+    const o = this.order();
+    if (o.order_status === 'canceled' || o.fulfillment_status === 'returned' || o.payment_status === 'refunded') {
+      return null;
+    }
+    const sent = o.shipments.filter(({ shipped_at }) => shipped_at);
+    const delivered = o.fulfillment_status === 'delivered';
+    const shipped = delivered || o.fulfillment_status === 'shipped';
+    const inPart = o.fulfillment_status === 'partially_shipped';
+    const days = (dates: (string | null | undefined)[]) => dates.filter(Boolean).sort();
+    const last = (dates: (string | null | undefined)[]) => this.date(days(dates).at(-1));
+    return [
+      { label: 'Commande enregistrée', done: true, date: this.date(o.created_at) },
+      { label: 'Paiement reçu', done: ['paid', 'partially_refunded'].includes(o.payment_status), date: '' },
+      // A virtual order has no delivery method, hence nothing to ship.
+      ...(o.shipping_description
+        ? [
+            inPart
+              ? { label: 'Expédiée en partie', done: true, date: this.date(days(sent.map((s) => s.shipped_at))[0]) }
+              : { label: 'Expédiée', done: shipped, date: shipped ? last(sent.map((s) => s.shipped_at)) : '' },
+            { label: 'Livrée', done: delivered, date: delivered ? last(sent.map((s) => s.delivered_at)) : '' },
+          ]
+        : []),
+    ];
+  });
 
   protected readonly orderStatus = orderStatusLabel;
   protected readonly paymentStatus = paymentStatusLabel;

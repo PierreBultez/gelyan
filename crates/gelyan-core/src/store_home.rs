@@ -26,6 +26,8 @@ use crate::media::{
 pub const DEFAULT_HOME_LAYOUT: &str = "campaign";
 /// Entries of the main menu shown by the departments section.
 pub const HOME_DEPARTMENTS: usize = 4;
+/// Address of the optional content page the theme links next to the sizes of a product.
+pub const SIZE_GUIDE_PATH: &str = "/guide-des-tailles";
 /// Title of the new products section until the merchant writes one.
 pub const DEFAULT_NEW_PRODUCTS_TITLE: &str = "Nouveautés";
 /// An uploaded image no saved home page uses is removed by a later save, after this delay.
@@ -210,7 +212,15 @@ pub struct HomeEditorial {
     pub link: Option<HomeLink>,
 }
 
-/// The four sections of the home page, in no particular order: the theme's layout orders them.
+/// Image shown when a page of the shop is shared (40:21). Not a section: it never appears on the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HomeSharing {
+    pub media_id: Option<Uuid>,
+}
+
+/// The four sections of the home page, in no particular order (the theme's layout orders them), and
+/// the sharing image.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HomeSections {
@@ -218,6 +228,7 @@ pub struct HomeSections {
     pub departments: HomeDepartments,
     pub new_products: HomeNewProducts,
     pub editorial: HomeEditorial,
+    pub sharing: HomeSharing,
 }
 
 impl HomeSections {
@@ -239,6 +250,7 @@ impl HomeSections {
             self.campaign.wide_media_id,
             self.campaign.mobile_media_id,
             self.editorial.media_id,
+            self.sharing.media_id,
         ]
         .into_iter()
         .flatten()
@@ -635,6 +647,65 @@ pub async fn get_storefront_home(
     })
 }
 
+/// Store-wide content every page of a theme may need, next to the home page itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreShowcase {
+    /// `None` until the merchant uploads one: a theme must not use an image of its own instead.
+    pub sharing_image: Option<StoredImageView>,
+    /// Canonical path of the published page behind [`SIZE_GUIDE_PATH`] (a renamed page is followed).
+    pub size_guide_path: Option<String>,
+}
+
+/// Sharing image and size guide of a store (`GET /api/store/v1/bootstrap`). Every page waits for
+/// this answer: it reads two rows, and content it cannot read is logged and left out.
+pub async fn load_store_showcase(pool: &PgPool, store_id: Uuid) -> StoreShowcase {
+    fn optional<T>(store_id: Uuid, what: &str, read: Result<Option<T>, sqlx::Error>) -> Option<T> {
+        read.unwrap_or_else(|err| {
+            tracing::error!(%store_id, error = %err, "{what} unavailable: left out of the store settings");
+            None
+        })
+    }
+    // Only the identifier is read, never the other sections: one of them may have been written by a
+    // newer version.
+    let image = sqlx::query!(
+        r#"
+        SELECT m.storage_key, m.width, m.height, m.variants
+        FROM store_home_content home
+        JOIN store_media m ON m.store_id = home.store_id
+             AND m.id::text = home.sections #>> '{sharing,media_id}'
+        WHERE home.store_id = $1
+        "#,
+        store_id,
+    )
+    .fetch_optional(pool)
+    .await;
+    // Same rule as a link of the home page: the alias, followed once, then a published page.
+    let guide = sqlx::query_scalar!(
+        r#"
+        SELECT '/' || target.path AS "path!"
+        FROM route_aliases asked
+        JOIN route_aliases target
+          ON target.store_id = asked.store_id
+         AND target.path = CASE WHEN asked.http_status = 200 THEN asked.path
+                                ELSE asked.redirect_to END
+        JOIN cms_pages page ON page.id = target.target_id AND page.store_id = target.store_id
+        WHERE asked.store_id = $1 AND asked.path = $2
+          AND target.http_status = 200 AND target.target_type = 'cms_page'
+          AND page.status = 'published' AND page.current_version_id IS NOT NULL
+        "#,
+        store_id,
+        SIZE_GUIDE_PATH.trim_start_matches('/'),
+    )
+    .fetch_optional(pool)
+    .await;
+    StoreShowcase {
+        sharing_image: optional(store_id, "sharing image", image).map(|row| {
+            StoredImageView::new(&row.storage_key, row.width, row.height, &row.variants)
+        }),
+        size_guide_path: optional(store_id, "size guide", guide),
+    }
+}
+
 fn non_empty(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
@@ -709,6 +780,9 @@ pub struct SaveHomeContentInput {
     pub expected_revision: i64,
     pub layout_key: String,
     pub sections: HomeSections,
+    /// The caller said nothing about the sharing image: the saved one stays, and the one in
+    /// `sections` is ignored. A client older than this section must not erase it.
+    pub keep_sharing: bool,
 }
 
 /// Active store edited by an Admin screen, with the row the storefront readers use.
@@ -780,6 +854,9 @@ pub async fn save_home_content(
     let previous = load_saved_home(pool, store_id).await?;
     if previous.revision != input.expected_revision {
         return Err(home_conflict(previous.revision));
+    }
+    if input.keep_sharing {
+        sections.sharing = previous.sections.sharing.clone();
     }
     let known_paths: BTreeSet<&str> = previous
         .sections

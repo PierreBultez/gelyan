@@ -8,7 +8,7 @@ import { StoreContextService } from '../core/store-context.service';
 import { withFinalStop } from '../ui/badges.component';
 
 /**
- * Footer (README §5): ink surface, inverse wordmark, permanent « Renoncer au contrat ici » link
+ * Footer (README §5): ink surface, name of the shop (wordmark in demo mode), permanent « Renoncer au contrat ici » link
  * (Art. L221-18 / D221-5, visible without login), price-basis line. The withdrawal link opens the
  * merchant's external withdrawal page when configured and the native form when active (or when
  * `/bootstrap` failed: the link never disappears, and the page offers to try again).
@@ -25,14 +25,10 @@ import { withFinalStop } from '../ui/badges.component';
           <div
             class="col-span-full flex flex-wrap items-end justify-between gap-4 border-b border-text-muted pb-6"
           >
-            <img
-              src="/kopang-wordmark-inverse.svg"
-              [alt]="store.storeName()"
-              width="148"
-              height="32"
-              class="block h-8 w-auto"
-            />
-            @if (store.demoMode()) {
+            @if (!store.demoMode()) {
+              <p class="kp-logo__name">{{ store.storeName() }}</p>
+            } @else {
+              <img src="/kopang-wordmark-inverse.svg" alt="Kopang" width="148" height="32" class="block h-8 w-auto" />
               <p class="kp-sm max-w-[420px] text-text-inverse-muted">
                 Vêtements de travail et de plein air, taillés pour durer. Laine, cuir, toile : rien de
                 superflu.
@@ -52,6 +48,7 @@ import { withFinalStop } from '../ui/badges.component';
           <div>
             <p class="kp-footer__h">Aide</p>
             <ul class="kp-footer__list">
+              <li><a routerLink="/suivi-commande">Suivre une commande</a></li>
               <li><a routerLink="/aide/livraison-retours">Livraison et retours</a></li>
               <li><a routerLink="/aide/garanties-legales">Garanties légales</a></li>
               <li><a routerLink="/aide/contact">Nous contacter</a></li>
@@ -84,10 +81,8 @@ import { withFinalStop } from '../ui/badges.component';
       </div>
       <div class="kp-footer__legal" [class.border-t-0]="compact()">
         <span>
-          © {{ year }} {{ store.value()?.legal_entity_name }}
-          @if (store.demoMode()) {
-            — Kopang, marque fictive de démonstration
-          }
+          © {{ year }}
+          @if (store.demoMode()) { Kopang — marque fictive de démonstration } @else { {{ store.value()?.legal_entity_name }} }
           · Propulsé par Gelyan
         </span>
         @if (compact()) {

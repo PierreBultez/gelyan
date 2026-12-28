@@ -45,7 +45,7 @@ import { SaleBadgeComponent } from './badges.component';
         </p>
       }
       @if (unitPriceDisplay()) {
-        <p class="kp-sm num" data-testid="unit-price">soit {{ unitPriceDisplay() }}</p>
+        <p class="kp-sm num mt-2" data-testid="unit-price">soit {{ unitPriceDisplay() }}</p>
       }
     } @else {
       <div class="kp-stack gap-0.5">

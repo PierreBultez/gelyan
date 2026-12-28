@@ -46,11 +46,10 @@ interface RenderedImage {
             fill
           />
         } @else {
-          <!-- Legacy media (no variants): single URL, no generated srcset. -->
+          <!-- No variants: a single file, hence no srcset and no sizes. -->
           <img
             [ngSrc]="img.src"
             disableOptimizedSrcset
-            [sizes]="sizes()"
             [priority]="priority()"
             [alt]="alt()"
             fill

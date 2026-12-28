@@ -343,7 +343,13 @@ pub(crate) async fn load_product_variants_tx(
             COALESCE(inv.manage_stock, TRUE) AS "manage_stock!",
             COALESCE(inv.allow_backorder, FALSE) AS "allow_backorder!",
             (inv.quantity - inv.reserved_qty) AS available_qty,
-            thumb.storage_key AS thumbnail_key
+            (
+                SELECT m.storage_key
+                FROM product_media m
+                WHERE m.product_id = p.id
+                ORDER BY (m.role = 'main') DESC, m.position ASC, m.id ASC
+                LIMIT 1
+            ) AS "thumbnail_key?"
         FROM products p
         LEFT JOIN LATERAL (
             SELECT pt.name
@@ -355,13 +361,6 @@ pub(crate) async fn load_product_variants_tx(
         ) tr ON TRUE
         LEFT JOIN admin_catalog_public_price price ON price.product_id = p.id
         LEFT JOIN inventory_items inv ON inv.product_id = p.id AND inv.source_code = 'default'
-        LEFT JOIN LATERAL (
-            SELECT m.storage_key
-            FROM product_media m
-            WHERE m.product_id = p.id
-            ORDER BY (m.role = 'main') DESC, m.position ASC, m.id ASC
-            LIMIT 1
-        ) thumb ON TRUE
         WHERE p.parent_id = $1
         ORDER BY p.sku ASC
         "#,

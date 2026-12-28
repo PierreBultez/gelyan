@@ -189,7 +189,7 @@ html {
   --mat-form-field-outlined-outline-color: var(--color-border);
   --mat-form-field-outlined-hover-outline-color: var(--color-border-strong);
   --mat-form-field-outlined-focus-outline-color: var(--color-border-strong);
-  --mat-form-field-outlined-container-shape: 0;
+  --mat-form-field-outlined-container-shape: 0px; /* the unit matters: Material puts it inside `max()` */
   --mat-form-field-container-height: 48px;
   --mat-form-field-container-vertical-padding: 12px;
   --mat-form-field-outlined-input-text-color: var(--color-text);

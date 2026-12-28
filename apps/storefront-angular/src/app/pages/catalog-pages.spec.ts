@@ -516,7 +516,8 @@ describe('« À porter avec »', () => {
   it('shows the linked products with the usual card, in the API order', async () => {
     const { el } = await renderProduct({ related_products: [summaryFixture('b'), summaryFixture('a', { in_stock: false })] });
     const section = el.querySelector('[data-testid="related-products"]')!;
-    expect(section.querySelector('h2')?.textContent).toContain('À porter avec');
+    // Not sold by size: it is not worn.
+    expect(section.querySelector('h2')?.textContent).toContain('Va bien avec');
     expect([...section.querySelectorAll('kp-product-card a[href]')].map((a) => a.getAttribute('href')))
       .toEqual(['/p/b', '/p/a']);
     expect(section.textContent).toContain('Rupture');

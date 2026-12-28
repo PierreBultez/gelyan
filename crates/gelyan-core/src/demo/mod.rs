@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 pub use content::DEMO_COUPON_CODE;
 pub use data::DemoPhoto;
-pub use download::{PhotoPackSource, RELEASED_PHOTO_PACK, released_photo_pack};
+pub use download::{PhotoPackSource, RELEASED_PHOTO_PACK};
 pub use pack::{PhotoPackReport, pack_demo_photos};
 pub use photos::{PhotoCheckReport, check_demo_photos};
 
@@ -30,6 +30,7 @@ use crate::media::{
     EncodedMediaSet, StagedProductMedia, delete_blobs, insert_imported_product_media_tx,
     store_media_set, stored_media_variants,
 };
+use crate::offers::OfferEngine;
 use crate::pricing::JOB_TYPE_SEARCH_UPSERT_PRODUCT;
 use crate::search::enqueue_store_reindex_tx;
 use crate::seed::{SeedSummary, seed_baseline};
@@ -66,8 +67,6 @@ pub struct DemoInstallReport {
     #[serde(with = "time::serde::rfc3339")]
     pub coupon_starts_at: OffsetDateTime,
     pub photos_installed: usize,
-    /// Photos the shop has no place for yet: the sharing image arrives with P1.5d.
-    pub unused_photos: Vec<String>,
     /// Photos shown as an empty slot.
     pub missing_photos: Vec<String>,
     /// Files of the folder that match no expected photo.
@@ -126,12 +125,32 @@ async fn ensure_media_writable(storage: &dyn MediaStorage) -> Result<(), GelyanE
     storage.delete(&key).await
 }
 
+/// Compute the 30-day reference prices of the products on promotion, the only ones that show them.
+/// The whole catalogue would take ten times longer.
+async fn project_promotions(
+    pool: &PgPool,
+    channel_id: Uuid,
+    offers: &OfferEngine,
+) -> Result<(), GelyanError> {
+    let products: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT product_id FROM product_promotions
+         WHERE channel_id = $1 AND valid_period @> now() ORDER BY 1",
+    )
+    .bind(channel_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    offers.catch_up_products(pool, channel_id, &products).await
+}
+
 /// Fill an empty database with the demo shop. Everything that can be refused is refused before the
-/// first write. `progress` receives the photos done and their total.
+/// first write. `offers` holds the delivery and payment methods the reference prices are computed
+/// with. `progress` receives the photos done and their total.
 pub async fn install_demo(
     pool: &PgPool,
     storage: &dyn MediaStorage,
     photos: &DemoPhotos,
+    offers: &OfferEngine,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<DemoInstallReport, GelyanError> {
     let started = Instant::now();
@@ -167,6 +186,12 @@ pub async fn install_demo(
         ),
     })?;
 
+    // The first visitor of a promotion already sees its prior price. A failure here does not spoil
+    // the shop: the worker of the server computes what is missing in its first minutes.
+    if let Err(err) = project_promotions(pool, baseline.channel_id, offers).await {
+        tracing::warn!(error = %err, "30-day reference prices left to the server");
+    }
+
     Ok(DemoInstallReport {
         attributes: written.attributes,
         categories: written.categories,
@@ -177,7 +202,6 @@ pub async fn install_demo(
         coupon_code: DEMO_COUPON_CODE,
         coupon_starts_at,
         photos_installed: stored.installed,
-        unused_photos: stored.unused,
         missing_photos,
         ignored_files,
         media_bytes: stored.bytes,
@@ -287,7 +311,6 @@ async fn store_photos(
 #[derive(Default)]
 struct StoredPhotos {
     installed: usize,
-    unused: Vec<String>,
     bytes: u64,
 }
 
@@ -305,10 +328,6 @@ struct Placer<'a> {
 
 impl Placer<'_> {
     async fn place(&mut self, photo: &DemoPhoto, set: EncodedMediaSet) -> Result<(), GelyanError> {
-        if photo.kind == "partage" {
-            self.stored.unused.push(photo.file.clone());
-            return Ok(());
-        }
         let size = set.main.bytes.len() + set.variants.iter().map(|v| v.bytes.len()).sum::<usize>();
         self.stored.installed += 1;
         self.stored.bytes += size as u64;

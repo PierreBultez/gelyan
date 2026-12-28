@@ -10,6 +10,13 @@ import { SeoService } from '../../core/seo.service';
 import { FieldComponent, describedBy } from '../../ui/field.component';
 import { OrderDetailViewComponent } from './order-detail-view.component';
 
+/** Filled by the confirmation page through the history entry: neither value ever enters the address. */
+function fromConfirmation(): { order_number: string; email: string } {
+  const state = (typeof history === 'undefined' ? null : history.state) as Record<string, unknown> | null;
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return { order_number: text(state?.['order_number']), email: text(state?.['email']) };
+}
+
 /**
  * Guest order tracking (spec §6): `/suivi-commande#t=<token>`. The fragment is read once in the
  * browser, removed from the address bar, and posted in a body; the token is held in memory only.
@@ -51,7 +58,7 @@ import { OrderDetailViewComponent } from './order-detail-view.component';
             </p>
           } @else {
             <p>Indiquez le numéro de votre commande et l’adresse e-mail utilisée pour la passer. Nous vous enverrons un lien de suivi.</p>
-            <form class="kp-stack gap-4" [formRoot]="request" novalidate>
+            <form class="kp-panel kp-pad kp-stack gap-4" [formRoot]="request" novalidate>
               @if (error()) { <p id="account-error" class="kp-error" role="alert" tabindex="-1">{{ error() }}</p> }
               <kp-field label="Numéro de commande" for="track-number" hint="Il figure dans l’e-mail de confirmation."
                         [error]="announced() && request.order_number().invalid() ? 'Indiquez le numéro de commande.' : null">
@@ -92,7 +99,7 @@ export class TrackingPageComponent {
   /** Each look-up gets a generation; a slower answer to an older link is ignored. */
   private generation = 0;
 
-  protected readonly model = signal({ order_number: '', email: '' });
+  protected readonly model = signal(fromConfirmation());
   protected readonly request = form(this.model, (v) => {
     required(v.order_number);
     maxLength(v.order_number, 64);

@@ -14,7 +14,7 @@ import {
  * Sprint P1.4g — legal CMS pages, generated blocks, sale terms, contact form, robots.txt,
  * sitemap and Admin screens.
  *
- * The E2E stack runs in demo mode: robots.txt is `Disallow: /`, no sitemap file exists and the
+ * The E2E stack runs in demo mode: robots.txt blocks nothing, no sitemap file exists and the
  * sale terms are deployment-managed (demo synthetic version). Real-store robots, Admin-managed
  * terms publication and retention are proven by the HTTP and PostgreSQL suites.
  */
@@ -409,10 +409,10 @@ adminTest('C3: the seller information screen saves and the API keeps the new val
   await admin.dispose();
 });
 
-test('C5: the demo storefront serves Disallow: / and no sitemap file', async ({ request }) => {
+test('C5: the demo storefront lets crawlers read noindex and serves no sitemap file', async ({ request }) => {
   const robots = await request.get('/robots.txt');
   expect(robots.status()).toBe(200);
-  expect(await robots.text()).toBe('User-agent: *\nDisallow: /\n');
+  expect(await robots.text()).toBe('User-agent: *\nDisallow:\n');
   expect((await request.get('/sitemap.xml')).status()).toBe(404);
   expect((await request.get('/sitemap-00000000000000000000000000000000-1.xml')).status()).toBe(404);
   expect((await request.get('/sitemaps/sitemap-00000000000000000000000000000000-1.xml')).status()).toBe(404);

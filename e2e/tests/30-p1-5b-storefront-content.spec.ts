@@ -24,6 +24,8 @@ const expect = baseExpect.configure({ timeout: 20_000 });
 type Section = 'campaign' | 'departments' | 'new_products' | 'editorial';
 const DEFAULT_ORDER: Section[] = ['campaign', 'departments', 'new_products', 'editorial'];
 const PRODUCT = `/p/${PLAID.slug}`;
+/** A throw is not worn: « À porter avec » is the title of the products sold by size (P1.5d). */
+const LINKED = 'Va bien avec';
 
 let api: APIRequestContext;
 let shop: APIRequestContext;
@@ -550,13 +552,13 @@ test('phone with the keyboard alone: sub-categories, Escape level by level', asy
   await expect(nav).toBeHidden();
 });
 
-test('« À porter avec »: keyboard, axe and stable layout at both widths', async ({ browser }) => {
+test('linked products: keyboard, axe and stable layout at both widths', async ({ browser }) => {
   const put = await api.put(`/api/admin/v1/products/${sourceId}/links`, { data: { linked_product_ids: [targetId] } });
   expect(put.ok(), await put.text()).toBe(true);
-  expect((await serverHtml(PRODUCT)).html).toContain('À porter avec');
+  expect((await serverHtml(PRODUCT)).html).toContain(LINKED);
   for (const viewport of VIEWPORTS) {
     const { page, close } = await visit(browser, viewport, E2E.storeUrl + PRODUCT);
-    const section = page.getByRole('region', { name: 'À porter avec' });
+    const section = page.getByRole('region', { name: LINKED });
     await expect(section.getByRole('link', { name: targetName })).toBeVisible();
     await expectStable(page, `linked products ${viewport.name}`);
     await expectReflow(page);
@@ -569,7 +571,7 @@ test('« À porter avec »: keyboard, axe and stable layout at both widths', asy
     await close();
   }
   await api.put(`/api/admin/v1/products/${sourceId}/links`, { data: { linked_product_ids: [] } });
-  expect((await serverHtml(PRODUCT)).html).not.toContain('À porter avec');
+  expect((await serverHtml(PRODUCT)).html).not.toContain(LINKED);
 });
 
 test('what the merchant changes in the Admin is what the visitor sees', async ({ page, browser }) => {
@@ -591,7 +593,7 @@ test('what the merchant changes in the Admin is what the visitor sees', async ({
   await card.getByRole('button', { name: `Ajouter ${targetName}` }).click();
   await expect(card.getByTestId('product-link')).toHaveCount(1);
   const shopper = await visit(browser, VIEWPORTS[1], E2E.storeUrl + PRODUCT);
-  await expect(shopper.page.getByRole('region', { name: 'À porter avec' }).getByRole('link', { name: targetName })).toBeVisible();
+  await expect(shopper.page.getByRole('region', { name: LINKED }).getByRole('link', { name: targetName })).toBeVisible();
   await shopper.close();
 
   // Hidden category: header, mobile menu, footer, 404 page and home tiles.

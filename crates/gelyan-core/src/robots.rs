@@ -11,13 +11,14 @@ pub const DISALLOWED_PATHS: [&str; 7] = [
     "/recherche",
 ];
 
-/// Render `robots.txt` for a store. In demo mode the file is always `User-agent: *` with
-/// `Disallow: /`, no sitemap line and no sitemap files. Filtered category URLs are deliberately
+/// Render `robots.txt` for a store. In demo mode nothing is blocked and no sitemap is announced: a
+/// crawler that may not read a page never sees its `noindex`, and could still list its address. The
+/// storefront server sends `X-Robots-Tag: noindex` with every answer of a demo. Filtered category URLs are deliberately
 /// not blocked: they carry `noindex, follow` and crawlers must be able to fetch them.
 #[must_use]
 pub fn render_robots_txt(base_url: &str, extra_lines: &[String], demo_mode: bool) -> String {
     if demo_mode {
-        return "User-agent: *\nDisallow: /\n".to_owned();
+        return "User-agent: *\nDisallow:\n".to_owned();
     }
     let origin = base_url.trim_end_matches('/');
     let mut out = String::from("User-agent: *\n");
@@ -56,13 +57,13 @@ mod tests {
     }
 
     #[test]
-    fn demo_store_blocks_everything_without_sitemap() {
+    fn demo_store_lets_crawlers_read_noindex_and_announces_no_sitemap() {
         let text = render_robots_txt(
             "http://127.0.0.1:4200",
             &["Disallow: /should-not-appear".to_owned()],
             true,
         );
-        assert_eq!(text, "User-agent: *\nDisallow: /\n");
+        assert_eq!(text, "User-agent: *\nDisallow:\n");
         assert!(!text.contains("Sitemap:"));
     }
 }

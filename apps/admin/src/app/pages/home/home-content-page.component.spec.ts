@@ -24,6 +24,7 @@ function content(extra: Partial<AdminHomeContentDto> = {}): AdminHomeContentDto 
       departments: { enabled: true },
       new_products: { enabled: true, title: 'Nouveautés', count: 4 },
       editorial: { enabled: true, media_id: null, alt: '', title: 'Notre histoire', text: '', link: null },
+      sharing: { media_id: 's1' },
     },
     media: [{ id: 'm1', image: { url: '/media/stores/m1.webp', width: 1600, height: 1000, variants: [] } }],
     broken_link_paths: [],

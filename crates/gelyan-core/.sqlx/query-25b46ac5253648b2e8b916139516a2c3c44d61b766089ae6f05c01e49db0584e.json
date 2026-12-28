@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            p.product_type,\n            p.status,\n            p.visibility,\n            p.weight_grams,\n            p.attributes,\n            COALESCE(tr.name, p.sku) AS \"name!\",\n            price.base_price,\n            price.promo_price,\n            price.currency_code,\n            price.minor_units,\n            COALESCE(price.is_on_sale, FALSE) AS \"is_on_sale!\",\n            COALESCE(inv.manage_stock, TRUE) AS \"manage_stock!\",\n            COALESCE(inv.allow_backorder, FALSE) AS \"allow_backorder!\",\n            (inv.quantity - inv.reserved_qty) AS available_qty,\n            thumb.storage_key AS thumbnail_key\n        FROM products p\n        LEFT JOIN LATERAL (\n            SELECT pt.name\n            FROM product_translations pt\n            JOIN stores s ON s.id = pt.store_id\n            WHERE pt.product_id = p.id\n            ORDER BY s.is_active DESC, s.is_default DESC, s.created_at, s.id\n            LIMIT 1\n        ) tr ON TRUE\n        LEFT JOIN admin_catalog_public_price price ON price.product_id = p.id\n        LEFT JOIN inventory_items inv ON inv.product_id = p.id AND inv.source_code = 'default'\n        LEFT JOIN LATERAL (\n            SELECT m.storage_key\n            FROM product_media m\n            WHERE m.product_id = p.id\n            ORDER BY (m.role = 'main') DESC, m.position ASC, m.id ASC\n            LIMIT 1\n        ) thumb ON TRUE\n        WHERE p.parent_id = $1\n        ORDER BY p.sku ASC\n        ",
+  "query": "\n        SELECT\n            p.id,\n            p.sku,\n            p.product_type,\n            p.status,\n            p.visibility,\n            p.weight_grams,\n            p.attributes,\n            COALESCE(tr.name, p.sku) AS \"name!\",\n            price.base_price,\n            price.promo_price,\n            price.currency_code,\n            price.minor_units,\n            COALESCE(price.is_on_sale, FALSE) AS \"is_on_sale!\",\n            COALESCE(inv.manage_stock, TRUE) AS \"manage_stock!\",\n            COALESCE(inv.allow_backorder, FALSE) AS \"allow_backorder!\",\n            (inv.quantity - inv.reserved_qty) AS available_qty,\n            (\n                SELECT m.storage_key\n                FROM product_media m\n                WHERE m.product_id = p.id\n                ORDER BY (m.role = 'main') DESC, m.position ASC, m.id ASC\n                LIMIT 1\n            ) AS \"thumbnail_key?\"\n        FROM products p\n        LEFT JOIN LATERAL (\n            SELECT pt.name\n            FROM product_translations pt\n            JOIN stores s ON s.id = pt.store_id\n            WHERE pt.product_id = p.id\n            ORDER BY s.is_active DESC, s.is_default DESC, s.created_at, s.id\n            LIMIT 1\n        ) tr ON TRUE\n        LEFT JOIN admin_catalog_public_price price ON price.product_id = p.id\n        LEFT JOIN inventory_items inv ON inv.product_id = p.id AND inv.source_code = 'default'\n        WHERE p.parent_id = $1\n        ORDER BY p.sku ASC\n        ",
   "describe": {
     "columns": [
       {
@@ -156,14 +156,9 @@
       },
       {
         "ordinal": 16,
-        "name": "thumbnail_key",
+        "name": "thumbnail_key?",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "product_media",
-            "name": "storage_key"
-          }
-        }
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -188,8 +183,8 @@
       null,
       null,
       null,
-      true
+      null
     ]
   },
-  "hash": "7e65f93c810edebd3e18c75b76e6faed1f637eb18253b633e1fed28b021af8ca"
+  "hash": "25b46ac5253648b2e8b916139516a2c3c44d61b766089ae6f05c01e49db0584e"
 }

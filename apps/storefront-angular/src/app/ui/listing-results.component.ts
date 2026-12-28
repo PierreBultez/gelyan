@@ -96,11 +96,11 @@ export class ListingFilterDialogComponent {
     <p class="kp-sr" aria-live="polite" aria-atomic="true" data-testid="results-announcement">{{ announcement() }}</p>
     <div class="kp-row flex-wrap items-end justify-between gap-3 border-t-2 border-border-strong py-3">
       <p #productCount class="kp-sm kp-strong num" tabindex="-1" data-testid="product-count">{{ countLabel() }}</p>
-      <div class="kp-row flex-wrap items-end gap-3">
+      <div class="kp-row items-end gap-2 max-md:w-full md:gap-3">
         @if (showFilters()) {
           <button
             type="button"
-            class="kp-btn md:hidden"
+            class="kp-btn shrink-0 md:hidden"
             (click)="openDialog()"
             aria-haspopup="dialog"
             data-testid="open-filters"
@@ -112,7 +112,7 @@ export class ListingFilterDialogComponent {
           </button>
         }
         @if (data && data.sorts.length > 1) {
-          <div class="kp-field">
+          <div class="kp-field min-w-0 max-md:flex-1">
             <label class="kp-label" [for]="sortId">Trier par</label>
             <select class="kp-select" [id]="sortId" (change)="onSort($event)" data-testid="sort-select">
               @for (sort of data.sorts; track sort.code) {
@@ -121,7 +121,7 @@ export class ListingFilterDialogComponent {
             </select>
           </div>
         }
-        <div class="kp-field">
+        <div class="kp-field shrink-0">
           <label class="kp-label" [for]="perPageId">Par page</label>
           <select class="kp-select" [id]="perPageId" (change)="onPerPage($event)" data-testid="per-page-select">
             @for (size of pageSizes; track size) {
@@ -159,6 +159,7 @@ export class ListingFilterDialogComponent {
       }
       <div class="min-w-0">
         @if (data && data.items.length > 0) {
+          <h2 class="kp-sr">Produits</h2>
           <div class="kp-grid kp-grid--3">
             @for (product of cards(); track product.path; let first = $first) {
               <kp-product-card [product]="product" [priority]="first" />

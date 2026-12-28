@@ -9,10 +9,12 @@ import type { HomeCampaignDto } from './homeCampaignDto';
 import type { HomeDepartmentsDto } from './homeDepartmentsDto';
 import type { HomeEditorialDto } from './homeEditorialDto';
 import type { HomeNewProductsDto } from './homeNewProductsDto';
+import type { HomeSharingDto } from './homeSharingDto';
 
 export interface HomeSectionsDto {
   campaign: HomeCampaignDto;
   departments: HomeDepartmentsDto;
   editorial: HomeEditorialDto;
   new_products: HomeNewProductsDto;
+  sharing?: HomeSharingDto | null;
 }

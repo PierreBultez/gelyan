@@ -18,7 +18,7 @@ use crate::promotions::{
 use crate::seed::SeedSummary;
 use crate::store_home::{
     HomeCampaign, HomeDepartments, HomeEditorial, HomeLink, HomeNewProducts, HomeSections,
-    SaveHomeContentInput, save_home_content,
+    HomeSharing, SaveHomeContentInput, save_home_content,
 };
 
 /// Public code of the demo: 10 % on accessories.
@@ -198,6 +198,7 @@ pub(super) async fn write_home(
         pool,
         baseline.store_id,
         SaveHomeContentInput {
+            keep_sharing: false,
             expected_revision: 0,
             layout_key: "campaign".to_owned(),
             sections: HomeSections {
@@ -230,6 +231,9 @@ pub(super) async fn write_home(
                         "Voir l’atelier",
                         "/p/atelier-en-ligne-stell-entretenir-la-laine-et-le-cuir",
                     )),
+                },
+                sharing: HomeSharing {
+                    media_id: id("partage"),
                 },
             },
         },

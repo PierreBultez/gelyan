@@ -103,7 +103,7 @@ export function validatePickupPostcode(countryCode: string, rawPostcode: string)
             class="kp-stack gap-2 border-2 border-border-strong bg-surface-subtle p-4 outline-none"
             data-testid="selected-pickup-point"
           >
-            <div class="kp-row justify-between gap-2">
+            <div class="kp-row flex-wrap justify-between gap-x-2">
               <span class="kp-badge"><kp-icon name="success" size="sm" />Point relais sélectionné</span>
               <button
                 type="button"

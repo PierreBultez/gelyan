@@ -8,12 +8,16 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use super::pack::digest_file;
-use super::photos::{blocking, io_err, refused};
+use super::photos::{blocking, io_err};
 
-/// The photo pack this version installs. **The only place to edit when a pack is published**
-/// (P1.5d): the address of the GitHub Release asset, then the size and the SHA-256 printed by
-/// `gelyan-cli demo pack-photos`.
-pub const RELEASED_PHOTO_PACK: Option<PhotoPackSource> = None;
+/// The photo pack this version installs. **The only place to edit when a pack is published**: the
+/// address of the GitHub Release asset, then the size and the SHA-256 printed by
+/// `gelyan-cli demo pack-photos`. A published pack is never replaced: a new one gets a new tag.
+pub const RELEASED_PHOTO_PACK: PhotoPackSource = PhotoPackSource {
+    url: "https://github.com/PierreBultez/gelyan/releases/download/demo-assets-v1/demo-assets-v1.tar.zst",
+    size: 208_476_075,
+    sha256: "a8256adef3fad2df61c9e73ced65c27e5d634f088b419b3c0160d475bf403365",
+};
 
 /// Where a pack is, and what it must be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,16 +31,6 @@ const OFFLINE_OPTIONS: &str = "Two options need no network: `--without-photos`, 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest silence of the server during the download.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The released pack, or a refusal that names the options that work without it.
-pub fn released_photo_pack() -> Result<PhotoPackSource, GelyanError> {
-    RELEASED_PHOTO_PACK.ok_or_else(|| {
-        refused(
-            "demo_photo_pack_not_published",
-            format!("the photo pack of the demo is not published yet. {OFFLINE_OPTIONS}"),
-        )
-    })
-}
 
 fn failed(reason: impl std::fmt::Display) -> GelyanError {
     GelyanError::Internal {

@@ -6,7 +6,7 @@ import { StoreContextService } from '../core/store-context.service';
   selector: 'kp-guarantee-page',
   imports: [RouterLink],
   template: `
-    <article class="kp-section mx-auto max-w-[48rem] kp-stack gap-5">
+    <article class="kp-section mx-auto max-w-[48rem] kp-stack lg:mx-0 gap-5">
       <h1 class="kp-h1">Garantie légale de conformité</h1>
       <p class="kp-lead">La garantie légale reste applicable même si le droit de rétractation est exclu.</p>
       <a class="kp-link self-start" routerLink="/aide/garanties-legales" fragment="texte-garantie"

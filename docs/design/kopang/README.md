@@ -164,7 +164,7 @@ Customer is addressed with **« vous »**. Short, factual, verb-first buttons, e
 
 ## 8. Open points
 
-- ~~Wordmark and favicon PNG exports~~ — done in Sprint 4b (`apps/storefront-angular/public/`: `favicon.svg`, `favicon.ico` 16/32, `apple-touch-icon.png` 180, `icon-192/512.png`, `manifest.webmanifest`).
+- ~~Wordmark and favicon PNG exports~~ — done in Sprint 4b (`apps/storefront-angular/public/`: `favicon.svg`, `favicon.ico` 16/32, `apple-touch-icon.png` 180, `icon-192/512.png`, `manifest.webmanifest`). P1.5d replaced the icons with a neutral bag and shows the wordmark in demo mode only: a real shop writes its own name.
 - ~~Exact `mat.*-overrides()` token names~~ — done in Sprint 4b without Sass: `apps/storefront-angular/src/styles/kopang-material.css` maps every `--mat-sys-*` system variable (and the form-field / select / snack-bar component tokens) onto the Kopang tokens.
 - Storefront mapping notes (Sprint 4b): text fields, checkboxes and choice cards are native controls styled with the canvas `.kp-*` classes (label above the field, exactly as the mockups); Material is used for the country `mat-select`, the toast (`MatSnackBar`) and the CDK accordion / clipboard. The add-to-cart button reads « Ajouter au panier » without « · {total} »: the line total is not returned by the product API and the frontend never computes money.
 - The [P1.3 withdrawal specification](../../specs/withdrawal-privacy-and-transactional-emails.md#2-receiving-a-withdrawal) defines the confirmation control, compact-footer entry, editable declaration and printable receipt. The native form uses Granite fields, a separate review step and a printable receipt. The compact checkout footer keeps the same withdrawal entry.

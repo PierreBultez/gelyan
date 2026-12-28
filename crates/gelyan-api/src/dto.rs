@@ -320,6 +320,15 @@ pub struct StorefrontBootstrapDto {
     /// Main menu (P1.5a): active categories shown in the menu, on two levels, by position.
     #[serde(default)]
     pub main_menu: Vec<crate::store_home::MainMenuEntryDto>,
+    /// Sharing image chosen by the merchant (P1.5d), for pages without an image of their own.
+    /// Absent until one is uploaded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sharing_image: Option<crate::store_home::StoredImageDto>,
+    /// Path of the published size guide (P1.5d): the content page `guide-des-tailles`, or its new
+    /// address once renamed. Absent without such a page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "/guide-des-tailles")]
+    pub size_guide_path: Option<String>,
     /// Contact message retention used by the GDPR notice under the form (P1.4g).
     #[serde(default)]
     pub contact_retention_handled_days: i64,
@@ -395,6 +404,8 @@ impl StorefrontBootstrapDto {
             listing_filters: StorefrontListingFiltersDto::default(),
             main_categories: Vec::new(),
             main_menu: Vec::new(),
+            sharing_image: None,
+            size_guide_path: None,
             contact_retention_handled_days: 365,
             contact_retention_unhandled_days: 548,
             enabled_relay_carriers: Vec::new(),

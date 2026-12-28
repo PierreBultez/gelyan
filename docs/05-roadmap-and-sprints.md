@@ -228,7 +228,7 @@ Every sprint follows the **Clean Room Spec-First** process defined in [AGENTS.md
 | **P1.5a · Store content, server and Admin** · [built](manual-testing/sprint-p1-5a.md) · `sprint/p1.5a-store-content` | Menu from categories, category image, editable home page with three layouts, « À porter avec » links, one photo per colour, 1600 × 2000 photos, price per pair, Admin screens, OpenAPI and SDKs. | D1–D5 |
 | **P1.5b · Home, menu and product page** · [built](manual-testing/sprint-p1-5b.md) · `sprint/p1.5b-storefront-content` | Storefront for P1.5a content. The hard-coded menu and the bootstrap product list disappear. | D6–D7 |
 | **P1.5c · Catalogue and installation** · [built](manual-testing/sprint-p1-5c.md) · `sprint/p1.5c-demo-catalogue` | 100 products, pages, coupon, photo check and pack commands, on-demand photo download, full `demo install`, separate small catalogue for Rust tests. | D8–D11 |
-| **P1.5d · Finish and full verification** · `sprint/p1.5d-theme-finish` | Every page compared with its mockup, Playwright and axe on the full catalogue, performance targets, final photo pack, published and set as the default of `demo install` and `npm run dev`. | D12–D14 |
+| **P1.5d · Finish and full verification** · [built](manual-testing/sprint-p1-5d.md) · `sprint/p1.5d-theme-finish` | Every page compared with its mockup, Playwright and axe on the full catalogue, performance targets, final photo pack, published and set as the default of `demo install` and `npm run dev`. | D12–D14 |
 | **P1.5e · Promotions on configurable products** · `sprint/p1.5e-variant-promotions` | Cards and product pages show the struck prior price before a variant is chosen, with « À partir de » when prices differ ([rules](specs/demo-storefront.md#71-promotions-on-configurable-products-p15e)). | D15–D17 |
 
 - **P1.6 — Production Security, Operations & v1.0 Release Gate**:
@@ -333,7 +333,7 @@ Every sprint or Clean Room spec session MUST conclude with the following checkli
 1. **Verify Full Definition of Done**:
    - Run `./scripts/check-all.sh` (zero-Axum boundaries, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo deny check licenses advisories bans`, `cargo test` on native PostgreSQL 18+, OpenAPI/Orval 8 sync, npm license audit, strict TypeScript `~6.0` build).
    - When frontend/storefront code changed, also verify Vitest, strict Angular build, SSR hydration smoke test, and Playwright E2E + axe WCAG 2.1 AA checks.
-   - If SQL queries changed, refresh and commit `.sqlx/` offline metadata (`GELYAN_CORE_DATABASE_URL=... cargo sqlx prepare -- --all-targets`).
+   - If SQL queries changed, refresh and commit `.sqlx/` offline metadata ([command](development-setup.md#5-refresh-sqlx-offline-metadata-after-modifying-sql-queries)).
 2. **Write & Synchronize All Required Documentation**:
    - Update relevant architecture/data/roadmap docs in `docs/` (`01`–`05`, `development-setup.md`, `specs/*`, runbooks).
    - Keep `README.md`, `README.fr.md`, `.env.example`, and `AGENTS.md` strictly synchronized with any new commands, env vars, crates, or invariants.

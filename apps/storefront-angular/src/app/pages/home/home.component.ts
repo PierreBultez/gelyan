@@ -99,7 +99,7 @@ export class HomeComponent {
       // Without `/bootstrap`, neither the public origin nor the demo mode is known.
       const known = !this.store.unavailable();
       this.seo.setPage({
-        title: name,
+        title: this.store.demoMode() ? 'Kopang' : name,
         description: this.store.demoMode()
           ? 'Kopang, boutique de démonstration Gelyan : vêtements de travail et de plein air.'
           : `${name} : boutique en ligne.`,

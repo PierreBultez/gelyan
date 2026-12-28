@@ -19,7 +19,7 @@ async function start(fresh: boolean): Promise<void> {
   stack = spawn('bash', ['scripts/dev.sh', '--no-build', '--kulamail-mock', ...(fresh ? ['--fresh'] : [])], {
     env: {
       ...process.env,
-      GELYAN_DEV_DB: 'gelyan_kulamail_e2e',
+      GELYAN_DEV_DB: E2E.kulamailDb,
       GELYAN_DEV_API_PORT: '8290',
       GELYAN_DEV_STORE_PORT: '4390',
       GELYAN_DEV_SEARCH_PORT: '7890',

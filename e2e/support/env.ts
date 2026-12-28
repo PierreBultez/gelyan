@@ -17,6 +17,10 @@ export function e2eDatabaseName(raw: string | undefined): string {
 /** Dedicated ports / database: never collide with `npm run dev` (8090 / 4200 / 7700 / 12111). */
 export const E2E = {
   db: e2eDatabaseName(process.env['E2E_DB']),
+  /** Second disposable stack, outside demo mode (spec 18): two runs with their own E2E_DB never share it. */
+  get kulamailDb() {
+    return this.db.replace(/_e2e$/, '_kulamail_e2e');
+  },
   apiPort: 8190,
   storePort: 4300,
   searchPort: 7790,
@@ -99,7 +103,7 @@ export async function storeContext(): Promise<{ storeId: string; rootCategoryId:
 /** Hide the CNIL information notice (tested on its own) so it never covers the controls. */
 export async function dismissCookieNotice(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    window.localStorage.setItem('kopang_cookie_notice_dismissed_at', String(Date.now()));
+    window.localStorage.setItem('gelyan_cookie_notice_dismissed_at', String(Date.now()));
   });
 }
 
@@ -129,19 +133,14 @@ export async function expectNoAxeViolations(page: Page, label: string): Promise<
 
 /**
  * Fill the checkout form with a valid French address (shipping + payment chosen by the caller).
- * Returns once the postcode has updated the cart and its rates: a delivery method chosen during
- * that update would be lost.
+ * It does not wait for the new rates: like a quick shopper, the caller may choose at once.
  */
 export async function fillCheckoutForm(page: Page, email: string): Promise<void> {
   await page.getByLabel('Adresse e-mail').fill(email);
   await page.getByLabel('Prénom').fill('Erik');
   await page.getByLabel('Nom', { exact: true }).fill('Lund');
   await page.getByLabel('Adresse', { exact: true }).fill('12 rue des Fjords');
-  const shipped = (await page.getByTestId('shipping-fieldset').count()) > 0;
-  const updated = page
-    .waitForResponse((r) => r.url().endsWith('/cart/destination') && (r.request().postData() ?? '').includes('35000'))
-    .then(() => (shipped ? page.waitForResponse((r) => r.url().endsWith('/cart/shipping-rates')) : null));
-  await Promise.all([updated, page.getByLabel('Code postal').fill('35000')]);
+  await page.getByLabel('Code postal').fill('35000');
   await page.getByLabel('Ville').fill('Rennes');
 }
 
