@@ -14,7 +14,7 @@ The first start downloads the photo pack (about 208 MB) and keeps it in `var/cac
    npm run dev -- --fresh --stripe-mock --mondial-relay-mock
    ```
 
-   ✅ `Checking the photo pack of the demo`, then `Gelyan is running — Ctrl+C to stop everything` and `Photos: 276 installed`. The installation takes about a minute and a half once the pack is downloaded: it now computes the 30-day reference prices too.
+   ✅ `Checking the photo pack of the demo`, then `Gelyan is running — Ctrl+C to stop everything` and `Photos: 276 installed`. The shop opens in about a minute once the pack is downloaded.
 
 2. **The downloaded pack is the published one (terminal 2).**
 

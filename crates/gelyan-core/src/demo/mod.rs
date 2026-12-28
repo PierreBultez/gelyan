@@ -125,6 +125,24 @@ async fn ensure_media_writable(storage: &dyn MediaStorage) -> Result<(), GelyanE
     storage.delete(&key).await
 }
 
+/// Compute the 30-day reference prices of the products on promotion, the only ones that show them.
+/// The whole catalogue would take ten times longer.
+async fn project_promotions(
+    pool: &PgPool,
+    channel_id: Uuid,
+    offers: &OfferEngine,
+) -> Result<(), GelyanError> {
+    let products: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT product_id FROM product_promotions
+         WHERE channel_id = $1 AND valid_period @> now() ORDER BY 1",
+    )
+    .bind(channel_id)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    offers.catch_up_products(pool, channel_id, &products).await
+}
+
 /// Fill an empty database with the demo shop. Everything that can be refused is refused before the
 /// first write. `offers` holds the delivery and payment methods the reference prices are computed
 /// with. `progress` receives the photos done and their total.
@@ -168,9 +186,9 @@ pub async fn install_demo(
         ),
     })?;
 
-    // The first visitor of a promotion already sees its prior price. The worker of the server would
-    // compute the same prices in its first minutes, so a failure here does not spoil the shop.
-    if let Err(err) = offers.project_pending(pool).await {
+    // The first visitor of a promotion already sees its prior price. A failure here does not spoil
+    // the shop: the worker of the server computes what is missing in its first minutes.
+    if let Err(err) = project_promotions(pool, baseline.channel_id, offers).await {
         tracing::warn!(error = %err, "30-day reference prices left to the server");
     }
 

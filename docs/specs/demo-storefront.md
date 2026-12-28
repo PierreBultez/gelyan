@@ -217,7 +217,7 @@ The choice is made at installation:
 1. Check the empty database: only what `seed` and the start of the server write is accepted. A product, category, attribute, page version, published terms, home page, promotion, customer, cart, order or document number refuses the installation. Fetch the pack if needed, over HTTPS, to a temporary file with a size limit. Verify its SHA-256, then validate the data and every photo: each WebP of a pack is decoded, and each AVIF must be complete and have the announced dimensions (its pixels are not decoded). With photos, a test file proves that the media folder accepts writes. A refusal writes nothing to the database. A failed download names the two options that need no network.
 2. Write the catalogue in one transaction, through the catalogue services wherever they exist, so SQL rules and price evidence are the real ones.
 3. Encode each photo **once** and store it. Report progress.
-4. Compute the 30-day reference prices with the delivery and payment methods of a demo server, so the first visitor sees them. A failure here only prints a warning: the server computes them later. `npm run dev` gives the installation the Stripe and Chronopost settings of the server it starts. A server started with others computes the prices again, for about a minute.
+4. Compute the 30-day reference prices of the products on promotion, with the delivery and payment methods of a demo server: the first visitor sees them. The server computes those of the other products, which show none, in its first minutes: the whole catalogue takes 60 s more. A failure here only prints a warning. `npm run dev` gives the installation the Stripe and Chronopost settings of the server it starts. A server started with others computes the prices again, for about a minute.
 5. Print a JSON report: counts, missing photos and duration.
 
 - The cache is `var/cache/demo-assets/`, ignored by Git. A cached file with a wrong digest is downloaded again.
@@ -226,16 +226,16 @@ The choice is made at installation:
 - `--photos <directory>` accepts missing photos: they become empty slots, listed in the report. A photo that is present but invalid refuses the installation.
 - `--check-only` runs the photo checks alone: no database, nothing written. `npm run dev` uses it before `--fresh` erases the current database. It also removes the new database when its filling fails or is interrupted.
 - The command connects with the `gelyan_migrator` role, the only one allowed to write past prices and publication dates.
-- **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. A first measurement (48 photos, four at a time: 141 s) gave 13 min 30 s for 276 originals: too long. As planned for that case, the pack ships the encoded files, and the installation only checks and copies them. Measured on 26 December 2026 with the 276 photos, debug build. The rows without another date come before step 4 existed; it adds about a minute:
+- **Budget**: five minutes and 1 GB of media with all photos on the owner's machine. A first measurement (48 photos, four at a time: 141 s) gave 13 min 30 s for 276 originals: too long. As planned for that case, the pack ships the encoded files, and the installation only checks and copies them. Measured on 26 December 2026 with the 276 photos, debug build. The rows without another date come before step 4 existed:
 
   | Installation | Time | Media on disk |
   | --- | --- | --- |
   | Pack of 276 photos, every image checked | 22 s | 251 MB |
   | Folder of 276 originals, encoded on the spot | 7 min 44 s | 251 MB, same files |
-  | `--without-photos` | 78 s, of which 69 s for the reference prices (9 s before) | 0 |
+  | `--without-photos`, 28 December 2026 | 11 s | 0 |
   | No option, empty cache: real download of `demo-assets-v1`, 27 December 2026 | 29 s | 251 MB |
   | No option, pack in the cache, network cut | 25 s | 251 MB |
-  | Same with the reference prices, 27 December 2026 | 83 s | 251 MB |
+  | Same with the reference prices of the promotions, 28 December 2026: from the command to the first page of the shop | 46 s | 251 MB |
 
   A folder of originals stays outside the time budget. It is a tool to prepare the pack, not the way to install.
 - **Making a pack** takes 7 min 42 s for 276 photos.
